@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-976 — Schema graph — FEAT-962 follow-ups: annotation path, category support, table-cap alternatives
 **Spec**: `sdd/specs/schema-graph-enrichment-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6137, TASK-6138
@@ -327,10 +327,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6140
+- Feature: schema-graph-enrichment-fixes-2
+- Implementation SHA: 953f4976f72648184a4db9a3706b60b0272d8649
+- Closed at (UTC): 2026-12-05T13:35:07+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 411.2s · Tokens: n/a |

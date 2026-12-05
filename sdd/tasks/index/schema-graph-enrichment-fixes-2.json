@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-05T13:10:01+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T17:49:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only task touching packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_service.py before TASK-6140 and the only one editing test_graph_runtime.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6137-annotate-table-import-and-input-validation.md"
+      "started_at": "2026-12-05T13:12:12+00:00",
+      "completed_at": "2026-12-05T13:25:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6137-annotate-table-import-and-input-validation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6138",
@@ -58,16 +59,17 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: edits packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_enrichment.py and test_graph_enrichment.py, which TASK-6137/6139 do not touch",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6138-enrichment-category-rules.md"
+      "started_at": "2026-12-05T13:12:12+00:00",
+      "completed_at": "2026-12-05T13:25:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6138-enrichment-category-rules.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6139",
@@ -76,16 +78,17 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: sole editor of packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_retrieval.py and test_graph_retrieval.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6139-retrieval-truncation-and-table-cap-alternatives.md"
+      "started_at": "2026-12-05T13:12:12+00:00",
+      "completed_at": "2026-12-05T13:25:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6139-retrieval-truncation-and-table-cap-alternatives.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6140",
@@ -94,7 +97,7 @@
       "feature_id": "FEAT-976",
       "feature": "schema-graph-enrichment-fixes-2",
       "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -104,9 +107,53 @@
       "parallel": true,
       "parallelism_notes": "TASK-6137: both modify graph_service.py (import block and annotate_table's _MAX_DESCRIPTION_CHARS uses); TASK-6138: both modify graph_enrichment.py and test_graph_enrichment.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6140-enrichment-public-names-and-currency-helper.md"
+      "started_at": "2026-12-05T13:12:12+00:00",
+      "completed_at": "2026-12-05T13:35:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6140-enrichment-public-names-and-currency-helper.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6141",
+      "slug": "enrichment-removed-category-limit-and-comment-marker",
+      "title": "Enrichment — pin the removed-category limit, keep the comment marker on refresh, restore docstrings",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6138",
+        "TASK-6140"
+      ],
+      "parallel": true,
+      "parallelism_notes": "follows TASK-6138/TASK-6140 (both done) on graph_enrichment.py and test_graph_enrichment.py; independent of TASK-6142",
+      "assigned_to": null,
+      "file": "sdd/tasks/completed/TASK-6141-enrichment-removed-category-limit-and-comment-marker.md",
+      "started_at": "2026-12-05T17:42:10+00:00",
+      "completed_at": "2026-12-05T17:49:34+00:00",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6142",
+      "slug": "retrieval-two-pass-alternatives-and-dropped-pair-routes",
+      "title": "Retrieval — fit alternatives after the tables (two passes) and withhold a dropped pair's route",
+      "feature_id": "FEAT-976",
+      "feature": "schema-graph-enrichment-fixes-2",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes-2.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6139"
+      ],
+      "parallel": true,
+      "parallelism_notes": "follows TASK-6139 (done) on graph_retrieval.py and test_graph_retrieval.py; independent of TASK-6141",
+      "assigned_to": null,
+      "file": "sdd/tasks/completed/TASK-6142-retrieval-two-pass-alternatives-and-dropped-pair-routes.md",
+      "started_at": "2026-12-05T17:42:10+00:00",
+      "completed_at": "2026-12-05T17:49:40+00:00",
+      "verification": "verified"
     }
   ]
 }
