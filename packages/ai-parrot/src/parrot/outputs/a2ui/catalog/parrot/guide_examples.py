@@ -86,6 +86,12 @@ _TERRITORY_ROWS = [
     {"region": "West", "state": "CA", "revenue": 1500, "attainment": 0.88},
 ]
 
+_RATIO_ROWS = [
+    {"region": "South", "division": "Retail", "revenue": 1000, "ebitda": 100, "margin": 0.10},
+    {"region": "South", "division": "Online", "revenue": 200, "ebitda": 80, "margin": 0.40},
+    {"region": "West", "division": "Retail", "revenue": 500, "ebitda": 100, "margin": 0.20},
+]
+
 _VISITS = [
     {
         "region": "North",
@@ -353,6 +359,43 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
                 },
             ],
             {"data": {"visits": _VISITS}},
+        ),
+    },
+    # FEAT-977 D3 - ratio subtotal (fixture-only; deferred: ratio-subtotals). South: 180/1200 = 0.15, not mean 0.25.
+    "ratio_subtotals": {
+        "requires": frozenset({"ratio-subtotals"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "DataTable",
+                    "variant": "grouped",
+                    "style": "ledger",
+                    "title": "Margin by region",
+                    "columns": [
+                        {"name": "region", "type": "string", "title": "Region"},
+                        {"name": "division", "type": "string", "title": "Division"},
+                        {"name": "revenue", "type": "number", "title": "Revenue", "format": "currency"},
+                        {"name": "ebitda", "type": "number", "title": "EBITDA", "format": "currency"},
+                        {"name": "margin", "type": "number", "title": "Margin", "format": "percent"},
+                    ],
+                    "groupBy": ["region"],
+                    "measures": [
+                        {"field": "revenue", "aggregate": "sum", "label": "Revenue"},
+                        {"field": "ebitda", "aggregate": "sum", "label": "EBITDA"},
+                        {
+                            "field": "margin",
+                            "aggregate": "ratio",
+                            "numerator": "ebitda",
+                            "denominator": "revenue",
+                            "label": "Margin %",
+                        },
+                    ],
+                    "data": {"path": "/margin"},
+                }
+            ],
+            {"margin": _RATIO_ROWS},
         ),
     },
 }

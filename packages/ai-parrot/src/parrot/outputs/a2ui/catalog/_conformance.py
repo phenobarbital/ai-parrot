@@ -302,6 +302,49 @@ def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) ->
             )
 
 
+def _ratio_problem(measure: dict[str, Any], names: set[str], variant: Any) -> str | None:
+    """Return why ``measure`` cannot be rendered, or ``None`` when it is fine (FEAT-977 D3)."""
+    is_ratio = measure.get("aggregate") == "ratio"
+    if not is_ratio:
+        if "numerator" in measure or "denominator" in measure:
+            return "numerator/denominator are only valid on a ratio measure"
+        return None
+    if _ix.RATIO_SUBTOTALS not in _ix.ENABLED_FEATURES:
+        return "the ratio aggregate is not offered yet"
+    if variant != "grouped":
+        return "a ratio measure needs variant 'grouped'"
+    for key in ("numerator", "denominator"):
+        value = measure.get(key)
+        if not isinstance(value, str) or value not in names:
+            return f"{key} {value!r} names neither a column nor another measure's field"
+    return None
+
+
+def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop ratio measures the gate, the variant or a dangling name makes unrenderable (FEAT-977 D3)."""
+    measures = comp.get("measures")
+    if not isinstance(measures, list):
+        return
+    columns = comp.get("columns") if isinstance(comp.get("columns"), list) else []
+    names = {c["name"] for c in columns if isinstance(c, dict) and isinstance(c.get("name"), str)}
+    names |= {m["field"] for m in measures if isinstance(m, dict) and isinstance(m.get("field"), str)}
+    for index in range(len(measures) - 1, -1, -1):
+        measure = measures[index]
+        problem = _ratio_problem(measure, names, comp.get("variant")) if isinstance(measure, dict) else None
+        if problem is None:
+            continue
+        measures.pop(index)
+        findings.append(
+            _finding(
+                INVALID_PROP_VALUE,
+                f"DataTable (id={comp.get('id')!r}) measures[{index}] ({measure.get('field')!r}) dropped: {problem}.",
+                comp,
+                f"measures.{index}",
+                "dropped",
+            )
+        )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -385,6 +428,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_filter_items(comp, schema, findings)
     elif name == "DataTable":
         _check_column_date_format(comp, findings)
+        _check_measures(comp, findings)
     _check_caps(name, comp, findings)
 
 

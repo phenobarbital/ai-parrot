@@ -55,6 +55,8 @@ def max_group_levels() -> int:
 
 #: FEAT-967: the FilterBar v2 descriptor and the column date recipe (closed until the gate task opens it).
 FILTERBAR_V2: Final[str] = "filterbar-v2"
+#: FEAT-977 D3: ratio measures (closed until navigator-svelte computes Σn/Σd).
+RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -381,6 +383,15 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         column = out.get("$defs", {}).get("TableColumn", {})
         if isinstance(column.get("properties"), dict):
             column["properties"].pop("dateFormat", None)
+    if component == "DataTable" and RATIO_SUBTOTALS not in ENABLED_FEATURES:
+        measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
+        measure_props = measure.get("properties") if isinstance(measure, dict) else None
+        if isinstance(measure_props, dict):
+            aggregate = measure_props.get("aggregate")
+            if isinstance(aggregate, dict) and isinstance(aggregate.get("enum"), list):
+                aggregate["enum"] = [a for a in aggregate["enum"] if a != "ratio"]
+            measure_props.pop("numerator", None)
+            measure_props.pop("denominator", None)
     return out
 
 

@@ -72,8 +72,16 @@ DATATABLE_SCHEMA["properties"].update(
                 "additionalProperties": False,
                 "properties": {
                     "field": {"type": "string"},
-                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "ratio"]},
                     "label": {"type": "string"},
+                    "numerator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed above the line.",
+                    },
+                    "denominator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed below the line.",
+                    },
                 },
             },
             "description": "One subtotal column per measure (grouped variant).",
@@ -142,6 +150,8 @@ DATATABLE_INSTRUCTIONS = (
     "and by `variant` formatted; grouped and pivot emit nothing, nor does a server-paged or capped table "
     "(`truncated` or `totalRows` present).⟧"
     "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
+    "⟦ratio-subtotals| A grouped measure may be {field, aggregate: 'ratio', numerator, denominator}: rows show "
+    "their own `field`; subtotals and the total are Σnumerator / Σdenominator (margin %, % worked).⟧"
     " Display-only."
 )
 
