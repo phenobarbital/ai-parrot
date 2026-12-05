@@ -63,3 +63,12 @@ def test_schema_uses_from_alias_and_kind_discriminator(linked_source) -> None:
     )
     with pytest.raises(jsonschema.ValidationError):
         validator.validate({"view": {"kind": "derived", "from": "activity", "target": "/view/rows"}})
+
+
+def test_schema_has_host_endpoint_kind() -> None:
+    """The exported schema lists the three source kinds and equals the committed schema.json."""
+    schema = export_json_schema()
+    assert "HostDataSource" in schema["$defs"]
+    assert schema["$defs"]["HostDataSource"]["properties"]["kind"]["const"] == "host_endpoint"
+    assert set(schema["additionalProperties"]["discriminator"]["mapping"]) == {"query_slug", "derived", "host_endpoint"}
+    assert dumps_schema(schema) == SCHEMA_PATH.read_text(encoding="utf-8")

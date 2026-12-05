@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from parrot.outputs.a2ui import CreateSurface
+from parrot.outputs.a2ui import linked as linked_pkg
 from parrot.outputs.a2ui.linked import (
+    HostDataSource,
     Join,
     LinkedDataSource,
     LinkedSources,
@@ -125,3 +130,68 @@ def test_a2ui_import_is_pandas_free() -> None:
 def _reference() -> TransformRef:
     """Return a valid opaque transform reference for XOR tests."""
     return TransformRef(name="group_by_day@1.0.0", integrity="sha384-hash")
+
+
+# --- FEAT-972: host_endpoint source kind ---------------------------------------------------------------
+
+HOST_CASES = json.loads(
+    (Path(linked_pkg.__file__).parent / "contract" / "fixtures" / "host_endpoints.json").read_text(encoding="utf-8")
+)
+
+
+def _host_payload(**changes: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "kind": "host_endpoint",
+        "host": "reportbuilder",
+        "name": "entity:sales",
+        "endpoint": "/reports/42/sources/sales/data",
+        "params": {"region": {"type": "string", "default": "EU", "editable": True, "required": False}},
+        "locked": [],
+        "transform": {"ops": [{"op": "group_by", "by": ["region"], "aggregate": {"amount": "sum"}}]},
+        "target": "/sales/rows",
+        "snapshot_at": None,
+        "snapshot_truncated": False,
+        "refresh": {"policy": "on_mount"},
+    }
+    payload.update(changes)
+    return payload
+
+
+def test_host_source_parses() -> None:
+    sources = LinkedSources.model_validate({"sales": _host_payload()})
+    source = sources.root["sales"]
+    assert isinstance(source, HostDataSource)
+    assert source.host == "reportbuilder"
+    dumped = sources.model_dump(mode="json", by_alias=True)
+    assert LinkedSources.model_validate(dumped).model_dump(mode="json", by_alias=True) == dumped
+
+
+@pytest.mark.parametrize("endpoint", HOST_CASES["accept"])
+def test_host_endpoint_accepts_paths(endpoint: str) -> None:
+    assert HostDataSource.model_validate(_host_payload(endpoint=endpoint)).endpoint == endpoint
+
+
+@pytest.mark.parametrize("endpoint", HOST_CASES["reject"])
+def test_host_endpoint_rejects_addresses(endpoint: str) -> None:
+    with pytest.raises(ValidationError):
+        HostDataSource.model_validate(_host_payload(endpoint=endpoint))
+
+
+def test_host_source_rejects_python_transform() -> None:
+    with pytest.raises(ValidationError, match="transform.python"):
+        HostDataSource.model_validate(_host_payload(transform={"python": "def f(df):\n    return df"}))
+
+
+def test_host_source_locked_must_be_declared() -> None:
+    with pytest.raises(ValidationError, match="locked"):
+        HostDataSource.model_validate(_host_payload(locked=["nope"]))
+    assert HostDataSource.model_validate(_host_payload(locked=["region"])).locked == ["region"]
+
+
+def test_host_id_pattern() -> None:
+    payload = _host_payload()
+    del payload["host"]
+    assert HostDataSource.model_validate(payload).host == "default"
+    for bad in ("Report Builder", "https://x", "a/b", ""):
+        with pytest.raises(ValidationError):
+            HostDataSource.model_validate(_host_payload(host=bad))
