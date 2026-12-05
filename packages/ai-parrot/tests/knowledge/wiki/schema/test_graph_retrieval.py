@@ -437,9 +437,7 @@ async def test_ambiguous_pair_over_the_table_cap_stays_needs_clarification(store
     )
     snapshot = _snapshot((alpha, left, right, omega), relations)
     await _publish(store, snapshot)
-    request = RetrievalRequest(
-        question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id)
-    )
+    request = RetrievalRequest(question="", connection_id="warehouse", table_ids=(alpha.node_id, omega.node_id))
 
     result = await GraphRetriever(store, _limits(max_context_tables=3, max_candidates_per_table=1)).retrieve(
         request, _access(snapshot.tables)
