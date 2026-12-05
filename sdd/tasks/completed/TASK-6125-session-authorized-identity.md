@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-975 — `persist_turn` flag and host-authorized session identity
 **Spec**: `sdd/specs/agent-persist-turn-flag.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6123
@@ -354,10 +354,8 @@ identity tests" (core table) and the Mutation table rows Y1–Y19.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-05
+**Notes**: UserSession refuses str/bytes roles; permission_userinfo extracted; identity_eval_context (container/element/tenant-pair validation, is-None fallbacks); AbstractBot.session(authorized_identity=...) with explicit branch, scoped invalidate_cache, tenant-scoped check_access, fail-closed arm; None branch textually unchanged (re-indented under else). 51 tests against a real setup_pbac PDP. Mutation proof Y1-Y7c, Y10-Y13, Y16-Y19 all RED on every Required test (Y1's AgentTalk join test belongs to TASK-6126). Y16 also expected to trip tests/auth/test_pbac_resolver.py (not run mutated). test_str_roles_never_reach_the_pdp uses a permissive wildcard-group policy for the frozenset({1}) half so Y19 is observable (with only a role-r policy the malformed role is denied regardless).
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: deny policies in the tenant tests carry priority=10 (ResourcePolicy default 0 loses to the YAML allow at priority 1).

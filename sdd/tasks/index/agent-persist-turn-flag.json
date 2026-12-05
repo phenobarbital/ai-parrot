@@ -90,7 +90,7 @@
       "feature_id": "FEAT-975",
       "feature": "agent-persist-turn-flag",
       "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -100,8 +100,9 @@
       "parallelism_notes": "Depends on TASK-6123 only for the shared file packages/ai-parrot/src/parrot/bots/abstract.py (this task edits session() 5665-5790 and the import at 106; TASK-6123 the ask/ask_stream declarations) - lower id first. Creates permission_userinfo / identity_eval_context (permission.py) and the authorized_identity keyword consumed by TASK-6126.",
       "assigned_to": null,
       "started_at": "2026-12-05T05:02:47+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6125-session-authorized-identity.md"
+      "completed_at": "2026-12-05T05:17:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6125-session-authorized-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6126",
