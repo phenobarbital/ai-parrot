@@ -442,4 +442,40 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-977 D5 - boxed point labels, dashed budget line, per-category colour (fixture-only; ungated).
+    "chart_styling": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["trend", "by_region"]},
+                {
+                    "id": "trend",
+                    "component": "Chart",
+                    "type": "line",
+                    "x": "month",
+                    "y": ["actual", "budget"],
+                    "pointLabels": True,
+                    "seriesStyles": {"budget": {"line": "dashed"}},
+                    "data": {"path": "/trend"},
+                },
+                {
+                    "id": "by_region",
+                    "component": "Chart",
+                    "type": "horizontalBar",
+                    "x": "region",
+                    "y": ["revenue"],
+                    "colorBy": "category",
+                    "data": {"path": "/regions"},
+                },
+            ],
+            {
+                "trend": [
+                    {"month": "2026-01", "actual": 100, "budget": 110},
+                    {"month": "2026-02", "actual": 130, "budget": 120},
+                ],
+                "regions": [{"region": "South", "revenue": 2000}, {"region": "West", "revenue": 1500}],
+            },
+        ),
+    },
 }

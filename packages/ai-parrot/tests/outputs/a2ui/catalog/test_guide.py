@@ -120,7 +120,7 @@ def test_prose_names_each_prop_per_component():
             "KPICard": ["sub", "tone", "thresholds", "tag", "target", "notation", "signDisplay"],
             "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
             "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title"],
-            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "valueFormat", "notation", "signDisplay"],
+            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"],
         }
     )
 
