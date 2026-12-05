@@ -1022,15 +1022,15 @@ tests:
 - packages/ai-parrot-server/tests/handlers/test_agenttalk_stream_failures.py
 markers: none
 
-The pre-existing files in this list are regression suites: `test_invoke_event_content.py`
-(FEAT-971 event content, incl. `:167`, `:229`, `:246`) and `test_agenttalk_stream_failures.py`
-(FEAT-973 integrated stream behaviour) protect the merged features the gate sits next to;
-`test_pbac_resolver.py` / `test_dataset_guard.py` exercise `to_eval_context`, whose output M5 must
-keep byte-identical. The M8 dispatcher tests (`test_dispatch_refuses_session[agenttalk/chat]`,
-`test_dispatch_strips_authorized_identity[agenttalk/chat]`) live in
-`test_agenttalk_session_identity.py`; the ChatHandler cases build the handler through the existing
-`_chat_handler` helper pattern (`test_request_tenant_binding.py:87`), so no new test file is added. `test_request_tenant_binding.py`
-guards the request tenant resolution the explicit branch falls back to.
+> The pre-existing files in this list are regression suites: `test_invoke_event_content.py`
+> (FEAT-971 event content, incl. `:167`, `:229`, `:246`) and `test_agenttalk_stream_failures.py`
+> (FEAT-973 integrated stream behaviour) protect the merged features the gate sits next to;
+> `test_pbac_resolver.py` / `test_dataset_guard.py` exercise `to_eval_context`, whose output M5 must
+> keep byte-identical. The M8 dispatcher tests (`test_dispatch_refuses_session[agenttalk/chat]`,
+> `test_dispatch_strips_authorized_identity[agenttalk/chat]`) live in
+> `test_agenttalk_session_identity.py`; the ChatHandler cases build the handler through the existing
+> `_chat_handler` helper pattern (`test_request_tenant_binding.py:87`), so no new test file is added. `test_request_tenant_binding.py`
+> guards the request tenant resolution the explicit branch falls back to.
 
 ### Test Data / Fixtures
 

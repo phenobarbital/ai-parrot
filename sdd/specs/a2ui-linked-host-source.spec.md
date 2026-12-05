@@ -732,6 +732,7 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/linked/test_executor.py
 - packages/ai-parrot/tests/outputs/a2ui/test_components_card_kpicard_timeline_form.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/outputs/a2ui/test_baking_v1.py
 - packages/ai-parrot/tests/bots/test_publish_surface_mixin_linked.py
 - packages/ai-parrot-tools/tests/test_publish_surface_tool_linked.py
 - packages/ai-parrot-server/tests/handlers/test_ui_surfaces_linked_handler.py

@@ -23,6 +23,7 @@
           "packages/ai-parrot/tests/outputs/a2ui/linked/test_executor.py",
           "packages/ai-parrot/tests/outputs/a2ui/test_components_card_kpicard_timeline_form.py",
           "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_baking_v1.py",
           "packages/ai-parrot/tests/bots/test_publish_surface_mixin_linked.py",
           "packages/ai-parrot-tools/tests/test_publish_surface_tool_linked.py",
           "packages/ai-parrot-server/tests/handlers/test_ui_surfaces_linked_handler.py",
@@ -43,7 +44,7 @@
         ]
       }
     ],
-    "digest": "sha256:4a26e549c31af8f133edbd388f9dba2c838d9de36a5b3d98402711086a9148ed"
+    "digest": "sha256:c902e7fd04ed0aabf694307d71d13e5b82afba549b0122ed08ea00a07f58983c"
   },
   "tasks": [
     {
