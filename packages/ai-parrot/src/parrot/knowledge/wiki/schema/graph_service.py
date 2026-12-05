@@ -24,6 +24,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
     SamplePolicy,
     TableNode,
     decode_table_id,
+    encode_column_id,
 )
 from parrot.knowledge.wiki.schema.store import SchemaStore
 
