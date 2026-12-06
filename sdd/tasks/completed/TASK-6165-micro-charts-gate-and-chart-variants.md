@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-984 — A2UI catalog — micro-chart variants, YoY pivot and the FEAT-977 gate openings
 **Spec**: `sdd/specs/a2ui-catalog-micro-charts.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -370,4 +370,14 @@ See the `test_micro_charts.py` block above. Mutation check (ARCHITECTURE R6 spir
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented via the sequential fallback loop (parrot-sdd-coder MCP not available).
+- Added `MICRO_CHARTS`, `MICRO_CHART_VARIANTS`, `_drop_enum_values` + Chart branch in `offered_schema`; widened `variant`
+  Literal (descriptions untouched); gated clause in `CHART_INSTRUCTIONS`; gated guide line; `micro-charts` in conftest set;
+  new `test_micro_charts.py`.
+- Deviation: the guide text is embedded in the exported artifact (`instructions`), so trimming existing guide wording
+  unconditionally changed `parrot_catalog.json`. Trims therefore live in `_MICRO_TRIMS` and apply ONLY when `micro-charts`
+  is open. Closed guide is byte-identical; open guide is 10492 <= 10500 (GUIDE_MAX_CHARS unchanged). The `titleStyle`
+  wording is kept verbatim (test_infocard_title_style asserts it).
+- Verification: fresh export to scratch is `cmp`-identical to the committed parrot_catalog.json and version.lock;
+  `tests/outputs/a2ui/catalog` 477 passed, 3 xfailed. No golden/baseline changed.
+- Note: `export --check` run with the gate closed passes; `test_committed_artifact_is_fresh` is green here.
