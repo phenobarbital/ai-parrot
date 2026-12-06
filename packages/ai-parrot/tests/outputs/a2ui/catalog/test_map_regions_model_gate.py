@@ -41,16 +41,29 @@ def _layer_props() -> dict:
 
 def test_fields_by_alias_and_name():
     by_alias = MapLayer(
-        layer="l", columns=COLUMNS, dataShape="rows",
-        regions="us-states", regionField="state", valueField="claims", colorScale="heat",
+        layer="l",
+        columns=COLUMNS,
+        dataShape="rows",
+        regions="us-states",
+        regionField="state",
+        valueField="claims",
+        colorScale="heat",
     )
     by_name = MapLayer(
-        layer="l", columns=COLUMNS, data_shape="rows",
-        regions="us-states", region_field="state", value_field="claims", color_scale="heat",
+        layer="l",
+        columns=COLUMNS,
+        data_shape="rows",
+        regions="us-states",
+        region_field="state",
+        value_field="claims",
+        color_scale="heat",
     )
     for layer in (by_alias, by_name):
         assert (layer.regions, layer.region_field, layer.value_field, layer.color_scale) == (
-            "us-states", "state", "claims", "heat",
+            "us-states",
+            "state",
+            "claims",
+            "heat",
         )
     assert by_alias.model_dump(by_alias=True) == by_name.model_dump(by_alias=True)
     bare = MapLayer(layer="l", columns=COLUMNS)

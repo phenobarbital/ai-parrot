@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Final
 
 from parrot.outputs.a2ui.catalog.base import INVALID_PROP_VALUE, UNKNOWN_PROP
@@ -11,7 +12,7 @@ _COLOR_SCALES: Final[tuple[str, ...]] = ("blues", "heat")
 _NUMERIC: Final[tuple[str, ...]] = ("integer", "number")
 
 
-def _helpers():
+def _helpers() -> tuple[Callable[..., Any], Callable[[Any], bool]]:
     """``(_finding, _is_binding)`` from ``_conformance``, imported late to avoid the import cycle."""
     from parrot.outputs.a2ui.catalog import _conformance as _c
 
@@ -30,7 +31,9 @@ def _map_field_problem(key: str, value: Any, types: dict[str, Any]) -> str | Non
     return None
 
 
-def _drop(comp: dict[str, Any], index: int, layer: dict[str, Any], key: str, code: str, why: str, findings: list):
+def _drop(
+    comp: dict[str, Any], index: int, layer: dict[str, Any], key: str, code: str, why: str, findings: list[Any]
+) -> None:
     """Pop ``layer[key]`` and record one ``dropped`` finding."""
     finding, _ = _helpers()
     layer.pop(key, None)
@@ -45,7 +48,9 @@ def _drop(comp: dict[str, Any], index: int, layer: dict[str, Any], key: str, cod
     )
 
 
-def _check_regions_valid(comp, index, layer, types, findings) -> None:
+def _check_regions_valid(
+    comp: dict[str, Any], index: int, layer: dict[str, Any], types: dict[str, Any], findings: list[Any]
+) -> None:
     """``regions`` needs a valid ``regionField`` and ``dataShape`` 'rows', else all region props go (one finding)."""
     if "regions" not in layer:
         return
@@ -63,7 +68,9 @@ def _check_regions_valid(comp, index, layer, types, findings) -> None:
         layer.pop(key, None)
 
 
-def _check_regions_open(comp, index, layer, types, findings) -> None:
+def _check_regions_open(
+    comp: dict[str, Any], index: int, layer: dict[str, Any], types: dict[str, Any], findings: list[Any]
+) -> None:
     """Gate open: the D1/D3 rules, one INVALID_PROP_VALUE finding per drop."""
     _, is_binding = _helpers()
     _check_regions_valid(comp, index, layer, types, findings)
@@ -83,7 +90,7 @@ def _check_regions_open(comp, index, layer, types, findings) -> None:
         _drop(comp, index, layer, "sizeField", INVALID_PROP_VALUE, "regions are not markers", findings)
 
 
-def _check_map_regions(comp: dict[str, Any], index: int, layer: dict[str, Any], findings: list) -> None:
+def _check_map_regions(comp: dict[str, Any], index: int, layer: dict[str, Any], findings: list[Any]) -> None:
     """D3/D4: gate-aware region-prop checks for one layer."""
     present = [k for k in _ix.MAP_REGION_PROPS if k in layer]
     if not present:
@@ -97,7 +104,7 @@ def _check_map_regions(comp: dict[str, Any], index: int, layer: dict[str, Any], 
     _check_regions_open(comp, index, layer, types, findings)
 
 
-def _check_map_layers(comp: dict[str, Any], findings: list) -> None:
+def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
     """Drop a layer's sizeField/colorField that names no column, or a non-numeric sizeField (FEAT-977 D7),
     then apply the FEAT-982 region checks per layer."""
     layers = comp.get("layers")
