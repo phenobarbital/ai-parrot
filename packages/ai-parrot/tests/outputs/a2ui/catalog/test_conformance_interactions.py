@@ -450,3 +450,33 @@ def test_selectTab_index_out_of_range(enable_all_features):
     # a bound index is rejected by the (unchanged) args schema, never by the range check
     bound = [i["code"] for i in _hard(_check([_tab_opener({"path": "/$event/i"}), _tabs(2), kid]))]
     assert "TAB_INDEX_OUT_OF_RANGE" not in bound
+
+
+def test_clear_scope_selection_and_drill_validate_end_to_end(enable_all_features, monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    def clear(scope):
+        return _chart({"functionCall": {"call": "clear", "args": {"scope": scope}}})
+
+    for scope in ("filters", "all", "selection", "drill"):
+        assert _hard(_check([clear(scope)])) == [], scope
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"selection", "drill"})
+    issues = _hard(_check([clear("selection")]))
+    assert [i["code"] for i in issues] == ["INVALID_REACTION_ARGS"]
+
+
+def test_partial_update_tabs_shrink_flags_unchanged_emitter(enable_all_features):
+    kid = _c(id="k", component="Text", text="t")
+    existing = {c.id: c for c in (_tab_opener(1), _tabs(2), kid)}
+    issues = _hard(_check([_tabs(1)], is_update=True, existing_components=existing))
+    assert [i["code"] for i in issues] == ["TAB_INDEX_OUT_OF_RANGE"]
+
+
+def test_partial_update_drop_drill_flags_unchanged_emitter(enable_all_features):
+    pointing = {"functionCall": {"call": "drillInto", "args": {"value": "a", "widget": "tgt"}}}
+    emitter = _chart(pointing)
+    target = _c(id="tgt", component="Chart", type="bar", x="a", y=["b"], drill={"levels": ["a", "c"]})
+    plain = _c(id="tgt", component="Chart", type="bar", x="a", y=["b"])
+    assert _hard(_check([emitter, target])) == []
+    issues = _hard(_check([plain], is_update=True, existing_components={c.id: c for c in (emitter, target)}))
+    assert [i["code"] for i in issues] == ["DRILL_INVALID"]

@@ -62,8 +62,8 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import (
     MAX_OVERLAY_DEPTH,
     POINT_CLICK_CHART_TYPES,
     max_group_levels,
+    offered_reaction_args,
     offered_schema,
-    reaction_args_schema,
     shipped_reactions,
 )
 from parrot.outputs.a2ui.models import Action, Component
@@ -600,7 +600,14 @@ _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 
 #: Findings about relations between components: re-checked for unchanged components on a partial update.
 _CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
-    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING, FILTER_TARGET_UNKNOWN}
+    {
+        INTERACTION_TARGET_DANGLING,
+        INTERACTION_TARGET_TYPE,
+        AGGREGATE_SOURCE_DANGLING,
+        FILTER_TARGET_UNKNOWN,
+        TAB_INDEX_OUT_OF_RANGE,
+        DRILL_INVALID,
+    }
 )
 _FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map"})
 
@@ -841,7 +848,7 @@ def _check_action(
     if call == "back" and "drill" not in _ix.ENABLED_FEATURES:
         args = {k: v for k, v in args.items() if k != "widget"}  # soft-dropped by _strip_back_widget (FEAT-983 D4)
     errors = sorted(
-        jsonschema.Draft202012Validator(reaction_args_schema(call)).iter_errors(args),
+        jsonschema.Draft202012Validator(offered_reaction_args(call)).iter_errors(args),
         key=lambda e: [str(p) for p in e.path],
     )
     if errors:
