@@ -9,11 +9,12 @@ tags: [a2ui, catalog, interactions, drill, tabs, selection, phase-gate, carlos-d
 
 **Feature ID**: FEAT-983 (reserved at `dev` `75f988b0be`, label `a2ui-catalog-drill-navigation`)
 **Date**: 2026-12-06
-**Author**: Claude (draft for Juan)
-**Status**: draft
-**Target version**: catalog = next minor at implementation time (today `PARROT_CATALOG_VERSION = "1.6.0"`,
-`catalog/base.py:56`. The version is not fixed here.)
-**Pairs with**: navigator-svelte FEAT-1090 `a2ui-drill-navigation` (draft, same date). That is the renderer half,
+**Author**: Claude (for Juan)
+**Status**: approved (Juan, 2026-12-06)
+**Target version**: catalog = next minor at implementation time (today `PARROT_CATALOG_VERSION = "1.7.0"`,
+`catalog/base.py:56`). The version is not fixed here: every task that changes the committed artifact is
+version-sequenced by Juan after the 2026-12-06 parallel build (`blocked-external` in the index).
+**Pairs with**: navigator-svelte FEAT-1090 `a2ui-drill-navigation` (approved, same date). That is the renderer half,
 and it **ships first** (FEAT-950 D16).
 
 ---
@@ -98,7 +99,7 @@ Everything goes through the existing FEAT-950 machinery:
 
 No new mechanism is introduced.
 
-### Decisions (draft)
+### Decisions (approved, Juan 2026-12-06; §8 records each answer)
 
 - **D1 `Chart.drill` is hand-added to the catalog schema, not to `StructuredChartConfig`.**
   - FEAT-950 D10 (`:121`) says the drill spec "adds the field". The same decision also says DataAgent
@@ -106,7 +107,9 @@ No new mechanism is introduced.
     or `drill`".
   - Both rules hold only if `drill` is added the way `interactions` is (`parrot/chart.py:33-35`):
     `CHART_SCHEMA["properties"]["drill"] = DRILL_SCHEMA`.
-  - See Q1.
+  - Decided (Q1). Drill lives **only** in the catalog schema. FEAT-950 D10's wording ("whose spec adds the
+    field") was amended on 2026-12-06 (FEAT-950 rev 0.9) to say the drill spec hand-adds it to `CHART_SCHEMA`,
+    never to `StructuredChartConfig`.
 - **D2 The `drill` schema** extends FEAT-950 `:220` with one key:
 
   ```json
@@ -119,9 +122,10 @@ No new mechanism is introduced.
   ```
 
   `aggregate` reuses `_AGGREGATE_FNS` (`_conformance.py:567`). It tells the renderer how to reduce `y` when it
-  regroups rows client-side (FEAT-1090 D1).
+  regroups rows client-side (FEAT-1090 D1). Decided (Q2): the key ships with default `sum`; E4 shows it only if
+  the first-shot run shows agents need it.
 - **D3 Validator (hard findings, drill open).**
-  - `x` must equal `levels[0]`.
+  - `x` must equal `levels[0]`: a **hard** `DRILL_INVALID` (Q6, decided), never a renderer degrade.
   - `drill` requires a `POINT_CLICK_CHART_TYPES` type and no `variant` (`_variant_problem`, `_conformance.py`).
   - `drillInto` is allowed only on `Chart.pointClick` (already in `EVENT_REACTIONS`, `:132`). Its `widget`
     (default: the emitter) must name a Chart **that declares `drill`**.
@@ -131,6 +135,9 @@ No new mechanism is introduced.
   - `offered_schema`/`interactions_schema` remove `widget` from the `back` args;
   - the validator drops it as a soft `UNKNOWN_PROP` at LLM call sites (the chart then pops overlays only).
   - Report-builder already refuses it with a 422 (FEAT-39 D4/AC3.5).
+  - Ships now (Q5, decided). The validator half and the phase-aware args helper change nothing in the committed
+    artifact, so they ship tonight. Removing `widget` from the **exported** `back` args (and from the always-on
+    `back` guide line) changes the artifact, so that half is the first version-sequenced export.
 - **D5 `select` gains `context`.**
   - `select {scope, key, context?}`, where `context` has the same shape as `openOverlay.context`
     (`{"type":"object","additionalProperties": DYNAMIC_STRING}`).
@@ -138,6 +145,9 @@ No new mechanism is introduced.
     `/$selection/<scope>/<contextKey>`.
   - Re-selecting the same key clears the scope (mirrors `setFilter` replace).
   - The description loses "has no reader…".
+  - Decided (Q3): `context` now; a `DetailPane` spec opens only if E-select first-shot falls below 70 %.
+  - The renderer's Esc undoes one layer, innermost first: selection, then one drill level, then one overlay
+    (FEAT-1090 D6). The guide may say "Esc clears the selection" in the selection section; no schema impact.
 - **D6 `clear.scope` enum by phase.** The base is `filters|all` (`:215`). Add `selection` when `selection` is
   open and `drill` when `drill` is open, through `offered_schema` (lazy). `all` then clears filters, selection
   and drill.
@@ -151,7 +161,7 @@ No new mechanism is introduced.
   - New examples:
     - E-tabs "kpi → detail tab" (Pokemon Incident shape, `requires {"tabs"}`);
     - E-select "row → in-page detail via /$selection/" (Directory/Speed to Hire shape, `requires {"selection"}`).
-- **D9 Gate tasks.** One task per feature, each a separate commit that only edits `ENABLED_FEATURES` and its
+- **D9 Gate tasks.** Order `drill` → `tabs` → `selection` (Q4, decided). One task per feature, each a separate commit that only edits `ENABLED_FEATURES` and its
   comment (`:36-39`). The task's Completion Note records the first-shot report. The renderer PR must have
   merged before.
 - **D10 Goldens are shared.** Every new example is exported byte-identical to navigator-svelte
@@ -183,8 +193,13 @@ No new mechanism is introduced.
 ## 3. Module Breakdown
 
 ### Module 1: `back.widget` gating (gap fix, ships alone, no gate change)
-- `offered_schema`/`interactions_schema`: when `drill` is closed, the `back` args lose `widget`.
+- `offered_reaction_args(name)` (new, `_interactions.py`): the args schema of a reaction limited to the enabled
+  phase: `back` loses `widget` while `drill` is closed; `clear.scope` gains `selection`/`drill` with their
+  features (D6). `reaction_args_schema` (full contract) is unchanged.
 - Validator: `back {widget}` with `drill` closed → soft `UNKNOWN_PROP`, key dropped.
+- **Export half (version-sequenced):** `export.py` emits `offered_reaction_args(name)` instead of the static
+  `args_schema`, the always-on `back` guide line drops `{widget?}` while `drill` is closed, and the committed
+  artifact + `version.lock` are regenerated at the next catalog version.
 - Tests: `drill` closed → `widget` is absent from the exported artifact and dropped by validation; `drill` open
   (flag flipped in the test) → it is kept.
 
@@ -242,7 +257,17 @@ together (D16 property test, existing pattern).
 
 ### Validation Contract
 
-`pytest tests/outputs/a2ui/catalog tests/outputs/a2ui/conformance -q` and `ruff check` on the touched files.
+tests:
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_drill.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_dataagent_chart_schema.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py
+- packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py
+
+`ruff check` on the touched files.
 
 ### Test Data / Fixtures
 
@@ -375,7 +400,7 @@ class StructuredChartConfig(BaseModel)                            # :372 (no dri
 None.
 
 ## Decisions
-D1–D10 in §2 (draft).
+D1–D10 in §2 (approved 2026-12-06).
 
 ## Decision Waivers
 None.
@@ -388,22 +413,21 @@ None.
 
 ## 8. Open Questions
 
-- [ ] **Q1 — Where `Chart.drill` lives.** *Recommendation:* hand-add it to `CHART_SCHEMA` like `interactions`
-  (D1). Amend FEAT-950 D10's wording ("adds the field") in the same PR, so DataAgent's
-  `StructuredChartConfig` never advertises it. — *Owner: Juan*
-- [ ] **Q2 — `drill.aggregate`.** *Recommendation:* add it (default `sum`), because the renderer must reduce `y`
-  when it regroups and Carlos mixes counts and averages. Update E4 to show `aggregate` only if the first-shot
-  run shows agents need it. — *Owner: Juan*
-- [ ] **Q3 — `select.context` vs a `DetailPane` component.** *Recommendation:* `context` now (small, mirrors
-  `openOverlay.context`). Specify a `DetailPane` only if E-select's first-shot rate falls below 70 %. —
-  *Owner: Juan*
-- [ ] **Q4 — Gate order.** *Recommendation:* `drill` → `tabs` → `selection`. Drill closes the most audit items
-  (chart-click-drill, breadcrumb-drill, drill-back) and HR Metrics. Directory waits for `selection`. —
-  *Owner: Juan*
-- [ ] **Q5 — Should M1 (`back.widget` strip) ship now, alone?** *Recommendation:* yes, as an independent small
-  PR. It removes an offered-but-degraded capability that exists today. — *Owner: Juan*
-- [ ] **Q6 — Hard or soft finding for `x != levels[0]`.** *Recommendation:* hard. The renderer would otherwise
-  silently use `levels[0]` and record a degrade, which is a dead-widget lesson for the agent. — *Owner: Juan*
+All answered by Juan on 2026-12-06; each answer is folded into §2.
+
+- [x] **Q1 — Where `Chart.drill` lives.** Hand-added to `CHART_SCHEMA` like `interactions` (D1), never to
+  `StructuredChartConfig`. FEAT-950 D10's wording was amended in the approval commit (FEAT-950 rev 0.9). —
+  *Accepted by Juan, 2026-12-06*
+- [x] **Q2 — `drill.aggregate`.** Added, default `sum`. E4 shows `aggregate` only if the first-shot run shows
+  agents need it. — *Accepted by Juan, 2026-12-06*
+- [x] **Q3 — `select.context` vs a `DetailPane` component.** `context` now; a `DetailPane` spec only if
+  E-select first-shot falls below 70 %. — *Accepted by Juan, 2026-12-06*
+- [x] **Q4 — Gate order.** `drill` → `tabs` → `selection`. — *Accepted by Juan, 2026-12-06*
+- [x] **Q5 — Should M1 (`back.widget` strip) ship now, alone?** Yes. The validator half ships tonight; the export
+  half changes the committed artifact and is the first version-sequenced export (D4). —
+  *Accepted by Juan, 2026-12-06*
+- [x] **Q6 — Hard or soft finding for `x != levels[0]`.** Hard (`DRILL_INVALID`). —
+  *Accepted by Juan, 2026-12-06*
 
 ## 9. Design Research Cross-Check
 
@@ -433,3 +457,4 @@ Update the A2UI catalog interaction docs with the drill, tabs and selection sect
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-06 | Claude | Draft from the 2026-12-06 re-audit, group 3 (drill navigation) |
+| 1.0 | 2026-12-06 | Claude | Approved by Juan. Q1–Q6 accepted; FEAT-950 D10 wording amended (rev 0.9); M1 split into a validator half (now) and an export half (version-sequenced); `offered_reaction_args` named; catalog version today is 1.7.0; Validation Contract as a file list |
