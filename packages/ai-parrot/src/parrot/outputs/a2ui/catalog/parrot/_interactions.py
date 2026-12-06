@@ -65,6 +65,8 @@ GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
 MICRO_CHARTS: Final[str] = "micro-charts"
 #: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
 MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
+#: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
+MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -418,6 +420,12 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             formats["additionalProperties"]["oneOf"] = [
                 b for b in branches if not (isinstance(b, dict) and _is_indicator_branch(b))
             ]
+    if component == "DataTable" and MICRO_CHARTS not in ENABLED_FEATURES:
+        pivot = props.get("pivot")
+        pivot_props = pivot.get("properties") if isinstance(pivot, dict) else None
+        if isinstance(pivot_props, dict):
+            for name in MICRO_PIVOT_PROPS:
+                pivot_props.pop(name, None)
     if component == "DataTable" and RATIO_SUBTOTALS not in ENABLED_FEATURES:
         measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
         measure_props = measure.get("properties") if isinstance(measure, dict) else None

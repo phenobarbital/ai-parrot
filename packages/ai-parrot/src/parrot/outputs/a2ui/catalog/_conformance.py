@@ -345,6 +345,25 @@ def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
         )
 
 
+def _check_pivot_gate(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop pivot ``sort``/``mutedRows`` while the ``micro-charts`` gate is closed (FEAT-984 D3)."""
+    pivot = comp.get("pivot")
+    if _ix.MICRO_CHARTS in _ix.ENABLED_FEATURES or not isinstance(pivot, dict):
+        return
+    for key in _ix.MICRO_PIVOT_PROPS:
+        if key in pivot:
+            pivot.pop(key)
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"DataTable (id={comp.get('id')!r}) pivot.{key} is not offered yet; dropped.",
+                    comp,
+                    f"pivot.{key}",
+                    "dropped",
+                )
+            )
+
+
 def _map_field_problem(key: str, value: Any, types: dict[str, Any]) -> str | None:
     """Return why a layer's ``sizeField``/``colorField`` cannot be drawn, or ``None`` (FEAT-977 D7)."""
     if _is_binding(value):
@@ -483,6 +502,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
     elif name == "DataTable":
         _check_column_date_format(comp, findings)
         _check_measures(comp, findings)
+        _check_pivot_gate(comp, findings)
     _check_caps(name, comp, findings)
 
 

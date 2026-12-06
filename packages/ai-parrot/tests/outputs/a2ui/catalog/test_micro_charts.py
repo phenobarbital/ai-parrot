@@ -9,6 +9,7 @@ from parrot.outputs.a2ui.catalog._model import clear_model_cache
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, ProducerOrigin
 from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
 from parrot.outputs.a2ui.catalog.parrot.chart import CHART_INSTRUCTIONS, CHART_SCHEMA
+from parrot.outputs.a2ui.catalog.parrot.datatable import DATATABLE_INSTRUCTIONS, DATATABLE_SCHEMA
 from parrot.outputs.a2ui.catalog.parrot.guide import GUIDE_MAX_CHARS, build_guide
 from parrot.outputs.a2ui.models import Component
 
@@ -89,3 +90,62 @@ def test_guide_budget_open_and_closed(enable_all_features):
     assert len(build_guide()) <= GUIDE_MAX_CHARS
     assert len(build_guide(frozenset())) <= GUIDE_MAX_CHARS
     assert "minibars" in build_guide()
+
+
+def _pivot_props(schema: dict) -> dict:
+    return schema["properties"]["pivot"]["properties"]
+
+
+def _pivot_table(**pivot) -> Component:
+    return Component.model_validate({
+        "id": "t", "component": "DataTable", "variant": "pivot",
+        "columns": [{"name": "y"}, {"name": "m"}, {"name": "v"}],
+        "pivot": {"rows": "y", "column": "m", "measure": "v", **pivot},
+    })
+
+
+def _strip_pivot():
+    return strip_unknown_props(
+        [_pivot_table(sort="key-desc", mutedRows=["2025"])], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID
+    )
+
+
+def test_full_schema_carries_the_pivot_props():
+    assert {"sort", "mutedRows"} <= set(_pivot_props(DATATABLE_SCHEMA))
+    assert _pivot_props(DATATABLE_SCHEMA)["mutedRows"]["maxItems"] == 12
+
+
+def test_closed_gate_hides_the_pivot_props():
+    props = _pivot_props(ix.offered_schema("DataTable", DATATABLE_SCHEMA))
+    assert "sort" not in props and "mutedRows" not in props
+    assert "sort" in _pivot_props(DATATABLE_SCHEMA)  # the input is never mutated
+
+
+def test_open_gate_offers_the_pivot_props(gate_open):
+    props = _pivot_props(ix.offered_schema("DataTable", DATATABLE_SCHEMA))
+    assert {"sort", "mutedRows"} <= set(props)
+    assert props["sort"]["enum"] == ["total", "key-desc", "key-asc", "source"]
+
+
+def test_closed_gate_strips_the_pivot_props_with_findings():
+    clear_model_cache()
+    out, warns = _strip_pivot()
+    pivot = (out[0].model_extra or {})["pivot"]
+    assert "sort" not in pivot and "mutedRows" not in pivot
+    assert {pivot["rows"], pivot["column"], pivot["measure"]} == {"y", "m", "v"}
+    dropped = [w for w in warns if w.get("action") == "dropped"]
+    assert {w["prop"] for w in dropped} >= {"pivot.sort", "pivot.mutedRows"}
+    assert all(w["code"] == "INVALID_PROP_VALUE" for w in dropped if w["prop"].startswith("pivot."))
+
+
+def test_open_gate_keeps_the_pivot_props(gate_open):
+    out, warns = _strip_pivot()
+    pivot = (out[0].model_extra or {})["pivot"]
+    assert pivot["sort"] == "key-desc" and pivot["mutedRows"] == ["2025"]
+    assert not warns
+
+
+def test_datatable_clause_follows_the_gate(gate_open, monkeypatch):
+    assert "mutedRows" in ix.render_instructions(DATATABLE_INSTRUCTIONS)
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {ix.MICRO_CHARTS})
+    assert "mutedRows" not in ix.render_instructions(DATATABLE_INSTRUCTIONS)
