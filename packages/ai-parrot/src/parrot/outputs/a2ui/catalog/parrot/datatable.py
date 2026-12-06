@@ -111,6 +111,16 @@ DATATABLE_SCHEMA["properties"].update(
                 "column": {"type": "string", "description": "Column providing the pivot headers."},
                 "measure": {"type": "string", "description": "Column aggregated in each cell."},
                 "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+                "sort": {
+                    "enum": ["total", "key-desc", "key-asc", "source"],
+                    "description": "Row order: total (default, largest first), key-desc/key-asc, or source order.",
+                },
+                "mutedRows": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                    "description": "Row keys drawn muted, e.g. the prior year ['2025'].",
+                },
             },
             "description": "Pivot variant definition.",
         },
@@ -190,6 +200,8 @@ DATATABLE_INSTRUCTIONS = (
     "pivot emits nothing, nor does a server-paged or capped table (`truncated` or `totalRows` present).⟧"
     "⟦grouped-interactions| A `formats` column may be {kind: 'indicator', up?, down?} (tone good|warn|bad|neutral; "
     "defaults up=good, down=bad): ▲ on a positive leaf value, ▼ on a negative one, blank on group and total rows.⟧"
+    "⟦micro-charts| pivot `sort` ('key-desc' puts 2026 above 2025) and `mutedRows` (prior-year row muted); send "
+    "months as ISO dates (2026-01-01) so columns run Jan..Dec.⟧"
     "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
     "⟦ratio-subtotals| A grouped measure may be {field, aggregate: 'ratio', numerator, denominator}: rows show "
     "their own `field`; subtotals and the total are Σnumerator / Σdenominator (margin %, % worked).⟧"

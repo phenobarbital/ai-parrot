@@ -42,16 +42,17 @@
       "feature_id": "FEAT-984",
       "feature": "a2ui-catalog-micro-charts",
       "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "EXCLUSIVE: edits packages/ai-parrot/tests/outputs/a2ui/conftest.py (the every-gate-open fixture set every a2ui test module loads). Creates MICRO_CHARTS / MICRO_CHART_VARIANTS in _interactions.py and test_micro_charts.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6165-micro-charts-gate-and-chart-variants.md"
+      "started_at": "2026-12-06T06:45:34+00:00",
+      "completed_at": "2026-12-06T06:58:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6165-micro-charts-gate-and-chart-variants.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6166",
@@ -60,7 +61,7 @@
       "feature_id": "FEAT-984",
       "feature": "a2ui-catalog-micro-charts",
       "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -69,9 +70,10 @@
       "parallel": true,
       "parallelism_notes": "needs MICRO_CHARTS from TASK-6165 (_interactions.py) and appends to test_micro_charts.py that TASK-6165 creates; both also modify _interactions.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6166-pivot-sort-and-muted-rows.md"
+      "started_at": "2026-12-06T06:45:34+00:00",
+      "completed_at": "2026-12-06T06:58:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6166-pivot-sort-and-muted-rows.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6167",
