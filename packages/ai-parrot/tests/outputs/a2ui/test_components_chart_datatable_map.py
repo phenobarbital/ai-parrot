@@ -201,11 +201,13 @@ class TestMapComponent:
 
 
 def test_chart_system_a_aliases_in_derived_schema():
-    """FEAT-950 TASK-5967: the derived Chart schema carries the camelCase System A props, never `drill`."""
+    """FEAT-950 TASK-5967: the derived Chart schema carries the camelCase System A props, `drill` only catalog-side (hidden while the gate is closed)."""
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
     props = CHART_SCHEMA["properties"]
     assert {"centerText", "endLabels", "rank", "thresholds", "variant", "limit"} <= set(props)
     assert "center_text" not in props and "end_labels" not in props
-    assert "drill" not in props
+    from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema
+
+    assert "drill" not in offered_schema("Chart", CHART_SCHEMA)["properties"]
     assert any(b.get("minimum") == 1 for b in props["limit"]["anyOf"])

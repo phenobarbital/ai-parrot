@@ -121,7 +121,9 @@ def test_chart_new_props_and_no_drill(enable_all_features):
 
 
 def test_chart_schema_has_no_drill_by_default():
-    assert "drill" not in CHART_SCHEMA["properties"]
+    from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema
+
+    assert "drill" not in offered_schema("Chart", CHART_SCHEMA)["properties"]
     assert "interactions" not in StructuredChartConfig.model_json_schema()["properties"]
 
 

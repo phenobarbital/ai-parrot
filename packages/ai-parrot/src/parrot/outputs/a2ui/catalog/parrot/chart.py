@@ -21,7 +21,7 @@ from parrot.models.outputs import StructuredChartConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
-from parrot.outputs.a2ui.catalog.parrot._interactions import interactions_schema
+from parrot.outputs.a2ui.catalog.parrot._interactions import DRILL_SCHEMA, interactions_schema
 from parrot.outputs.a2ui.models import Component
 
 CHART_SCHEMA: dict[str, Any] = derive_schema(
@@ -33,6 +33,8 @@ CHART_SCHEMA: dict[str, Any] = derive_schema(
 # FEAT-950: reactions are meaningless outside an A2UI surface, so `interactions`
 # is hand-added here (full contract) and never enters StructuredChartConfig (D10).
 CHART_SCHEMA["properties"]["interactions"] = interactions_schema("Chart", enabled_only=False)
+# FEAT-983 D1: `drill` is catalog-only like `interactions`; offered_schema pops it while the gate is closed.
+CHART_SCHEMA["properties"]["drill"] = DRILL_SCHEMA
 
 CHART_INSTRUCTIONS = (
     "Use Chart to visualize numeric series over a categorical/temporal axis. "

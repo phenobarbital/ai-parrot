@@ -64,28 +64,15 @@ def filterbar_v2_disabled(monkeypatch):
 
 @pytest.fixture
 def enable_all_features(monkeypatch):
-    """Enable every feature plus a test-only Chart ``drill`` property."""
+    """Enable every feature (the real Chart ``drill`` prop is offered once ``drill`` is enabled)."""
     from parrot.outputs.a2ui.catalog._model import clear_model_cache
     from parrot.outputs.a2ui.catalog.parrot import _interactions
-    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
     clear_model_cache()
     monkeypatch.setattr(
         _interactions,
         "ENABLED_FEATURES",
         frozenset(_interactions.FEATURE_REACTIONS) | {"nested-grouping", "filterbar-v2", "ratio-subtotals", "grouped-interactions"},
-    )
-    monkeypatch.setitem(
-        CHART_SCHEMA["properties"],
-        "drill",
-        {
-            "type": "object",
-            "properties": {
-                "levels": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4},
-                "breadcrumb": {"type": "boolean", "default": True},
-            },
-            "required": ["levels"],
-        },
     )
     yield
     monkeypatch.undo()

@@ -98,9 +98,9 @@ def test_offered_schema_does_not_mutate_and_prunes_aggregate(phase1, monkeypatch
 
 
 def test_fixture_restores_state(enable_all_features):
-    assert "drill" in __import__(
-        "parrot.outputs.a2ui.catalog.parrot.chart", fromlist=["CHART_SCHEMA"]
-    ).CHART_SCHEMA["properties"]
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
+
+    assert "drill" in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]
     assert ix.max_group_levels() == 4
 
 
@@ -108,7 +108,7 @@ def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
     assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
-    assert "drill" not in CHART_SCHEMA["properties"]
+    assert "drill" not in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]
 
 
 # --- TASK-5963: export of the reaction functions -----------------------------------------------

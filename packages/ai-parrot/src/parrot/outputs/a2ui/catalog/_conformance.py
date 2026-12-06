@@ -25,6 +25,7 @@ from parrot.outputs.a2ui.catalog.base import (
     AGGREGATE_INVALID,
     AGGREGATE_SOURCE_DANGLING,
     DEFAULT_CATALOG_ID,
+    DRILL_INVALID,
     EVENT_NOT_EMITTED_BY_VARIANT,
     FILTER_CONTROL_UNKNOWN,
     FILTER_KEY_DUPLICATE,
@@ -639,6 +640,67 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
     return None
 
 
+def _check_drill(comp: dict[str, Any]) -> list[dict[str, Any]]:
+    """FEAT-983 D3 (drill open): well-formed levels, ``x == levels[0]``, clickable type and no variant."""
+    owner = str(comp.get("id"))
+    drill = comp.get("drill")
+    where = f"Chart {owner!r}: drill"
+    if _is_binding(drill):
+        return [_hard(DRILL_INVALID, f"{where} must be a literal object, not a binding.", owner)]
+    errors = sorted(
+        jsonschema.Draft202012Validator(_ix.DRILL_SCHEMA).iter_errors(drill),
+        key=lambda e: [str(p) for p in e.path],
+    )
+    if errors:
+        detail = "; ".join(f"{'/'.join(str(p) for p in e.path) or 'drill'}: {e.message[:120]}" for e in errors[:3])
+        return [_hard(DRILL_INVALID, f"{where} is invalid ({detail}). levels: 2-4 unique column names.", owner)]
+    issues: list[dict[str, Any]] = []
+    levels = drill["levels"]
+    if comp.get("x") != levels[0]:
+        issues.append(
+            _hard(
+                DRILL_INVALID,
+                f"{where}.levels[0] must equal the chart `x` (got x={comp.get('x')!r}, levels[0]={levels[0]!r}).",
+                owner,
+            )
+        )
+    problem = _variant_problem(comp, "pointClick")
+    if problem:
+        issues.append(_hard(DRILL_INVALID, f"{where} needs a chart that emits point clicks: {problem}.", owner))
+    return issues
+
+
+def _check_drill_targets(
+    call: str,
+    args: Mapping[str, Any],
+    comp: dict[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    *,
+    owner: str,
+) -> list[dict[str, Any]]:
+    """FEAT-983 D3: ``drillInto.widget`` (default: the emitter) and ``back.widget`` must name a Chart with ``drill``."""
+    if call == "drillInto":
+        target_id = args.get("widget", owner)
+    elif call == "back" and "widget" in args:
+        target_id = args["widget"]
+    else:
+        return []
+    if not isinstance(target_id, str):
+        return []
+    target = comp if target_id == owner else by_id.get(target_id)
+    if target is None or target.get("component") != "Chart":
+        return []  # dangling / wrong type: reported by _check_targets
+    if target.get("drill") is None:
+        return [
+            _hard(
+                DRILL_INVALID,
+                f"{call} on {owner!r} targets chart {target_id!r}, which declares no `drill`.",
+                owner,
+            )
+        ]
+    return []
+
+
 def _check_targets(
     call: str,
     args: Mapping[str, Any],
@@ -764,7 +826,10 @@ def _check_action(
             f"{'/'.join(str(p) for p in e.path) or 'args'}: {e.message[:120]}" for e in errors[:3]
         )
         return [_hard(INVALID_REACTION_ARGS, f"{where}: invalid {call} arguments ({detail}).", owner)]
-    return _check_targets(call, args, by_id, complete=complete, owner=owner)
+    targets = _check_targets(call, args, by_id, complete=complete, owner=owner)
+    if targets or "drill" not in _ix.ENABLED_FEATURES:
+        return targets
+    return _check_drill_targets(call, args, comp, by_id, owner=owner)
 
 
 def _check_interactions(
@@ -1200,6 +1265,8 @@ def validate_components(
             complete=complete,
             allow_interactions=allow_interactions,
         )
+        if data.get("component") == "Chart" and "drill" in data and "drill" in _ix.ENABLED_FEATURES:
+            found = found + _check_drill(data)
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
         if (

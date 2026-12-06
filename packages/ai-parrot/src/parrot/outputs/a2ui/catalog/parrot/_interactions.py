@@ -291,6 +291,25 @@ for _name in DEFINED_REACTIONS:
     )
 
 
+DRILL_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "In-place drill: clicking a category regroups this chart by the next level (needs row-level data).",
+    "properties": {
+        "levels": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 2,
+            "maxItems": 4,
+            "uniqueItems": True,
+        },
+        "breadcrumb": {"type": "boolean", "default": True},
+        "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "countDistinct"], "default": "sum"},
+    },
+    "required": ["levels"],
+}
+
+
 def reaction_args_schema(name: str) -> dict[str, Any]:
     """Return a deep copy of the argument schema of reaction ``name``.
 
@@ -389,6 +408,8 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         return out
     if component == "KPICard" and "cross-filter" not in ENABLED_FEATURES:
         props.pop("aggregate", None)
+    if component == "Chart" and "drill" not in ENABLED_FEATURES:
+        props.pop("drill", None)
     if "interactions" in props or component in EVENT_REACTIONS:
         narrowed = interactions_schema(component)
         if narrowed is None:
