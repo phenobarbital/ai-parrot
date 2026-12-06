@@ -105,7 +105,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -115,8 +115,9 @@
       "parallelism_notes": "depends on TASK-6178: E-select golden needs select.context (TASK-6178) to validate; edits chart.py after TASK-6177",
       "assigned_to": null,
       "started_at": "2026-12-06T06:43:40+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6179-guide-examples-goldens.md"
+      "completed_at": "2026-12-06T06:58:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6179-guide-examples-goldens.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6180",
