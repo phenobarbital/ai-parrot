@@ -343,3 +343,19 @@ def test_fixture_only_example_never_printed(monkeypatch, enable_all_features):
     for features in (frozenset(), all_gates):
         assert "zz_fixture" not in build_guide(features)
     _validate("zz_fixture")  # still validated like any other example
+
+
+def test_photogallery_line_in_every_phase():
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    for features in (frozenset(), frozenset({"cross-filter"}), all_gates):
+        assert "- PhotoGallery:" in build_guide(features)
+
+
+def test_photogallery_example_validates_and_is_fixture_only():
+    _validate("photo_gallery")
+    assert "photo_gallery" not in build_guide()
+
+
+def test_guide_budget_for_all_example_gates():
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    assert len(build_guide(all_gates)) <= GUIDE_MAX_CHARS
