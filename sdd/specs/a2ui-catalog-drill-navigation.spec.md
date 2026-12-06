@@ -266,8 +266,7 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py
 - packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py
-
-`ruff check` on the touched files.
+markers: none
 
 ### Test Data / Fixtures
 
@@ -384,6 +383,7 @@ class StructuredChartConfig(BaseModel)                            # :372 (no dri
 - New gated props are popped in `offered_schema`, like `KPICard.aggregate` (`:371-372`) and the FilterBar v2
   props (`:381-391`).
 - Gate tests flip the flag in isolation (`test_filterbar_gate.py` pattern).
+- `ruff check` the touched files.
 
 ### Known Risks / Gotchas
 - **D10 tension (see Q1).** A literal reading of "the drill spec adds the field [to StructuredChartConfig]" would
