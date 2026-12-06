@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-984 — A2UI catalog — micro-chart variants, YoY pivot and the FEAT-977 gate openings
 **Spec**: `sdd/specs/a2ui-catalog-micro-charts.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6165
@@ -288,4 +288,10 @@ See the appended block above. Mutation check: remove the `_check_pivot_gate` cal
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented via the sequential fallback loop (parrot-sdd-coder MCP not available).
+- `MICRO_PIVOT_PROPS` + DataTable branch in `offered_schema`; `pivot.sort`/`pivot.mutedRows` in `datatable.py` with a
+  gated INSTRUCTIONS sentence; `_check_pivot_gate` (INVALID_PROP_VALUE, "dropped", path `pivot.<key>`) wired into `_check_props`;
+  pivot tests appended to `test_micro_charts.py`.
+- Verification: fresh export to scratch is `cmp`-identical to the committed parrot_catalog.json + version.lock (gate closed);
+  `tests/outputs/a2ui/catalog` 483 passed, 3 xfailed. No golden/baseline changed. No `--write` run.
+- ruff: two pre-existing findings (`_conformance.py:1087`, `guide_examples.py:339`) are outside this task's changes.
