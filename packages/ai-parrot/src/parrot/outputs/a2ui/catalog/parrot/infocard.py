@@ -33,6 +33,14 @@ INFOCARD_SCHEMA: dict[str, Any] = {
                 "`banner` = a full-width section title strip; any number per page; `asOf`/`asOfLabel` apply."
             ),
         },
+        "titleStyle": {
+            "type": "string",
+            "enum": ["editorial", "plain"],
+            "description": (
+                "Hero title face. plain = the sans heading, upright, no underline; "
+                "editorial = serif italic bold underlined. Omitted = plain under System A."
+            ),
+        },
         "eyebrow": {
             "type": "string",
             "maxLength": LENGTH_CAPS["InfoCard.eyebrow"],
@@ -58,7 +66,9 @@ INFOCARD_INSTRUCTIONS = (
     "add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' "
     "stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). "
     "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
-    "'Actuals as of October 2026'). Display-only."
+    "'Actuals as of October 2026'). "
+    "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
+    "omitted means 'plain' (sans, upright) under System A. Display-only."
 )
 
 

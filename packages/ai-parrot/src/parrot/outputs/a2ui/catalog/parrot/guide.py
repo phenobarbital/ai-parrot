@@ -17,7 +17,7 @@ from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
 
 __all__ = ["GUIDE_MAX_CHARS", "build_guide"]
 
-GUIDE_MAX_CHARS: Final[int] = 10_500  # FEAT-967: was 9_000; the shared FEAT-1078 golden alone is ~1.1k chars
+GUIDE_MAX_CHARS: Final[int] = 10_600  # FEAT-979: was 10_500 (+hero titleStyle phrase); FEAT-967: was 9_000; the shared FEAT-1078 golden alone is ~1.1k chars
 
 DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
 
@@ -84,7 +84,8 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
         "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
         "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
-        "frame. The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
+        "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
+        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
         "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
         "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
