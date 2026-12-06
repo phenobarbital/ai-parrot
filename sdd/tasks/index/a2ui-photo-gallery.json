@@ -1,0 +1,120 @@
+{
+  "feature": "a2ui-photo-gallery",
+  "feature_id": "FEAT-981",
+  "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-06T06:33:25+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_photogallery.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_model.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:63320e567127bd15533542d908d003f6fabfba6d7a6974f27f84987c0f78dce3"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6161",
+      "slug": "photogallery-component",
+      "title": "PhotoGallery catalog component \u2014 schema, INSTRUCTIONS, lowering, registration, strip gate",
+      "feature_id": "FEAT-981",
+      "feature": "a2ui-photo-gallery",
+      "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "root task: creates photogallery.py (PhotoGalleryComponent) and registers it; no dependency. Shares __init__.py/_conformance.py with parallel features FEAT-980/982/983/984 (merge resolved by Juan).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6161-photogallery-component.md"
+    },
+    {
+      "id": "TASK-6162",
+      "slug": "photogallery-guide",
+      "title": "Guide line + fixture-only example for PhotoGallery (within GUIDE_MAX_CHARS)",
+      "feature_id": "FEAT-981",
+      "feature": "a2ui-photo-gallery",
+      "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6161"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6161: the photo_gallery example in guide_examples.py validates against the PhotoGallery component that TASK-6161 creates and registers (photogallery.py, parrot/__init__.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6162-photogallery-guide.md"
+    },
+    {
+      "id": "TASK-6163",
+      "slug": "photogallery-docs",
+      "title": "Documentation \u2014 PhotoGallery in wiki/outputs/a2ui-system-a-and-interactions.md",
+      "feature_id": "FEAT-981",
+      "feature": "a2ui-photo-gallery",
+      "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6161",
+        "TASK-6162"
+      ],
+      "parallel": true,
+      "parallelism_notes": "docs task (FEAT-801): documents PhotoGalleryComponent/PHOTOGALLERY_SCHEMA from TASK-6161 (photogallery.py) and the guide line + photo_gallery example from TASK-6162 (guide.py, guide_examples.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6163-photogallery-docs.md"
+    },
+    {
+      "id": "TASK-6164",
+      "slug": "photogallery-catalog-export",
+      "title": "Catalog minor bump + export + lock carrying PhotoGallery",
+      "feature_id": "FEAT-981",
+      "feature": "a2ui-photo-gallery",
+      "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
+      "status": "blocked-external",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6161",
+        "TASK-6162"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6161 (modifies its test_photogallery.py; exports its PhotoGallery schema) and TASK-6162 (the export embeds the final catalog instructions/guide). Blocked-external on version sequencing.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6164-photogallery-catalog-export.md",
+      "blocked_reason": "catalog version sequencing \u2014 decided by Juan after the parallel build"
+    }
+  ]
+}

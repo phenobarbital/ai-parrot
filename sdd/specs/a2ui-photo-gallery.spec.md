@@ -221,8 +221,6 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py
 markers: none
 
----
-
 ## 7a. Design Compliance (ARCHITECTURE.md)
 - [x] R1 Library-first: the catalog machinery (`register_component`, `derive_schema`, `BasicNode`) is reused; no new helper.
   Findings: `CAT/parrot/timeline.py`, `CAT/parrot/datatable.py`.
