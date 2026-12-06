@@ -12,16 +12,18 @@ docs:
 # Feature Specification: A2UI catalog — Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 
 **Feature ID**: FEAT-982 (label `a2ui-map-regions-catalog`)
-**Date**: 2026-12-06 (rev 0.1)
+**Date**: 2026-12-06 (rev 0.2)
 **Author**: Claude (for Juan; draft from the 2026-12-06 A2UI re-audit, "group 2, maps")
-**Status**: draft
-**Target version**: the next `parrot-catalog` minor at implementation time (it is `1.6.0` on `origin/dev` `acf94f8402`
-today). It is not pinned here.
+**Status**: approved (Juan, 2026-12-06)
+**Target version**: the next `parrot-catalog` minor at implementation time (it is `1.7.0` on `origin/dev` `0d736659c6`
+at approval). It is not pinned here.
 **Counterpart**: navigator-svelte FEAT-1091 (`sdd/specs/a2ui-map-encodings-regions.spec.md`). It renders these props
-and also wires the already-shipped `sizeField`, `colorField` and `query`. The order:
-1. this feature exports the props behind a **closed** gate;
-2. svelte re-vendors the catalog and ships the renderer;
-3. a one-line gate task here opens `map-regions`.
+and also wires the already-shipped `sizeField`, `colorField` and `query`. The order (rev 0.2, see D7):
+1. this feature adds the props behind a **closed** gate; with the gate closed the exported artifact is byte-identical,
+   so no catalog version is cut for this step;
+2. svelte ships the renderer (FEAT-1091), implemented against props set directly in its tests;
+3. one gate task here opens `map-regions`, and that opening is what changes the artifact: it bumps the minor, exports,
+   and re-vendors. It is `blocked-external` (catalog version sequencing, decided by Juan after the parallel build).
 
 That is the FEAT-950/FEAT-1083 "gate opens after svelte" pattern (`_interactions.py:36-38`).
 **Input**: fieldsync `artifacts/carlos-dashboards-audit/data/_a2ui_reaudit_2026-12-06.json`, rows `us-choropleth`
@@ -65,7 +67,9 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
   - the instruction sentence is hidden.
 
   This mirrors `filterbar-v2`'s `dateFormat` (`_interactions.py:392-395`, `_conformance.py:269-292`).
-- **G4.** A gated guide example, "US state choropleth", with `requires: frozenset({"map-regions"})`.
+- **G4.** A gated example, "US state choropleth", with `requires: frozenset({"map-regions"})` and `"guide": False`
+  (fixture-only, the FEAT-977 `map_bubbles` precedent). The printed guide and `GUIDE_MAX_CHARS` are untouched. Whether to
+  print it is decided at gate opening, and only by trimming wording: `GUIDE_MAX_CHARS` is never raised.
 
 ### Non-Goals
 - Shipping geometry from Python. The renderer owns the geometry (svelte FEAT-1091 D4).
@@ -106,13 +110,21 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
   \`colorField\` (category). Do not send geometry. ⟧`.
   It is resolved by `render_instructions` (`_interactions.py:416`). `_layer_summary_text` (`map.py:50`) adds
   `regions=<kind>` and `value=<field>`, so the static-surface degradation still describes the layer.
-- **D7 — Version and artifact.**
-  - Bump `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) to the next minor at implementation time.
-  - Regenerate `spec/parrot_catalog.json` and `spec/version.lock`.
-  - `scripts/a2ui/check_catalog_version.py` must pass.
-  - Re-vendor to navigator-svelte and report-builder with `scripts/a2ui/revendor.py`.
-- **D8 — Gate open task.** A separate later task adds `"map-regions"` to `ENABLED_FEATURES` (`_interactions.py:39`) and
-  flips the gate tests. That task runs only after svelte FEAT-1091 has merged to navigator-svelte `dev`.
+- **D7 — Version and artifact (rev 0.2: moved into the gate-open task).**
+  - `export.py:310` builds the artifact from `offered_schema`, so while `map-regions` is closed the four props are
+    stripped and the artifact does not change. Two consequences:
+    - the model, gate, conformance and prose tasks need no version bump and must keep the artifact byte-identical
+      (`test_release_artifact_matches_enabled_features` stays green without regenerating the spec files);
+    - the `MapLayer` **docstring** is exported verbatim as `$defs.MapLayer.description`, so the docstring's Attributes
+      entries for the four fields are written in the gate-open task, not in M1 (field descriptions are stripped with the
+      props; the docstring is not).
+  - In the gate-open task: bump `PARROT_CATALOG_VERSION` (`catalog/base.py:56`) to the next minor, regenerate
+    `spec/parrot_catalog.json` and `spec/version.lock`, pass `scripts/a2ui/check_catalog_version.py`, and re-vendor to
+    navigator-svelte and report-builder with `scripts/a2ui/revendor.py`.
+- **D8 — Gate open task.** A task in this feature adds `"map-regions"` to `ENABLED_FEATURES` (`_interactions.py:39`),
+  flips the gate tests, and carries D7's version, artifact and re-vendor work. It is `blocked-external` ("catalog version
+  sequencing — decided by Juan after the parallel build") and runs only after svelte FEAT-1091 has merged to
+  navigator-svelte `dev`.
 
 ## 4. Module Breakdown
 
@@ -124,8 +136,7 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
 | M2 conformance extraction + checks | yes | D3-D5 | — |
 | M3 gate + offered_schema | yes | `MAP_REGIONS` constant; strip pattern of `dateFormat` | — |
 | M4 instructions + summary + example | yes | D6 text; `requires` | — |
-| M5 version + artifact + revendor | yes | D7 | — |
-| M6 gate open | yes, after svelte | D8 | blocked on navigator-svelte FEAT-1091 merging |
+| M5+M6 gate open + version + artifact + revendor | yes, after svelte | D7, D8 | blocked-external: catalog version sequencing, and navigator-svelte FEAT-1091 merging |
 
 ### M1 — `MapLayer` fields
 - **Path**: `packages/ai-parrot/src/parrot/models/outputs.py` (modifies `class MapLayer`, `:775`, after `color_field`
@@ -136,7 +147,8 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
   value_field: Optional[str] = Field(default=None, alias="valueField", description="Numeric column filling each region on a sequential scale.")
   color_scale: Optional[Literal["blues", "heat"]] = Field(default=None, alias="colorScale", description="Sequential palette for valueField; renderer default 'blues'.")
   ```
-  The `MapLayer` docstring's Attributes section gains the four entries.
+  The `MapLayer` docstring's Attributes entries for the four fields are added in the gate-open task (D7: the
+  docstring is exported in the artifact).
 
 ### M2 — `catalog/_conformance_map.py`
 - **Path**: `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance_map.py` (new); modifies
@@ -207,7 +219,7 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance_map.p
 - [ ] AC3 — With the gate open, the D3 rules hold, each with exactly one finding.
 - [ ] AC4 — `_conformance.py` is shorter than before. `_check_map_layers` is still importable from it. The FEAT-977
   tests pass unchanged.
-- [ ] AC5 — The catalog minor is bumped. The artifact and the lock are regenerated, and `check_catalog_version.py`
+- [ ] AC5 — In the gate-open task, the catalog minor is bumped. The artifact and the lock are regenerated, and `check_catalog_version.py`
   passes.
 - [ ] AC6 — `map-regions` stays out of `ENABLED_FEATURES` until M6. M6 is not started before navigator-svelte FEAT-1091
   merges.
@@ -254,19 +266,23 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance_map.p
 
 ## 8. Open Questions (for Juan; each has a recommendation)
 
-- [ ] **Q1 — Should region kinds be an enum or a free string?**
+- [x] **Q1 — Should region kinds be an enum or a free string?**
   - **Recommendation: an enum** (`"us-states"`, `"ca-provinces"`). The LLM cannot invent a geometry the renderer lacks,
     and a new kind is an explicit catalog minor plus a renderer asset.
-- [ ] **Q2 — Should colour presets be an enum (`blues`, `heat`) or explicit stops?**
+  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+- [x] **Q2 — Should colour presets be an enum (`blues`, `heat`) or explicit stops?**
   - **Recommendation: an enum.** Stops invite arbitrary palettes that break System A's look, and Carlos uses exactly
     these two.
-- [ ] **Q3 — When both `valueField` and `colorField` are set, should `colorField` be dropped, or kept for the
+  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+- [x] **Q3 — When both `valueField` and `colorField` are set, should `colorField` be dropped, or kept for the
   tooltip/legend?**
   - **Recommendation: drop it with a finding (D1).** One encoding per layer. A second layer can carry the other
     encoding.
-- [ ] **Q4 — One feature or two for the gate opening?**
+  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
+- [x] **Q4 — One feature or two for the gate opening?**
   - **Recommendation: an M6 task inside this feature, marked blocked** on navigator-svelte FEAT-1091. That matches how
     `overlays` opened (`_interactions.py:36-38`).
+  - **Accepted by Juan, 2026-12-06** — the recommendation is the decision.
 
 ## Design Compliance (ARCHITECTURE.md, applied to ai-parrot's catalog)
 - [x] **R1 Library-first.** Reuses `derive_schema`, the existing gate machinery (`ENABLED_FEATURES`, `offered_schema`,
@@ -293,3 +309,4 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance_map.p
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-06 | Claude | Draft from the 2026-12-06 A2UI re-audit, group 2 (maps) |
+| 0.2 | 2026-12-06 | Claude | Approved by Juan. Q1-Q4 accepted as recommended: closed region enum, closed scale enum, `colorField` dropped when `valueField` is set, gate opening as a task in this feature (blocked-external). Task-time corrections: with the gate closed the artifact is byte-identical (`export.py:310` uses `offered_schema`), so the version bump, export and re-vendor move into the gate-open task (D7, D8); the `MapLayer` docstring is exported, so its Attributes entries move there too; the example is fixture-only (`guide: False`), so `GUIDE_MAX_CHARS` is untouched (G4). Catalog is `1.7.0` at approval. |
