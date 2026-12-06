@@ -28,7 +28,7 @@ def _run(**layer):
     return comp["layers"][0], findings
 
 
-def test_closed_gate_drops_all_four_as_unknown_prop():
+def test_closed_gate_drops_all_four_as_unknown_prop(gates_1_7_0):
     layer, findings = _run(**REGION, valueField="claims", colorScale="heat")
     assert not set(ix.MAP_REGION_PROPS) & set(layer)
     assert [f["code"] for f in findings] == [UNKNOWN_PROP] * 4

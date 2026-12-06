@@ -376,7 +376,7 @@ def _back_chart(action=BACK_WIDGET):
     return _chart(action, event="blankClick")
 
 
-def test_back_widget_stripped_when_drill_closed():
+def test_back_widget_stripped_when_drill_closed(gates_1_7_0):
     """Soft finding, key dropped, chart otherwise valid."""
     from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
 

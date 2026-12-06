@@ -29,7 +29,7 @@ def map_regions(monkeypatch):
     clear_model_cache()
 
 
-def test_closed_gate_hides_region_sentence():
+def test_closed_gate_hides_region_sentence(gates_1_7_0):
     text = _map_text()
     assert "Region fill" not in text and "⟦" not in text
     # byte-identical to the pre-change prose: the gated segment leaves "renderer). Optional" intact
@@ -62,7 +62,7 @@ def test_example_validates_with_gate_open_and_is_never_printed(map_regions):
         assert "Claims by state" not in guide and "regionField" not in guide
 
 
-def test_example_is_rejected_with_gate_closed():
+def test_example_is_rejected_with_gate_closed(gates_1_7_0):
     envelope = CreateSurface.model_validate(EXAMPLES["map_regions_choropleth"]["surface"]["createSurface"])
     with pytest.raises(Exception):
         validate_envelope(envelope, origin=ProducerOrigin.LLM, props_mode="raise")

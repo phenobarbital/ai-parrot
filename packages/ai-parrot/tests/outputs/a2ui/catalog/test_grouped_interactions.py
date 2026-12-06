@@ -36,7 +36,7 @@ def _row_click(comp):
 
 
 def test_gate_constant_and_production_state():
-    assert ix.GROUPED_INTERACTIONS == "grouped-interactions" and "grouped-interactions" not in ix.ENABLED_FEATURES
+    assert ix.GROUPED_INTERACTIONS == "grouped-interactions" and "grouped-interactions" in ix.ENABLED_FEATURES  # opened in 1.8.0
 
 
 def test_full_schema_carries_indicator():

@@ -77,7 +77,7 @@ def test_enums_reject_unknown(field, value):
     assert [e["loc"] for e in err.value.errors()] == [(field,)]
 
 
-def test_gate_closed_by_default_and_strips_props():
+def test_gate_closed_by_default_and_strips_props(gates_1_7_0):
     assert ix.MAP_REGIONS not in ix.ENABLED_FEATURES
     props = _layer_props()
     assert not set(ix.MAP_REGION_PROPS) & set(props)
@@ -103,4 +103,5 @@ def test_closed_gate_artifact_is_unchanged():
     artifact, lock = export.render_artifact()
     assert artifact == (_SPEC_DIR / "parrot_catalog.json").read_text(encoding="utf-8")
     assert lock == (_SPEC_DIR / "version.lock").read_text(encoding="utf-8")
-    assert '"regionField"' not in artifact
+    # 1.8.0 opened map-regions: the production render (which this test compares) now carries the region props.
+    assert ix.MAP_REGIONS in ix.ENABLED_FEATURES and '"regionField"' in artifact

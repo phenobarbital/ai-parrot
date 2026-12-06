@@ -40,7 +40,7 @@ def gate_open(monkeypatch):
 
 
 def test_gate_constant_and_production_state():
-    assert ix.RATIO_SUBTOTALS == "ratio-subtotals" and "ratio-subtotals" not in ix.ENABLED_FEATURES
+    assert ix.RATIO_SUBTOTALS == "ratio-subtotals" and "ratio-subtotals" in ix.ENABLED_FEATURES  # opened in 1.8.0
 
 
 def test_full_schema_carries_ratio():

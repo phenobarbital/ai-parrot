@@ -78,3 +78,21 @@ def enable_all_features(monkeypatch):
     yield
     monkeypatch.undo()
     clear_model_cache()
+
+
+#: The gate set parrot-catalog 1.7.0 shipped. 1.8.0 opened the rest; tests of the CLOSED paths pin this named set
+#: explicitly instead of relying on the production state (never rewrite them to match the open state).
+GATES_1_7_0 = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
+
+
+@pytest.fixture
+def gates_1_7_0(monkeypatch):
+    """Run one test with exactly the gates 1.7.0 shipped (the 1.8.0 gates closed); clears the model cache."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", GATES_1_7_0)
+    yield
+    monkeypatch.undo()
+    clear_model_cache()

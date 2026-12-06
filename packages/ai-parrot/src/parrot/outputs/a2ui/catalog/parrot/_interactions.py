@@ -36,7 +36,24 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
 # Phase gate (R3-4). FEAT-977 TASK-6150 opened "nested-grouping"; FEAT-967 TASK-6098 opened "filterbar-v2";
 # FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set). "overlays" opened after navigator-svelte FEAT-1083 (#2484)
 # shipped the overlay chain (openOverlay/back, DataTable cellClick, Map featureClick/blankClick).
-ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
+# parrot-catalog 1.8.0 opens ratio-subtotals, grouped-interactions, micro-charts (FEAT-984 TASK-6167/6168/6169),
+# map-regions (FEAT-982 TASK-6175) and drill, tabs, selection (FEAT-983 TASK-6181/6182/6183) in ONE export; the
+# first-shot measurement prerequisite was waived by Juan on 2026-12-06.
+ENABLED_FEATURES: frozenset[str] = frozenset(
+    {
+        "cross-filter",
+        "filterbar-v2",
+        "nested-grouping",
+        "overlays",
+        "ratio-subtotals",
+        "grouped-interactions",
+        "micro-charts",
+        "map-regions",
+        "drill",
+        "tabs",
+        "selection",
+    }
+)
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3
