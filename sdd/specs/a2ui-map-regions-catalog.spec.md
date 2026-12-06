@@ -199,18 +199,27 @@ catalog names a **renderer-provided geometry**, and the rows carry only a region
 remove the `offered_schema` pop, or remove the `dataShape` check.
 
 ### Validation Contract
-```bash
-source .venv/bin/activate
-pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions.py \
-  packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py \
-  packages/ai-parrot/tests/outputs/a2ui/catalog/test_filterbar_gate.py \
-  packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py -q
-python scripts/a2ui/check_catalog_version.py
-ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance_map.py \
-  packages/ai-parrot/src/parrot/outputs/a2ui/catalog/_conformance.py \
-  packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/map.py \
-  packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py
-```
+
+> rev 0.2: rewritten into the flat `tests:` form `parrot sdd tests contract` parses. Test files are one per task
+> (model+gate, conformance, prose) instead of a single `test_map_regions.py`, so parallel tasks do not share a file.
+
+tests:
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_model_gate.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_conformance.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_prose.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_filterbar_gate.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py
+markers: none
+
+### Additional checks (not part of the cached contract)
+
+`python scripts/a2ui/check_catalog_version.py` (gate-open task) and `ruff check` on `_conformance_map.py`,
+`_conformance.py`, `parrot/map.py`, `parrot/_interactions.py`.
 
 ## 6. Acceptance Criteria
 - [ ] AC1 — `MapLayer` accepts the four fields by alias and by name. Values outside the enums are rejected.
