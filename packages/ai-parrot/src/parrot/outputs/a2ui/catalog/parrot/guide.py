@@ -22,8 +22,8 @@ GUIDE_MAX_CHARS: Final[int] = 10_500  # FEAT-967: was 9_000; the shared FEAT-107
 DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
 
 _RULE_ZERO = (
-    "Rule zero: use only the props and reactions listed here. Unknown interaction vocabulary "
-    "invalidates the surface (redo); unknown cosmetic props are dropped."
+    "Rule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the "
+    "surface invalid (you redo it); unknown cosmetic props are silently dropped."
 )
 
 _REACTION_TEXT: Final[dict[str, str]] = {
@@ -35,7 +35,7 @@ _REACTION_TEXT: Final[dict[str, str]] = {
     "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; never clears FilterBar filters.",
     "select": "`select` {scope, key}: records the selection.",
     "openOverlay": (
-        "`openOverlay` {contentId (literal id of detached content), presentation, title, filters, context}: "
+        "`openOverlay` {contentId (id of detached content), presentation, title, filters, context}: "
         "max 4 deep."
     ),
     "drillInto": "`drillInto` {value, widget?}: one level down a `drill` chart.",
@@ -78,20 +78,20 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
     )
     lines = [
         "Variants:",
-        "- KPICard: one headline number." + aggregate + " `sub`: count behind (<=80 chars); "
-        "`thresholds` when cut-offs are known (direction 'higher' rates, 'lower' cost/defects), `tone` "
-        "only for a fixed colour, never both; `tag`: provisional.",
+        "- KPICard: one headline number." + aggregate + " `sub` for the count behind it (<= 80 chars); "
+        "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
+        "only for a fixed colour, never both; `tag` for provisional metrics.",
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
-        "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` badge/bar/threshold/heat.",
-        "- InfoCard variant 'hero': one per page, first, `eyebrow`, `title`, `subtitle`, `asOf`; no card "
-        "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (default plain). "
-        "`default` report preset (header 'plain'): hero eyebrow hidden.",
+        "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
+        "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
+        "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
+        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
-        "- Chart: donut + `centerText` (donut only; half gauge ignores it) for a total of <=5 parts; "
+        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
         "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
-        "'split' for status shares; 'ranked' top-N.",
-        "- PhotoGallery: `data` rows, `urlField` (absolute http(s) urls), optional caption/group/"
-        "detail/`analysisField`; `lazy` 'sequential' for big sets. No image urls in a DataTable.",
+        "'split' for status proportions; 'ranked' for top-N.",
+        "- PhotoGallery: `data` rows, `urlField` (absolute http(s) urls); optional `analysisField`; "
+        "`lazy` 'sequential' for big sets. No image urls in a DataTable.",
         "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
     ]
     if _ix.FILTERBAR_V2 in enabled:
@@ -104,11 +104,11 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
 
 
 def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
-    lines = ["Interactions (`interactions` maps an event to one action or up to 3 in order):"]
+    lines = ["Interactions (`interactions`: event -> one action or <=3 in order):"]
     lines.extend(f"- {_REACTION_TEXT[name]}" for name in reactions)
     events = _events_for(enabled)
     listing = "; ".join(f"{comp}: {', '.join(evs)}" for comp, evs in events.items())
-    payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for evs in events.values() for e in evs)
+    payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for e in dict.fromkeys(e for evs in events.values() for e in evs))
     lines.append(f"- Events: {listing}. Bind the clicked datum under /$event ({payloads}); never hard-code it.")
     lines.append(
         "- Only listed events exist: unclickable charts (gauge, split, ranked, funnel, treemap, ...) and "
@@ -130,7 +130,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
 
 #: Examples at or below this feature set are printed as full documents; later-phase examples omit
 #: their sample ``dataModel`` (the fixtures keep it) so the guide fits its budget in every phase.
-_FULL_DOCUMENT_FEATURES: Final[frozenset[str]] = frozenset({"cross-filter"})
+_FULL_DOCUMENT_FEATURES: Final[frozenset[str]] = frozenset()
 
 
 def _printable(example: dict) -> tuple[str, str]:
@@ -147,7 +147,7 @@ def _examples_section(enabled: frozenset[str]) -> str:
     An ``EXAMPLES`` entry may carry ``"guide": False``: a validation/revendor fixture that is never printed
     in the guide (it stays visible to the tests that validate every example and to ``revendor.py``).
     """
-    parts = ["Canonical createSurface examples:"]
+    parts = ["Canonical examples (createSurface documents):"]
     for name, example in EXAMPLES.items():
         if example["requires"] <= enabled and example.get("guide", True):
             note, text = _printable(example)
@@ -158,7 +158,7 @@ def _examples_section(enabled: frozenset[str]) -> str:
 def _diagnostic_section(reactions: list[str]) -> str:
     listing = ", ".join(reactions)
     return (
-        f"{DIAGNOSTIC_TITLE} (a rejection, not an offer): a chart using "
+        f"{DIAGNOSTIC_TITLE} (not an offer; shows a rejection): a surface whose chart uses "
         '{"functionCall":{"call":"openOverlay","args":{"contentId":"detail"}}} is rejected with '
         f"REACTION_NOT_YET_AVAILABLE: available reactions: {listing}."
     )

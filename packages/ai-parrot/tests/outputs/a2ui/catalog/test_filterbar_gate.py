@@ -32,6 +32,9 @@ _SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
 # FEAT-979: InfoCard hero ``titleStyle``.
 REVIEWED_GUIDE_INSERTS: tuple[str, ...] = (
     "; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain)",
+    # FEAT-981: PhotoGallery variant line.
+    "- PhotoGallery: `data` rows, `urlField` (absolute http(s) urls); optional `analysisField`; "
+    "`lazy` 'sequential' for big sets. No image urls in a DataTable.\n",
 )
 # Components whose schema changed after the baseline through an independent, reviewed feature
 # (never FilterBar/DataTable, which this gate owns). FEAT-972: KPICard ``trend``/``comparisonPeriod`` bindings.
