@@ -94,7 +94,9 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 )
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
-STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"})
+STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery"}
+)
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
 _TEXT_ALLOWED_EXTENSIONS: Final[frozenset[str]] = frozenset({"parrot_tone", "parrot_optional"})
@@ -540,7 +542,7 @@ def _analyze(
 
 #: Component types each reaction argument may name (spec: target-type table).
 _TARGET_TYPES: Final[dict[tuple[str, str], frozenset[str] | None]] = {
-    ("setFilter", "targets"): frozenset({"Chart", "DataTable", "KPICard", "Map"}),
+    ("setFilter", "targets"): frozenset({"Chart", "DataTable", "KPICard", "Map", "PhotoGallery"}),
     ("drillInto", "widget"): frozenset({"Chart"}),
     ("back", "widget"): frozenset({"Chart"}),
     ("selectTab", "tabs"): frozenset({"Tabs"}),
@@ -554,7 +556,7 @@ _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 _CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
     {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING, FILTER_TARGET_UNKNOWN}
 )
-_FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map"})
+_FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map", "PhotoGallery"})
 
 
 def _hard(code: str, message: str, path: str | None) -> dict[str, Any]:
@@ -835,7 +837,7 @@ def _target_issues(
                 _hard(
                     FILTER_TARGET_UNKNOWN,
                     f"FilterBar targets {target!r}, a {other.get('component')}; targets must be Chart, DataTable, "
-                    "KPICard or Map components.",
+                    "KPICard, Map or PhotoGallery components.",
                     path,
                 )
             )

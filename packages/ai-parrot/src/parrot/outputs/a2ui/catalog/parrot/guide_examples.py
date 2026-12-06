@@ -613,4 +613,30 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-981 - photo gallery (fixture-only; ungated). Absolute urls only (D6).
+    "photo_gallery": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "PhotoGallery",
+                    "title": "Store photos",
+                    "data": {"path": "/photos"},
+                    "urlField": "photo_url",
+                    "captionField": "store",
+                    "groupField": "store",
+                    "lazy": "sequential",
+                },
+            ],
+            {
+                "photos": [
+                    {"store": "Austin #12", "photo_url": "https://example.com/p/1.jpg"},
+                    {"store": "Austin #12", "photo_url": "https://example.com/p/2.jpg"},
+                    {"store": "Dallas #3", "photo_url": "https://example.com/p/3.jpg"},
+                ]
+            },
+        ),
+    },
 }

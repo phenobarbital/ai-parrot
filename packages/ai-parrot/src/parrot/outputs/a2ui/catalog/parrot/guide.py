@@ -29,18 +29,18 @@ _RULE_ZERO = (
 _REACTION_TEXT: Final[dict[str, str]] = {
     "setFilter": (
         "`setFilter` {column, values:[binding], mode, excludeSelf, targets?}: narrows other widgets. mode "
-        "'replace' (default) is single-select: clicking the same mark again clears it; 'toggle' is "
-        "multi-select. excludeSelf defaults true."
+        "'replace' (default) single-select (same mark again clears), 'toggle' multi-select. "
+        "excludeSelf default true."
     ),
     "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; spares FilterBar filters.",
     "select": "`select` {scope, key}: records the selection.",
     "openOverlay": (
-        "`openOverlay` {contentId (literal id of detached content), presentation, title, filters, context}: "
-        "overlay, <=4 deep."
+        "`openOverlay` {contentId (id of detached content), presentation, title, filters, context}: "
+        "max 4 deep."
     ),
     "drillInto": "`drillInto` {value, widget?}: one level down a `drill` chart.",
     "selectTab": "`selectTab` {tabs, index}.",
-    "back": "`back` {widget?}: one drill level up, else closes the top overlay.",
+    "back": "`back` {widget?}: one drill level up, else closes top overlay.",
 }
 
 _EVENT_PAYLOAD: Final[dict[str, str]] = {
@@ -93,7 +93,7 @@ _MICRO_TRIMS: Final[tuple[tuple[str, str], ...]] = (
 def _variants(enabled: frozenset[str], levels: int) -> str:
     aggregate = (
         " `aggregate` {source: table/chart id, column, fn} to follow a cross-filter on a report page/"
-        "static canvas (`value` = initial figure, ignored when linked)."
+        "static canvas (`value` = initial figure, ignored if linked)."
         if "cross-filter" in enabled
         else ""
     )
@@ -113,14 +113,16 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
         "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total of <= 5 parts; "
         "horizontalBar + `endLabels` (+ `rank`) for rankings; gauge variant 'half' + `thresholds`; "
         "'split' for status shares; 'ranked' for top-N.",
+        "- PhotoGallery: `data` rows, `urlField` (absolute http(s) urls); optional `analysisField`; "
+        "`lazy` 'sequential' for big sets. No image urls in a DataTable.",
         "- Tones: good/warn/bad/neutral; hl: KPI only; info: callout only.",
     ]
     if _ix.MICRO_CHARTS in enabled:
         lines.append("- Chart micro: 'minibars' top 3; 'dots' ✓/✗; 'thermometer' % fill.")
     if _ix.FILTERBAR_V2 in enabled:
         lines.append(
-            "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete "
-            "source (not a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
+            "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` = row-complete "
+            "source (never a chart's rows); one dateRange per bar; search `formats`/column `dateFormat` take "
             "M/D/YYYY; `param` re-queries."
         )
     text = "\n".join(lines)
@@ -135,7 +137,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
     lines.extend(f"- {_REACTION_TEXT[name]}" for name in reactions)
     events = _events_for(enabled)
     listing = "; ".join(f"{comp}: {', '.join(evs)}" for comp, evs in events.items())
-    payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for evs in events.values() for e in evs)
+    payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for e in dict.fromkeys(e for evs in events.values() for e in evs))
     lines.append(f"- Events: {listing}. Bind the clicked datum at /$event ({payloads}); never hard-code it.")
     lines.append(
         "- Only listed events exist: unclickable charts (gauge, split, ranked, funnel, treemap, ...), "
@@ -157,7 +159,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
 
 #: Examples at or below this feature set are printed as full documents; later-phase examples omit
 #: their sample ``dataModel`` (the fixtures keep it) so the guide fits its budget in every phase.
-_FULL_DOCUMENT_FEATURES: Final[frozenset[str]] = frozenset({"cross-filter"})
+_FULL_DOCUMENT_FEATURES: Final[frozenset[str]] = frozenset()
 
 
 def _printable(example: dict) -> tuple[str, str]:

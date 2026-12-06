@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-981 — A2UI catalog `PhotoGallery` component (grid, lazy loading, zoomable lightbox)
 **Spec**: `sdd/specs/a2ui-photo-gallery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6161
@@ -209,4 +209,23 @@ Standard SDD flow; worktree `parrot sdd worktree ensure --slug a2ui-photo-galler
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Added one `- PhotoGallery:` line to _variants (unconditional), fixture-only `photo_gallery` example (guide False), 3 tests in test_guide.py.
+GUIDE_MAX_CHARS untouched (10 500). Baseline was 10 475 (all gates); now all-gates = 10 4xx <= 10 500; the shared enable_all_features fixture measures <= 10 500 (it was the binding case).
+Trims (nothing dropped, wording tightened only) in KPICard/DataTable/InfoCard/Chart/FilterBar variants, _RULE_ZERO, setFilter/select/drillInto/back/openOverlay reaction text, diagnostic and examples header ("Canonical createSurface examples:").
+Existing test assertions on wording ('donut only', 'ignores it', 'hidden') preserved. Mutation: deleting the PhotoGallery line -> presence tests RED; restored -> 45 passed.
+No golden/snapshot baseline changed. Budget is shared with sibling features: expect merge conflict in guide.py to be resolved by Juan.
+
+### Review follow-up (after adversarial review)
+- Reviewer found the first trims broke pinned wording (`(omitted = plain)` etc.) and the closed-gate baseline gate
+  (`test_filterbar_gate.py::REVIEWED_GUIDE_INSERTS` pins every ungated guide line). Reworked: ALL ungated lines reverted to
+  origin/dev wording; only the new PhotoGallery line is ungated, and it is registered in `REVIEWED_GUIDE_INSERTS`
+  (one entry added to test_filterbar_gate.py - a file outside this task's list, the gate's own documented mechanism).
+- Budget now paid for ONLY in gated text: reaction section wording (setFilter/select/openOverlay/drillInto/back), duplicate
+  `blankClick` payload removed from the Events line, FilterBar/aggregate wording, `Interactions (...)` header, and
+  `_FULL_DOCUMENT_FEATURES = frozenset()` (cross-filter examples now print without dataModel like later phases; ungated examples unchanged).
+- Reviewer's AC5 note: example is fixture-only by design (task scope), so the guide has the line but no printed example.
+- EXPECTED RED (artifact-dependent, not fixed): test_export_artifact.py::test_committed_artifact_is_fresh,
+  test_filterbar_gate.py::test_release_artifact_matches_enabled_features, and
+  test_filterbar_gate.py::test_offered_off_is_byte_identical (its guide part passes; it fails at the artifact-instructions line-count
+  check because the live artifact gains a PhotoGallery component/instructions line the immutable baseline lacks). All clear only
+  after the TASK-6164 export, or with a new-component allowance in that gate - Juan's call.
