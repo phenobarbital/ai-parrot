@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-982 — A2UI catalog: Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 **Spec**: `sdd/specs/a2ui-map-regions-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6171
@@ -305,4 +305,4 @@ See the blueprint. Cases: closed drop ×4, open keep, six open rules each with o
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Done. `_conformance.py` 1217 → 1179 lines; `_check_map_layers` still importable from it. 13 new tests + test_map_bubbles + test_conformance_props green (54 passed, 3 pre-existing xfails). Mutation-checked: removing the dataShape check and the closed-gate drop each turn tests red. Interpretation: `regionField` without `regions` is dropped (per blueprint); `valueField` without `regions` is left alone (spec silent). Region-drop helper `_drop` shared by old and new rules (messages of the FEAT-977 findings unchanged). Pre-existing ruff B007 at _conformance.py:1029 untouched. No baseline changed.

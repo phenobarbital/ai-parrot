@@ -61,6 +61,16 @@ FILTERBAR_V2: Final[str] = "filterbar-v2"
 RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
 #: FEAT-977 D8: ``indicator`` format and grouped ``rowClick`` (closed until navigator-svelte draws/emits them).
 GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
+#: FEAT-982: Map region choropleth props (closed until navigator-svelte FEAT-1091 renders them).
+MAP_REGIONS: Final[str] = "map-regions"
+#: FEAT-982: the MapLayer props the ``map-regions`` gate hides.
+MAP_REGION_PROPS: Final[tuple[str, ...]] = ("regions", "regionField", "valueField", "colorScale")
+#: FEAT-984 D3: Chart variants minibars/dots/thermometer and pivot sort/mutedRows (closed until navigator-svelte FEAT-1093).
+MICRO_CHARTS: Final[str] = "micro-charts"
+#: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
+MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
+#: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
+MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -401,6 +411,18 @@ def _is_indicator_branch(branch: dict[str, Any]) -> bool:
     return isinstance(kind, dict) and kind.get("const") == "indicator"
 
 
+def _drop_enum_values(prop: Any, values: tuple[str, ...]) -> None:
+    """Remove ``values`` from a prop's ``enum`` (top level or any ``anyOf`` branch), in place, order kept."""
+    if not isinstance(prop, dict):
+        return
+    if isinstance(prop.get("enum"), list):
+        prop["enum"] = [v for v in prop["enum"] if v not in values]
+    branches = prop.get("anyOf")
+    if isinstance(branches, list):
+        for branch in branches:
+            _drop_enum_values(branch, values)
+
+
 def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     """Return the schema of ``component`` limited to what is offered in the enabled phase.
 
@@ -420,6 +442,8 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             props.pop("interactions", None)
         else:
             props["interactions"] = narrowed
+    if component == "Chart" and MICRO_CHARTS not in ENABLED_FEATURES:
+        _drop_enum_values(props.get("variant"), MICRO_CHART_VARIANTS)
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
     if component == "FilterBar" and FILTERBAR_V2 not in ENABLED_FEATURES:
@@ -444,6 +468,12 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             formats["additionalProperties"]["oneOf"] = [
                 b for b in branches if not (isinstance(b, dict) and _is_indicator_branch(b))
             ]
+    if component == "DataTable" and MICRO_CHARTS not in ENABLED_FEATURES:
+        pivot = props.get("pivot")
+        pivot_props = pivot.get("properties") if isinstance(pivot, dict) else None
+        if isinstance(pivot_props, dict):
+            for name in MICRO_PIVOT_PROPS:
+                pivot_props.pop(name, None)
     if component == "DataTable" and RATIO_SUBTOTALS not in ENABLED_FEATURES:
         measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
         measure_props = measure.get("properties") if isinstance(measure, dict) else None
@@ -453,6 +483,11 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
                 aggregate["enum"] = [a for a in aggregate["enum"] if a != "ratio"]
             measure_props.pop("numerator", None)
             measure_props.pop("denominator", None)
+    if component == "Map" and MAP_REGIONS not in ENABLED_FEATURES:
+        layer = out.get("$defs", {}).get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_REGION_PROPS:
+                layer["properties"].pop(name, None)
     return out
 
 

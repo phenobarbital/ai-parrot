@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-982 — A2UI catalog: Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 **Spec**: `sdd/specs/a2ui-map-regions-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6172, TASK-6173
@@ -144,4 +144,4 @@ Documentation only: the techwiki check is the test.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Done. Subsection added before the indicator section, plus a line in Fixture-only examples; written from the implemented code. `parrot sdd techwiki check` → `Docs: required — ok`. The page has no phase table of non-reaction gates, so the gate is described only in the new subsection. TASK-6175 must update the gate status wording when it opens the gate.

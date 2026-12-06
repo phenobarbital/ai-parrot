@@ -264,6 +264,30 @@ invalid value is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-sv
 {"id": "hero", "component": "InfoCard", "variant": "hero", "title": "Labor Billing", "titleStyle": "editorial"}
 ```
 
+### Hero logo (`logo`)
+
+`InfoCard.logo` is `"tenant"` or `"none"` (omitted = none) and applies to `variant: "hero"` only. `"tenant"` shows the
+program's logo — the same image as the app header (`clients/<slug>/branding/sidebar.png` on the CDN, then the legacy
+host) — at the left of the title, with a thin separator. The agent never supplies a URL; an invalid value (a URL
+included) is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-svelte FEAT-1089 M4; a share link hides the
+logo until report-builder carries the program in the share payload.
+
+```json
+{"id": "hero", "component": "InfoCard", "variant": "hero", "title": "Directory", "logo": "tenant"}
+```
+
+### Client-side paging and row count (`pageSize`, `showCount`)
+
+`DataTable.pageSize` is an integer from 10 to 1000 with no default: the table shows the first N rows with **Show more**
+(adds `pageSize` rows) and **Show all**, and the page resets when the filtered rows change. `showCount` (boolean,
+default `false`) always shows `Showing N of M` (N on screen, M after filters) and is implied by `pageSize`. Both are
+presentation-only and ignored on a server-capped table (`truncated`/`totalRows` set). The renderer is navigator-svelte
+FEAT-1089 M7.
+
+```json
+{"id": "hires", "component": "DataTable", "columns": [{"name": "name"}], "data": {"path": "/hires"}, "pageSize": 300}
+```
+
 ### Map bubbles (`sizeField`, `colorField`)
 
 A `MapLayer` may set `sizeField` (a numeric column; radius ~ sqrt(value)) and `colorField` (a categorical column;
@@ -274,6 +298,76 @@ non-numeric `sizeField`, is dropped with `INVALID_PROP_VALUE` (`layers.<i>.sizeF
 
 ```json
 {"layer": "states", "dataShape": "rows", "labelField": "state", "sizeField": "headcount", "colorField": "region"}
+```
+
+### Map regions (`map-regions`, closed)
+
+A `MapLayer` may name renderer-provided geometry with `regions` ('us-states' | 'ca-provinces'). Its rows carry only a
+region code in `regionField`; colour comes from `valueField` (numeric, `colorScale` 'blues' | 'heat', renderer default
+'blues') or from `colorField` (categorical). The model fields are `MapLayer.regions`, `region_field` (`regionField`),
+`value_field` (`valueField`) and `color_scale` (`colorScale`). `regions` set means the layer's rows are regions:
+`regionField` is required and `dataShape` must be 'rows'. Python does not validate the codes (USPS 2-letter code or
+state name; for Canada the 2-letter postal abbreviation or province name): they live in data rows, and the renderer
+counts unmatched rows. No geometry is sent from Python.
+
+The gate is `_interactions.MAP_REGIONS` ("map-regions"), closed until navigator-svelte FEAT-1091 renders the props;
+`_interactions.MAP_REGION_PROPS` lists the four camelCase props it hides. While closed, `offered_schema("Map")` strips
+them from `$defs.MapLayer`, so the exported artifact is unchanged, the instruction sentence is hidden, and conformance
+drops each one with `UNKNOWN_PROP` (`layers.<i>.<key>`, action `dropped`).
+
+With the gate open, `_check_map_regions` applies these rules, one `INVALID_PROP_VALUE` finding per drop
+(`layers.<i>.<key>`):
+
+| Situation | Dropped |
+|---|---|
+| `regions` without a valid `regionField` (not a column), or `dataShape` other than 'rows' | all four region props (one finding, on `regions`) |
+| `regionField` without `regions` | `regionField` |
+| `valueField` not a numeric (`integer`/`number`) column | `valueField` |
+| `colorScale` outside 'blues'/'heat' (non-binding) | `colorScale` |
+| `valueField` and `colorField` both set | `colorField` (`valueField` wins) |
+| `sizeField` on a region layer | `sizeField` (regions are not markers) |
+
+Binding values are never judged. The Map checks (`_map_field_problem`, `_check_map_layers`, `_check_map_regions`) live
+in `catalog/_conformance_map.py`; `_conformance.py` re-exports `_check_map_layers`. The static summary appends
+`regions=<kind>` / `value=<field>`. The fixture-only example is `map_regions_choropleth` (`requires: map-regions`).
+
+```json
+{"layer": "states", "dataShape": "rows", "regions": "us-states", "regionField": "state",
+ "valueField": "claims", "colorScale": "heat"}
+```
+
+### Photo gallery (`PhotoGallery`)
+
+`PhotoGallery` (`parrot.outputs.a2ui.catalog.parrot.photogallery`) shows a captioned photo grid bound to dataset rows, the way
+`DataTable` is bound: `data` is a `{"path": "/pointer"}` binding to the rows and `urlField` names the url column. It serves
+dashboards that list photos from a query (Epson compliance gallery, Excell marketing 360, field execution report). It is a new
+parrot component, never props on the basic `Image` (that mirrors the vendored official catalog). It is display-only and
+ungated (no feature gate, no event); it is in `STRIP_COMPONENTS`, so unknown props are stripped and reported as `UNKNOWN_PROP`.
+
+| Prop | Meaning |
+|---|---|
+| `data` (required) | Binding to the row set |
+| `urlField` (required) | Column holding the image url |
+| `title` | Heading text |
+| `captionField`, `subtitleField`, `groupField` | Labels; `groupField` adds section headers, input order kept |
+| `detailFields`, `analysisField` | `[{field, label?, format?}]` and a markdown column for the lightbox pane (sanitised by the renderer) |
+| `pageSize` | Photos shown (default 24) |
+| `lazy`, `concurrency` | `viewport` (default) or `sequential`; `concurrency` 1-6 (default 2) applies to `sequential` only |
+| `thumbAspect` | `1:1`, `4:3`, `3:4`, `16:9` |
+| `lightbox`, `zoom` | Booleans, default true |
+
+`urlField` values are absolute `http(s)` urls in v1; the catalog does not validate the url shape and the renderer refuses
+anything else (a proxy for private storage is a follow-up). `lazy` and `concurrency` are renderer hints; the lightbox and zoom
+are rendered by navigator-svelte (its existing `Lightbox` with `zoomable`).
+
+The Basic Catalog lowering is a `Column` (`parrot_variant: "photo-gallery"`): an optional title `Text`, then for the first
+`pageSize` rows a `Column` of `Image` (`fit: "cover"`, `variant: "mediumFeature"`) plus a caption `Text`, tagged
+`parrot_role: "photo"`, in input order. Rows whose url is empty or not a string are skipped (not counted toward `pageSize`),
+and a binding that does not resolve lowers to the title plus a `parrot_role: "empty"` `Text`. The guide carries one
+`PhotoGallery` variant line; the `photo_gallery` example is fixture-only.
+
+```json
+{"id":"g","component":"PhotoGallery","data":{"path":"/photos"},"urlField":"photo_url","captionField":"store","lazy":"sequential"}
 ```
 
 ### Indicator format and grouped `rowClick` (`grouped-interactions`, closed)
@@ -298,7 +392,9 @@ Instruction prose uses conjunctions such as `⟦cross-filter+!grouped-interactio
 An `EXAMPLES` entry may carry `"guide": False`: it is still validated by every example test and written to `valid/`
 by `revendor.py` (with its `requires`), but `_examples_section` never prints it. The full guide is within 58
 characters of `GUIDE_MAX_CHARS` (10,500), so the six 1.5.0 examples (`ratio_subtotals`, `compact_notation`,
-`chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt.
+`chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt. `map_regions_choropleth` (FEAT-982,
+`requires: map-regions`) is fixture-only too.
+The ungated `photo_gallery` example is fixture-only too.
 `ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
 navigator-svelte computes Σn/Σd and emits group-row clicks.
 

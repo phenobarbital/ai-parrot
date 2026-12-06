@@ -58,7 +58,7 @@ def test_strip_gate_leaves_other_components():
     ]
     out, warns = _strip(comps)
     assert warns == [] and all(o is c for o, c in zip(out, comps))
-    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"}
+    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery"}
 
 
 def test_unknown_prop_message_and_hint():

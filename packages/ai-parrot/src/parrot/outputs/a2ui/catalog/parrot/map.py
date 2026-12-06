@@ -36,7 +36,10 @@ MAP_INSTRUCTIONS = (
     "property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true "
     "count vs. truncation), `geodesic` (path type) and `markerColor`. "
     "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
-    "colour per value, legend drawn by the renderer). Optional "
+    "colour per value, legend drawn by the renderer). "
+    "⟦map-regions|Region fill: set `regions` ('us-states'/'ca-provinces') with `dataShape` 'rows' and `regionField` "
+    "(state/province code or name column); colour by `valueField` (numeric, `colorScale` 'blues'/'heat') or by "
+    "`colorField` (category). Do not send geometry. ⟧Optional "
     "`viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/"
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '
@@ -56,7 +59,8 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
 
     Returns:
         A ``" | "``-joined summary: layer id, then any of
-        ``labelField``/``markerColor``/``totalCount``/``capped`` that are set.
+        ``labelField``/``markerColor``/``sizeField``/``colorField``/``regions``/``valueField``/
+        ``totalCount``/``capped`` that are set.
     """
     parts = [str(layer.get("layer", ""))]
     label_field = layer.get("labelField")
@@ -71,6 +75,12 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
     color_field = layer.get("colorField")
     if color_field:
         parts.append(f"colour={color_field}")
+    regions = layer.get("regions")
+    if regions:
+        parts.append(f"regions={regions}")
+    value_field = layer.get("valueField")
+    if value_field:
+        parts.append(f"value={value_field}")
     if "totalCount" in layer:
         parts.append(f"total={layer['totalCount']}")
     if layer.get("capped"):

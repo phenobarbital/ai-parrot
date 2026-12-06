@@ -597,6 +597,36 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-982 G4 - US state choropleth (fixture-only; deferred: map-regions).
+    "map_regions_choropleth": {
+        "requires": frozenset({"map-regions"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "Map",
+                    "title": "Claims by state",
+                    "layers": [
+                        {
+                            "layer": "states",
+                            "dataShape": "rows",
+                            "regions": "us-states",
+                            "regionField": "state",
+                            "valueField": "claims",
+                            "colorScale": "heat",
+                            "columns": [
+                                {"name": "state", "type": "string", "title": "State"},
+                                {"name": "claims", "type": "integer", "title": "Claims"},
+                            ],
+                            "data": {"path": "/states"},
+                        }
+                    ],
+                }
+            ],
+            {"states": [{"state": "TX", "claims": 42}, {"state": "CA", "claims": 37}, {"state": "NY", "claims": 18}]},
+        ),
+    },
     # FEAT-977 D8 - grouped ledger with a ▲▼ indicator column and a row click that filters a chart
     # (fixture-only; deferred: grouped-interactions).
     "grouped_indicator_click": {
@@ -644,6 +674,32 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
                     {"region": "South", "type": "Retail", "revenue": 1200, "variance": 110},
                     {"region": "South", "type": "Online", "revenue": 800, "variance": -40},
                     {"region": "West", "type": "Retail", "revenue": 1500, "variance": 75},
+                ]
+            },
+        ),
+    },
+    # FEAT-981 - photo gallery (fixture-only; ungated). Absolute urls only (D6).
+    "photo_gallery": {
+        "requires": frozenset(),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "PhotoGallery",
+                    "title": "Store photos",
+                    "data": {"path": "/photos"},
+                    "urlField": "photo_url",
+                    "captionField": "store",
+                    "groupField": "store",
+                    "lazy": "sequential",
+                },
+            ],
+            {
+                "photos": [
+                    {"store": "Austin #12", "photo_url": "https://example.com/p/1.jpg"},
+                    {"store": "Austin #12", "photo_url": "https://example.com/p/2.jpg"},
+                    {"store": "Dallas #3", "photo_url": "https://example.com/p/3.jpg"},
                 ]
             },
         ),
