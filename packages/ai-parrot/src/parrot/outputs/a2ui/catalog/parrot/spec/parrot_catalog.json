@@ -3150,7 +3150,9 @@
               "description": "filters (one column) or all.",
               "enum": [
                 "filters",
-                "all"
+                "all",
+                "selection",
+                "drill"
               ]
             }
           },

@@ -59,6 +59,10 @@ def test_released_artifact_offers_exactly_the_open_interactions():
     document = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     # 1.8.0 opened drill, tabs and selection: every reaction function is offered.
     assert {"setFilter", "clear", "openOverlay", "back", "select", "drillInto", "selectTab"} <= set(document["functions"])
+    # FEAT-983 TASK-6180: the artifact carries the OFFERED reaction args (clear.scope gains selection/drill).
+    clear_scope = document["functions"]["clear"]["properties"]["args"]["properties"]["scope"]["enum"]
+    assert clear_scope == ["filters", "all", "selection", "drill"]
+    assert "widget" in document["functions"]["back"]["properties"]["args"]["properties"]
     for name in ("Chart", "DataTable", "KPICard", "Map"):
         assert "interactions" in document["components"][name].get("properties", {})
     table_events = document["components"]["DataTable"]["properties"]["interactions"]["properties"]
