@@ -42,7 +42,7 @@
       "feature_id": "FEAT-981",
       "feature": "a2ui-photo-gallery",
       "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -50,8 +50,9 @@
       "parallelism_notes": "root task: creates photogallery.py (PhotoGalleryComponent) and registers it; no dependency. Shares __init__.py/_conformance.py with parallel features FEAT-980/982/983/984 (merge resolved by Juan).",
       "assigned_to": null,
       "started_at": "2026-12-06T06:41:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6161-photogallery-component.md"
+      "completed_at": "2026-12-06T06:42:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6161-photogallery-component.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6162",

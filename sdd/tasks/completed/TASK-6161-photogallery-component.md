@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-981 — A2UI catalog `PhotoGallery` component (grid, lazy loading, zoomable lightbox)
 **Spec**: `sdd/specs/a2ui-photo-gallery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -367,4 +367,9 @@ verify the contract, implement from the blueprint, run the validation commands, 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint (sequential fallback; no coder server). Files exactly as listed.
+Validation: test_photogallery (8), test_catalog_model, test_conformance_props all green (70 passed, 3 xfailed).
+Mutation check: replacing the url-skip condition with `if False:` -> 3 tests RED; restored -> green.
+Expected red (not fixed, per D10): test_export_artifact.py::test_committed_artifact_is_fresh until TASK-6164.
+No golden/snapshot baseline changed. Empty-state text is "No photos" (parrot_role "empty"); a missing `urlField` also lowers to empty.
+Pre-existing ruff findings in _conformance.py:1069 / guide_examples.py:339 are untouched.
