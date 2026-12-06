@@ -84,7 +84,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -94,8 +94,9 @@
       "parallelism_notes": "depends on TASK-6177: imports DRILL_INVALID's import block in _conformance.py and edits base.py/_interactions.py after it; uses offered_reaction_args (TASK-6176) in test_conformance_interactions.py",
       "assigned_to": null,
       "started_at": "2026-12-06T06:43:40+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6178-select-context-tab-index.md"
+      "completed_at": "2026-12-06T06:49:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6178-select-context-tab-index.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6179",

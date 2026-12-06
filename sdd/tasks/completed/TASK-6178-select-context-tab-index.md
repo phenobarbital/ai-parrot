@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-983 — A2UI catalog — drill, tabs and selection phases
 **Spec**: `sdd/specs/a2ui-catalog-drill-navigation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6177
@@ -184,10 +184,8 @@ def test_selectTab_index_out_of_range(): ...   # FILL IN
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback, no coder MCP)
+**Date**: 2026-12-06
+**Notes**: `select.context` + new description in `_ARGS`; `TAB_INDEX_OUT_OF_RANGE` (hard) via `_check_tab_index`, called from `_check_action` for `selectTab`. A bound `index` is rejected by the unchanged args schema (`index` is an integer), so the range check only sees literals. Artifact unchanged (select/selectTab not shipped); test_export_artifact green. Mutation-checked. No golden changed.
 
 **Deviations from spec**: none
