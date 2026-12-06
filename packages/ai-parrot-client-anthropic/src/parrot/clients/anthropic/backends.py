@@ -115,6 +115,10 @@ class BedrockBackend:
         aws_session_token: Optional STS session token.  ``None`` → omitted.
         region_prefix: Cross-region inference-profile prefix (``"us"``,
             ``"eu"``, ``"apac"``).  ``None`` → no prefix.
+        api_key: Bedrock API key (bearer token).  When set it is the only
+            credential passed to the SDK: the AWS keys are dropped, because the
+            SDK refuses both together.  ``None`` → the SDK reads
+            ``AWS_BEARER_TOKEN_BEDROCK`` from the process env itself.
     """
 
     def __init__(
@@ -124,7 +128,9 @@ class BedrockBackend:
         aws_secret_key: Optional[str] = None,
         aws_session_token: Optional[str] = None,
         region_prefix: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> None:
+        self.api_key = api_key
         self.aws_region = aws_region
         self.aws_access_key = aws_access_key
         self.aws_secret_key = aws_secret_key
@@ -156,6 +162,9 @@ class BedrockBackend:
         kwargs: dict = {}
         if self.aws_region is not None:
             kwargs["aws_region"] = self.aws_region
+        if self.api_key is not None:
+            kwargs["api_key"] = self.api_key
+            return AsyncAnthropicBedrock(**kwargs)
         if self.aws_access_key is not None:
             kwargs["aws_access_key"] = self.aws_access_key
         if self.aws_secret_key is not None:

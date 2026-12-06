@@ -2834,6 +2834,12 @@ class BaseBot(AbstractBot):
                     ):
                         llm_kwargs["turn_id"] = _turn_id
 
+                    # Forward max_iterations when the client's ask_stream() names it
+                    # (same rule as ask()). Without it the Google streaming loop
+                    # falls back to its default round cap whatever the caller asked.
+                    if "max_iterations" in kwargs and "max_iterations" in _stream_sig.parameters:
+                        llm_kwargs["max_iterations"] = kwargs["max_iterations"]
+
                     # Owner designation for streaming path
                     from ..clients.budget_scope import current_budget_scope
 

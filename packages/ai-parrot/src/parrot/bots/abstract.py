@@ -1241,6 +1241,14 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         if not config.client_class:
             raise ConfigError(f"No LLM client class resolved for provider: {config.provider}")
 
+        client_kwargs = self._policy_client_kwargs(config)
+        # ``bedrock:`` / ``anthropic-aws:`` name an AnthropicClient transport, not a
+        # client class: inject its ``backend`` as LLMFactory.create() does, or the
+        # client silently talks to the direct Anthropic API. An explicit value wins.
+        from ..clients.factory import PROVIDER_BACKEND
+
+        if config.provider in PROVIDER_BACKEND:
+            client_kwargs.setdefault("backend", PROVIDER_BACKEND[config.provider])
         client = config.client_class(
             model=config.model,
             temperature=config.temperature,
@@ -1248,7 +1256,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             top_p=config.top_p,
             max_tokens=config.max_tokens,
             tool_manager=self.tool_manager,
-            **self._policy_client_kwargs(config),
+            **client_kwargs,
         )
         # Propagate the per-agent redaction opt-in to the client egress gate
         client.enable_redaction = self.enable_redaction

@@ -513,6 +513,9 @@ ANTHROPIC_AWS_WORKSPACE_ID = config.get("ANTHROPIC_AWS_WORKSPACE_ID", fallback=N
 # not valid against it. AsyncAnthropicAWS takes it as ``api_key``.
 ANTHROPIC_AWS_API_KEY = config.get("ANTHROPIC_AWS_API_KEY", fallback=None)
 BEDROCK_AWS_REGION = config.get("BEDROCK_AWS_REGION", fallback=None)
+#: Bedrock API key (bearer token). When set, the Anthropic ``bedrock`` backend authenticates with it instead of
+#: AWS access keys, so S3-style AWS_KEY/AWS_SECRET in the same env do not collide with it.
+AWS_BEARER_TOKEN_BEDROCK = config.get("AWS_BEARER_TOKEN_BEDROCK", fallback=None)
 # Bedrock API key (bearer token, prefix "ABSK...") for NovaClient/
 # BedrockConverseBase — a dedicated, scoped alternative to the generic
 # AWS_ACCESS_KEY/AWS_SECRET_KEY IAM keypair (see BedrockConverseBase.__init__).
