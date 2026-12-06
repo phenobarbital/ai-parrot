@@ -61,7 +61,7 @@
       "feature_id": "FEAT-981",
       "feature": "a2ui-photo-gallery",
       "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -71,8 +71,9 @@
       "parallelism_notes": "depends on TASK-6161: the photo_gallery example in guide_examples.py validates against the PhotoGallery component that TASK-6161 creates and registers (photogallery.py, parrot/__init__.py).",
       "assigned_to": null,
       "started_at": "2026-12-06T06:41:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6162-photogallery-guide.md"
+      "completed_at": "2026-12-06T06:48:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6162-photogallery-guide.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6163",

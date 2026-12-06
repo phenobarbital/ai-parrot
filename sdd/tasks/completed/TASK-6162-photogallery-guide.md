@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-981 — A2UI catalog `PhotoGallery` component (grid, lazy loading, zoomable lightbox)
 **Spec**: `sdd/specs/a2ui-photo-gallery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6161
@@ -209,4 +209,8 @@ Standard SDD flow; worktree `parrot sdd worktree ensure --slug a2ui-photo-galler
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Added one `- PhotoGallery:` line to _variants (unconditional), fixture-only `photo_gallery` example (guide False), 3 tests in test_guide.py.
+GUIDE_MAX_CHARS untouched (10 500). Baseline was 10 475 (all gates); now all-gates = 10 4xx <= 10 500; the shared enable_all_features fixture measures <= 10 500 (it was the binding case).
+Trims (nothing dropped, wording tightened only) in KPICard/DataTable/InfoCard/Chart/FilterBar variants, _RULE_ZERO, setFilter/select/drillInto/back/openOverlay reaction text, diagnostic and examples header ("Canonical createSurface examples:").
+Existing test assertions on wording ('donut only', 'ignores it', 'hidden') preserved. Mutation: deleting the PhotoGallery line -> presence tests RED; restored -> 45 passed.
+No golden/snapshot baseline changed. Budget is shared with sibling features: expect merge conflict in guide.py to be resolved by Juan.
