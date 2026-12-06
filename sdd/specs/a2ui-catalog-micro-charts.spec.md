@@ -12,7 +12,7 @@ docs:
 **Feature ID**: FEAT-984
 **Date**: 2026-12-06
 **Author**: Claude (Juan, 2026-12-06: "manda lo demas de una vez ... ya tenemos claridad en lo que queremos construir")
-**Status**: draft
+**Status**: approved (Juan, 2026-12-06)
 **Target version**: the next catalog minor at implementation time (today's artifact is `parrot-catalog@1.7.0`,
 `spec/version.lock`). Do not pin a number in code or tests before the export task runs.
 **Counterparts**: navigator-svelte FEAT-1093 (renderer for group 4) and FEAT-1094 (renderer for group 5). Both
@@ -61,7 +61,7 @@ Groups 4 and 5 are the last chart/table primitives that block a faithful rebuild
 - **Out**: any new component; key-value list and KPI progress segment (FEAT-977 "Out of this feature", still out);
   sparklines inside KPICard (KPICard already has `series`); a clickable pivot cell; report-builder code (see §10).
 
-## Governing Decisions (proposed — Juan to confirm, see §8)
+## Governing Decisions (accepted by Juan, 2026-12-06 — see §8)
 
 - **D1 — Variants, not components.** `Chart.variant` gains `"minibars" | "dots" | "thermometer"`. They reuse
   `Chart`'s existing `x`, `y` (first column), `limit`, `thresholds`, `valueFormat` and `title`; no new props.
@@ -77,7 +77,7 @@ Groups 4 and 5 are the last chart/table primitives that block a faithful rebuild
   - `sort: "total" | "key-desc" | "key-asc" | "source"`: row order. Default `"total"` (today's behaviour).
   - `mutedRows: string[]`: row keys drawn muted (Carlos's `tr.prior-row`), e.g. `["2025"]`. Max 12 items.
   - Column order: the existing lexicographic sort stays; the INSTRUCTIONS tell the model to send months as ISO dates
-    (`2026-01-01`), which already sort and shorten correctly. See §8 Q3 for the alternative (`columnOrder`).
+    (`2026-01-01`), which already sort and shorten correctly. No `columnOrder` prop (§8 Q3, decided).
   - Rejected alternative: a `KPICard`/`Chart` YoY mode. Carlos draws a table, and a pivot is already a table.
 - **D3 — One new gate, `micro-charts`, for D1 and D2.** Same pattern as FEAT-977: the full contract carries the new
   values; `offered_schema()` strips them while the gate is closed; the gate opens in a one-line follow-up after
@@ -246,21 +246,21 @@ them before M1/M3 create them.
 
 ## 8. Open Questions (Juan)
 
-- [ ] **Q1 — Variants vs. a new `MicroChart` component.** Recommendation: variants (D1). They reuse `x`/`y`/`limit`/
-  `thresholds`, the "no clicks" rule and the renderer dispatch that `ranked`/`split` already use.
-- [ ] **Q2 — Gate `micro-charts`, or ship D1/D2 ungated?** Recommendation: gate (D3). An old renderer draws
-  `minibars` as a full bar chart, which is wrong-but-plausible; that is the reason FEAT-977 gated ratio.
-- [ ] **Q3 — YoY column order: ISO months only, or add `pivot.columnOrder: "sorted" | "source"`?** Recommendation:
-  ISO months (D2), no new prop; revisit only if a dashboard needs non-date columns in a custom order.
-- [ ] **Q4 — `dots` tone without `thresholds`: sign of `y[0]` (Carlos's rule)?** Recommendation: yes; `thresholds`
-  overrides it.
-- [ ] **Q5 — `thermometer` fill without `valueFormat: "percent"`: `y / max(y)`?** Recommendation: yes; a fixed target
-  per tube is out (it would need a second column, and no Carlos dashboard uses one).
-- [ ] **Q6 — `minibars` default `limit`: 3?** Recommendation: 3 (Carlos's "Top 3 market lift"); `ranked` keeps 10.
+- [x] **Q1 — Variants vs. a new `MicroChart` component.** Recommendation: variants (D1). They reuse `x`/`y`/`limit`/
+  `thresholds`, the "no clicks" rule and the renderer dispatch that `ranked`/`split` already use. **Accepted by Juan, 2026-12-06.**
+- [x] **Q2 — Gate `micro-charts`, or ship D1/D2 ungated?** Recommendation: gate (D3). An old renderer draws
+  `minibars` as a full bar chart, which is wrong-but-plausible; that is the reason FEAT-977 gated ratio. **Accepted by Juan, 2026-12-06.**
+- [x] **Q3 — YoY column order: ISO months only, or add `pivot.columnOrder: "sorted" | "source"`?** Recommendation:
+  ISO months (D2), no new prop; revisit only if a dashboard needs non-date columns in a custom order. **Accepted by Juan, 2026-12-06.**
+- [x] **Q4 — `dots` tone without `thresholds`: sign of `y[0]` (Carlos's rule)?** Recommendation: yes; `thresholds`
+  overrides it. **Accepted by Juan, 2026-12-06.**
+- [x] **Q5 — `thermometer` fill without `valueFormat: "percent"`: `y / max(y)`?** Recommendation: yes; a fixed target
+  per tube is out (it would need a second column, and no Carlos dashboard uses one). **Accepted by Juan, 2026-12-06.**
+- [x] **Q6 — `minibars` default `limit`: 3?** Recommendation: 3 (Carlos's "Top 3 market lift"); `ranked` keeps 10. **Accepted by Juan, 2026-12-06.**
 
 ## 9. Design Research Cross-Check
-Not run for this draft. Run Codex on the final spec before approval, per CLAUDE.md (neutral brief: this spec plus the
-re-audit entries).
+Not run. Juan approved the spec on 2026-12-06 without it; a Codex review of the implementation runs at
+`/sdd-codereview` time instead.
 
 ## 10. Documentation / Report-builder note
 navigator-report-builder needs no code change: `reportbuilder/design/system_a.py:155` reads
@@ -282,3 +282,9 @@ extending it to the new variants is optional.
 
 ## Revision History
 - 2026-12-06 — draft (Claude), from the 2026-12-06 re-audit groups 4 and 5.
+- 2026-12-06 — approved (Juan): Q1–Q6 accepted as recommended (variants, `micro-charts` gate, ISO month order,
+  `dots` tone from sign with `thresholds` overriding, `thermometer` fill = value / max(y) unless percent, `minibars`
+  default limit 3). Parallel-build sequencing: M1–M3 are implementable now; the gate openings (M4a/M4b/M4c) and the
+  version bump + export (M5) are `blocked-external` (catalog version sequencing, decided by Juan after the parallel
+  build). M1 ships with M3's Chart branch and M2 with M3's DataTable branch, so the committed artifact stays fresh
+  after every task.
