@@ -108,7 +108,7 @@ class TestSourceModel:
                 }
             )
 
-    @pytest.mark.parametrize("name", ["KPICard", "InfoCard", "Timeline"])
+    @pytest.mark.parametrize("name", ["KPICard", "InfoCard", "Timeline", "PhotoGallery"])
     def test_generated_and_cached(self, name: str) -> None:
         first = component_model(name)
         assert issubclass(first, BaseModel) and first is not GraphSpec
@@ -128,6 +128,7 @@ def _fidelity_cases() -> list[tuple[str, dict[str, Any]]]:
         ("KPICard", {"label": "Defects", "value": 7, "higherIsBetter": False, "series": {"path": "/s"}}),
         ("InfoCard", _props(build_card(title="Hello", subtitle="World", body="Body text"))),
         ("Timeline", {"title": "T", "events": [{"title": "a", "timestamp": "2026-01-01"}, {"title": "b"}]}),
+        ("PhotoGallery", {"data": {"path": "/photos"}, "urlField": "photo_url", "lazy": "sequential", "concurrency": 2}),
         (
             "Graph",
             _props(

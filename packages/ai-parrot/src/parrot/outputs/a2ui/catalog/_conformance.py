@@ -93,7 +93,9 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 )
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
-STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar"})
+STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery"}
+)
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
 _TEXT_ALLOWED_EXTENSIONS: Final[frozenset[str]] = frozenset({"parrot_tone", "parrot_optional"})
