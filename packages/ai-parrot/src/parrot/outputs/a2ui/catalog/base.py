@@ -145,6 +145,8 @@ AGGREGATE_INVALID = "AGGREGATE_INVALID"
 # FEAT-983 — drill / tabs phases.
 #: [hard] ``Chart.drill`` is malformed, ``x != levels[0]``, the chart cannot drill, or a drill target lacks ``drill``.
 DRILL_INVALID = "DRILL_INVALID"
+#: [hard] A literal ``selectTab.index`` is not below the target ``Tabs``' tab count.
+TAB_INDEX_OUT_OF_RANGE = "TAB_INDEX_OUT_OF_RANGE"
 # FEAT-967 — FilterBar v2 codes; raised only with `filterbar-v2` enabled, on opted-in bars.
 #: [hard] ``filters[i].control`` is a string outside the control enum.
 FILTER_CONTROL_UNKNOWN = "FILTER_CONTROL_UNKNOWN"

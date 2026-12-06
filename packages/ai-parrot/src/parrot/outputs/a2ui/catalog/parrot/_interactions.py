@@ -219,10 +219,14 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
     "select": {
         "type": "object",
         "additionalProperties": False,
-        "description": "Records the selected entity for a named scope; has no reader until master/detail ships.",
+        "description": (
+            "Records the selected entity for a named scope, read at /$selection/<scope>/key and "
+            "/$selection/<scope>/<contextKey>; re-selecting the same key clears it."
+        ),
         "properties": {
             "scope": {"type": "string", "description": "Name of the selection scope."},
             "key": _DYNAMIC_STRING,
+            "context": {"type": "object", "additionalProperties": _DYNAMIC_STRING},
         },
         "required": ["scope", "key"],
     },

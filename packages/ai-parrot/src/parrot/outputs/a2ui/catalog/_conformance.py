@@ -43,6 +43,7 @@ from parrot.outputs.a2ui.catalog.base import (
     OVERLAY_DEPTH_EXCEEDED,
     REACTION_NOT_ALLOWED_ON_EVENT,
     REACTION_NOT_YET_AVAILABLE,
+    TAB_INDEX_OUT_OF_RANGE,
     UNKNOWN_EXTENSION,
     UNKNOWN_PROP,
     UNKNOWN_REACTION,
@@ -701,6 +702,28 @@ def _check_drill_targets(
     return []
 
 
+def _check_tab_index(
+    args: Mapping[str, Any], by_id: Mapping[str, dict[str, Any]], *, owner: str
+) -> list[dict[str, Any]]:
+    """FEAT-983 D7: a literal ``selectTab.index`` must be below the target ``Tabs``' tab count."""
+    index = args.get("index")
+    tabs_id = args.get("tabs")
+    target = by_id.get(tabs_id) if isinstance(tabs_id, str) else None
+    if isinstance(index, bool) or not isinstance(index, int) or target is None or target.get("component") != "Tabs":
+        return []
+    tabs = target.get("tabs")
+    if isinstance(tabs, list) and index >= len(tabs):
+        return [
+            _hard(
+                TAB_INDEX_OUT_OF_RANGE,
+                f"selectTab on {owner!r}: index {index} is out of range for Tabs {tabs_id!r} "
+                f"({len(tabs)} tabs, valid 0-{len(tabs) - 1}).",
+                owner,
+            )
+        ]
+    return []
+
+
 def _check_targets(
     call: str,
     args: Mapping[str, Any],
@@ -827,6 +850,8 @@ def _check_action(
         )
         return [_hard(INVALID_REACTION_ARGS, f"{where}: invalid {call} arguments ({detail}).", owner)]
     targets = _check_targets(call, args, by_id, complete=complete, owner=owner)
+    if call == "selectTab":
+        targets = targets + _check_tab_index(args, by_id, owner=owner)
     if targets or "drill" not in _ix.ENABLED_FEATURES:
         return targets
     return _check_drill_targets(call, args, comp, by_id, owner=owner)

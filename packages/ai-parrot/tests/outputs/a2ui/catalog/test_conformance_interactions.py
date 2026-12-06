@@ -401,3 +401,52 @@ def test_back_widget_kept_when_drill_open(monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
     _, warnings = strip_unknown_props([_back_chart()], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
     assert warnings == []
+
+
+# --- FEAT-983 TASK-6178: select.context, clear.scope by phase, selectTab index bound -----------------------------
+
+
+def _select(args):
+    return _chart({"functionCall": {"call": "select", "args": args}})
+
+
+def test_select_context_shape(enable_all_features):
+    ok = {"scope": "store", "key": {"path": "/$event/store"}, "context": {"name": {"path": "/$event/name"}, "n": "x"}}
+    assert _check([_select(ok)]) == []
+    for bad in ([1, 2], 5, {"n": 3}):
+        issues = _check([_select({"scope": "store", "key": "k", "context": bad})])
+        assert [i["code"] for i in _hard(issues)] == ["INVALID_REACTION_ARGS"], bad
+    assert [i["code"] for i in _hard(_check([_select({"scope": "s", "key": "k", "bogus": 1})]))] == ["INVALID_REACTION_ARGS"]
+
+
+def test_clear_scope_enum_by_phase(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    def scope():
+        return ix.offered_reaction_args("clear")["properties"]["scope"]["enum"]
+
+    base = ix.ENABLED_FEATURES - {"selection", "drill"}
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base)
+    assert scope() == ["filters", "all"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"selection"})
+    assert scope() == ["filters", "all", "selection"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"drill"})
+    assert scope() == ["filters", "all", "drill"]
+
+
+def _tabs(count=2):
+    return _c(id="t", component="Tabs", tabs=[{"title": f"T{i}", "child": "k"} for i in range(count)])
+
+
+def _tab_opener(index):
+    return _chart({"functionCall": {"call": "selectTab", "args": {"tabs": "t", "index": index}}})
+
+
+def test_selectTab_index_out_of_range(enable_all_features):
+    kid = _c(id="k", component="Text", text="t")
+    assert _hard(_check([_tab_opener(1), _tabs(2), kid])) == []
+    issues = _hard(_check([_tab_opener(2), _tabs(2), kid]))
+    assert [i["code"] for i in issues] == ["TAB_INDEX_OUT_OF_RANGE"]
+    # a bound index is rejected by the (unchanged) args schema, never by the range check
+    bound = [i["code"] for i in _hard(_check([_tab_opener({"path": "/$event/i"}), _tabs(2), kid]))]
+    assert "TAB_INDEX_OUT_OF_RANGE" not in bound
