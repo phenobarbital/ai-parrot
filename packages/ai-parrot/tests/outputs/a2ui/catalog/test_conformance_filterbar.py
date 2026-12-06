@@ -115,6 +115,8 @@ def test_hard_codes(filterbar_v2):
     assert "FILTER_TARGET_UNKNOWN" in _codes([text, _bar([_SEL], targets=["txt"])])
     table = _comp(id="tbl", component="DataTable", columns=[{"name": "status"}])
     assert "FILTER_TARGET_UNKNOWN" not in _codes([table, _bar([_SEL], targets=["tbl"])])
+    gallery = _comp(id="gal", component="PhotoGallery", data={"path": "/p"}, urlField="u")
+    assert "FILTER_TARGET_UNKNOWN" not in _codes([gallery, _bar([_SEL], targets=["gal"])])
     # unknown item keys are soft, never FILTER_SHAPE_INVALID (AC9)
     assert "FILTER_SHAPE_INVALID" not in _codes([_bar([{**_SEL, "bogus": 1}])])
 
