@@ -156,6 +156,17 @@ def test_chart_and_map_interaction_prose_follows_the_gate(phase1):
     assert "Map takes no `interactions`" in ix.render_instructions(MAP_INSTRUCTIONS)
 
 
+def test_map_and_table_prose_name_the_overlay_events_once_overlays_open(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot.datatable import DATATABLE_INSTRUCTIONS
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter", "overlays"}))
+    map_text = ix.render_instructions(MAP_INSTRUCTIONS)
+    assert "Map takes no `interactions`" not in map_text
+    assert "`featureClick`" in map_text and "`blankClick`" in map_text
+    table_text = ix.render_instructions(DATATABLE_INSTRUCTIONS)
+    assert "`rowClick` only" not in table_text and "`cellClick`" in table_text
+
+
 _GATED_NAMES = ("interactions", "pointClick", "blankClick", "rowClick", "kpiClick", "aggregate", "setFilter", "clear")
 
 
