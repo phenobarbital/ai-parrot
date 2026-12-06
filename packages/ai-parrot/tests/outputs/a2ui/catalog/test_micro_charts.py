@@ -149,3 +149,12 @@ def test_datatable_clause_follows_the_gate(gate_open, monkeypatch):
     assert "mutedRows" in ix.render_instructions(DATATABLE_INSTRUCTIONS)
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {ix.MICRO_CHARTS})
     assert "mutedRows" not in ix.render_instructions(DATATABLE_INSTRUCTIONS)
+
+
+def test_micro_trims_still_match_the_closed_guide(enable_all_features, monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot.guide import _MICRO_TRIMS
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {ix.MICRO_CHARTS})
+    closed = build_guide()
+    stale = [old for old, _ in _MICRO_TRIMS if old not in closed]
+    assert not stale, f"stale _MICRO_TRIMS entries: {stale}"
