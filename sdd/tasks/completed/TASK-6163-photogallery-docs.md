@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-981 — A2UI catalog `PhotoGallery` component (grid, lazy loading, zoomable lightbox)
 **Spec**: `sdd/specs/a2ui-photo-gallery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6161, TASK-6162
@@ -140,4 +140,4 @@ Standard SDD flow; close with `parrot sdd task close TASK-6163 a2ui-photo-galler
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Docs subsection + fixture-only line added; techwiki check: 'Docs: required — ok'. No catalog version claimed.

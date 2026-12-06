@@ -82,7 +82,7 @@
       "feature_id": "FEAT-981",
       "feature": "a2ui-photo-gallery",
       "spec": "sdd/specs/a2ui-photo-gallery.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -93,8 +93,9 @@
       "parallelism_notes": "docs task (FEAT-801): documents PhotoGalleryComponent/PHOTOGALLERY_SCHEMA from TASK-6161 (photogallery.py) and the guide line + photo_gallery example from TASK-6162 (guide.py, guide_examples.py).",
       "assigned_to": null,
       "started_at": "2026-12-06T06:41:01+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6163-photogallery-docs.md"
+      "completed_at": "2026-12-06T06:48:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6163-photogallery-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6164",
