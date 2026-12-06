@@ -384,6 +384,32 @@ def _check_map_layers(comp: dict[str, Any], findings: list[_Finding]) -> None:
             )
 
 
+def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-983 D4: drop ``back.widget`` (soft UNKNOWN_PROP) while ``drill`` is closed."""
+    interactions = comp.get("interactions")
+    if not isinstance(interactions, dict):
+        return
+    for event, value in interactions.items():
+        for action in value if isinstance(value, list) else [value]:
+            call_obj = action.get("functionCall") if isinstance(action, dict) else None
+            args = call_obj.get("args") if isinstance(call_obj, dict) else None
+            if not (isinstance(call_obj, dict) and call_obj.get("call") == "back" and isinstance(args, dict)):
+                continue
+            if "widget" not in args:
+                continue
+            args.pop("widget")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"Component {comp.get('component')!r} (id={comp.get('id')!r}): `back.widget` needs the "
+                    "drill feature, which is not available in this version; dropped (`back` closes the top overlay).",
+                    comp,
+                    f"interactions.{event}.widget",
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -544,6 +570,8 @@ def _analyze(
         and resolved in (BASIC_CATALOG_ID, DEFAULT_CATALOG_ID)
     ):
         _check_text_extensions(comp, findings)
+    if resolved == DEFAULT_CATALOG_ID and "drill" not in _ix.ENABLED_FEATURES:
+        _strip_back_widget(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
     if resolved == DEFAULT_CATALOG_ID and name == "Map":
@@ -725,6 +753,8 @@ def _check_action(
     args = {} if args is None else args
     if not isinstance(args, dict):
         return [_hard(INVALID_REACTION_ARGS, f"{where}: {call}.args must be an object.", owner)]
+    if call == "back" and "drill" not in _ix.ENABLED_FEATURES:
+        args = {k: v for k, v in args.items() if k != "widget"}  # soft-dropped by _strip_back_widget (FEAT-983 D4)
     errors = sorted(
         jsonschema.Draft202012Validator(reaction_args_schema(call)).iter_errors(args),
         key=lambda e: [str(p) for p in e.path],
@@ -1197,7 +1227,8 @@ def strip_unknown_props(
     Acts only on :data:`STRIP_COMPONENTS` (plus the LLM-origin ``Text`` extension
     rule). Unknown props, out-of-enum literals, inverted thresholds and unknown
     ``Text`` extensions are dropped; over-long strings and ``groupBy`` are
-    truncated. ``interactions``, structural fields and bindings are never touched
+    truncated. ``interactions`` is never touched, except ``back.widget`` while ``drill`` is closed (FEAT-983 D4);
+    structural fields and bindings are never touched
     and the inputs are never mutated.
 
     Returns:

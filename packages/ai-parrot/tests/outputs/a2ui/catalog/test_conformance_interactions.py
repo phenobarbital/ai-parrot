@@ -365,3 +365,39 @@ def test_unchanged_existing_state_is_not_retroactively_rejected(phase1):
         patch, origin=LLM, surface_catalog_id=D, props_mode="raise", is_update=True, existing_components=existing
     )
     assert [i["code"] for i in _hard(issues)] == ["INTERACTION_TARGET_TYPE"]
+
+
+# --- FEAT-983 TASK-6176: back.widget gating while drill is closed ------------------------------------------------
+
+BACK_WIDGET = {"functionCall": {"call": "back", "args": {"widget": "ch"}}}
+
+
+def _back_chart(action=BACK_WIDGET):
+    return _chart(action, event="blankClick")
+
+
+def test_back_widget_stripped_when_drill_closed():
+    """Soft finding, key dropped, chart otherwise valid."""
+    from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+
+    out, warnings = strip_unknown_props([_back_chart()], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert [w["code"] for w in warnings] == ["UNKNOWN_PROP"] and warnings[0]["prop"] == "interactions.blankClick.widget"
+    cleaned = out[0].model_dump(by_alias=True, exclude_none=True) if hasattr(out[0], "model_dump") else out[0]
+    call = cleaned["interactions"]["blankClick"]["functionCall"]
+    assert "widget" not in call.get("args", {})
+    # list form is stripped too, and the original is never mutated
+    comp = _back_chart([BACK_WIDGET])
+    _, warnings = strip_unknown_props([comp], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert len(warnings) == 1
+    assert "widget" in comp.model_dump()["interactions"]["blankClick"][0]["functionCall"]["args"]
+    # no hard finding from the raw dict
+    assert _hard(_check([_back_chart()])) == []
+
+
+def test_back_widget_kept_when_drill_open(monkeypatch):
+    from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    _, warnings = strip_unknown_props([_back_chart()], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert warnings == []

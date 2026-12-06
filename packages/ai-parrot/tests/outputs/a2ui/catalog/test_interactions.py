@@ -222,3 +222,23 @@ def test_function_call_instance_parity_with_validator(phase1):
         )
         issues = validate_components([chart], origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
         assert wrapper_ok == (issues == []), (call, issues)
+
+
+# --- FEAT-983 TASK-6176: offered_reaction_args --------------------------------------------------------------------
+
+
+def test_offered_back_args_follow_drill(monkeypatch):
+    assert "widget" not in ix.offered_reaction_args("back")["properties"]
+    assert "widget" in ix.reaction_args_schema("back")["properties"]  # full contract unchanged
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert "widget" in ix.offered_reaction_args("back")["properties"]
+
+
+def test_offered_clear_scope_enum_by_phase(monkeypatch):
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"selection"})
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all", "selection"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all", "selection", "drill"]
+    assert ix.reaction_args_schema("clear")["properties"]["scope"]["enum"] == ["filters", "all"]
+    assert ix.offered_reaction_args("setFilter") == ix.reaction_args_schema("setFilter")

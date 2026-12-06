@@ -300,6 +300,25 @@ def reaction_args_schema(name: str) -> dict[str, Any]:
     return copy.deepcopy(_ARGS[name])
 
 
+def offered_reaction_args(name: str) -> dict[str, Any]:
+    """Args schema of reaction ``name`` limited to the enabled phase (FEAT-983 D4, D6).
+
+    ``back`` loses ``widget`` while ``drill`` is closed; ``clear.scope`` offers ``selection`` and ``drill``
+    only with their features. Read lazily from ``ENABLED_FEATURES``; never mutates ``_ARGS``.
+
+    Raises:
+        KeyError: If ``name`` is not one of :data:`DEFINED_REACTIONS`.
+    """
+    schema = copy.deepcopy(_ARGS[name])
+    props = schema.get("properties", {})
+    if name == "back" and "drill" not in ENABLED_FEATURES:
+        props.pop("widget", None)
+    if name == "clear" and isinstance(props.get("scope"), dict):
+        extra = [value for value in ("selection", "drill") if value in ENABLED_FEATURES]
+        props["scope"]["enum"] = ["filters", "all", *extra]
+    return schema
+
+
 def _action_schema() -> dict[str, Any]:
     return {
         "type": "object",
