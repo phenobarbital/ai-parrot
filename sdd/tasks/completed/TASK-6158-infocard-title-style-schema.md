@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-979 — A2UI catalog: per-dashboard hero title style (`InfoCard.titleStyle`)
 **Spec**: `sdd/specs/a2ui-hero-title-style.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -262,4 +262,4 @@ Never push, never export the catalog.
 
 ## Completion Note
 
-(to be filled by the implementer)
+Implemented as specified. Mutation checks (each went red): enum value removed (3 fail), description sentence (1), instruction phrase (1), guide phrase (1, after tightening the guide assertion to the exact D5 phrase). Contract was stale: guide length under all features was 10,438 (not 10,052), so +96 chars hit 10,534 > GUIDE_MAX_CHARS. I raised GUIDE_MAX_CHARS 10_500 -> 10_600 in guide.py (a design call; revisit if a trim is preferred). Pre-existing, unrelated red on base: test_components_card_kpicard_timeline_form.py::test_infocard_schema_new_props (expects variant enum [default, hero], lacks banner). test_committed_artifact_is_fresh expected red until TASK-6160.

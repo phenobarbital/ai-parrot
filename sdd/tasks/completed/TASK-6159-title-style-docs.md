@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-979 — A2UI catalog: per-dashboard hero title style (`InfoCard.titleStyle`)
 **Spec**: `sdd/specs/a2ui-hero-title-style.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6158
@@ -125,4 +125,4 @@ Commit as `docs(a2ui-hero-title-style): TASK-6159 — titleStyle on the System A
 
 ## Completion Note
 
-(to be filled by the implementer)
+Subsection added before Map bubbles; no version claimed. `parrot sdd techwiki check`: Docs: required — ok.

@@ -43,7 +43,7 @@
       "feature_id": "FEAT-979",
       "feature": "a2ui-hero-title-style",
       "spec": "sdd/specs/a2ui-hero-title-style.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "Wave 1, no prerequisite symbol. Owns infocard.py, guide.py and creates test_infocard_title_style.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6158-infocard-title-style-schema.md"
+      "completed_at": "2026-12-06T04:14:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6158-infocard-title-style-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6159",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-979",
       "feature": "a2ui-hero-title-style",
       "spec": "sdd/specs/a2ui-hero-title-style.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -71,8 +72,9 @@
       "parallelism_notes": "Documents INFOCARD_SCHEMA.properties.titleStyle created by TASK-6158 (catalog/parrot/infocard.py); owns the wiki page until TASK-6160.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6159-title-style-docs.md"
+      "completed_at": "2026-12-06T04:14:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6159-title-style-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6160",
