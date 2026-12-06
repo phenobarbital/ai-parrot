@@ -322,7 +322,7 @@ def export_catalog_definition(
             continue  # defined, not offered (D16)
         args_schema = (
             offered_reaction_args(fn_definition.name)
-            if fn_definition.name in DEFINED_REACTIONS
+            if catalog_id == DEFAULT_CATALOG_ID and fn_definition.name in DEFINED_REACTIONS
             else fn_definition.args_schema
         )
         functions[fn_definition.name] = function_document(
