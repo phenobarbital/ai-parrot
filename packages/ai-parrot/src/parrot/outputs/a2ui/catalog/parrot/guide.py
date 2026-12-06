@@ -79,13 +79,14 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
     lines = [
         "Variants:",
         "- KPICard: one headline number." + aggregate + " `sub` for its count (<=80 chars); "
-        "`thresholds` when cut-offs are known ('higher' for rates, 'lower' for cost/defects), `tone` "
+        "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
         "only for a fixed colour, never both; `tag` if provisional.",
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
         "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` badge/bar/threshold/heat; "
         "`pageSize` (10-1000) or `showCount` for long tables, never with `truncated`/`totalRows`.",
         "- InfoCard variant 'hero': one per page, first; with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame; "
-        " `logo` 'tenant' = program logo left of the title; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
+        "`logo` 'tenant' = program logo left of the title; `titleStyle` 'editorial' only for a serif "
+        "italic underlined source title (omitted = plain). "
         "The `default` preset header is 'plain': hero eyebrow hidden.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
         "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total of <= 5 parts; "
