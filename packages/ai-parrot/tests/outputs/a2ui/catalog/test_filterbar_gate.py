@@ -36,6 +36,36 @@ REVIEWED_GUIDE_INSERTS: tuple[str, ...] = (
     "- PhotoGallery: `data` rows, `urlField` (absolute http(s) urls); optional `analysisField`; "
     "`lazy` 'sequential' for big sets. No image urls in a DataTable.\n",
 )
+# Ungated guide wording REWRITTEN by an independent, reviewed feature: (live text, baseline text) pairs. Each live
+# text must occur exactly once (after the inserts above are removed) and is mapped back to its baseline text, so
+# the closed-gate guide still equals the baseline and any other change still fails this gate.
+# FEAT-980 (page finish): shorter Rule zero / KPI / hero / Chart / Tones wording, DataTable `pageSize`/`showCount`
+# and InfoCard hero `logo`.
+REVIEWED_GUIDE_REWRITES: tuple[tuple[str, str], ...] = (
+    (
+        "Rule zero: use only the props/reactions listed here. Unknown interaction vocabulary invalidates the "
+        "surface (you redo it); unknown cosmetic props are dropped.",
+        "Rule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the "
+        "surface invalid (you redo it); unknown cosmetic props are silently dropped.",
+    ),
+    ("`sub` for its count (<=80 chars)", "`sub` for the count behind it (<= 80 chars)"),
+    ("`tag` if provisional.", "`tag` for provisional metrics."),
+    (
+        "`formats` badge/bar/threshold/heat; `pageSize` (10-1000) or `showCount` for long tables, never with "
+        "`truncated`/`totalRows`.",
+        "`formats` for badge/bar/threshold/heat.",
+    ),
+    (
+        "one per page, first; with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame; `logo` 'tenant' = "
+        "program logo left of the title. The `default` preset header is 'plain': hero eyebrow hidden.",
+        "one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame. The `default` report "
+        "preset has header 'plain', so the hero eyebrow is hidden there.",
+    ),
+    ("for a total of <= 5 parts", "for a total over <= 5 parts"),
+    ("for rankings;", "for ranked categories;"),
+    ("'split' for status shares", "'split' for status proportions"),
+    ("hl: KPI only; info: callout only.", "hl on a KPI only; info on a callout only."),
+)
 # Components whose schema changed after the baseline through an independent, reviewed feature
 # (never FilterBar/DataTable, which this gate owns). FEAT-972: KPICard ``trend``/``comparisonPeriod`` bindings.
 # Each entry names exactly which schema properties changed and the text inserted into the component's
@@ -63,14 +93,15 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
             "bar). ",
         ),
     },
-    # FEAT-977: InfoCard variant banner; FEAT-979: hero titleStyle
+    # FEAT-977: InfoCard variant banner; FEAT-979: hero titleStyle; FEAT-980: hero logo
     "InfoCard": {
-        "properties": ("variant", "titleStyle"),
+        "properties": ("variant", "titleStyle", "logo"),
         "instructions_inserts": (
             "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
             "'Actuals as of October 2026'). ",
             "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
             "omitted means 'plain' (sans, upright) under System A. ",
+            "On a hero, set `logo` 'tenant' to show the program's logo left of the title (never an image URL). ",
         ),
     },
     # FEAT-977: MapLayer sizeField / colorField
@@ -85,9 +116,53 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
 }
 
 
+# Ungated, reviewed changes to a component this gate OWNS (FilterBar/DataTable), declared like
+# REVIEWED_MIGRATIONS: only the named NEW properties and the named instructions insertions are allowed, in the
+# offered schema, the instructions and the artifact entry; anything else still fails this gate.
+# FEAT-980: DataTable ``pageSize`` / ``showCount`` (ungated, page finish).
+REVIEWED_OWNED_MIGRATIONS: dict[str, dict[str, Any]] = {
+    "DataTable": {
+        "properties": ("pageSize", "showCount"),
+        "instructions_inserts": (
+            "For a long, fully loaded table set `pageSize` (10-1000; Show more / Show all) and/or `showCount` "
+            "(always show 'Showing N of M'); never with `totalRows`/`truncated`. ",
+        ),
+    },
+}
+
+
 # Components ADDED after the baseline by an independent, reviewed feature: their entry and their own
 # ``<Name>: `` instructions line are the only allowed additions. FEAT-981: PhotoGallery.
 REVIEWED_NEW_COMPONENTS: tuple[str, ...] = ("PhotoGallery",)
+
+
+def _strip_inserts(text: str, inserts: tuple[str, ...], label: str) -> str:
+    """Remove each declared insert from ``text``; each must occur exactly once."""
+    for insert in inserts:
+        assert text.count(insert) == 1, (label, insert)
+        text = text.replace(insert, "")
+    return text
+
+
+def _closed_guide_to_baseline(guide: str) -> str:
+    """Undo the declared reviewed inserts and rewrites of the closed-gate guide (each exactly once)."""
+    guide = _strip_inserts(guide, REVIEWED_GUIDE_INSERTS, "guide insert")
+    for live, baseline in REVIEWED_GUIDE_REWRITES:
+        assert guide.count(live) == 1, ("guide rewrite", live)
+        guide = guide.replace(live, baseline)
+    return guide
+
+
+def _owned_to_baseline(name: str, offered: dict, text: str) -> tuple[dict, str]:
+    """Undo a gate-owned component's declared reviewed migration in its offered schema and instructions."""
+    migration = REVIEWED_OWNED_MIGRATIONS.get(name)
+    if migration is None:
+        return offered, text
+    offered = copy.deepcopy(offered)
+    for prop in migration["properties"]:
+        assert prop not in BASELINE["offered_schema"][name]["properties"], f"{name}.{prop}: not new"
+        assert offered["properties"].pop(prop, None) is not None, f"{name}.{prop}: stale migration entry"
+    return offered, _strip_inserts(text, migration["instructions_inserts"], name)
 
 
 def _offered(name: str) -> dict:
@@ -122,31 +197,29 @@ def test_offered_off_is_byte_identical(monkeypatch):
     monkeypatch.setattr(catalog_base, "PARROT_CATALOG_VERSION", BASELINE["catalog_version"])
     defs = _defs()
     for name in ("FilterBar", "DataTable"):
-        offered = _offered(name)
+        offered, text = _owned_to_baseline(name, _offered(name), instructions_text(defs[name]))
         assert offered == BASELINE["offered_schema"][name]
-        assert instructions_text(defs[name]) == BASELINE["instructions"][name]
+        assert text == BASELINE["instructions"][name]
     # the fixture is stored with sorted keys, so pin the live key order of the narrowed FilterBar separately
     assert list(_offered("FilterBar")["properties"]) == ["title", "filters"]
     assert list(_offered("FilterBar")["properties"]["filters"]["items"]["properties"]) == list(
         FILTERBAR_LEGACY_ITEM_SCHEMA["properties"]
     )
-    guide = build_guide()
-    for insert in REVIEWED_GUIDE_INSERTS:
-        assert guide.count(insert) == 1, insert
-        guide = guide.replace(insert, "")
-    assert guide == BASELINE["guide"]
+    assert _closed_guide_to_baseline(build_guide()) == BASELINE["guide"]
     artifact, lock = export.render_artifact()
     # The fixture is immutable (FEAT-967). Independent, separately reviewed migrations of OTHER components
     # are declared in REVIEWED_MIGRATIONS: those component entries are taken from the live artifact, and
     # everything else must still be byte-identical to the baseline.
     live = json.loads(artifact)
     expected = json.loads(BASELINE["artifact"])
-    # the artifact's instructions embed the closed-gate guide: drop its reviewed inserts the same way
-    for insert in REVIEWED_GUIDE_INSERTS:
-        assert live["instructions"].count(insert) == 1, insert
-        live["instructions"] = live["instructions"].replace(insert, "")
+    # the artifact's instructions embed the closed-gate guide: undo its reviewed inserts/rewrites the same way
+    guide = build_guide()
+    assert live["instructions"].count(guide) == 1
+    live["instructions"] = live["instructions"].replace(guide, _closed_guide_to_baseline(guide))
     assert not {"FilterBar", "DataTable"} & REVIEWED_MIGRATIONS.keys()
-    for name, migration in REVIEWED_MIGRATIONS.items():
+    assert REVIEWED_OWNED_MIGRATIONS.keys() <= {"FilterBar", "DataTable"}
+    migrations = {**REVIEWED_MIGRATIONS, **REVIEWED_OWNED_MIGRATIONS}
+    for name, migration in migrations.items():
         assert live["components"][name] != expected["components"][name], f"{name}: stale migration entry"
         patched = copy.deepcopy(expected["components"][name])
         for prop in migration["properties"]:
@@ -166,7 +239,7 @@ def test_offered_off_is_byte_identical(monkeypatch):
     expected_lines = expected["instructions"].split("\n")
     assert len(live_lines) == len(expected_lines)
     for i, line in enumerate(expected_lines):
-        for name, migration in REVIEWED_MIGRATIONS.items():
+        for name, migration in migrations.items():
             if line.startswith(f"{name}: ") and live_lines[i] != line:
                 stripped = live_lines[i]
                 for insert in migration["instructions_inserts"]:
@@ -292,7 +365,8 @@ def test_instructions_follow_gate(monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     for name in ("FilterBar", "DataTable"):
         text = instructions_text(defs[name])
-        assert text == BASELINE["instructions"][name]
+        migration = REVIEWED_OWNED_MIGRATIONS.get(name, {})
+        assert _strip_inserts(text, migration.get("instructions_inserts", ()), name) == BASELINE["instructions"][name]
         assert "⟦" not in text and "⟧" not in text
     monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"filterbar-v2"}))
     fb = instructions_text(defs["FilterBar"])
