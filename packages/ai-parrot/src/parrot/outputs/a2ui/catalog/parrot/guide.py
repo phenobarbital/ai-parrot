@@ -71,23 +71,23 @@ def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
 
 def _variants(enabled: frozenset[str], levels: int) -> str:
     aggregate = (
-        " `aggregate` {source: table/chart id, column, fn} when it must follow a cross-filter on a report page "
-        "or static canvas (`value` is the initial figure; a linked canvas ignores it)."
+        " `aggregate` {source: table/chart id, column, fn} to follow a cross-filter on a report page "
+        "or static canvas (`value` = initial figure; a linked canvas ignores it)."
         if "cross-filter" in enabled
         else ""
     )
     lines = [
         "Variants:",
         "- KPICard: one headline number." + aggregate + " `sub` for the count behind it (<= 80 chars); "
-        "`thresholds` for known cut-offs (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
+        "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
         "only for a fixed colour, never both; `tag` for provisional metrics.",
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
         "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
         "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
         "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
-        "The `default` preset header is 'plain': hero eyebrow hidden there.",
+        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
-        "- Chart: donut + `centerText` (donut only; half gauge ignores it) for a total over <= 5 parts; "
+        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
         "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
         "'split' for status proportions; 'ranked' for top-N.",
         "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
@@ -96,7 +96,7 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
         lines.append(
             "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete "
             "source (never a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
-            "M/D/YYYY; `param` stays for re-query."
+            "M/D/YYYY; `param` re-queries."
         )
     return "\n".join(lines)
 
