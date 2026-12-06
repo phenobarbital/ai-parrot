@@ -68,6 +68,13 @@ def test_no_bedrock_key_keeps_conf_aws_keys(conf_aws_keys: None, monkeypatch: py
     assert (backend.aws_access_key, backend.aws_secret_key) == ("AKIA-S3", "s3-secret")
 
 
+def test_empty_bedrock_key_is_no_key(conf_aws_keys: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(anthropic_client_module, "AWS_BEARER_TOKEN_BEDROCK", "")
+    backend = AnthropicClient(backend="bedrock")._backend
+    assert backend.api_key is None
+    assert (backend.aws_access_key, backend.aws_secret_key) == ("AKIA-S3", "s3-secret")
+
+
 @pytest.mark.asyncio
 async def test_bedrock_backend_passes_only_the_key_to_the_sdk() -> None:
     sdk = MagicMock()
