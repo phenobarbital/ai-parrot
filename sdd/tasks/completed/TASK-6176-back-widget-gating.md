@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-983 — A2UI catalog — drill, tabs and selection phases
 **Spec**: `sdd/specs/a2ui-catalog-drill-navigation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -224,10 +224,8 @@ def test_back_widget_kept_when_drill_open(monkeypatch):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback, no coder MCP)
+**Date**: 2026-12-06
+**Notes**: Added `offered_reaction_args` (back loses `widget` while drill closed; `clear.scope` gains selection/drill by phase), `_strip_back_widget` in `_analyze` (soft UNKNOWN_PROP, key dropped, all origins) and `_check_action` ignores `widget` while drill closed. Strip mutation-checked (reverting the call turns the new tests red). Committed artifact unchanged; test_export_artifact green. Pre-existing ruff B007 at `_conformance.py:1097` left untouched.
 
 **Deviations from spec**: none

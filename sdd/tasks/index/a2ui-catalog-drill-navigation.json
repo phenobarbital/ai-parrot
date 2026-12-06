@@ -44,7 +44,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -52,8 +52,9 @@
       "parallelism_notes": "first wave: adds offered_reaction_args (_interactions.py) used by TASK-6178 tests and TASK-6180's export",
       "assigned_to": null,
       "started_at": "2026-12-06T06:43:40+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6176-back-widget-gating.md"
+      "completed_at": "2026-12-06T06:44:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6176-back-widget-gating.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6177",
