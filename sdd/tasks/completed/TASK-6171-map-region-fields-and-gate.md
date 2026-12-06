@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-982 — A2UI catalog: Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 **Spec**: `sdd/specs/a2ui-map-regions-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -298,4 +298,4 @@ mutation, artifact unchanged.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified. 7 new tests + test_filterbar_gate + test_map_bubbles green (58 passed). Mutation check: replacing the pop with `pass` turned the closed-gate and artifact tests red. Artifact/lock untouched, no baseline changed. Fixture fix: MapColumn needs `title`; enum test asserts the error loc so it cannot pass for the wrong reason. Pre-existing ruff B905 at outputs.py:607 left alone (out of scope).

@@ -45,7 +45,7 @@
       "feature_id": "FEAT-982",
       "feature": "a2ui-map-regions-catalog",
       "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -53,8 +53,9 @@
       "parallelism_notes": "no dependency: adds MapLayer fields (models/outputs.py) and MAP_REGIONS/MAP_REGION_PROPS + the offered_schema strip (_interactions.py); new test file only",
       "assigned_to": null,
       "started_at": "2026-12-06T06:42:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6171-map-region-fields-and-gate.md"
+      "completed_at": "2026-12-06T06:43:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6171-map-region-fields-and-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6172",
