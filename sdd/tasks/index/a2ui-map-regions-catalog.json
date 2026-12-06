@@ -64,7 +64,7 @@
       "feature_id": "FEAT-982",
       "feature": "a2ui-map-regions-catalog",
       "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -74,8 +74,9 @@
       "parallelism_notes": "depends on TASK-6171: reads _interactions.MAP_REGIONS and MAP_REGION_PROPS and validates the new MapLayer fields; edits _conformance.py and creates _conformance_map.py",
       "assigned_to": null,
       "started_at": "2026-12-06T06:42:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6172-map-region-conformance.md"
+      "completed_at": "2026-12-06T06:44:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6172-map-region-conformance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6173",
