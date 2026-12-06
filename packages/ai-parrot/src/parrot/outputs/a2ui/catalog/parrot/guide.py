@@ -17,7 +17,7 @@ from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
 
 __all__ = ["GUIDE_MAX_CHARS", "build_guide"]
 
-GUIDE_MAX_CHARS: Final[int] = 10_600  # FEAT-979: was 10_500 (+hero titleStyle phrase); FEAT-967: was 9_000; the shared FEAT-1078 golden alone is ~1.1k chars
+GUIDE_MAX_CHARS: Final[int] = 10_500  # FEAT-967: was 9_000; the shared FEAT-1078 golden alone is ~1.1k chars
 
 DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
 
@@ -72,22 +72,22 @@ def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
 def _variants(enabled: frozenset[str], levels: int) -> str:
     aggregate = (
         " `aggregate` {source: table/chart id, column, fn} when it must follow a cross-filter on a report page "
-        "or static canvas (`value` stays the initial figure; a linked canvas ignores it)."
+        "or static canvas (`value` is the initial figure; a linked canvas ignores it)."
         if "cross-filter" in enabled
         else ""
     )
     lines = [
         "Variants:",
         "- KPICard: one headline number." + aggregate + " `sub` for the count behind it (<= 80 chars); "
-        "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
+        "`thresholds` for known cut-offs (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
         "only for a fixed colour, never both; `tag` for provisional metrics.",
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
         "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
         "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
         "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
-        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
+        "The `default` preset header is 'plain': hero eyebrow hidden there.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
-        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
+        "- Chart: donut + `centerText` (donut only; half gauge ignores it) for a total over <= 5 parts; "
         "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
         "'split' for status proportions; 'ranked' for top-N.",
         "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
@@ -114,7 +114,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
     )
     if "cross-filter" in enabled:
         lines.append(
-            "- A KPI follows a filter only through `aggregate`; a literal `value` alone does not narrow."
+            "- A KPI follows a filter only via `aggregate`; a literal `value` never narrows."
         )
     missing = [
         label
@@ -122,7 +122,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
         if feature not in enabled
     ]
     if missing:
-        lines.append(f"- Not available yet: {', '.join(missing)}. Put detail in the page instead.")
+        lines.append(f"- Not available yet: {', '.join(missing)}. Put detail in the page.")
     return "\n".join(lines)
 
 
