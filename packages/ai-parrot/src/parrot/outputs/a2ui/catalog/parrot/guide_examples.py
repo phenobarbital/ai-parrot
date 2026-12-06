@@ -532,6 +532,36 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             },
         ),
     },
+    # FEAT-982 G4 - US state choropleth (fixture-only; deferred: map-regions).
+    "map_regions_choropleth": {
+        "requires": frozenset({"map-regions"}),
+        "guide": False,
+        "surface": _doc(
+            [
+                {
+                    "id": "root",
+                    "component": "Map",
+                    "title": "Claims by state",
+                    "layers": [
+                        {
+                            "layer": "states",
+                            "dataShape": "rows",
+                            "regions": "us-states",
+                            "regionField": "state",
+                            "valueField": "claims",
+                            "colorScale": "heat",
+                            "columns": [
+                                {"name": "state", "type": "string", "title": "State"},
+                                {"name": "claims", "type": "integer", "title": "Claims"},
+                            ],
+                            "data": {"path": "/states"},
+                        }
+                    ],
+                }
+            ],
+            {"states": [{"state": "TX", "claims": 42}, {"state": "CA", "claims": 37}, {"state": "NY", "claims": 18}]},
+        ),
+    },
     # FEAT-977 D8 - grouped ledger with a ▲▼ indicator column and a row click that filters a chart
     # (fixture-only; deferred: grouped-interactions).
     "grouped_indicator_click": {

@@ -40,7 +40,7 @@
       "feature_id": "FEAT-980",
       "feature": "a2ui-page-finish-catalog",
       "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "Wave 1, no prerequisite symbol. Owns infocard.py and creates test_infocard_logo.py; parallel feature edits of infocard.py are resolved at merge.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6184-infocard-logo-schema.md"
+      "completed_at": "2026-12-06T06:59:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6184-infocard-logo-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6185",
@@ -58,7 +59,7 @@
       "feature_id": "FEAT-980",
       "feature": "a2ui-page-finish-catalog",
       "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -66,8 +67,9 @@
       "parallelism_notes": "Wave 1, no prerequisite symbol. Owns datatable.py and creates test_datatable_page_size.py; shares no file with TASK-6184/6186.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6185-datatable-page-size-schema.md"
+      "completed_at": "2026-12-06T06:59:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6185-datatable-page-size-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6186",
@@ -76,7 +78,7 @@
       "feature_id": "FEAT-980",
       "feature": "a2ui-page-finish-catalog",
       "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -84,8 +86,9 @@
       "parallelism_notes": "Wave 1: guide.py is text-only and imports no schema dict, so it does not need TASK-6184/6185. Owns guide.py and creates test_guide_page_finish.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6186-guide-page-finish.md"
+      "completed_at": "2026-12-06T06:59:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6186-guide-page-finish.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6187",
@@ -94,7 +97,7 @@
       "feature_id": "FEAT-980",
       "feature": "a2ui-page-finish-catalog",
       "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -106,8 +109,9 @@
       "parallelism_notes": "Documents logo from TASK-6184 (infocard.py), pageSize/showCount from TASK-6185 (datatable.py) and quotes the guide wording from TASK-6186 (guide.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6187-page-finish-docs.md"
+      "completed_at": "2026-12-06T06:59:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6187-page-finish-docs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6188",

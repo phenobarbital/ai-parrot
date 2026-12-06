@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-982 — A2UI catalog: Map region choropleth (`regions`, `regionField`, `valueField`, `colorScale`)
 **Spec**: `sdd/specs/a2ui-map-regions-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6171
@@ -300,4 +300,4 @@ See the blueprint. Cases: closed hides + byte equality, open shows, summary, exa
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Done. Gated D6 sentence, `regions=`/`value=` summary parts, fixture-only `map_regions_choropleth` example, `"map-regions"` added to `enable_all_features`. Closed-gate instructions byte-identical (test asserts `renderer). Optional `viewport``). Printed guide and GUIDE_MAX_CHARS untouched. Mutation-checked (drop `⟦map-regions|` prefix, drop `regions=` part → red). Ran all 7 validation commands + sibling tests: 230 passed, 3 pre-existing xfails; 1 PRE-EXISTING failure: conformance/test_agent_output_golden.py::test_the_gate_is_closed_by_default_so_phase1_fixtures_use_the_fixture asserts ENABLED_FEATURES == {cross-filter, filterbar-v2} but dev already enables overlays and nested-grouping (unrelated to this feature; not fixed). No baseline changed. Pre-existing ruff B905 in guide_examples.py:339 untouched.
