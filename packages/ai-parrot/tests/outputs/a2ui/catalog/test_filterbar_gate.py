@@ -85,6 +85,11 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
 }
 
 
+# Components ADDED after the baseline by an independent, reviewed feature: their entry and their own
+# ``<Name>: `` instructions line are the only allowed additions. FEAT-981: PhotoGallery.
+REVIEWED_NEW_COMPONENTS: tuple[str, ...] = ("PhotoGallery",)
+
+
 def _offered(name: str) -> dict:
     return ix.offered_schema(name, get_component(name).definition.schema_)
 
@@ -150,6 +155,12 @@ def test_offered_off_is_byte_identical(monkeypatch):
             patched.setdefault("$defs", {})[def_name] = live["components"][name]["$defs"][def_name]
         assert live["components"][name] == patched, f"{name}: changed beyond its declared properties"
         expected["components"][name] = patched
+    for name in REVIEWED_NEW_COMPONENTS:
+        assert name not in expected["components"], f"{name}: no longer new"
+        live["components"].pop(name)
+        kept = [ln for ln in live["instructions"].split("\n") if not ln.startswith(f"{name}: ")]
+        assert len(kept) == len(live["instructions"].split("\n")) - 1, name
+        live["instructions"] = "\n".join(kept)
     # each migrated component's instructions line may differ only by its declared insertion
     live_lines = live["instructions"].split("\n")
     expected_lines = expected["instructions"].split("\n")
