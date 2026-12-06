@@ -1,0 +1,82 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "open",
+          "views"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "component": "KPICard",
+        "format": "number",
+        "id": "open",
+        "interactions": {
+          "kpiClick": {
+            "functionCall": {
+              "args": {
+                "index": 1,
+                "tabs": "views"
+              },
+              "call": "selectTab"
+            }
+          }
+        },
+        "label": "Open incidents",
+        "value": 14
+      },
+      {
+        "component": "Tabs",
+        "id": "views",
+        "tabs": [
+          {
+            "child": "summary",
+            "title": "Summary"
+          },
+          {
+            "child": "detail",
+            "title": "Detail"
+          }
+        ]
+      },
+      {
+        "component": "Text",
+        "id": "summary",
+        "text": "Incidents by severity"
+      },
+      {
+        "columns": [
+          {
+            "name": "incident"
+          },
+          {
+            "name": "severity"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/incidents"
+        },
+        "id": "detail",
+        "title": "Incidents"
+      }
+    ],
+    "dataModel": {
+      "incidents": [
+        {
+          "incident": "INC-1",
+          "severity": "high"
+        },
+        {
+          "incident": "INC-2",
+          "severity": "low"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

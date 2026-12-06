@@ -331,6 +331,71 @@ EXAMPLES: Final[dict[str, dict[str, Any]]] = {
             {"spend": [{"category": "Fuel", "month": "2026-10", "item": "Diesel", "spend": 410}]},
         ),
     },
+    # E-tabs - a KPI click opens the detail tab (Pokemon Incident shape; deferred: tabs).
+    "tabs_detail": {
+        "guide": False,  # FEAT-983: no room under GUIDE_MAX_CHARS (all-features guide is within ~25 chars of it)
+        "requires": frozenset({"tabs"}),
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["open", "views"]},
+                {
+                    "id": "open",
+                    "component": "KPICard",
+                    "label": "Open incidents",
+                    "value": 14,
+                    "format": "number",
+                    "interactions": {
+                        "kpiClick": {"functionCall": {"call": "selectTab", "args": {"tabs": "views", "index": 1}}}
+                    },
+                },
+                {
+                    "id": "views",
+                    "component": "Tabs",
+                    "tabs": [{"title": "Summary", "child": "summary"}, {"title": "Detail", "child": "detail"}],
+                },
+                {"id": "summary", "component": "Text", "text": "Incidents by severity"},
+                {
+                    "id": "detail",
+                    "component": "DataTable",
+                    "title": "Incidents",
+                    "columns": [{"name": "incident"}, {"name": "severity"}],
+                    "data": {"path": "/incidents"},
+                },
+            ],
+            {"incidents": [{"incident": "INC-1", "severity": "high"}, {"incident": "INC-2", "severity": "low"}]},
+        ),
+    },
+    # E-select - a row click selects a store, shown in the page via /$selection/ (Directory shape; deferred: selection).
+    "select_detail": {
+        "guide": False,  # FEAT-983: no room under GUIDE_MAX_CHARS (all-features guide is within ~25 chars of it)
+        "requires": frozenset({"selection"}),
+        "surface": _doc(
+            [
+                {"id": "root", "component": "Column", "children": ["stores", "picked"]},
+                {
+                    "id": "stores",
+                    "component": "DataTable",
+                    "title": "Stores",
+                    "columns": [{"name": "store"}, {"name": "name"}],
+                    "data": {"path": "/stores"},
+                    "interactions": {
+                        "rowClick": {
+                            "functionCall": {
+                                "call": "select",
+                                "args": {
+                                    "scope": "store",
+                                    "key": {"path": "/$event/rowKey"},
+                                    "context": {"name": {"path": "/$event/row/name"}},
+                                },
+                            }
+                        }
+                    },
+                },
+                {"id": "picked", "component": "Text", "text": {"path": "/$selection/store/name"}},
+            ],
+            {"stores": [{"store": "S1", "name": "Downtown"}, {"store": "S2", "name": "Airport"}]},
+        ),
+    },
     # E3b - the grouped table with 3 levels (deferred: nested-grouping).
     "nested_grouped_table_3": {
         "requires": frozenset({"nested-grouping"}),

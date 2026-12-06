@@ -33,7 +33,7 @@ _REACTION_TEXT: Final[dict[str, str]] = {
         "multi-select. excludeSelf defaults true."
     ),
     "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; never clears FilterBar filters.",
-    "select": "`select` {scope, key}: records the selected entity.",
+    "select": "`select` {scope, key, context?}: read at /$selection/",
     "openOverlay": (
         "`openOverlay` {contentId (literal id of detached content), presentation, title, filters, context}: "
         "overlay, at most 4 deep."
