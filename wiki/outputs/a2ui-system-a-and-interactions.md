@@ -253,6 +253,17 @@ first); `asOf`/`asOfLabel` apply. An older renderer shows the default card.
 {"id": "banner", "component": "InfoCard", "variant": "banner", "title": "Actuals as of October 2026"}
 ```
 
+### Hero title style (`titleStyle`)
+
+(catalog 1.7.0) `InfoCard.titleStyle` picks the hero title face: `plain` (the page's sans heading, upright,
+no underline) or `editorial` (serif, italic, bold, underlined). Omitted means `plain` under System A, so producers set it only for an editorial source.
+Of Carlos's 89 dashboards, 14 use the editorial face and 75 the plain one. It only applies to `variant: "hero"`; an
+invalid value is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-svelte FEAT-1086.
+
+```json
+{"id": "hero", "component": "InfoCard", "variant": "hero", "title": "Labor Billing", "titleStyle": "editorial"}
+```
+
 ### Map bubbles (`sizeField`, `colorField`)
 
 A `MapLayer` may set `sizeField` (a numeric column; radius ~ sqrt(value)) and `colorField` (a categorical column;

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-979 — A2UI catalog: per-dashboard hero title style (`InfoCard.titleStyle`)
 **Spec**: `sdd/specs/a2ui-hero-title-style.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6158, TASK-6159 — **and navigator-svelte FEAT-1086 M1 merged on its `dev` (external gate)**
@@ -168,4 +168,9 @@ Commit as `feat(a2ui-hero-title-style): TASK-6160 — parrot-catalog 1.7.0`. Nev
 
 ## Completion Note
 
-(to be filled by the implementer)
+Gate: navigator-svelte FEAT-1086 M1 verified merged via `gh api repos/Trocdigital/navigator-svelte/pulls/2489` (merged=true, base=dev, merged_at 2026-12-06T05:07:51Z), merge sha 58e09e482ecbbad17d4425695cb0be5599bfe798 (not present in the local navigator-svelte clone, which was not fetched; nothing in it was touched).
+Done: PARROT_CATALOG_VERSION 1.7.0; artifact + lock regenerated with `export --write` (InfoCard key path: components/InfoCard/properties/titleStyle); `export --check` rc=0; `check_catalog_version.py`: "schema changed, version bumped 1.6.0 -> 1.7.0". test_export_artifact pin updated; test_enum_in_artifact added (parses JSON); wiki heading line "(catalog 1.7.0)".
+Mutation check of test_enum_in_artifact (on a deepcopy of the parsed dict): dropping titleStyle and reducing the enum both make the assertion fail.
+Validation Commands pytest set: 139 passed, 3 xfailed (test_committed_artifact_is_fresh green).
+Re-vendor proof on SCRATCH copies (only the a2ui subtrees were copied, to the session scratchpad; real checkouts only read): `revendor.py --target svelte --path <scratch>/svelte` and `--target report-builder --path <scratch>/rb --subdir reportbuilder/schemas/a2ui_catalog` both exited cleanly with no output beyond navconfig warnings; both vendored parrot_catalog.json carry title parrot-catalog@1.7.0 and titleStyle (2 occurrences each).
+Note: the real navigator-svelte/report-builder worktrees show unrelated pre-existing untracked files; not caused by this task.

@@ -27,6 +27,12 @@ BASELINE = json.loads(
     (Path(__file__).resolve().parent.parent / "fixtures" / "filterbar_gate_legacy.json").read_text(encoding="utf-8")
 )
 _SPEC_DIR = Path(export.__file__).resolve().parent / "parrot" / "spec"
+# Text inserted into an UNGATED guide line by an independent, reviewed feature. The closed-gate guide must equal
+# the baseline once each insert (present exactly once) is removed, so any other change still fails this gate.
+# FEAT-979: InfoCard hero ``titleStyle``.
+REVIEWED_GUIDE_INSERTS: tuple[str, ...] = (
+    "; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain)",
+)
 # Components whose schema changed after the baseline through an independent, reviewed feature
 # (never FilterBar/DataTable, which this gate owns). FEAT-972: KPICard ``trend``/``comparisonPeriod`` bindings.
 # Each entry names exactly which schema properties changed and the text inserted into the component's
@@ -54,12 +60,14 @@ REVIEWED_MIGRATIONS: dict[str, dict[str, Any]] = {
             "bar). ",
         ),
     },
-    # FEAT-977: InfoCard variant banner
+    # FEAT-977: InfoCard variant banner; FEAT-979: hero titleStyle
     "InfoCard": {
-        "properties": ("variant",),
+        "properties": ("variant", "titleStyle"),
         "instructions_inserts": (
             "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
             "'Actuals as of October 2026'). ",
+            "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
+            "omitted means 'plain' (sans, upright) under System A. ",
         ),
     },
     # FEAT-977: MapLayer sizeField / colorField
@@ -114,13 +122,21 @@ def test_offered_off_is_byte_identical(monkeypatch):
     assert list(_offered("FilterBar")["properties"]["filters"]["items"]["properties"]) == list(
         FILTERBAR_LEGACY_ITEM_SCHEMA["properties"]
     )
-    assert build_guide() == BASELINE["guide"]
+    guide = build_guide()
+    for insert in REVIEWED_GUIDE_INSERTS:
+        assert guide.count(insert) == 1, insert
+        guide = guide.replace(insert, "")
+    assert guide == BASELINE["guide"]
     artifact, lock = export.render_artifact()
     # The fixture is immutable (FEAT-967). Independent, separately reviewed migrations of OTHER components
     # are declared in REVIEWED_MIGRATIONS: those component entries are taken from the live artifact, and
     # everything else must still be byte-identical to the baseline.
     live = json.loads(artifact)
     expected = json.loads(BASELINE["artifact"])
+    # the artifact's instructions embed the closed-gate guide: drop its reviewed inserts the same way
+    for insert in REVIEWED_GUIDE_INSERTS:
+        assert live["instructions"].count(insert) == 1, insert
+        live["instructions"] = live["instructions"].replace(insert, "")
     assert not {"FilterBar", "DataTable"} & REVIEWED_MIGRATIONS.keys()
     for name, migration in REVIEWED_MIGRATIONS.items():
         assert live["components"][name] != expected["components"][name], f"{name}: stale migration entry"
