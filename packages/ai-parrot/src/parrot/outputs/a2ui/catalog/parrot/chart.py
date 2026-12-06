@@ -69,7 +69,7 @@ CHART_INSTRUCTIONS = (
     "segment; with `splitSeries` each small chart emits its own; with `seriesTypes` every mark emits; "
     "`layout` 'half' is a width hint only.⟧"
     "⟦drill| `drill` {levels (2-4 columns, levels[0] must equal `x`), breadcrumb?, aggregate?}: needs the row-level "
-    "data, one row per leaf, never pre-aggregated by `x`; pointClick `drillInto`, blankClick `back {widget}`.⟧"
+    "data, one row per leaf, never pre-aggregated by `x`; pointClick drillInto, blankClick back {widget}.⟧"
     " Display-only."
 )
 
