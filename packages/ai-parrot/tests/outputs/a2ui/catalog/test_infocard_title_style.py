@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from parrot.outputs.a2ui.catalog import validate_envelope
 from parrot.outputs.a2ui.catalog._conformance import validate_components
 from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, ProducerOrigin
@@ -9,6 +12,8 @@ from parrot.outputs.a2ui.catalog.parrot.guide import GUIDE_MAX_CHARS, build_guid
 from parrot.outputs.a2ui.catalog.parrot.guide_examples import EXAMPLES
 from parrot.outputs.a2ui.catalog.parrot.infocard import INFOCARD_INSTRUCTIONS, INFOCARD_SCHEMA, InfoCardComponent
 from parrot.outputs.a2ui.models import Component, CreateSurface
+
+ARTIFACT = Path(__file__).resolve().parents[4] / "src/parrot/outputs/a2ui/catalog/parrot/spec/parrot_catalog.json"
 
 
 def _hero(**extra):
@@ -23,6 +28,13 @@ def test_enum_in_schema():
     prop = INFOCARD_SCHEMA["properties"]["titleStyle"]
     assert prop["enum"] == ["editorial", "plain"]
     assert "titleStyle" not in INFOCARD_SCHEMA["required"]
+
+
+def test_enum_in_artifact():
+    document = json.loads(ARTIFACT.read_text(encoding="utf-8"))
+    info_card = document["components"]["InfoCard"]
+    assert info_card["properties"]["titleStyle"]["enum"] == ["editorial", "plain"]
+    assert "titleStyle" not in info_card.get("required", [])
 
 
 def test_valid_kept_invalid_dropped():

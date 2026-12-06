@@ -46,7 +46,7 @@ def test_artifact_validates_and_carries_the_version():
     schema = load_spec("catalog_definition")
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls(schema, registry=schema_registry()).validate(document)
-    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.6.0"
+    assert document["title"] == f"parrot-catalog@{PARROT_CATALOG_VERSION}" == "parrot-catalog@1.7.0"
 
 
 def test_lock_is_consistent_with_the_artifact():
