@@ -229,10 +229,14 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
     "select": {
         "type": "object",
         "additionalProperties": False,
-        "description": "Records the selected entity for a named scope; has no reader until master/detail ships.",
+        "description": (
+            "Records the selected entity for a named scope, read at /$selection/<scope>/key and "
+            "/$selection/<scope>/<contextKey>; re-selecting the same key clears it."
+        ),
         "properties": {
             "scope": {"type": "string", "description": "Name of the selection scope."},
             "key": _DYNAMIC_STRING,
+            "context": {"type": "object", "additionalProperties": _DYNAMIC_STRING},
         },
         "required": ["scope", "key"],
     },
@@ -301,6 +305,25 @@ for _name in DEFINED_REACTIONS:
     )
 
 
+DRILL_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "In-place drill: clicking a category regroups this chart by the next level (needs row-level data).",
+    "properties": {
+        "levels": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 2,
+            "maxItems": 4,
+            "uniqueItems": True,
+        },
+        "breadcrumb": {"type": "boolean", "default": True},
+        "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "countDistinct"], "default": "sum"},
+    },
+    "required": ["levels"],
+}
+
+
 def reaction_args_schema(name: str) -> dict[str, Any]:
     """Return a deep copy of the argument schema of reaction ``name``.
 
@@ -308,6 +331,25 @@ def reaction_args_schema(name: str) -> dict[str, Any]:
         KeyError: If ``name`` is not one of :data:`DEFINED_REACTIONS`.
     """
     return copy.deepcopy(_ARGS[name])
+
+
+def offered_reaction_args(name: str) -> dict[str, Any]:
+    """Args schema of reaction ``name`` limited to the enabled phase (FEAT-983 D4, D6).
+
+    ``back`` loses ``widget`` while ``drill`` is closed; ``clear.scope`` offers ``selection`` and ``drill``
+    only with their features. Read lazily from ``ENABLED_FEATURES``; never mutates ``_ARGS``.
+
+    Raises:
+        KeyError: If ``name`` is not one of :data:`DEFINED_REACTIONS`.
+    """
+    schema = copy.deepcopy(_ARGS[name])
+    props = schema.get("properties", {})
+    if name == "back" and "drill" not in ENABLED_FEATURES:
+        props.pop("widget", None)
+    if name == "clear" and isinstance(props.get("scope"), dict):
+        extra = [value for value in ("selection", "drill") if value in ENABLED_FEATURES]
+        props["scope"]["enum"] = ["filters", "all", *extra]
+    return schema
 
 
 def _action_schema() -> dict[str, Any]:
@@ -392,6 +434,8 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         return out
     if component == "KPICard" and "cross-filter" not in ENABLED_FEATURES:
         props.pop("aggregate", None)
+    if component == "Chart" and "drill" not in ENABLED_FEATURES:
+        props.pop("drill", None)
     if "interactions" in props or component in EVENT_REACTIONS:
         narrowed = interactions_schema(component)
         if narrowed is None:

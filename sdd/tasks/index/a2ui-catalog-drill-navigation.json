@@ -44,16 +44,17 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "first wave: adds offered_reaction_args (_interactions.py) used by TASK-6178 tests and TASK-6180's export",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6176-back-widget-gating.md"
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:44:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6176-back-widget-gating.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6177",
@@ -62,7 +63,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -71,9 +72,10 @@
       "parallel": false,
       "parallelism_notes": "depends on TASK-6176: both edit _interactions.py, _conformance.py and test_interactions.py; exclusive because it edits tests/outputs/a2ui/conftest.py (enable_all_features) that every a2ui test loads",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6177-chart-drill-schema.md"
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:47:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6177-chart-drill-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6178",
@@ -82,7 +84,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -91,9 +93,10 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6177: imports DRILL_INVALID's import block in _conformance.py and edits base.py/_interactions.py after it; uses offered_reaction_args (TASK-6176) in test_conformance_interactions.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6178-select-context-tab-index.md"
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:49:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6178-select-context-tab-index.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6179",
@@ -102,7 +105,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -111,9 +114,10 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6178: E-select golden needs select.context (TASK-6178) to validate; edits chart.py after TASK-6177",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6179-guide-examples-goldens.md"
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:58:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6179-guide-examples-goldens.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6180",

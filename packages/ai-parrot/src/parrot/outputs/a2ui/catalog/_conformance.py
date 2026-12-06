@@ -25,6 +25,7 @@ from parrot.outputs.a2ui.catalog.base import (
     AGGREGATE_INVALID,
     AGGREGATE_SOURCE_DANGLING,
     DEFAULT_CATALOG_ID,
+    DRILL_INVALID,
     EVENT_NOT_EMITTED_BY_VARIANT,
     FILTER_CONTROL_UNKNOWN,
     FILTER_KEY_DUPLICATE,
@@ -42,6 +43,7 @@ from parrot.outputs.a2ui.catalog.base import (
     OVERLAY_DEPTH_EXCEEDED,
     REACTION_NOT_ALLOWED_ON_EVENT,
     REACTION_NOT_YET_AVAILABLE,
+    TAB_INDEX_OUT_OF_RANGE,
     UNKNOWN_EXTENSION,
     UNKNOWN_PROP,
     UNKNOWN_REACTION,
@@ -61,8 +63,8 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import (
     MAX_OVERLAY_DEPTH,
     POINT_CLICK_CHART_TYPES,
     max_group_levels,
+    offered_reaction_args,
     offered_schema,
-    reaction_args_schema,
     shipped_reactions,
 )
 from parrot.outputs.a2ui.models import Action, Component
@@ -367,6 +369,32 @@ def _check_pivot_gate(comp: dict[str, Any], findings: list[_Finding]) -> None:
             )
 
 
+def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-983 D4: drop ``back.widget`` (soft UNKNOWN_PROP) while ``drill`` is closed."""
+    interactions = comp.get("interactions")
+    if not isinstance(interactions, dict):
+        return
+    for event, value in interactions.items():
+        for action in value if isinstance(value, list) else [value]:
+            call_obj = action.get("functionCall") if isinstance(action, dict) else None
+            args = call_obj.get("args") if isinstance(call_obj, dict) else None
+            if not (isinstance(call_obj, dict) and call_obj.get("call") == "back" and isinstance(args, dict)):
+                continue
+            if "widget" not in args:
+                continue
+            args.pop("widget")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"Component {comp.get('component')!r} (id={comp.get('id')!r}): `back.widget` needs the "
+                    "drill feature, which is not available in this version; dropped (`back` closes the top overlay).",
+                    comp,
+                    f"interactions.{event}.widget",
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -528,6 +556,8 @@ def _analyze(
         and resolved in (BASIC_CATALOG_ID, DEFAULT_CATALOG_ID)
     ):
         _check_text_extensions(comp, findings)
+    if resolved == DEFAULT_CATALOG_ID and "drill" not in _ix.ENABLED_FEATURES:
+        _strip_back_widget(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
     if resolved == DEFAULT_CATALOG_ID and name == "Map":
@@ -554,7 +584,14 @@ _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 
 #: Findings about relations between components: re-checked for unchanged components on a partial update.
 _CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
-    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING, FILTER_TARGET_UNKNOWN}
+    {
+        INTERACTION_TARGET_DANGLING,
+        INTERACTION_TARGET_TYPE,
+        AGGREGATE_SOURCE_DANGLING,
+        FILTER_TARGET_UNKNOWN,
+        TAB_INDEX_OUT_OF_RANGE,
+        DRILL_INVALID,
+    }
 )
 _FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map", "PhotoGallery"})
 
@@ -593,6 +630,89 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
         if comp.get("truncated") or comp.get("totalRows") is not None:
             return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"
     return None
+
+
+def _check_drill(comp: dict[str, Any]) -> list[dict[str, Any]]:
+    """FEAT-983 D3 (drill open): well-formed levels, ``x == levels[0]``, clickable type and no variant."""
+    owner = str(comp.get("id"))
+    drill = comp.get("drill")
+    where = f"Chart {owner!r}: drill"
+    if _is_binding(drill):
+        return [_hard(DRILL_INVALID, f"{where} must be a literal object, not a binding.", owner)]
+    errors = sorted(
+        jsonschema.Draft202012Validator(_ix.DRILL_SCHEMA).iter_errors(drill),
+        key=lambda e: [str(p) for p in e.path],
+    )
+    if errors:
+        detail = "; ".join(f"{'/'.join(str(p) for p in e.path) or 'drill'}: {e.message[:120]}" for e in errors[:3])
+        return [_hard(DRILL_INVALID, f"{where} is invalid ({detail}). levels: 2-4 unique column names.", owner)]
+    issues: list[dict[str, Any]] = []
+    levels = drill["levels"]
+    if comp.get("x") != levels[0]:
+        issues.append(
+            _hard(
+                DRILL_INVALID,
+                f"{where}.levels[0] must equal the chart `x` (got x={comp.get('x')!r}, levels[0]={levels[0]!r}).",
+                owner,
+            )
+        )
+    problem = _variant_problem(comp, "pointClick")
+    if problem:
+        issues.append(_hard(DRILL_INVALID, f"{where} needs a chart that emits point clicks: {problem}.", owner))
+    return issues
+
+
+def _check_drill_targets(
+    call: str,
+    args: Mapping[str, Any],
+    comp: dict[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    *,
+    owner: str,
+) -> list[dict[str, Any]]:
+    """FEAT-983 D3: ``drillInto.widget`` (default: the emitter) and ``back.widget`` must name a Chart with ``drill``."""
+    if call == "drillInto":
+        target_id = args.get("widget", owner)
+    elif call == "back" and "widget" in args:
+        target_id = args["widget"]
+    else:
+        return []
+    if not isinstance(target_id, str):
+        return []
+    target = comp if target_id == owner else by_id.get(target_id)
+    if target is None or target.get("component") != "Chart":
+        return []  # dangling / wrong type: reported by _check_targets
+    if target.get("drill") is None:
+        return [
+            _hard(
+                DRILL_INVALID,
+                f"{call} on {owner!r} targets chart {target_id!r}, which declares no `drill`.",
+                owner,
+            )
+        ]
+    return []
+
+
+def _check_tab_index(
+    args: Mapping[str, Any], by_id: Mapping[str, dict[str, Any]], *, owner: str
+) -> list[dict[str, Any]]:
+    """FEAT-983 D7: a literal ``selectTab.index`` must be below the target ``Tabs``' tab count."""
+    index = args.get("index")
+    tabs_id = args.get("tabs")
+    target = by_id.get(tabs_id) if isinstance(tabs_id, str) else None
+    if isinstance(index, bool) or not isinstance(index, int) or target is None or target.get("component") != "Tabs":
+        return []
+    tabs = target.get("tabs")
+    if isinstance(tabs, list) and index >= len(tabs):
+        return [
+            _hard(
+                TAB_INDEX_OUT_OF_RANGE,
+                f"selectTab on {owner!r}: index {index} is out of range for Tabs {tabs_id!r} "
+                f"({len(tabs)} tabs, valid 0-{len(tabs) - 1}).",
+                owner,
+            )
+        ]
+    return []
 
 
 def _check_targets(
@@ -709,8 +829,10 @@ def _check_action(
     args = {} if args is None else args
     if not isinstance(args, dict):
         return [_hard(INVALID_REACTION_ARGS, f"{where}: {call}.args must be an object.", owner)]
+    if call == "back" and "drill" not in _ix.ENABLED_FEATURES:
+        args = {k: v for k, v in args.items() if k != "widget"}  # soft-dropped by _strip_back_widget (FEAT-983 D4)
     errors = sorted(
-        jsonschema.Draft202012Validator(reaction_args_schema(call)).iter_errors(args),
+        jsonschema.Draft202012Validator(offered_reaction_args(call)).iter_errors(args),
         key=lambda e: [str(p) for p in e.path],
     )
     if errors:
@@ -718,7 +840,12 @@ def _check_action(
             f"{'/'.join(str(p) for p in e.path) or 'args'}: {e.message[:120]}" for e in errors[:3]
         )
         return [_hard(INVALID_REACTION_ARGS, f"{where}: invalid {call} arguments ({detail}).", owner)]
-    return _check_targets(call, args, by_id, complete=complete, owner=owner)
+    targets = _check_targets(call, args, by_id, complete=complete, owner=owner)
+    if call == "selectTab":
+        targets = targets + _check_tab_index(args, by_id, owner=owner)
+    if targets or "drill" not in _ix.ENABLED_FEATURES:
+        return targets
+    return _check_drill_targets(call, args, comp, by_id, owner=owner)
 
 
 def _check_interactions(
@@ -1154,6 +1281,8 @@ def validate_components(
             complete=complete,
             allow_interactions=allow_interactions,
         )
+        if data.get("component") == "Chart" and "drill" in data and "drill" in _ix.ENABLED_FEATURES:
+            found = found + _check_drill(data)
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
         if (
@@ -1181,7 +1310,8 @@ def strip_unknown_props(
     Acts only on :data:`STRIP_COMPONENTS` (plus the LLM-origin ``Text`` extension
     rule). Unknown props, out-of-enum literals, inverted thresholds and unknown
     ``Text`` extensions are dropped; over-long strings and ``groupBy`` are
-    truncated. ``interactions``, structural fields and bindings are never touched
+    truncated. ``interactions`` is never touched, except ``back.widget`` while ``drill`` is closed (FEAT-983 D4);
+    structural fields and bindings are never touched
     and the inputs are never mutated.
 
     Returns:

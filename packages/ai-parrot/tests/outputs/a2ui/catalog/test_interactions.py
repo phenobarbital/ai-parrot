@@ -98,9 +98,9 @@ def test_offered_schema_does_not_mutate_and_prunes_aggregate(phase1, monkeypatch
 
 
 def test_fixture_restores_state(enable_all_features):
-    assert "drill" in __import__(
-        "parrot.outputs.a2ui.catalog.parrot.chart", fromlist=["CHART_SCHEMA"]
-    ).CHART_SCHEMA["properties"]
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
+
+    assert "drill" in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]
     assert ix.max_group_levels() == 4
 
 
@@ -108,7 +108,7 @@ def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
     assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
-    assert "drill" not in CHART_SCHEMA["properties"]
+    assert "drill" not in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]
 
 
 # --- TASK-5963: export of the reaction functions -----------------------------------------------
@@ -222,3 +222,23 @@ def test_function_call_instance_parity_with_validator(phase1):
         )
         issues = validate_components([chart], origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
         assert wrapper_ok == (issues == []), (call, issues)
+
+
+# --- FEAT-983 TASK-6176: offered_reaction_args --------------------------------------------------------------------
+
+
+def test_offered_back_args_follow_drill(monkeypatch):
+    assert "widget" not in ix.offered_reaction_args("back")["properties"]
+    assert "widget" in ix.reaction_args_schema("back")["properties"]  # full contract unchanged
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert "widget" in ix.offered_reaction_args("back")["properties"]
+
+
+def test_offered_clear_scope_enum_by_phase(monkeypatch):
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"selection"})
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all", "selection"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all", "selection", "drill"]
+    assert ix.reaction_args_schema("clear")["properties"]["scope"]["enum"] == ["filters", "all"]
+    assert ix.offered_reaction_args("setFilter") == ix.reaction_args_schema("setFilter")

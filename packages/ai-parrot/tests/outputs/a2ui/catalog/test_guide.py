@@ -359,3 +359,41 @@ def test_photogallery_example_validates_and_is_fixture_only():
 def test_guide_budget_for_all_example_gates():
     all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
     assert len(build_guide(all_gates)) <= GUIDE_MAX_CHARS
+
+
+# --- FEAT-983 TASK-6179: drill / tabs / selection gated sections ---------------------------------------------------
+
+
+def test_gated_sections_drill_tabs_selection(monkeypatch):
+    base = ix.ENABLED_FEATURES - {"drill", "tabs", "selection"}
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base)
+    closed = build_guide()
+    for hidden in ("`drillInto`", "`selectTab`", "`select`", "chart_drill", "/$selection/"):
+        assert hidden not in closed
+    assert "Not available yet: drill, tabs, selection" in closed
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"drill"})
+    guide = build_guide()
+    assert "`drillInto`" in guide and "chart_drill" in guide and "`selectTab`" not in guide and "`select`" not in guide
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"tabs"})
+    guide = build_guide()
+    assert "`selectTab`" in guide and "`drillInto`" not in guide and "`select`" not in guide
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"selection"})
+    guide = build_guide()
+    assert "`select` {scope, key, context?}" in guide and "`selectTab`" not in guide and "`drillInto`" not in guide
+
+
+def test_chart_instructions_drill_prose_is_gated(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot._interactions import render_instructions
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_INSTRUCTIONS
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"drill"})
+    assert "`drill`" not in render_instructions(CHART_INSTRUCTIONS)
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert "levels[0] must equal `x`" in render_instructions(CHART_INSTRUCTIONS)
+
+
+@pytest.mark.parametrize("name", ["tabs_detail", "select_detail"])
+def test_new_examples_are_fixture_only_and_validate(name, enable_all_features):
+    # Not printed: the all-features guide has ~0 chars of headroom under GUIDE_MAX_CHARS (see TASK-6179 note).
+    assert EXAMPLES[name]["guide"] is False and name not in build_guide()
+    _validate(name)

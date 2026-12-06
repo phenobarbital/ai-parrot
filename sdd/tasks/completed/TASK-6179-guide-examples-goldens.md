@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-983 — A2UI catalog — drill, tabs and selection phases
 **Spec**: `sdd/specs/a2ui-catalog-drill-navigation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6178
@@ -227,10 +227,12 @@ def test_gated_sections_drill_tabs_selection(monkeypatch): ...   # FILL IN: each
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
+**Completed by**: sdd-worker (sequential fallback, no coder MCP)
+**Date**: 2026-12-06
 **Notes**:
+- Added gated chart prose `⟦drill|…⟧` in `CHART_INSTRUCTIONS` (row-level data rule, `levels[0] == x`, `aggregate`); `select` one-liner now names `context?` and `/$selection/`; goldens `valid/tabs_detail.json` and `valid/select_detail.json` (generated from `EXAMPLES`, same serialization as `chart_drill.json`) + two `expected.json` entries (NEW baseline entries, no existing entry changed).
+- **BUDGET DECISION FOR JUAN**: the all-features guide was already ~10,489 of `GUIDE_MAX_CHARS` = 10,500 before this task, and everything else in it is production text that is also in the committed artifact, so trimming it would change `parrot_catalog.json` (forbidden tonight). The two new examples (~1.2k chars printed) therefore cannot be printed: both carry `"guide": False` (fixture-only, still validated by the golden tests). The `drillInto` one-liner is left unchanged (the row-level/aggregate wording lives in the gated chart prose instead), and the `select` line was shortened to `read at /$selection/` to stay at 10,499. The constant was NOT raised. Tomorrow: either raise the budget or trim production wording in the version-sequenced export, then flip `guide` back on for both examples.
+- `test_the_gate_is_closed_by_default_so_phase1_fixtures_use_the_fixture` (test_agent_output_golden.py:101) is red on this branch independent of this feature (it asserts the production gate is `{cross-filter, filterbar-v2}` but production already opens overlays/nested-grouping); not touched.
+- Pre-existing ruff B905 in guide_examples.py left alone. Artifact unchanged; test_export_artifact green. Mutation-checked.
 
-**Deviations from spec**: none
+**Deviations from spec**: examples not printed in the guide (budget, see above); drillInto one-liner not extended.
