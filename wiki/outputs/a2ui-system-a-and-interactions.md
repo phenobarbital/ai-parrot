@@ -276,6 +276,40 @@ non-numeric `sizeField`, is dropped with `INVALID_PROP_VALUE` (`layers.<i>.sizeF
 {"layer": "states", "dataShape": "rows", "labelField": "state", "sizeField": "headcount", "colorField": "region"}
 ```
 
+### Photo gallery (`PhotoGallery`)
+
+`PhotoGallery` (`parrot.outputs.a2ui.catalog.parrot.photogallery`) shows a captioned photo grid bound to dataset rows, the way
+`DataTable` is bound: `data` is a `{"path": "/pointer"}` binding to the rows and `urlField` names the url column. It serves
+dashboards that list photos from a query (Epson compliance gallery, Excell marketing 360, field execution report). It is a new
+parrot component, never props on the basic `Image` (that mirrors the vendored official catalog). It is display-only and
+ungated (no feature gate, no event); it is in `STRIP_COMPONENTS`, so unknown props are stripped and reported as `UNKNOWN_PROP`.
+
+| Prop | Meaning |
+|---|---|
+| `data` (required) | Binding to the row set |
+| `urlField` (required) | Column holding the image url |
+| `title` | Heading text |
+| `captionField`, `subtitleField`, `groupField` | Labels; `groupField` adds section headers, input order kept |
+| `detailFields`, `analysisField` | `[{field, label?, format?}]` and a markdown column for the lightbox pane (sanitised by the renderer) |
+| `pageSize` | Photos shown (default 24) |
+| `lazy`, `concurrency` | `viewport` (default) or `sequential`; `concurrency` 1-6 (default 2) applies to `sequential` only |
+| `thumbAspect` | `1:1`, `4:3`, `3:4`, `16:9` |
+| `lightbox`, `zoom` | Booleans, default true |
+
+`urlField` values are absolute `http(s)` urls in v1; the catalog does not validate the url shape and the renderer refuses
+anything else (a proxy for private storage is a follow-up). `lazy` and `concurrency` are renderer hints; the lightbox and zoom
+are rendered by navigator-svelte (its existing `Lightbox` with `zoomable`).
+
+The Basic Catalog lowering is a `Column` (`parrot_variant: "photo-gallery"`): an optional title `Text`, then for the first
+`pageSize` rows a `Column` of `Image` (`fit: "cover"`, `variant: "mediumFeature"`) plus a caption `Text`, tagged
+`parrot_role: "photo"`, in input order. Rows whose url is empty or not a string are skipped (not counted toward `pageSize`),
+and a binding that does not resolve lowers to the title plus a `parrot_role: "empty"` `Text`. The guide carries one
+`PhotoGallery` variant line; the `photo_gallery` example is fixture-only.
+
+```json
+{"id":"g","component":"PhotoGallery","data":{"path":"/photos"},"urlField":"photo_url","captionField":"store","lazy":"sequential"}
+```
+
 ### Indicator format and grouped `rowClick` (`grouped-interactions`, closed)
 
 `formats[column] = {kind: "indicator", up?, down?}` draws ▲ on a positive leaf value and ▼ on a negative one (tones
@@ -299,6 +333,7 @@ An `EXAMPLES` entry may carry `"guide": False`: it is still validated by every e
 by `revendor.py` (with its `requires`), but `_examples_section` never prints it. The full guide is within 58
 characters of `GUIDE_MAX_CHARS` (10,500), so the six 1.5.0 examples (`ratio_subtotals`, `compact_notation`,
 `chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt.
+The ungated `photo_gallery` example is fixture-only too.
 `ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
 navigator-svelte computes Σn/Σd and emits group-row clicks.
 
