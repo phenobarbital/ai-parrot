@@ -63,7 +63,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "depends on TASK-6176: both edit _interactions.py, _conformance.py and test_interactions.py; exclusive because it edits tests/outputs/a2ui/conftest.py (enable_all_features) that every a2ui test loads",
       "assigned_to": null,
       "started_at": "2026-12-06T06:43:40+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6177-chart-drill-schema.md"
+      "completed_at": "2026-12-06T06:47:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6177-chart-drill-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6178",

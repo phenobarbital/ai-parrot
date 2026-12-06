@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-983 — A2UI catalog — drill, tabs and selection phases
 **Spec**: `sdd/specs/a2ui-catalog-drill-navigation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-6176
@@ -280,10 +280,8 @@ def test_never_advertises_drill_or_interactions(enable_all_features):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback, no coder MCP)
+**Date**: 2026-12-06
+**Notes**: `DRILL_SCHEMA` (aggregate enum inlined; a test pins it equal to `_AGGREGATE_FNS`), hand-added to `CHART_SCHEMA`, popped by `offered_schema` while closed; `DRILL_INVALID` in base.py; `_check_drill` (schema errors, x==levels[0], clickable type/no variant) and `_check_drill_targets` (drillInto default emitter, back.widget) run only with drill open. `enable_all_features` now uses the real prop. Pinned tests updated to assert via `offered_schema` (closed gate) instead of raw CHART_SCHEMA. No golden/snapshot baseline changed. Committed artifact unchanged (test_export_artifact green). 4 mutations checked red.
 
 **Deviations from spec**: none
