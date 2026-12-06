@@ -276,6 +276,42 @@ non-numeric `sizeField`, is dropped with `INVALID_PROP_VALUE` (`layers.<i>.sizeF
 {"layer": "states", "dataShape": "rows", "labelField": "state", "sizeField": "headcount", "colorField": "region"}
 ```
 
+### Map regions (`map-regions`, closed)
+
+A `MapLayer` may name renderer-provided geometry with `regions` ('us-states' | 'ca-provinces'). Its rows carry only a
+region code in `regionField`; colour comes from `valueField` (numeric, `colorScale` 'blues' | 'heat', renderer default
+'blues') or from `colorField` (categorical). The model fields are `MapLayer.regions`, `region_field` (`regionField`),
+`value_field` (`valueField`) and `color_scale` (`colorScale`). `regions` set means the layer's rows are regions:
+`regionField` is required and `dataShape` must be 'rows'. Python does not validate the codes (USPS 2-letter code or
+state name; for Canada the 2-letter postal abbreviation or province name): they live in data rows, and the renderer
+counts unmatched rows. No geometry is sent from Python.
+
+The gate is `_interactions.MAP_REGIONS` ("map-regions"), closed until navigator-svelte FEAT-1091 renders the props;
+`_interactions.MAP_REGION_PROPS` lists the four camelCase props it hides. While closed, `offered_schema("Map")` strips
+them from `$defs.MapLayer`, so the exported artifact is unchanged, the instruction sentence is hidden, and conformance
+drops each one with `UNKNOWN_PROP` (`layers.<i>.<key>`, action `dropped`).
+
+With the gate open, `_check_map_regions` applies these rules, one `INVALID_PROP_VALUE` finding per drop
+(`layers.<i>.<key>`):
+
+| Situation | Dropped |
+|---|---|
+| `regions` without a valid `regionField` (not a column), or `dataShape` other than 'rows' | all four region props (one finding, on `regions`) |
+| `regionField` without `regions` | `regionField` |
+| `valueField` not a numeric (`integer`/`number`) column | `valueField` |
+| `colorScale` outside 'blues'/'heat' (non-binding) | `colorScale` |
+| `valueField` and `colorField` both set | `colorField` (`valueField` wins) |
+| `sizeField` on a region layer | `sizeField` (regions are not markers) |
+
+Binding values are never judged. The Map checks (`_map_field_problem`, `_check_map_layers`, `_check_map_regions`) live
+in `catalog/_conformance_map.py`; `_conformance.py` re-exports `_check_map_layers`. The static summary appends
+`regions=<kind>` / `value=<field>`. The fixture-only example is `map_regions_choropleth` (`requires: map-regions`).
+
+```json
+{"layer": "states", "dataShape": "rows", "regions": "us-states", "regionField": "state",
+ "valueField": "claims", "colorScale": "heat"}
+```
+
 ### Indicator format and grouped `rowClick` (`grouped-interactions`, closed)
 
 `formats[column] = {kind: "indicator", up?, down?}` draws ▲ on a positive leaf value and ▼ on a negative one (tones
@@ -298,7 +334,8 @@ Instruction prose uses conjunctions such as `⟦cross-filter+!grouped-interactio
 An `EXAMPLES` entry may carry `"guide": False`: it is still validated by every example test and written to `valid/`
 by `revendor.py` (with its `requires`), but `_examples_section` never prints it. The full guide is within 58
 characters of `GUIDE_MAX_CHARS` (10,500), so the six 1.5.0 examples (`ratio_subtotals`, `compact_notation`,
-`chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt.
+`chart_styling`, `section_banner`, `map_bubbles`, `grouped_indicator_click`) stay out of the agent's prompt. `map_regions_choropleth` (FEAT-982,
+`requires: map-regions`) is fixture-only too.
 `ratio-subtotals` and `grouped-interactions` are opened later by a one-line `ENABLED_FEATURES` change once
 navigator-svelte computes Σn/Σd and emits group-row clicks.
 
