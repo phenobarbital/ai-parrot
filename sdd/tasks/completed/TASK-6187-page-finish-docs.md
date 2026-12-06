@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-980 — A2UI catalog: page finish (`InfoCard.logo`, `DataTable.pageSize` / `showCount`)
 **Spec**: `sdd/specs/a2ui-page-finish-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 1h)
 **Depends-on**: TASK-6184, TASK-6185, TASK-6186
@@ -152,4 +152,4 @@ Edit only the wiki page. Commit as `docs(a2ui-page-finish-catalog): TASK-6187 �
 
 ## Completion Note
 
-(fill in on completion)
+Done. Two sections added before 'Map bubbles'; no version number written. `parrot sdd techwiki check`: 'Docs: required — ok'.

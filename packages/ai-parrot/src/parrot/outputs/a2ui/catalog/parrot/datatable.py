@@ -48,6 +48,22 @@ DATATABLE_SCHEMA["properties"]["style"] = {
     "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
 }
 
+# FEAT-980: client-side paging + row count, presentation-only (hand-added like `style`, D3-D5, D7: no default).
+DATATABLE_SCHEMA["properties"]["pageSize"] = {
+    "type": "integer",
+    "minimum": 10,
+    "maximum": 1000,
+    "description": (
+        "Client-side page size for a fully loaded table: shows the first N rows with Show more / Show all; "
+        "the page resets on a filter change. Ignored when `totalRows`/`truncated` is set."
+    ),
+}
+DATATABLE_SCHEMA["properties"]["showCount"] = {
+    "type": "boolean",
+    "default": False,
+    "description": "Always show 'Showing N of M' (N on screen, M after filters). Implied by `pageSize`.",
+}
+
 # FEAT-950: report variants and interactions. SCHEMA keeps the full contract
 # (`groupBy.maxItems` 4); `offered_schema` narrows it lazily (D16).
 DATATABLE_SCHEMA["properties"].update(
@@ -154,7 +170,9 @@ DATATABLE_SCHEMA["properties"].update(
 DATATABLE_INSTRUCTIONS = (
     "Use DataTable to present tabular rows. Declare `columns` (each with `name` and "
     'optional `type`/`title`/`format`). Bind rows with `data: {"path": "/pointer"}`. '
-    "Set `totalRows`/`truncated` when the row set is capped. Optional `style` "
+    "Set `totalRows`/`truncated` when the row set is capped. "
+    "For a long, fully loaded table set `pageSize` (10-1000; Show more / Show all) and/or `showCount` "
+    "(always show 'Showing N of M'); never with `totalRows`/`truncated`. Optional `style` "
     "(default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. "
     "Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` "
     "[{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) "

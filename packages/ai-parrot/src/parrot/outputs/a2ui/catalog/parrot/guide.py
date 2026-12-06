@@ -22,8 +22,8 @@ GUIDE_MAX_CHARS: Final[int] = 10_500  # FEAT-967: was 9_000; the shared FEAT-107
 DIAGNOSTIC_TITLE: Final[str] = "Unavailable-capability diagnostic"
 
 _RULE_ZERO = (
-    "Rule zero: use only the props and reactions listed here. Unknown interaction vocabulary makes the "
-    "surface invalid (you redo it); unknown cosmetic props are silently dropped."
+    "Rule zero: use only the props/reactions listed here. Unknown interaction vocabulary invalidates the "
+    "surface (you redo it); unknown cosmetic props are dropped."
 )
 
 _REACTION_TEXT: Final[dict[str, str]] = {
@@ -32,13 +32,13 @@ _REACTION_TEXT: Final[dict[str, str]] = {
         "'replace' (default) is single-select: clicking the same mark again clears it; 'toggle' is "
         "multi-select. excludeSelf defaults true."
     ),
-    "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; never clears FilterBar filters.",
-    "select": "`select` {scope, key}: records the selected entity.",
+    "clear": "`clear` {scope:'filters'|'all', column?}: a 'show all' click; spares FilterBar filters.",
+    "select": "`select` {scope, key}: records the selection.",
     "openOverlay": (
         "`openOverlay` {contentId (literal id of detached content), presentation, title, filters, context}: "
-        "overlay, at most 4 deep."
+        "overlay, <=4 deep."
     ),
-    "drillInto": "`drillInto` {value, widget?}: one level down a chart with `drill`.",
+    "drillInto": "`drillInto` {value, widget?}: one level down a `drill` chart.",
     "selectTab": "`selectTab` {tabs, index}.",
     "back": "`back` {widget?}: one drill level up, else closes the top overlay.",
 }
@@ -71,50 +71,52 @@ def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
 
 def _variants(enabled: frozenset[str], levels: int) -> str:
     aggregate = (
-        " `aggregate` {source: table/chart id, column, fn} to follow a cross-filter on a report page "
-        "or static canvas (`value` = initial figure; a linked canvas ignores it)."
+        " `aggregate` {source: table/chart id, column, fn} to follow a cross-filter on a report page/"
+        "static canvas (`value` = initial figure, ignored when linked)."
         if "cross-filter" in enabled
         else ""
     )
     lines = [
         "Variants:",
-        "- KPICard: one headline number." + aggregate + " `sub` for the count behind it (<= 80 chars); "
+        "- KPICard: one headline number." + aggregate + " `sub` for its count (<=80 chars); "
         "`thresholds` when cut-offs are known (direction 'higher' for rates, 'lower' for cost/defects), `tone` "
-        "only for a fixed colour, never both; `tag` for provisional metrics.",
+        "only for a fixed colour, never both; `tag` if provisional.",
         f"- DataTable: style 'ledger' for numeric/financial tables; variant 'grouped' with `groupBy` (<= {levels} "
-        "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` for badge/bar/threshold/heat.",
-        "- InfoCard variant 'hero': one per page, first, with `eyebrow`, `title`, `subtitle`, `asOf`; no card "
-        "frame; `titleStyle` 'editorial' only for a serif italic underlined source title (omitted = plain). "
-        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
+        "columns, outermost first) and `measures`; 'pivot' for dates across; `formats` badge/bar/threshold/heat; "
+        "`pageSize` (10-1000) or `showCount` for long tables, never with `truncated`/`totalRows`.",
+        "- InfoCard variant 'hero': one per page, first; with `eyebrow`, `title`, `subtitle`, `asOf`; no card frame; "
+        "`logo` 'tenant' = program logo left of the title; `titleStyle` 'editorial' only for a serif "
+        "italic underlined source title (omitted = plain). "
+        "The `default` preset header is 'plain': hero eyebrow hidden.",
         "- Text callout: metadata.extensions {parrot_role:'callout', parrot_tone}.",
-        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total over <= 5 parts; "
-        "horizontalBar + `endLabels` (+ `rank`) for ranked categories; gauge variant 'half' + `thresholds`; "
-        "'split' for status proportions; 'ranked' for top-N.",
-        "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
+        "- Chart: donut + `centerText` (donut only; the half gauge ignores it) for a total of <= 5 parts; "
+        "horizontalBar + `endLabels` (+ `rank`) for rankings; gauge variant 'half' + `thresholds`; "
+        "'split' for status shares; 'ranked' for top-N.",
+        "- Tones: good/warn/bad/neutral; hl: KPI only; info: callout only.",
     ]
     if _ix.FILTERBAR_V2 in enabled:
         lines.append(
             "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete "
-            "source (never a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
+            "source (not a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
             "M/D/YYYY; `param` re-queries."
         )
     return "\n".join(lines)
 
 
 def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
-    lines = ["Interactions (`interactions` maps an event to one action or up to 3 in order):"]
+    lines = ["Interactions (`interactions` maps an event to 1-3 actions, in order):"]
     lines.extend(f"- {_REACTION_TEXT[name]}" for name in reactions)
     events = _events_for(enabled)
     listing = "; ".join(f"{comp}: {', '.join(evs)}" for comp, evs in events.items())
     payloads = "; ".join(f"{e} {_EVENT_PAYLOAD[e]}" for evs in events.values() for e in evs)
-    lines.append(f"- Events: {listing}. Bind the clicked datum under /$event ({payloads}); never hard-code it.")
+    lines.append(f"- Events: {listing}. Bind the clicked datum at /$event ({payloads}); never hard-code it.")
     lines.append(
-        "- Only listed events exist: unclickable charts (gauge, split, ranked, funnel, treemap, ...) and "
-        "grouped, pivot or paged tables take none. Never use `event` actions."
+        "- Only listed events exist: unclickable charts (gauge, split, ranked, funnel, treemap, ...), "
+        "grouped, pivot and paged tables take none. Never use `event` actions."
     )
     if "cross-filter" in enabled:
         lines.append(
-            "- A KPI follows a filter only via `aggregate`; a literal `value` never narrows."
+            "- A KPI follows a filter only via `aggregate`; a literal `value` never does."
         )
     missing = [
         label
@@ -122,7 +124,7 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
         if feature not in enabled
     ]
     if missing:
-        lines.append(f"- Not available yet: {', '.join(missing)}. Put detail in the page.")
+        lines.append(f"- Not available yet: {', '.join(missing)}. Put it in the page.")
     return "\n".join(lines)
 
 
@@ -156,7 +158,7 @@ def _examples_section(enabled: frozenset[str]) -> str:
 def _diagnostic_section(reactions: list[str]) -> str:
     listing = ", ".join(reactions)
     return (
-        f"{DIAGNOSTIC_TITLE} (not an offer; shows a rejection): a surface whose chart uses "
+        f"{DIAGNOSTIC_TITLE} (not an offer, a rejection): a surface whose chart uses "
         '{"functionCall":{"call":"openOverlay","args":{"contentId":"detail"}}} is rejected with '
         f"REACTION_NOT_YET_AVAILABLE: available reactions: {listing}."
     )
