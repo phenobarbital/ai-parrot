@@ -842,6 +842,22 @@ class MapLayer(BaseModel):
         alias="colorField",
         description="Categorical column colouring each marker; the renderer adds a legend.",
     )
+    regions: Optional[Literal["us-states", "ca-provinces"]] = Field(
+        default=None, description="Renderer-provided region geometry; rows join by regionField."
+    )
+    region_field: Optional[str] = Field(
+        default=None,
+        alias="regionField",
+        description=(
+            "Column with the region code or name (USPS code / state name; CA postal abbreviation / province name)."
+        ),
+    )
+    value_field: Optional[str] = Field(
+        default=None, alias="valueField", description="Numeric column filling each region on a sequential scale."
+    )
+    color_scale: Optional[Literal["blues", "heat"]] = Field(
+        default=None, alias="colorScale", description="Sequential palette for valueField; renderer default 'blues'."
+    )
 
 
 class MapViewport(BaseModel):
