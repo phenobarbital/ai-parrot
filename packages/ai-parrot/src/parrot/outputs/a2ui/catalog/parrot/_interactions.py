@@ -61,6 +61,10 @@ FILTERBAR_V2: Final[str] = "filterbar-v2"
 RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
 #: FEAT-977 D8: ``indicator`` format and grouped ``rowClick`` (closed until navigator-svelte draws/emits them).
 GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
+#: FEAT-984 D3: Chart variants minibars/dots/thermometer and pivot sort/mutedRows (closed until navigator-svelte FEAT-1093).
+MICRO_CHARTS: Final[str] = "micro-charts"
+#: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
+MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -359,6 +363,18 @@ def _is_indicator_branch(branch: dict[str, Any]) -> bool:
     return isinstance(kind, dict) and kind.get("const") == "indicator"
 
 
+def _drop_enum_values(prop: Any, values: tuple[str, ...]) -> None:
+    """Remove ``values`` from a prop's ``enum`` (top level or any ``anyOf`` branch), in place, order kept."""
+    if not isinstance(prop, dict):
+        return
+    if isinstance(prop.get("enum"), list):
+        prop["enum"] = [v for v in prop["enum"] if v not in values]
+    branches = prop.get("anyOf")
+    if isinstance(branches, list):
+        for branch in branches:
+            _drop_enum_values(branch, values)
+
+
 def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     """Return the schema of ``component`` limited to what is offered in the enabled phase.
 
@@ -376,6 +392,8 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
             props.pop("interactions", None)
         else:
             props["interactions"] = narrowed
+    if component == "Chart" and MICRO_CHARTS not in ENABLED_FEATURES:
+        _drop_enum_values(props.get("variant"), MICRO_CHART_VARIANTS)
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
     if component == "FilterBar" and FILTERBAR_V2 not in ENABLED_FEATURES:

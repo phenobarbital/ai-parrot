@@ -69,6 +69,23 @@ def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
     return result
 
 
+#: FEAT-984: wording trims applied ONLY while ``micro-charts`` is open, so the closed guide (embedded in the
+#: committed artifact) stays byte-identical and the open guide still fits ``GUIDE_MAX_CHARS``.
+_MICRO_TRIMS: Final[tuple[tuple[str, str], ...]] = (
+    ("`sub` for the count behind it (<= 80 chars)", "`sub` for the count behind it (<= 80)"),
+    ("(`value` = initial figure; a linked canvas ignores it)", "(`value` = initial; a linked canvas ignores it)"),
+    ("`tag` for provisional metrics.", "`tag` for provisional ones."),
+    ("only for a serif italic underlined source title (omitted = plain)", "only for a serif italic underlined source title"),
+    (
+        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
+        "Hero eyebrow hidden under the `default` preset (header 'plain').",
+    ),
+    ("gauge variant 'half' + `thresholds`", "gauge 'half' + `thresholds`"),
+    ("'split' for status proportions", "'split' for status shares"),
+    ("hl on a KPI only; info on a callout only", "hl on KPI only; info on callout only"),
+)
+
+
 def _variants(enabled: frozenset[str], levels: int) -> str:
     aggregate = (
         " `aggregate` {source: table/chart id, column, fn} to follow a cross-filter on a report page "
@@ -92,13 +109,19 @@ def _variants(enabled: frozenset[str], levels: int) -> str:
         "'split' for status proportions; 'ranked' for top-N.",
         "- Tones: good/warn/bad/neutral; hl on a KPI only; info on a callout only.",
     ]
+    if _ix.MICRO_CHARTS in enabled:
+        lines.append("- Chart micro: 'minibars' top 3; 'dots' ✓/✗; 'thermometer' % fill.")
     if _ix.FILTERBAR_V2 in enabled:
         lines.append(
             "- FilterBar: `control` chips/select/checkboxes/toggle/dateRange/search; `optionsFrom` names a row-complete "
             "source (never a chart's rows); one dateRange per bar; search `formats` and column `dateFormat` take "
             "M/D/YYYY; `param` re-queries."
         )
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if _ix.MICRO_CHARTS in enabled:
+        for old, new in _MICRO_TRIMS:
+            text = text.replace(old, new)
+    return text
 
 
 def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
