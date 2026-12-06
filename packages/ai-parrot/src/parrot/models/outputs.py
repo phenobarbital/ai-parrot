@@ -541,7 +541,7 @@ class StructuredChartConfig(BaseModel):
         default=None,
         description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
     )
-    variant: Optional[Literal["half", "split", "ranked"]] = Field(
+    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer"]] = Field(
         default=None,
         description=(
             "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "

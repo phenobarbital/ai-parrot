@@ -264,6 +264,30 @@ invalid value is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-sv
 {"id": "hero", "component": "InfoCard", "variant": "hero", "title": "Labor Billing", "titleStyle": "editorial"}
 ```
 
+### Hero logo (`logo`)
+
+`InfoCard.logo` is `"tenant"` or `"none"` (omitted = none) and applies to `variant: "hero"` only. `"tenant"` shows the
+program's logo — the same image as the app header (`clients/<slug>/branding/sidebar.png` on the CDN, then the legacy
+host) — at the left of the title, with a thin separator. The agent never supplies a URL; an invalid value (a URL
+included) is dropped with `INVALID_PROP_VALUE`. The renderer is navigator-svelte FEAT-1089 M4; a share link hides the
+logo until report-builder carries the program in the share payload.
+
+```json
+{"id": "hero", "component": "InfoCard", "variant": "hero", "title": "Directory", "logo": "tenant"}
+```
+
+### Client-side paging and row count (`pageSize`, `showCount`)
+
+`DataTable.pageSize` is an integer from 10 to 1000 with no default: the table shows the first N rows with **Show more**
+(adds `pageSize` rows) and **Show all**, and the page resets when the filtered rows change. `showCount` (boolean,
+default `false`) always shows `Showing N of M` (N on screen, M after filters) and is implied by `pageSize`. Both are
+presentation-only and ignored on a server-capped table (`truncated`/`totalRows` set). The renderer is navigator-svelte
+FEAT-1089 M7.
+
+```json
+{"id": "hires", "component": "DataTable", "columns": [{"name": "name"}], "data": {"path": "/hires"}, "pageSize": 300}
+```
+
 ### Map bubbles (`sizeField`, `colorField`)
 
 A `MapLayer` may set `sizeField` (a numeric column; radius ~ sqrt(value)) and `colorField` (a categorical column;

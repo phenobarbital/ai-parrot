@@ -55,6 +55,14 @@ INFOCARD_SCHEMA: dict[str, Any] = {
             "maxLength": LENGTH_CAPS["InfoCard.asOfLabel"],
             "description": "Label before the stamp; default 'Data as of'.",
         },
+        "logo": {
+            "type": "string",
+            "enum": ["tenant", "none"],
+            "description": (
+                "Hero only. tenant = the program's logo from its branding (the app-header logo), at the left of "
+                "the title; none or omitted = no logo. Never a URL."
+            ),
+        },
     },
     "required": ["title"],
 }
@@ -68,7 +76,9 @@ INFOCARD_INSTRUCTIONS = (
     "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
     "'Actuals as of October 2026'). "
     "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
-    "omitted means 'plain' (sans, upright) under System A. Display-only."
+    "omitted means 'plain' (sans, upright) under System A. "
+    "On a hero, set `logo` 'tenant' to show the program's logo left of the title (never an image URL). "
+    "Display-only."
 )
 
 

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-980 — A2UI catalog: page finish (`InfoCard.logo`, `DataTable.pageSize` / `showCount`)
 **Spec**: `sdd/specs/a2ui-page-finish-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -264,4 +264,4 @@ Implement exactly the files above. Commit code as
 
 ## Completion Note
 
-(fill in on completion)
+Done. `pageSize`/`showCount` added to DATATABLE_SCHEMA + instruction sentence; tests green; ruff clean. Mutation checks not run. parrot_catalog.json untouched. Expected red: test_committed_artifact_is_fresh until TASK-6188.

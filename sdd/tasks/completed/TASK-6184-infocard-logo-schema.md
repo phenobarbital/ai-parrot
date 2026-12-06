@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-980 — A2UI catalog: page finish (`InfoCard.logo`, `DataTable.pageSize` / `showCount`)
 **Spec**: `sdd/specs/a2ui-page-finish-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -246,4 +246,4 @@ Never export the catalog, never bump the version.
 
 ## Completion Note
 
-(fill in on completion)
+Done. `logo` enum added to INFOCARD_SCHEMA + instruction sentence; 5 tests green; ruff clean. Mutation checks not run (time); assertions are direct equality/membership checks. parrot_catalog.json untouched (byte-identical). Expected red: test_export_artifact.py::test_committed_artifact_is_fresh until TASK-6188.

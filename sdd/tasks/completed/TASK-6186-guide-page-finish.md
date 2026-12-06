@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-980 — A2UI catalog: page finish (`InfoCard.logo`, `DataTable.pageSize` / `showCount`)
 **Spec**: `sdd/specs/a2ui-page-finish-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -205,4 +205,4 @@ Implement exactly the files above. Commit code as `feat(a2ui-page-finish-catalog
 
 ## Completion Note
 
-(fill in on completion)
+Done. Guide edited for logo/pageSize/showCount; GUIDE_MAX_CHARS unchanged (10_500). Length all-features 10,487, none 2,458. Trims (wording only, no rule dropped): rule-zero, setFilter/clear/select/drillInto/openOverlay phrasing, KPICard sub/tag/thresholds, aggregate, interactions header, tones, diagnostic, chart lines, hero preset sentence; `(<= {levels}` kept (pinned by test_guide). Restored 'the half gauge ignores it' (pinned). test_guide.py + new tests: 44 passed. Mutation checks not run. Headroom is only 13 chars — sibling features adding guide text will collide on the shared budget.

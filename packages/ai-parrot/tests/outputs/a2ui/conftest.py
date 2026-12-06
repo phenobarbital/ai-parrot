@@ -74,7 +74,7 @@ def enable_all_features(monkeypatch):
         _interactions,
         "ENABLED_FEATURES",
         frozenset(_interactions.FEATURE_REACTIONS)
-        | {"nested-grouping", "filterbar-v2", "ratio-subtotals", "grouped-interactions", "map-regions"},
+        | {"nested-grouping", "filterbar-v2", "ratio-subtotals", "grouped-interactions", "map-regions", "micro-charts"},
     )
     monkeypatch.setitem(
         CHART_SCHEMA["properties"],
