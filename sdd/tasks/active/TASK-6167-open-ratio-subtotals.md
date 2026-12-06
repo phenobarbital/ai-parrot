@@ -1,0 +1,159 @@
+# TASK-6167: Open the `ratio-subtotals` gate (M4a)
+
+**Feature**: FEAT-984 — A2UI catalog — micro-chart variants, YoY pivot and the FEAT-977 gate openings
+**Spec**: `sdd/specs/a2ui-catalog-micro-charts.spec.md`
+**Status**: blocked-external
+**Priority**: medium
+**Estimated effort**: S (< 2h)
+**Depends-on**: TASK-6166
+**Assigned-to**: unassigned
+
+> **BLOCKED (external)** — catalog version sequencing, decided by Juan after the parallel build. Opening a gate changes
+> the OFFERED schema, so the committed artifact must be re-exported under a new catalog version (TASK-6170); Juan
+> decides tomorrow which gates open in which version. Additionally waits for navigator-svelte FEAT-1094 to merge.
+
+---
+
+## Context
+
+Spec D4 / M4a. The ratio measure shipped closed in catalog 1.5.0 (FEAT-977 D3) because a renderer without it would sum or average the subtotal — a wrong number that looks right. navigator-svelte FEAT-1094 computes Σnumerator/Σdenominator.
+
+---
+
+## Scope
+
+- Add `"ratio-subtotals"` to `ENABLED_FEATURES` (`_interactions.py:39`) — extend the frozenset, never replace it.
+- Update the comment block above it (`_interactions.py:36-38`) with the navigator-svelte PR that unblocked it
+  (spec AC4; the PR number is known only when FEAT-1094 merges).
+- Flip the production-state assertion in `test_ratio_measure.py` (`test_gate_constant_and_production_state` asserts the gate is
+  closed today) to assert it is open.
+- Re-measure the guide with the gate open in production: `len(build_guide()) <= GUIDE_MAX_CHARS` (never raise it).
+
+**NOT in scope**: the version bump, `export --write` and the artifact presence assertions in `test_export_artifact.py`
+(all TASK-6170). Until TASK-6170 runs, `test_committed_artifact_is_fresh` is expected to be red — run this task and
+TASK-6170 back to back in the sequence Juan decides.
+
+---
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` | MODIFY | add `"ratio-subtotals"` to `ENABLED_FEATURES` + comment |
+| `packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py` | MODIFY | production state flips to open |
+
+---
+
+## Codebase Contract (Anti-Hallucination)
+
+Verified on ai-parrot `origin/dev` `92f9717643` (2026-12-06).
+
+### Verified Imports
+```python
+from parrot.outputs.a2ui.catalog.parrot import _interactions as ix   # test_ratio_measure.py:10
+from parrot.outputs.a2ui.catalog.parrot.guide import GUIDE_MAX_CHARS, build_guide   # test_guide.py:12
+```
+
+### Existing Signatures to Use
+```python
+# .../catalog/parrot/_interactions.py:36-39
+# Phase gate (R3-4). FEAT-977 TASK-6150 opened "nested-grouping"; FEAT-967 TASK-6098 opened "filterbar-v2";
+# FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set). "overlays" opened after navigator-svelte FEAT-1083 (#2484)
+# shipped the overlay chain (openOverlay/back, DataTable cellClick, Map featureClick/blankClick).
+ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
+RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"   # line 61
+
+# packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py
+def test_gate_constant_and_production_state():          # line 39
+    assert ix.RATIO_SUBTOTALS == "ratio-subtotals" and "ratio-subtotals" not in ix.ENABLED_FEATURES
+```
+Other tests in `test_ratio_measure.py` set `ENABLED_FEATURES` explicitly with `monkeypatch` and keep passing unchanged.
+
+### Does NOT Exist
+- ~~a per-gate config file or env flag~~ — the gate is only the `ENABLED_FEATURES` frozenset.
+- ~~`enable_feature()` / `open_gate()` helpers~~ — edit the literal set.
+
+---
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {"path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py", "action": "MODIFY"}
+  ],
+  "contract_symbols": []
+}
+```
+
+---
+
+## Implementation Notes
+
+- Parallel feature work may have changed the `ENABLED_FEATURES` literal by the time this is unblocked; re-read it and
+  add to whatever set is there.
+
+---
+
+## Implementation Blueprint
+
+### Steps (in order)
+1. Confirm FEAT-1094 merged and note its PR number — *why*: AC4 names it in the comment.
+2. Add the gate to the set and extend the comment — *why*: D4.
+3. Flip the production-state assertion; run the Validation Commands — *why*: the test pins today's closed state.
+
+### `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` (MODIFY)
+```python
+# occurrences: 1 (verified: grep -cF 'ENABLED_FEATURES: frozenset' _interactions.py)
+# REPLACE line 39 (keep every gate already in the set at unblock time)
+ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays", "ratio-subtotals"})
+# FILL IN: append to the comment above: '"ratio-subtotals" opened after navigator-svelte FEAT-1094 (#<PR>) shipped ratio subtotals (Σn/Σd).'
+#          — bounded by spec AC4
+```
+
+### `packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py` (MODIFY)
+```python
+# occurrences: 1 (verified: grep -cF 'def test_gate_constant_and_production_state' test_ratio_measure.py)
+# REPLACE the body of test_gate_constant_and_production_state (line 39)
+    assert ix.RATIO_SUBTOTALS == "ratio-subtotals" and "ratio-subtotals" in ix.ENABLED_FEATURES
+```
+
+### FILL IN checklist
+- [ ] comment names the navigator-svelte PR — bounded by AC4
+
+---
+
+## Acceptance Criteria
+
+- [ ] `"ratio-subtotals"` is in `ENABLED_FEATURES`; the comment names the navigator-svelte PR (spec AC4).
+- [ ] `test_ratio_measure.py` passes; guide ≤ `GUIDE_MAX_CHARS` (spec AC5).
+- [ ] The artifact and version are NOT touched here (TASK-6170).
+
+---
+
+## Validation Commands
+
+- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py -q`
+- `pytest packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py -q`
+
+---
+
+## Test Specification
+
+Only the production-state flip above; the open/closed behaviour tests already exist and set the gate explicitly.
+
+---
+
+## Agent Instructions
+
+Do not start while the index status is `blocked-external`. When Juan unblocks it: work in the feature worktree,
+implement from the blueprint, run the Validation Commands, commit only the listed files, then
+`parrot sdd task close TASK-6167 a2ui-catalog-micro-charts verified`.
+
+---
+
+## Completion Note
+
+*(Agent fills this in when done)*

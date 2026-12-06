@@ -179,8 +179,6 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 1. With `micro-charts` closed, the exported artifact is byte-identical to today's
