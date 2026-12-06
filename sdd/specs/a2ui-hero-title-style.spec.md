@@ -12,9 +12,9 @@ docs:
 # Feature Specification: A2UI catalog — per-dashboard hero title style (`InfoCard.titleStyle`)
 
 **Feature ID**: FEAT-979 (reserved at `dev` `b24df12b0e`, label `a2ui-hero-title-style`)
-**Date**: 2026-12-05 (rev 0.2)
+**Date**: 2026-12-05 (rev 0.3)
 **Author**: Claude (for Juan, who approved opening this spec on 2026-12-05: "si claro")
-**Status**: draft
+**Status**: approved (Juan, 2026-12-06)
 **Target version**: `parrot-catalog@1.7.0`
 **Counterparts**:
 - **navigator-svelte FEAT-1086** `a2ui-hero-title-style` renders the prop. It lands **before** this repo exports it (its M1), and
@@ -203,7 +203,7 @@ from parrot.outputs.a2ui.models import Component, CreateSurface
       editorial dashboards. Evidence: *Speed to Hire* (`12b03cc3`) and *Regions* (`12a89044`), the sources navigator-svelte D9
       cites for the Georgia title, both use `.top-row h1 {26px; 700; letter-spacing -0.01em}`, as do 75 of 89.
 - [x] **Q2 — names.** *Decided by Juan, 2026-12-05*: `editorial` | `plain`.
-- [ ] **Q3 — explicit `plain` vs omitted.** Both mean the same under System A. Should the instructions tell the model to omit the
+- [x] **Q3 — explicit `plain` vs omitted.** *Accepted by Juan, 2026-12-06 (draft answer kept)*: omit it. Both mean the same under System A. Should the instructions tell the model to omit the
       prop for plain titles (this draft: yes, to keep surfaces small), or always set it so the intent is visible in the JSON?
 
 ## Design Compliance
@@ -217,3 +217,4 @@ real schema, the real exported artifact and `validate_envelope`; no doubles.
 - 0.1 (2026-12-05): draft from the troc pilot (fieldsync `rb-run/gaps.md` row 1) and a survey of Carlos's 89 exported dashboards.
 - 0.2 (2026-12-05): Juan's answers — omitted = `plain` under System A (description, instructions, guide say so); names kept;
   renderer sizes/colours recorded as FEAT-1086's.
+- 0.3 (2026-12-06): Q3 closed (omit for plain); approved by Juan.
