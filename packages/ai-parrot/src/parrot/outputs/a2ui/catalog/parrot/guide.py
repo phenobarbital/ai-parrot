@@ -72,21 +72,14 @@ def _events_for(enabled: frozenset[str]) -> dict[str, list[str]]:
 #: FEAT-984: wording trims applied ONLY while ``micro-charts`` is open, so the closed guide (embedded in the
 #: committed artifact) stays byte-identical and the open guide still fits ``GUIDE_MAX_CHARS``.
 _MICRO_TRIMS: Final[tuple[tuple[str, str], ...]] = (
-    ("`sub` for the count behind it (<= 80 chars)", "`sub` for the count behind it (<= 80)"),
-    ("(`value` = initial figure; a linked canvas ignores it)", "(`value` = initial; a linked canvas ignores it)"),
-    ("`tag` for provisional metrics.", "`tag` for provisional ones."),
+    # Integration (FEAT-980 x FEAT-984): the KPI sub/tag/aggregate, hero-eyebrow, 'split' and tones trims were
+    # dropped because FEAT-980 already reworded those phrases at least as short in every phase.
     ("(direction 'higher' for rates, 'lower' for cost/defects)", "(direction 'higher' rates, 'lower' cost/defects)"),
-    (
-        "The `default` report preset has header 'plain', so the hero eyebrow is hidden there.",
-        "Hero eyebrow hidden under the `default` preset (header 'plain').",
-    ),
     ("`tone` only for a fixed colour, never both", "`tone` only for a fixed colour, not both"),
     ("numeric/financial tables", "numeric/financial ones"),
     ("(donut only; the half gauge ignores it)", "(donut only; half gauge ignores it)"),
     ("outermost first", "outermost 1st"),
     ("gauge variant 'half' + `thresholds`", "gauge 'half' + `thresholds`"),
-    ("'split' for status proportions", "'split' for status shares"),
-    ("hl on a KPI only; info on a callout only", "hl on KPI only; info on callout only"),
 )
 
 
