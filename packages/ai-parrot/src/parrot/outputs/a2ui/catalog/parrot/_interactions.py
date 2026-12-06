@@ -61,6 +61,10 @@ FILTERBAR_V2: Final[str] = "filterbar-v2"
 RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
 #: FEAT-977 D8: ``indicator`` format and grouped ``rowClick`` (closed until navigator-svelte draws/emits them).
 GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
+#: FEAT-982: Map region choropleth props (closed until navigator-svelte FEAT-1091 renders them).
+MAP_REGIONS: Final[str] = "map-regions"
+#: FEAT-982: the MapLayer props the ``map-regions`` gate hides.
+MAP_REGION_PROPS: Final[tuple[str, ...]] = ("regions", "regionField", "valueField", "colorScale")
 #: FEAT-984 D3: Chart variants minibars/dots/thermometer and pivot sort/mutedRows (closed until navigator-svelte FEAT-1093).
 MICRO_CHARTS: Final[str] = "micro-charts"
 #: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
@@ -435,6 +439,11 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
                 aggregate["enum"] = [a for a in aggregate["enum"] if a != "ratio"]
             measure_props.pop("numerator", None)
             measure_props.pop("denominator", None)
+    if component == "Map" and MAP_REGIONS not in ENABLED_FEATURES:
+        layer = out.get("$defs", {}).get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_REGION_PROPS:
+                layer["properties"].pop(name, None)
     return out
 
 
