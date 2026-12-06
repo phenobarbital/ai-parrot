@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-980 (reserved at `dev` `3dec19970d`, label `a2ui-page-finish-catalog`)
 **Date**: 2026-12-06 (rev 0.1)
 **Author**: Claude (for Juan; input is group 1 "page finish" of the 2026-12-06 A2UI re-audit)
-**Status**: draft
+**Status**: approved (Juan, 2026-12-06)
 **Target version**: `parrot-catalog@1.8.0` (after FEAT-979 ships `1.7.0`; FEAT-979 is approved but not yet implemented —
 `titleStyle` is absent at `026b7bc023`)
 **Counterparts**:
@@ -75,6 +75,8 @@ catalog change (see FEAT-1089). Two need the agent to say something it cannot sa
 | D3 | `pageSize` range 10..1000 | Carlos uses 300; below 10 is pointless; above 1000 the table should be server-paged |
 | D4 | `pageSize` is ignored when `truncated`/`totalRows` is set | Those mean a server cap, and mixing the two counts is ambiguous. The guide says so |
 | D5 | `showCount` defaults to `false` | No change for existing reports; Carlos shows the count on long tables only |
+| D6 | No `"program"` token: `logo` is `tenant` or `none` (Q1, Juan 2026-12-06) | `logo: "tenant"` **does show a logo**: the renderer resolves it to the same image `ProgramLogo` shows in the app header today (the per-program CDN branding file `clients/<slug>/branding/sidebar.png`, then the legacy host). So the hero shows the program's logo; there is just no second token for it |
+| D7 | No default `pageSize` (Q2, Juan 2026-12-06) | Paging is explicit; a silent default would change existing reports, and the renderer already virtualises long grids |
 
 ## 3. Module Breakdown
 
@@ -91,6 +93,16 @@ catalog change (see FEAT-1089). Two need the agent to say something it cannot sa
 - DataTable: `pageSize: 300` validates; `9`, `1001` and `"300"` fail; `showCount: true` validates.
 - `PARROT_CATALOG_VERSION == "1.8.0"`; the exported artifact carries both props.
 - The guide mentions `logo`, `pageSize` and `showCount` (pinned by `test_guide.py`).
+
+### Validation Contract
+
+tests:
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_infocard_logo.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_datatable_page_size.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide_page_finish.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py
+markers: none
 
 ### Validation Commands
 
@@ -147,11 +159,14 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog
 
 ## 8. Open Questions
 
-- [ ] Q1 Should `logo` also accept `"program"` (the program logo rather than the client logo), for tenants with several
+- [x] Q1 Should `logo` also accept `"program"` (the program logo rather than the client logo), for tenants with several
   programs? **Recommendation: no, not now.** Carlos's 11 exports all show the client logo, and `tenant` resolves to
-  whatever `ProgramLogo` shows today (per-program CDN branding).
-- [ ] Q2 Should `pageSize` have a default (e.g. 300) when the table has more than 500 rows? **Recommendation: no.** Keep it
-  explicit; the renderer already virtualises long grids, and a silent default changes existing reports.
+  whatever `ProgramLogo` shows today (per-program CDN branding). — **Accepted by Juan, 2026-12-06** (D6). To be explicit,
+  because "no" here is easy to misread: **the logo IS shown.** `logo: "tenant"` on the hero renders the program's CDN
+  branding logo (the one in the app header). Q1 only declines a *second* token, `"program"`.
+- [x] Q2 Should `pageSize` have a default (e.g. 300) when the table has more than 500 rows? **Recommendation: no.** Keep it
+  explicit; the renderer already virtualises long grids, and a silent default changes existing reports. — **Accepted by
+  Juan, 2026-12-06** (D7): no default `pageSize`.
 
 ## Design Compliance
 
@@ -167,3 +182,8 @@ ruff check packages/ai-parrot/src/parrot/outputs/a2ui/catalog
 ## Revision History
 
 - rev 0.1 (2026-12-06): draft from the re-audit's group 1.
+- rev 0.2 (2026-12-06): **approved by Juan.** Q1 and Q2 accepted as recommended (D6, D7); D6 states explicitly that
+  `logo: "tenant"` shows the program's CDN logo. Added the §4 Validation Contract. FEAT-979 (`1.7.0`) is merged, so the
+  §6 line numbers moved (re-verified at task time). The `1.8.0` bump/export (M3 version half) is held as blocked-external
+  tonight: catalog version sequencing is decided by Juan after the parallel build. The new test files replace the
+  edits to the shared test modules named in M4, to keep parallel features out of each other's files.
