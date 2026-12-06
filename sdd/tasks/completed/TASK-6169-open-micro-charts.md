@@ -158,4 +158,8 @@ implement from the blueprint, run the Validation Commands, commit only the liste
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (a2ui-catalog 1.8.0 release)
+**Date**: 2026-12-06
+**Notes**: Opened the `micro-charts` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
+
+**Deviations from spec**: none

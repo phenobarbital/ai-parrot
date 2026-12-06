@@ -164,10 +164,8 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import DEFINED_REACTIONS, 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (a2ui-catalog 1.8.0 release)
+**Date**: 2026-12-06
+**Notes**: export.py now emits `offered_reaction_args` for reaction functions (clear.scope gains selection/drill; back.widget present with drill open); artifact regenerated in the 1.8.0 export. Guide `back` line unchanged (drill is open, so `{widget?}` is correct). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none
