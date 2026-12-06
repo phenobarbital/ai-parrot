@@ -10,6 +10,7 @@ from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
 
 _COLOR_SCALES: Final[tuple[str, ...]] = ("blues", "heat")
 _NUMERIC: Final[tuple[str, ...]] = ("integer", "number")
+_REGION_KINDS: Final[tuple[str, ...]] = ("us-states", "ca-provinces")
 
 
 def _helpers() -> tuple[Callable[..., Any], Callable[[Any], bool]]:
@@ -54,6 +55,7 @@ def _check_regions_valid(
     """``regions`` needs a valid ``regionField`` and ``dataShape`` 'rows', else all region props go (one finding)."""
     if "regions" not in layer:
         return
+    _, is_binding = _helpers()
     problem = None
     if "regionField" not in layer:
         problem = "regions requires regionField"
@@ -61,6 +63,9 @@ def _check_regions_valid(
         problem = _map_field_problem("regionField", layer["regionField"], types)
     if problem is None and layer.get("dataShape", "geojson") != "rows":
         problem = "regions requires dataShape 'rows'"
+    regions = layer["regions"]
+    if problem is None and not is_binding(regions) and regions not in _REGION_KINDS:
+        problem = f"regions {regions!r} is not one of {', '.join(_REGION_KINDS)}"
     if problem is None:
         return
     _drop(comp, index, layer, "regions", INVALID_PROP_VALUE, problem, findings)

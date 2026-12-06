@@ -87,3 +87,11 @@ def test_open_gate_region_field_without_regions(map_regions):
 def test_missing_column_reported_once_by_the_old_rule(map_regions):
     layer, findings = _run(**REGION, colorField="ghost")
     assert [f["prop"] for f in findings] == ["layers.0.colorField"]
+
+
+@pytest.mark.parametrize("bad", ["mx-states", 42, ["us-states"]])
+def test_open_gate_unsupported_region_kind_is_dropped(map_regions, bad):
+    layer, findings = _run(**{**REGION, "regions": bad})
+    assert not set(ix.MAP_REGION_PROPS) & set(layer)
+    assert [f["code"] for f in findings] == [INVALID_PROP_VALUE]
+    assert findings[0]["prop"] == "layers.0.regions"
