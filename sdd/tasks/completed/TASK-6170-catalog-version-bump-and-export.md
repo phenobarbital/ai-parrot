@@ -182,4 +182,8 @@ implement from the blueprint, run the Validation Commands, commit only the liste
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: Claude (a2ui-catalog 1.8.0 release)
+**Date**: 2026-12-06
+**Notes**: Catalog bumped 1.7.0 -> 1.8.0 (base.py, version.lock); artifact regenerated with `python -m parrot.outputs.a2ui.catalog.export --write <abs path>` with ALL gates open (one export). test_export_artifact pins 1.8.0 and asserts presence of ratio/numerator/indicator, minibars/dots/thermometer and pivot sort/mutedRows. Guide 10028 chars (<= GUIDE_MAX_CHARS 10500, not raised). navigator-svelte and report-builder re-vendor this artifact (scripts/a2ui/revendor.py).
+
+**Deviations from spec**: none

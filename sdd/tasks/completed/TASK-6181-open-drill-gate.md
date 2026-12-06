@@ -155,10 +155,8 @@ Spec §2 D9, G4, §3 Modules 5–7, AC5. Gate order drill → tabs → selection
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (a2ui-catalog 1.8.0 release)
+**Date**: 2026-12-06
+**Notes**: Opened the `drill` gate in `ENABLED_FEATURES` as part of the single parrot-catalog 1.8.0 release (one export, all gates open). Waiver: the first-shot measurement prerequisite (attempt-1 rate >= 70 %) is WAIVED by Juan, 2026-12-06 (it was designed for a Gemini Flash agent that is no longer the target).
 
 **Deviations from spec**: none

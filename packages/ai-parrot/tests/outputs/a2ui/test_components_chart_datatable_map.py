@@ -200,7 +200,7 @@ class TestMapComponent:
         _validates(map_mod.MapComponent().lower(comp, {}))
 
 
-def test_chart_system_a_aliases_in_derived_schema():
+def test_chart_system_a_aliases_in_derived_schema(gates_1_7_0):
     """FEAT-950 TASK-5967: the derived Chart schema carries the camelCase System A props, `drill` only catalog-side (hidden while the gate is closed)."""
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 

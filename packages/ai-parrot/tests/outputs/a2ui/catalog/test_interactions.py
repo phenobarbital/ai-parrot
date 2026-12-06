@@ -20,8 +20,18 @@ def test_all_seven_registered():
         assert d.return_type == "void"
 
 
+#: The gate set parrot-catalog 1.8.0 ships (named declaration; the 1.7.0 set lives in ../conftest.py).
+GATES_1_8_0 = frozenset(
+    {
+        "cross-filter", "filterbar-v2", "nested-grouping", "overlays",
+        "ratio-subtotals", "grouped-interactions", "micro-charts", "map-regions", "drill", "tabs", "selection",
+    }
+)
+
+
 def test_phase1_gate_open():
-    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"}) and ix.shipped_reactions() == {"setFilter", "clear", "openOverlay", "back"}
+    assert ix.ENABLED_FEATURES == GATES_1_8_0
+    assert ix.shipped_reactions() == {"setFilter", "clear", "select", "selectTab", "openOverlay", "back", "drillInto"}
 
 
 def test_phase_functions_flip(phase1, monkeypatch):
@@ -107,8 +117,8 @@ def test_fixture_restores_state(enable_all_features):
 def test_state_restored_after_fixtures():
     from parrot.outputs.a2ui.catalog.parrot.chart import CHART_SCHEMA
 
-    assert ix.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
-    assert "drill" not in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]
+    assert ix.ENABLED_FEATURES == GATES_1_8_0
+    assert "drill" in ix.offered_schema("Chart", CHART_SCHEMA)["properties"]  # drill opened in 1.8.0
 
 
 # --- TASK-5963: export of the reaction functions -----------------------------------------------
@@ -227,14 +237,14 @@ def test_function_call_instance_parity_with_validator(phase1):
 # --- FEAT-983 TASK-6176: offered_reaction_args --------------------------------------------------------------------
 
 
-def test_offered_back_args_follow_drill(monkeypatch):
+def test_offered_back_args_follow_drill(gates_1_7_0, monkeypatch):
     assert "widget" not in ix.offered_reaction_args("back")["properties"]
     assert "widget" in ix.reaction_args_schema("back")["properties"]  # full contract unchanged
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
     assert "widget" in ix.offered_reaction_args("back")["properties"]
 
 
-def test_offered_clear_scope_enum_by_phase(monkeypatch):
+def test_offered_clear_scope_enum_by_phase(gates_1_7_0, monkeypatch):
     assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all"]
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"selection"})
     assert ix.offered_reaction_args("clear")["properties"]["scope"]["enum"] == ["filters", "all", "selection"]

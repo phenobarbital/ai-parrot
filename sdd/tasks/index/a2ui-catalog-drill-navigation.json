@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-06T06:41:38+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-06T16:46:21+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -126,7 +126,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "blocked-external",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -137,9 +137,10 @@
       "parallelism_notes": "depends on TASK-6176 (offered_reaction_args in export.py) and TASK-6179 (both edit guide.py); blocked on catalog version sequencing",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6180-export-offered-reaction-args.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; this task changes the committed artifact (back loses `widget`, the always-on back guide line changes) and needs a catalog version bump + re-export."
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6180-export-offered-reaction-args.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; this task changes the committed artifact (back loses `widget`, the always-on back guide line changes) and needs a catalog version bump + re-export.",
+      "verification": "verified"
     },
     {
       "id": "TASK-6181",
@@ -148,7 +149,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "blocked-external",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -160,9 +161,10 @@
       "parallelism_notes": "depends on TASK-6177 (DRILL_SCHEMA), TASK-6179 (gated guide/examples) and TASK-6180 (artifact/lock/test_export_artifact.py same files); blocked on version + renderer merge",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6181-open-drill-gate.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `drill` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6131/6134/6135 merged plus a first-shot report >= 70 % on attempt 1."
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6181-open-drill-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `drill` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6131/6134/6135 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
     },
     {
       "id": "TASK-6182",
@@ -171,7 +173,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "blocked-external",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -181,9 +183,10 @@
       "parallelism_notes": "depends on TASK-6181: same ENABLED_FEATURES line, artifact and lock (gate order drill -> tabs)",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6182-open-tabs-gate.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `tabs` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6132/6135 merged plus a first-shot report >= 70 % on attempt 1."
+      "completed_at": "2026-12-06T16:46:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6182-open-tabs-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `tabs` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6132/6135 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
     },
     {
       "id": "TASK-6183",
@@ -192,7 +195,7 @@
       "feature_id": "FEAT-983",
       "feature": "a2ui-catalog-drill-navigation",
       "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
-      "status": "blocked-external",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -202,9 +205,10 @@
       "parallelism_notes": "depends on TASK-6182: same ENABLED_FEATURES line, artifact and lock (gate order tabs -> selection)",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6183-open-selection-gate.md",
-      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `selection` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6133/6135/6136 merged plus a first-shot report >= 70 % on attempt 1."
+      "completed_at": "2026-12-06T16:46:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6183-open-selection-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `selection` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6133/6135/6136 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
     }
   ]
 }

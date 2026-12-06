@@ -112,7 +112,7 @@ def test_groupby_truncated_to_levels(monkeypatch):
     assert out[0].model_extra["groupBy"] == ["a", "b"] and warns[0]["action"] == "truncated"
 
 
-def test_chart_nested_caps_and_drill_stripped_when_off():
+def test_chart_nested_caps_and_drill_stripped_when_off(gates_1_7_0):
     c = _comp(id="c", component="Chart", type="donut", x="a", y=["b"],
               centerText={"value": "v" * 20, "caption": "c" * 40}, drill={"levels": ["a", "b"]})
     out, warns = _strip([c])

@@ -41,14 +41,14 @@ def gate_open(monkeypatch):
 
 
 def test_gate_constant_and_production_state():
-    assert ix.MICRO_CHARTS == "micro-charts" and ix.MICRO_CHARTS not in ix.ENABLED_FEATURES
+    assert ix.MICRO_CHARTS == "micro-charts" and ix.MICRO_CHARTS in ix.ENABLED_FEATURES  # opened in 1.8.0
 
 
 def test_full_schema_carries_the_variants():
     assert NEW <= _variant_values(CHART_SCHEMA)
 
 
-def test_closed_gate_offers_none_and_keeps_order():
+def test_closed_gate_offers_none_and_keeps_order(gates_1_7_0):
     offered = ix.offered_schema("Chart", CHART_SCHEMA)
     assert not NEW & _variant_values(offered)
     assert _variant_lists(offered) == [["half", "split", "ranked"]]
@@ -59,7 +59,7 @@ def test_open_gate_offers_all(gate_open):
     assert NEW <= _variant_values(ix.offered_schema("Chart", CHART_SCHEMA))
 
 
-def test_closed_gate_drops_the_variant_with_a_finding():
+def test_closed_gate_drops_the_variant_with_a_finding(gates_1_7_0):
     clear_model_cache()
     out, warns = strip_unknown_props([_chart(variant="minibars")], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
     comp = out[0]
@@ -115,7 +115,7 @@ def test_full_schema_carries_the_pivot_props():
     assert _pivot_props(DATATABLE_SCHEMA)["mutedRows"]["maxItems"] == 12
 
 
-def test_closed_gate_hides_the_pivot_props():
+def test_closed_gate_hides_the_pivot_props(gates_1_7_0):
     props = _pivot_props(ix.offered_schema("DataTable", DATATABLE_SCHEMA))
     assert "sort" not in props and "mutedRows" not in props
     assert "sort" in _pivot_props(DATATABLE_SCHEMA)  # the input is never mutated
@@ -127,7 +127,7 @@ def test_open_gate_offers_the_pivot_props(gate_open):
     assert props["sort"]["enum"] == ["total", "key-desc", "key-asc", "source"]
 
 
-def test_closed_gate_strips_the_pivot_props_with_findings():
+def test_closed_gate_strips_the_pivot_props_with_findings(gates_1_7_0):
     clear_model_cache()
     out, warns = _strip_pivot()
     pivot = (out[0].model_extra or {})["pivot"]

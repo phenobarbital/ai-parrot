@@ -287,6 +287,8 @@ The three goldens (E4, E-tabs, E-select), exported for navigator-svelte.
   (attempt 1 ≥ 70 %) in the Completion Note.
 - **AC6.** The existing FEAT-950 suites stay green.
 
+> **Waiver (2026-12-06, Juan):** the first-shot measurement prerequisite of AC5 (attempt-1 >= 70 %, TASK-6181/6182/6183) is waived. It was designed for a Gemini Flash agent that is no longer the target. `drill`, `tabs` and `selection` open together with the other pending gates in parrot-catalog 1.8.0.
+
 ---
 
 ## 6. Codebase Contract
