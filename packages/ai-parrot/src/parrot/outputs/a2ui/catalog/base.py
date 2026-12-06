@@ -53,7 +53,7 @@ __all__ = [
 DEFAULT_CATALOG_ID = "https://parrot.dev/catalogs/v1"
 
 #: Version of the Parrot catalog schema; rides in the exported document's ``title`` (FEAT-950 D12).
-PARROT_CATALOG_VERSION: Final[str] = "1.5.0"
+PARROT_CATALOG_VERSION: Final[str] = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # Validation error codes (spec §2/§7 — v1.0 catalog validation, Module 2)

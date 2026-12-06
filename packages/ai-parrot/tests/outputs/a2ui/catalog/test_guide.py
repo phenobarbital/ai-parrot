@@ -114,9 +114,16 @@ def test_examples_are_full_create_surface_documents():
         assert isinstance(example["requires"], frozenset)
 
 
-def test_deferred_examples_fail_while_gate_closed():
+def test_deferred_examples_fail_while_gate_closed(phase1):
     with pytest.raises(Exception):
         _validate("modal_chain")
+    with pytest.raises(Exception):
+        _validate("chart_drill")
+
+
+def test_modal_chain_validates_under_the_released_gate():
+    # The overlays gate is open since the navigator-svelte overlay chain shipped (FEAT-1083, #2484).
+    _validate("modal_chain")
 
 
 def test_prose_names_each_prop_per_component():

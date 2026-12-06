@@ -41,7 +41,9 @@ MAP_INSTRUCTIONS = (
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '
     "input-only and never appears on the wire. On static surfaces the map "
-    "degrades to a titled layer summary. ⟦*|Map takes no `interactions` in this version. ⟧Display-only."
+    "degrades to a titled layer summary. ⟦*+!overlays|Map takes no `interactions` in this version. ⟧"
+    "⟦overlays|`interactions` takes `featureClick` (/$event {properties, id}: the clicked marker or shape) and "
+    "`blankClick` ({}) to open or close an overlay; page and overlay filters do not narrow the map. ⟧Display-only."
 )
 
 

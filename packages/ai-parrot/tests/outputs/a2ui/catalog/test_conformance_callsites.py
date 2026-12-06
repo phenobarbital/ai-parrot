@@ -88,6 +88,7 @@ async def test_hard_errors_degrade_after_budget(phase1):
 async def test_overlay_clause_only_when_overlays_enabled(monkeypatch):
     from parrot.outputs.a2ui.catalog.parrot import _interactions
 
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
     client = FakeClient([_surface(_kpi())])
     await generate_envelope(client, "kpi")
     assert "openOverlay" not in client.system_prompts[0].split("Rule:")[-1]

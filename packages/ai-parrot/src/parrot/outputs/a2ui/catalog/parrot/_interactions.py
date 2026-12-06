@@ -34,8 +34,9 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
 }
 
 # Phase gate (R3-4). FEAT-977 TASK-6150 opened "nested-grouping"; FEAT-967 TASK-6098 opened "filterbar-v2";
-# FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set).
-ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping"})
+# FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set). "overlays" opened after navigator-svelte FEAT-1083 (#2484)
+# shipped the overlay chain (openOverlay/back, DataTable cellClick, Map featureClick/blankClick).
+ENABLED_FEATURES: frozenset[str] = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3
