@@ -106,7 +106,7 @@
       "feature_id": "FEAT-982",
       "feature": "a2ui-map-regions-catalog",
       "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -117,8 +117,9 @@
       "parallelism_notes": "depends on TASK-6172 (_conformance_map._check_map_regions) and TASK-6173 (map._layer_summary_text, map_regions_choropleth example): the page documents those symbols",
       "assigned_to": null,
       "started_at": "2026-12-06T06:42:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6174-documentation-map-regions.md"
+      "completed_at": "2026-12-06T06:46:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6174-documentation-map-regions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6175",
