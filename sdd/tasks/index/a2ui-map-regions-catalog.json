@@ -85,7 +85,7 @@
       "feature_id": "FEAT-982",
       "feature": "a2ui-map-regions-catalog",
       "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "depends on TASK-6171: the example validates only with MAP_REGIONS and the MapLayer fields; exclusive because it edits tests/outputs/a2ui/conftest.py (enable_all_features), loaded by every a2ui test",
       "assigned_to": null,
       "started_at": "2026-12-06T06:42:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6173-map-region-prose-and-example.md"
+      "completed_at": "2026-12-06T06:46:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6173-map-region-prose-and-example.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6174",
