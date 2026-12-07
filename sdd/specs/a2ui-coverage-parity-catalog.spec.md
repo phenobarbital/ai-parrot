@@ -936,8 +936,8 @@ None.
 - [x] ~~`framing` behind its own gate?~~ — *Closed in rev 0.4*: the three gates open in one release (D19), so a
   separate framing gate would buy nothing; `us-ca-insets` stays in `map-parity`, `us-insets` in `dashboard-parity`.
   (Also closes RB FEAT-43 Q9.)
-- [ ] One release for the three gates (D19, recommended) or P3 first (1.9.0 = `map-parity` + `report-parity`, next
-  minor = `dashboard-parity`)? — *Owner: Juan*
+- [x] One release for the three gates (D19, recommended) or P3 first (1.9.0 = `map-parity` + `report-parity`, next
+  minor = `dashboard-parity`)? — *Closed — Juan 2026-12-07 (`.parrot/cov-src/DECISIONES-CRUCE.md`): one release 1.9.0 for the three gates (D19); TASK-6201 is not split.*
 
 ---
 
