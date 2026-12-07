@@ -9,6 +9,80 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.3.0] — 2026-12-07 — A2UI parrot-catalog 1.8.0, schema-graph DatabaseToolkit, evolving user memory, voice endpoints
+
+Minor release. Core and its siblings move to `2.3.0`; the `ai-parrot-client-*` satellites and
+`ai-parrot-openlit-bridge` move to `1.3.0`. Every sibling now pins `ai-parrot>=2.3.0`.
+
+### Added
+- **A2UI parrot-catalog 1.8.0** with every gate open (#2300). The catalog exposes
+  `PARROT_CATALOG_VERSION`, and `validate_envelope` takes `props_mode`. New in this release:
+  - chart drill, tabs and selection phases (FEAT-983, #2299);
+  - `PhotoGallery` (FEAT-981, #2298);
+  - Map regions for us-states and ca-provinces (FEAT-982, #2297);
+  - Chart micro-charts (minibars, dots, thermometer) and pivot `sort` / `mutedRows` (FEAT-984, #2296);
+  - InfoCard `logo` and DataTable `pageSize` / `showCount` (FEAT-980, #2295);
+  - InfoCard `titleStyle` (FEAT-979, #2294);
+  - the overlays gate (#2293);
+  - Carlos-fidelity props (FEAT-977, #2290);
+  - linked host sources and a bindable KPICard trend (FEAT-972, #2288);
+  - the cross-filter gate (FEAT-950, #2289);
+  - the FilterBar v2 gate (FEAT-967, #2285).
+- **Schema-graph DatabaseToolkit** (FEAT-938, #2259): an ontology graph with governed SQL. Its
+  review gaps are closed: the SQL subset, column rights and legacy paths (FEAT-978, #2291),
+  and enrichment fixes (FEAT-976, #2292).
+- **Evolving user memory** (FEAT-942, #2260): confirmation, prospective intentions and a
+  deterministic gate.
+- **Voice speak and transcribe endpoints** over HTTP and WebSocket (FEAT-941, #2233).
+- **HITL:** tier lifecycle callbacks, requester confirmation and simpler multi-tier
+  definitions (FEAT-940, #2234).
+- **Gemini 4 client** with the Interactions API and managed agents (FEAT-937, #2235).
+- **AgentTalk:**
+  - rate limiting (FEAT-953, #2262);
+  - streamed messages carry data (FEAT-970, #2276);
+  - a stream failure contract, `PublicAgentError` (FEAT-973, #2281).
+- **Turns and events:** a `persist_turn` flag and host-authorized session identity (FEAT-975,
+  #2287). `AfterInvokeEvent` / `InvokeFailedEvent` carry the question, the response and
+  `turn_id` (FEAT-971, #2280).
+- **Remote agents** through the registry write handlers (FEAT-948, #2243).
+- **SDD tooling:**
+  - the Antigravity Agent as an sdd-coder seat (FEAT-966, #2278);
+  - `/sdd-brief` and `/sdd-fix` build through sdd-worker and sdd-coder seats (FEAT-965, #2277);
+  - coder engine fixes (FEAT-974, #2279; FEAT-946, #2241).
+
+### Changed
+- **Google:** deprecated Gemini models are migrated and the pricing catalog is updated (#2227).
+- **Agent handlers:** the LLM override policy lands (FEAT-956, #2253).
+- **Toolkits:** a toolkit process no longer loads the A2UI catalog (#2282).
+- **Wiki:**
+  - SQLite timing records are opt-in, and mcp-local logging stays at WARNING (#2284);
+  - federation routes bare overlay ids by `overlay_prefixes` (FEAT-945, #2240).
+
+### Fixed
+- **Security:** sandbox escapes through the CommandSanitizer path checks and ShellTool
+  `work_dir` / `env` (FEAT-939, #2230).
+- **Streaming:**
+  - SSE events and WebSocket authentication (FEAT-952, #2258);
+  - stream routes now match AgentTalk's identity handling (#2251);
+  - the WS stream route's URI policy uses the token's identity (#2255).
+- **Bots:**
+  - Claude on Bedrock works from a bot, and `ask_stream` forwards `max_iterations` (#2301);
+  - the custom-LLM opt-in persists and chat permissions are honored (#2257);
+  - terminal invalid-index hydration and a visible wrapper BLOCK (FEAT-957, #2256).
+- **Durable conversation memory:** the durable sequence-floor read on save is bounded (#2252).
+- **Dream:** interrupted publications are recovered and retry starvation is prevented (FEAT-944, #2239).
+- **HITL:** expense tier 3 sets its own requester message (#2244).
+- **A2UI:** `measure_first_shot` counts a provider truncation as a failed prompt (#2286).
+- **Observability:** agy (the Antigravity CLI) maps to `gen_ai.system` gemini (#2283).
+- **Wiki:**
+  - the glossary keeps the deprecated qualifier on expansion and per-sense lines (#2238);
+  - dangling techwiki `ref:` links no longer fail the bundle check (#2254).
+- **Tests:**
+  - test-scope reports record non-pytest runners (#2261);
+  - agent-memory test lifecycle debt (FEAT-947, #2242).
+
+---
+
 ## [2.2.0] — 2026-12-02 — Agent Memory and Agent's Brain, durable conversation turns, procedural plane, wiki glossary
 
 Minor release. Core and its siblings move to `2.2.0`; the fifteen `ai-parrot-client-*`
