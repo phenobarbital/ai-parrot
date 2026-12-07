@@ -305,3 +305,10 @@ def test_closed_dashboard_map_props(monkeypatch):
     assert _codes(findings) == [INVALID_PROP_VALUE] and "framing" not in comp
     comp, findings = _map(labelField="state", **US)  # today's behaviour: no drop
     assert not findings
+
+
+def test_intensity_dropped_when_tone_dropped(dashboard):
+    comp, findings = _map(tone="red", intensityField="stores", **US)
+    layer = comp["layers"][0]
+    assert "tone" not in layer and "intensityField" not in layer
+    assert _codes(findings) == [INVALID_PROP_VALUE] * 2

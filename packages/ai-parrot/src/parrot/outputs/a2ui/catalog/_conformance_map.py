@@ -404,6 +404,8 @@ def _check_dashboard_layer(
             problem = f"tone {layer['tone']!r} is not one of {', '.join(_TONES)}"
         if problem is not None:
             _invalid(comp, index, layer, "tone", problem, findings)
+    if "intensityField" in layer and "colorField" not in layer and "tone" not in layer:
+        _invalid(comp, index, layer, "intensityField", "intensityField needs colorField or tone", findings)
     if "labelField" in layer and "regions" in layer and not insets:
         _invalid(comp, index, layer, "labelField", "a region layer's labelField needs an insets framing", findings)
 

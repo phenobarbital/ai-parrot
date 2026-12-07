@@ -110,12 +110,20 @@ def _section_problem(section: Any) -> str | None:
     """Why a static section is dropped (D16 caps), else None."""
     if not isinstance(section, dict):
         return "a section must be an object"
+    if set(section) - {"heading", "tone", "paragraphs", "bullets"}:
+        return "a section holds an unknown key"
+    if not isinstance(section.get("heading"), str):
+        return "a section needs a string heading"
     if _too_long(section.get("heading"), 120):
         return "heading is longer than 120 characters"
     for key in ("paragraphs", "bullets"):
         items = section.get(key)
-        if isinstance(items, list) and (len(items) > 20 or any(_too_long(item, 2000) for item in items)):
-            return f"{key} holds more than 20 items or a string over 2,000 characters"
+        if key in section and not isinstance(items, list):
+            return f"{key} must be a list"
+        if isinstance(items, list) and (
+            len(items) > 20 or any(not isinstance(item, str) or len(item) > 2000 for item in items)
+        ):
+            return f"{key} holds more than 20 items, a non-string or a string over 2,000 characters"
     return None
 
 
@@ -123,12 +131,21 @@ def _agent_problem(agent: Any) -> str | None:
     """Why the whole ``agent`` prop is dropped (G5: a malformed ``sections`` entry drops it), else None."""
     if not isinstance(agent, dict):
         return "agent must be an object"
+    if set(agent) - set(NARRATIVE_SCHEMA["properties"]["agent"]["properties"]):
+        return "agent holds an unknown key (the catalog names no agent, URL or credential)"
     sections = agent.get("sections")
     if not isinstance(sections, list) or not 1 <= len(sections) <= 12:
         return "agent.sections must hold 1-12 entries"
     for entry in sections:
-        if not isinstance(entry, dict) or _too_long(entry.get("label"), 80) or _too_long(entry.get("instruction"), 4000):
-            return "an agent.sections entry has a label over 80 or an instruction over 4,000 characters"
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"label", "instruction"}
+            or not isinstance(entry["label"], str)
+            or not isinstance(entry["instruction"], str)
+            or len(entry["label"]) > 80
+            or len(entry["instruction"]) > 4000
+        ):
+            return "an agent.sections entry needs a label (<= 80) and an instruction (<= 4,000) and nothing else"
     return None
 
 
@@ -141,10 +158,18 @@ def _agent_key_problem(agent: dict[str, Any], key: str) -> str | None:
         low, high = _AGENT_INT_RANGES[key]
         if not _is_int(value) or not low <= value <= high:
             return f"{key} must be an integer {low}..{high}"
-    if key == "contextFrom" and (not isinstance(value, list) or len(value) > 16):
+    if key in _AGENT_STR_CAPS and not isinstance(value, str):
+        return f"{key} must be a string"
+    if key in ("exportRecordsFrom",) and not isinstance(value, str):
+        return f"{key} must be a component id"
+    if key == "contextFrom" and (
+        not isinstance(value, list) or len(value) > 16 or any(not isinstance(i, str) for i in value)
+    ):
         return "contextFrom must be a list of at most 16 component ids"
     if key == "restrictions" and (
-        not isinstance(value, list) or len(value) > 4 or any(_too_long(item, 300) for item in value)
+        not isinstance(value, list)
+        or len(value) > 4
+        or any(not isinstance(item, str) or len(item) > 300 for item in value)
     ):
         return "restrictions must hold at most 4 entries of at most 300 characters"
     return None

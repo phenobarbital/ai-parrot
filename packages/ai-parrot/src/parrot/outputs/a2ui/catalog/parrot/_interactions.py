@@ -110,7 +110,6 @@ REPORT_PARITY: Final[str] = "report-parity"
 _MAP_PARITY_DEFS: Final[tuple[str, ...]] = ("MapAggregateHue", "MapAggregateMeasure", "MapLayerAggregate")
 _REPORT_PARITY_CHART_PROPS: Final[tuple[str, ...]] = ("categoryOrder", "neutralValues", "legendPosition", "seriesDomain")
 _REPORT_PARITY_TABLE_PROPS: Final[tuple[str, ...]] = ("groupSort", "totalRow", "totalLabel")
-#: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
 #: FEAT-985 rev 0.4 (P6): dashboard parity (closed until navigator-svelte FEAT-1098 renders it; requires both gates above).
 DASHBOARD_PARITY: Final[str] = "dashboard-parity"
 #: FEAT-985 D18: the top-level props ``dashboard-parity`` hides per component (nested ones are stripped explicitly).
@@ -132,6 +131,9 @@ def component_offered(name: str) -> bool:
     """True unless ``name`` is a gated parrot component whose gate is closed (read at call time, D16)."""
     feature = GATED_COMPONENTS.get(name)
     return feature is None or _gate_open(feature)
+
+
+#: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
 _GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
     MAP_PARITY: (MAP_REGIONS,),
     DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),

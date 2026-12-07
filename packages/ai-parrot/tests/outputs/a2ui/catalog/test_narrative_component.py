@@ -121,3 +121,13 @@ def test_lowering_is_plain_text():
     agent_only = Component.model_validate({"id": "n", "component": "Narrative", "agent": _agent()})
     tree = NarrativeComponent().lower(agent_only, {})
     assert [c.metadata.extensions.root["parrot_role"] for c in tree.children] == ["placeholder"]
+
+
+def test_narrative_nested_unknown_keys_dropped(gates):
+    gates(*ALL_OPEN)
+    comp, warnings = _strip(sections=[{"heading": "h", "color": "red"}, {"heading": "ok"}])
+    assert [s["heading"] for s in comp["sections"]] == ["ok"] and _codes(warnings) == [INVALID_PROP_VALUE]
+    comp, warnings = _strip(agent={**_agent(), "url": "http://x"})
+    assert "agent" not in comp and _codes(warnings) == [INVALID_PROP_VALUE]
+    comp, warnings = _strip(agent=_agent(contextFrom=[1]), sections=[{"heading": "h", "paragraphs": [5]}])
+    assert comp["sections"] == [] and "contextFrom" not in comp["agent"]
