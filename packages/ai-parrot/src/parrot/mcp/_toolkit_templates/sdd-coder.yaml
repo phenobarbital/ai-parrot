@@ -23,6 +23,7 @@
       #   Adding `effort` to strong_models changes policy_sha256 once (cached evidence is recomputed).
       roster:
         - {label: qwen,        kind: mcp,    backend: nova,          model: qwen.qwen3-coder-480b-a35b-instruct}
+        - {label: ergo,        kind: mcp,    backend: nova,          model: us.amazon.ergo-1.0}
         - {label: gemini,      kind: mcp,    backend: google-compat, model: gemini-3.6-flash}
         - {label: codex-spark, kind: mcp,    backend: codex,         model: gpt-5.3-codex-spark}
         - {label: haiku,       kind: native, model: haiku}

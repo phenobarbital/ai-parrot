@@ -69,6 +69,7 @@ def test_bundled_tables_price_the_published_roster_models() -> None:
         ("aws.bedrock", "minimax.minimax-m2.5"),
         ("aws.bedrock", "mistral.devstral-2-123b"),
         ("aws.bedrock", "qwen.qwen3-coder-480b-a35b-instruct"),
+        ("aws.bedrock", "us.amazon.ergo-1.0"),
         ("anthropic", "claude-fable-5-2"),
         ("anthropic", "claude-fable-5-1"),
         ("anthropic", "claude-opus-5-5"),

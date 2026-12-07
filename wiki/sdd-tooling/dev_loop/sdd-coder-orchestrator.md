@@ -138,11 +138,13 @@ id, backend, or provider key appears in Python or in either the
 | label | kind | backend | model | fallback_model |
 |---|---|---|---|---|
 | `qwen` | mcp | `nova` | `qwen.qwen3-coder-480b-a35b-instruct` | — |
+| `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — |
 | `gemini` | mcp | `google-compat` | `gemini-3.5-flash` | — |
 | `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | `gpt-5.3-codex` |
 | `haiku` | native | — | `haiku` | — |
 
-Amazon Ergo was evaluated and not shipped as a seat; see the
+`ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
+FEAT-964 comparison with a 32,768-token output budget; see the
 [comparison report](../../../benchmarks/coder_seat_compare/results/report.md) and
 [nova-backend.md § Two surfaces](nova-backend.md#two-surfaces-bedrock-mantle-and-bedrock-runtime-feat-964).
 

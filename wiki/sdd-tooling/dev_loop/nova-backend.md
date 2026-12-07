@@ -53,7 +53,7 @@ limited to models Bedrock serves over an OpenAI-compatible route:
 | Claude Opus 5 | `us.anthropic.claude-opus-5` | selectable for the adversarial seat; requires the per-account Anthropic use-case form; no in-region access in us-west-2/us-east-2 — needs a geo/global prefix |
 | Claude Haiku 4.5 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | selectable for the mechanical seat; requires the per-account Anthropic use-case form |
 | Claude Fable 5 | `us.anthropic.claude-fable-5` | available via `translate()` (`global.` with `BEDROCK_REGION_PREFIX=global`); not a default for any seat |
-| Amazon Ergo 1.0 | `us.amazon.ergo-1.0` | bedrock-runtime route only (not on mantle); no temperature; >= 8,192 output tokens; evaluated and **not shipped** as a seat |
+| Amazon Ergo 1.0 | `us.amazon.ergo-1.0` | bedrock-runtime route only (not on mantle); no temperature; >= 32,768 output tokens; the `ergo` plain dev seat (FEAT-964) |
 
 None of `minimax.minimax-m2.5` / `moonshotai.kimi-k2.5` / `zai.glm-5` have
 a geo or global inference profile — they are never region-prefixed,
@@ -104,14 +104,20 @@ separate runtime setting.
 
 Amazon Ergo 1.0 is the only model on the runtime route today. Two rules apply
 to it: `temperature` is never sent (`FIXED_TEMPERATURE_MODELS`; the service
-answers HTTP 400 otherwise), and `max_tokens` is raised to at least 8,192
-(`MODEL_MIN_OUTPUT_TOKENS`) because its reasoning is billed as output.
+answers HTTP 400 otherwise), and `max_tokens` is raised to at least 32,768
+(`MODEL_MIN_OUTPUT_TOKENS`) because its reasoning is billed as output. AWS advises
+at least 8,192, but in the FEAT-964 comparison 8,192 ran out on Ergo's first edit
+turn. The floor stays well below the 131,072 ceiling because every request reserves
+its full output limit against the account quota.
 
-**Ergo is not shipped as an `sdd-coder` seat.** In the FEAT-964 comparison it
-passed 2 of 61 tests: its fourth reply reached the 8,192-token limit with no
-text and no tool call, and it changed nothing. That is one attempt at one task,
-and says nothing about a larger output budget. The seeded rosters do not list
-it and operators have no line to add. See the
+**Ergo ships as the `ergo` plain `sdd-coder` seat** (`backend: nova`,
+`model: us.amazon.ergo-1.0`, priced at $1.10 in / $3.30 out per 1M tokens, the US
+cross-Region rate). With an 8,192-token budget it failed the FEAT-964 comparison
+twice (2/61, then 25/109): its first edit turn reached the limit with no text and
+no tool call. With 32,768 it passed 109/109 with clean lint, and the blind judge
+ranked it second of four. That is one task and one repetition: enough to qualify a
+plain seat, not to make it a strong one. Operators with an existing
+`.parrot/mcp-toolkits.yaml` add the seat line by hand. See the
 [comparison report](../../../benchmarks/coder_seat_compare/results/report.md).
 Its token and cost figures for the `agy` arm are double the real ones (a parsing
 bug, since fixed): the run used 40,018 input and 9,409 output tokens, about $0.13.
