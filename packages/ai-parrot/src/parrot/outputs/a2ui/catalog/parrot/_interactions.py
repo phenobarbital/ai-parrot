@@ -88,6 +88,46 @@ MICRO_CHARTS: Final[str] = "micro-charts"
 MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
+#: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
+#: requires ``map-regions``).
+MAP_PARITY: Final[str] = "map-parity"
+#: FEAT-985 D1-D4, D6: the MapLayer props ``map-parity`` hides.
+MAP_PARITY_LAYER_PROPS: Final[tuple[str, ...]] = (
+    "label",
+    "categoryOrder",
+    "neutralValues",
+    "intensityField",
+    "markerShape",
+    "toggle",
+    "visible",
+    "aggregate",
+)
+#: FEAT-985 D5: the Map props ``map-parity`` hides.
+MAP_PARITY_MAP_PROPS: Final[tuple[str, ...]] = ("legendPlacement", "baseLayerAttribution", "framing")
+#: FEAT-985 D8/D9: DataTable/Chart parity props (closed until navigator-svelte FEAT-1099 renders them).
+REPORT_PARITY: Final[str] = "report-parity"
+#: Root ``$defs`` the MapLayer ``aggregate`` model adds; stripped with it so the closed artifact keeps no orphan def.
+_MAP_PARITY_DEFS: Final[tuple[str, ...]] = ("MapAggregateHue", "MapAggregateMeasure", "MapLayerAggregate")
+_REPORT_PARITY_CHART_PROPS: Final[tuple[str, ...]] = ("categoryOrder", "neutralValues", "legendPosition", "seriesDomain")
+_REPORT_PARITY_TABLE_PROPS: Final[tuple[str, ...]] = ("groupSort", "totalRow", "totalLabel")
+#: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
+_GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {MAP_PARITY: (MAP_REGIONS,)}
+
+
+def _gate_open(feature: str) -> bool:
+    """``feature`` is enabled and so is every gate it requires, transitively (read at call time, D16)."""
+    if feature not in ENABLED_FEATURES:
+        return False
+    return all(_gate_open(required) for required in _GATE_REQUIRES.get(feature, ()))
+
+
+def _single_enum_to_const(prop: Any) -> None:
+    """Turn every ``anyOf`` branch whose ``enum`` holds ONE value back into Pydantic's ``const`` form, in place."""
+    if not isinstance(prop, dict):
+        return
+    for branch in prop.get("anyOf") or []:
+        if isinstance(branch, dict) and isinstance(branch.get("enum"), list) and len(branch["enum"]) == 1:
+            branch["const"] = branch.pop("enum")[0]
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -505,6 +545,27 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         if isinstance(layer.get("properties"), dict):
             for name in MAP_REGION_PROPS:
                 layer["properties"].pop(name, None)
+    if component == "Map" and not _gate_open(MAP_PARITY):
+        for name in MAP_PARITY_MAP_PROPS:
+            props.pop(name, None)
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_PARITY_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        for name in _MAP_PARITY_DEFS:
+            defs.pop(name, None)
+    if component == "Chart" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_CHART_PROPS:
+            props.pop(name, None)
+        _drop_enum_values(props.get("pointLabels"), ("value-pct",))
+        _single_enum_to_const(props.get("pointLabels"))
+    if component == "DataTable" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_TABLE_PROPS:
+            props.pop(name, None)
+        measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
+        if isinstance(measure, dict) and isinstance(measure.get("properties"), dict):
+            measure["properties"].pop("decimals", None)
     return out
 
 
@@ -523,7 +584,7 @@ def render_instructions(text: str) -> str:
     def _term(term: str) -> bool:
         negate = term.startswith("!")
         feature = term.lstrip("!")
-        on = bool(ENABLED_FEATURES) if feature == "*" else feature in ENABLED_FEATURES
+        on = bool(ENABLED_FEATURES) if feature == "*" else _gate_open(feature)
         return on != negate
 
     def _pick(match: re.Match[str]) -> str:
