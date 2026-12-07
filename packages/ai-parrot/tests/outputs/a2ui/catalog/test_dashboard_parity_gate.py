@@ -93,3 +93,20 @@ def test_closed_datatable_schema_is_todays(gates):
     assert {"totalColumn", "compare"} <= set(props)
     assert {"measures", "delta"} <= set(props["pivot"]["properties"])
     assert "compare" in json.dumps(props["variant"])
+
+
+def test_closed_map_schema_is_todays(gates):
+    gates()
+    assert _offered("Map") == {k: v for k, v in _committed()["components"]["Map"].items()
+                               if k not in ("allowedParents", "allowedChildren")}
+    gates(ix.MAP_PARITY, ix.REPORT_PARITY)
+    out = _offered("Map")
+    assert out["properties"]["framing"]["anyOf"][0]["enum"] == ["geo", "us-ca-insets"]
+    layer = out["$defs"]["MapLayer"]["properties"]
+    assert not {"tone", "splitFields", "splitDomain"} & set(layer)
+    assert "MapSplitField" not in out["$defs"]
+    gates(ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY)
+    out = _offered("Map")
+    assert {"tone", "splitFields", "splitDomain"} <= set(out["$defs"]["MapLayer"]["properties"])
+    assert "MapSplitField" in out["$defs"]
+    assert "us-insets" in out["properties"]["framing"]["anyOf"][0]["enum"]

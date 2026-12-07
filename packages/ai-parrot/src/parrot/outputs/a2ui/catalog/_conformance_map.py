@@ -16,6 +16,8 @@ _MARKER_SHAPES: Final[tuple[str, ...]] = ("dot", "flag")
 _LEGEND_PLACEMENTS: Final[tuple[str, ...]] = ("overlay", "side")
 _FRAMINGS: Final[tuple[str, ...]] = ("geo", "us-ca-insets")  # TASK-6197 adds "us-insets" behind dashboard-parity
 _INSETS_FRAMINGS: Final[tuple[str, ...]] = ("us-ca-insets",)
+_DASHBOARD_FRAMINGS: Final[tuple[str, ...]] = ("us-insets",)
+_TONES: Final[tuple[str, ...]] = ("primary", "positive", "negative")
 _LIST_CAPS: Final[dict[str, int]] = {"categoryOrder": 64, "neutralValues": 8}
 _MAP_AGGREGATES: Final[tuple[str, ...]] = ("sum", "ratio", "countDistinct")
 #: Keys in no schema in any phase (FEAT-985 D2: no colour values); dropped as UNKNOWN_PROP.
@@ -56,6 +58,11 @@ def _drop(
             "dropped",
         )
     )
+
+
+def _framings() -> tuple[str, ...]:
+    """Framing values offered now (``us-insets`` only with ``dashboard-parity``)."""
+    return _FRAMINGS + (_DASHBOARD_FRAMINGS if _ix._gate_open(_ix.DASHBOARD_PARITY) else ())
 
 
 def _list_problem(key: str, value: Any, cap: int) -> str | None:
@@ -326,17 +333,79 @@ def _check_parity_map(comp: dict[str, Any], findings: list[Any]) -> None:
     framing = comp.get("framing")
     if "framing" in comp and not is_binding(framing):
         problem = None
-        if framing not in _FRAMINGS:
-            problem = f"framing {framing!r} is not one of {', '.join(_FRAMINGS)}"
-        elif framing in _INSETS_FRAMINGS:
+        if framing not in _framings():
+            problem = f"framing {framing!r} is not one of {', '.join(_framings())}"
+        elif framing in _INSETS_FRAMINGS + _DASHBOARD_FRAMINGS:
             layers = comp.get("layers")
             layers = layers if isinstance(layers, list) else []
             if "baseLayer" in comp:
                 problem = f"framing {framing!r} draws no tiles, remove baseLayer"
             elif any(not isinstance(layer, dict) or "regions" not in layer for layer in layers):
                 problem = f"framing {framing!r} needs every layer to have regions"
+            elif framing in _DASHBOARD_FRAMINGS and any(
+                not is_binding(layer.get("regions")) and layer.get("regions") != "us-states" for layer in layers
+            ):
+                problem = f"framing {framing!r} needs every layer to be regions 'us-states'"
         if problem is not None:
             _drop_map_prop(comp, "framing", INVALID_PROP_VALUE, problem, findings)
+
+
+def _split_problem(layer: dict[str, Any], types: dict[str, Any], insets: bool) -> str | None:
+    """Why ``splitFields`` (with its ``splitDomain``) cannot be drawn (D15), else None."""
+    fields = layer["splitFields"]
+    domain = layer.get("splitDomain")
+    if not isinstance(domain, str) or not domain:
+        return "splitFields needs a non-empty splitDomain"
+    if "regions" not in layer:
+        return "splitFields needs a region layer"
+    if not insets:
+        return "splitFields needs an insets framing"
+    clash = [k for k in ("colorField", "valueField", "intensityField", "tone") if k in layer]
+    if clash:
+        return f"splitFields is exclusive with {', '.join(clash)}"
+    if not isinstance(fields, list) or not 2 <= len(fields) <= 4:
+        return "splitFields must hold 2-4 items"
+    labels: list[Any] = []
+    for item in fields:
+        field = item.get("field") if isinstance(item, dict) else None
+        if not isinstance(field, str) or types.get(field) not in _NUMERIC:
+            return "each splitFields item needs a numeric column `field`"
+        label = item.get("label")
+        if not isinstance(label, str) or not label or len(label) > 40:
+            return "each splitFields item needs a `label` of at most 40 characters"
+        labels.append(label)
+    if len(set(labels)) != len(labels):
+        return "splitFields labels must be unique"
+    return None
+
+
+def _check_dashboard_layer(
+    comp: dict[str, Any], index: int, layer: dict[str, Any], types: dict[str, Any], findings: list[Any]
+) -> None:
+    """D15 drops: tone on a point layer or with colorField/splitFields; splitFields without splitDomain, outside an
+    insets framing, with colorField/valueField/intensityField/tone, non-numeric fields; labelField on a region layer
+    in geo framing; us-insets unless every layer is regions: 'us-states'."""
+    _, is_binding = _helpers()
+    insets = comp.get("framing") in _INSETS_FRAMINGS + _DASHBOARD_FRAMINGS
+    if "splitFields" in layer and not is_binding(layer["splitFields"]):
+        problem = _split_problem(layer, types, insets)
+        if problem is not None:
+            layer.pop("splitDomain", None)
+            _invalid(comp, index, layer, "splitFields", problem, findings)
+    elif "splitDomain" in layer and "splitFields" not in layer:
+        _invalid(comp, index, layer, "splitDomain", "splitDomain needs splitFields", findings)
+    if "tone" in layer and not is_binding(layer["tone"]):
+        problem = None
+        if "regions" not in layer:
+            problem = "tone needs a region layer"
+        elif "colorField" in layer or "splitFields" in layer:
+            problem = "tone is ignored with colorField or splitFields"
+        elif layer["tone"] not in _TONES:
+            problem = f"tone {layer['tone']!r} is not one of {', '.join(_TONES)}"
+        if problem is not None:
+            _invalid(comp, index, layer, "tone", problem, findings)
+    if "labelField" in layer and "regions" in layer and not insets:
+        _invalid(comp, index, layer, "labelField", "a region layer's labelField needs an insets framing", findings)
 
 
 def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
@@ -346,6 +415,8 @@ def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
     if not isinstance(layers, list):
         return
     parity_open = _ix._gate_open(_ix.MAP_PARITY)
+    dashboard_open = _ix._gate_open(_ix.DASHBOARD_PARITY)
+    exposed: list[dict[str, Any]] = []
     for index, layer in enumerate(layers):
         if not isinstance(layer, dict):
             continue
@@ -357,7 +428,11 @@ def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
         if not parity_open:
             for key in [k for k in _ix.MAP_PARITY_LAYER_PROPS if k in layer]:
                 _drop(comp, index, layer, key, UNKNOWN_PROP, f"unknown key {key!r}", findings)
+        if not dashboard_open:
+            for key in [k for k in _ix._DASHBOARD_LAYER_PROPS if k in layer]:
+                _drop(comp, index, layer, key, UNKNOWN_PROP, f"unknown key {key!r}", findings)
         names = _check_layer_aggregate(comp, index, layer, types, findings) if parity_open else types
+        exposed.append(names)
         for key in ("sizeField", "colorField"):
             if key not in layer:
                 continue
@@ -369,6 +444,10 @@ def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
             _check_parity_layer(comp, index, layer, names, findings)
     if parity_open:
         _check_parity_map(comp, findings)
+        if dashboard_open:
+            dict_layers = [(i, layer) for i, layer in enumerate(layers) if isinstance(layer, dict)]
+            for (index, layer), names in zip(dict_layers, exposed):
+                _check_dashboard_layer(comp, index, layer, names, findings)
     else:
         for key in [k for k in _ix.MAP_PARITY_MAP_PROPS if k in comp]:
             _drop_map_prop(comp, key, UNKNOWN_PROP, f"unknown key {key!r}", findings)

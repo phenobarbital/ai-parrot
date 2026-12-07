@@ -209,3 +209,99 @@ def test_closed_pivot_v2_unknown(closed):
     comp, warnings = _strip("DataTable", **PIVOT, pivot=pivot)
     assert _codes(warnings).count(UNKNOWN_PROP) >= 2
     assert "measures" not in comp["pivot"] and "delta" not in comp["pivot"]
+
+
+# --- D15: Map tone / splitFields / us-insets --------------------------------------------------------------------
+from parrot.outputs.a2ui.catalog._conformance import _check_map_layers  # noqa: E402
+
+MAP_ROWS = [
+    {"name": "state", "type": "string"}, {"name": "retailer", "type": "string"}, {"name": "lat", "type": "number"},
+    {"name": "stores", "type": "integer"}, {"name": "covered", "type": "integer"}, {"name": "uncovered", "type": "number"},
+]
+US = {"regions": "us-states", "regionField": "state", "dataShape": "rows"}
+
+
+def _map(map_props: dict | None = None, **layer):
+    comp = {"id": "m", "component": "Map", "layers": [{"layer": "l", "columns": MAP_ROWS, **layer}],
+            **(map_props or {})}
+    findings: list = []
+    _check_map_layers(comp, findings)
+    return comp, findings
+
+
+SPLIT = {"splitFields": [{"field": "covered", "label": "Covered"}, {"field": "uncovered", "label": "Uncovered"}],
+         "splitDomain": "status"}
+
+
+def test_map_tone_rules(dashboard):
+    comp, findings = _map(tone="positive", **US)
+    assert not findings and comp["layers"][0]["tone"] == "positive"
+    comp, findings = _map(tone="positive")  # point layer
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "tone" not in comp["layers"][0]
+    comp, findings = _map(tone="positive", colorField="retailer", **US)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+    comp, findings = _map(tone="positive", valueField="stores", **US)
+    assert not findings
+    comp, findings = _map(tone="positive", intensityField="stores", valueField="stores", **US)
+    assert "tone" in comp["layers"][0]
+    comp, findings = _map(tone="red", **US)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+
+
+def test_split_fields_rules(dashboard):
+    comp, findings = _map({"framing": "us-insets"}, **US, **SPLIT)
+    assert not findings and "splitFields" in comp["layers"][0]
+    comp, findings = _map(**US, **SPLIT)  # no insets framing
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+    assert "splitFields" not in comp["layers"][0] and "splitDomain" not in comp["layers"][0]
+    comp, findings = _map({"framing": "us-insets"}, **US, splitFields=SPLIT["splitFields"])  # no domain
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "splitFields" not in comp["layers"][0]
+    comp, findings = _map({"framing": "us-insets"}, **US, splitDomain="status")
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "splitDomain" not in comp["layers"][0]
+    for extra in ({"colorField": "retailer"}, {"valueField": "stores"}, {"tone": "primary"}):
+        comp, findings = _map({"framing": "us-insets"}, **US, **SPLIT, **extra)
+        assert "splitFields" not in comp["layers"][0], extra
+        assert _codes(findings) == [INVALID_PROP_VALUE], extra
+    one = {"splitFields": SPLIT["splitFields"][:1], "splitDomain": "status"}
+    comp, findings = _map({"framing": "us-insets"}, **US, **one)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+    dup = {"splitFields": [{"field": "covered", "label": "A"}, {"field": "uncovered", "label": "A"}],
+           "splitDomain": "status"}
+    comp, findings = _map({"framing": "us-insets"}, **US, **dup)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+    text = {"splitFields": [{"field": "retailer", "label": "A"}, {"field": "uncovered", "label": "B"}],
+            "splitDomain": "status"}
+    comp, findings = _map({"framing": "us-insets"}, **US, **text)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+    comp, findings = _map({"framing": "us-insets"}, categoryOrder=["a"], **US, **SPLIT)
+    assert not findings and comp["layers"][0]["categoryOrder"] == ["a"]
+
+
+def test_us_insets_requires_us_states(dashboard):
+    comp, findings = _map({"framing": "us-insets"}, **{**US, "regions": "ca-provinces"})
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "framing" not in comp
+    comp, findings = _map({"framing": "us-insets"}, **US)
+    assert not findings and comp["framing"] == "us-insets"
+    comp, findings = _map({"framing": "us-insets", "baseLayer": "osm"}, **US)
+    assert _codes(findings) == [INVALID_PROP_VALUE]
+
+
+def test_region_label_field_insets_only(dashboard):
+    comp, findings = _map(labelField="state", **US)
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "labelField" not in comp["layers"][0]
+    comp, findings = _map({"framing": "us-insets"}, labelField="state", **US)
+    assert not findings and comp["layers"][0]["labelField"] == "state"
+    comp, findings = _map(labelField="retailer")  # marker layer
+    assert not findings
+
+
+def test_closed_dashboard_map_props(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.MAP_PARITY, ix.REPORT_PARITY})
+    comp, findings = _map({"framing": "us-ca-insets"}, tone="primary", **US, **SPLIT)
+    assert _codes(findings) == [UNKNOWN_PROP] * 3
+    layer = comp["layers"][0]
+    assert not {"tone", "splitFields", "splitDomain"} & set(layer)
+    comp, findings = _map({"framing": "us-insets"}, **US)
+    assert _codes(findings) == [INVALID_PROP_VALUE] and "framing" not in comp
+    comp, findings = _map(labelField="state", **US)  # today's behaviour: no drop
+    assert not findings

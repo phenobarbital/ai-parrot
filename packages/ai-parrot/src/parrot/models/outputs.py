@@ -817,6 +817,13 @@ class MapLayerAggregate(BaseModel):
     )
 
 
+class MapSplitField(BaseModel):
+    """One band of a split-fill region (FEAT-985 D15)."""
+
+    field: str = Field(..., description="Numeric column; the band width is its share of the region's sum.")
+    label: str = Field(..., max_length=40, description="Band label; its colour comes from the splitDomain domain.")
+
+
 class MapLayer(BaseModel):
     """One layer per dataset — data schema + presentation schema (FEAT-221).
 
@@ -931,6 +938,19 @@ class MapLayer(BaseModel):
     aggregate: Optional[MapLayerAggregate] = Field(
         default=None, description="Region layers: group the (filtered) rows by regionField into hue + measures."
     )
+    tone: Optional[Literal["primary", "positive", "negative"]] = Field(
+        default=None, description="Single hue of a region layer without colorField/splitFields (theme role)."
+    )
+    split_fields: Optional[List[MapSplitField]] = Field(
+        default=None,
+        alias="splitFields",
+        min_length=2,
+        max_length=4,
+        description="Insets framings: vertical bands per region, widths proportional to these numeric fields.",
+    )
+    split_domain: Optional[str] = Field(
+        default=None, alias="splitDomain", description="Colour domain (a category column name) of the band labels."
+    )
 
 
 class MapViewport(BaseModel):
@@ -1036,7 +1056,7 @@ class StructuredMapConfig(BaseModel):
         max_length=200,
         description="Plain-text attribution shown with baseLayer (no HTML).",
     )
-    framing: Optional[Literal["geo", "us-ca-insets"]] = Field(
+    framing: Optional[Literal["geo", "us-ca-insets", "us-insets"]] = Field(
         default=None, description="geo (default) or a static insets picture of region layers (no tiles, no zoom)."
     )
     title: Optional[str] = Field(

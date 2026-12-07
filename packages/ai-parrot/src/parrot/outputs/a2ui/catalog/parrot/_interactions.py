@@ -122,6 +122,8 @@ DASHBOARD_PARITY_PROPS: Final[dict[str, tuple[str, ...]]] = {
 }
 #: FEAT-985 D18: the openOverlay args ``dashboard-parity`` hides.
 _DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
+#: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
+_DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
 _GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
     MAP_PARITY: (MAP_REGIONS,),
     DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),
@@ -599,6 +601,14 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
                 pivot["properties"].pop("measures", None)
                 pivot["properties"].pop("delta", None)
             pivot["required"] = ["rows", "column", "measure"]
+    if component == "Map" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("framing"), ("us-insets",))
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in _DASHBOARD_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        defs.pop("MapSplitField", None)
     return out
 
 

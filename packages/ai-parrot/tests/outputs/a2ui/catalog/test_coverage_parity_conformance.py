@@ -38,6 +38,12 @@ def map_parity(monkeypatch):
 
 
 @pytest.fixture
+def map_parity_dashboard(monkeypatch):
+    """map-parity with dashboard-parity open too: ``tone`` / ``splitFields`` are offered (FEAT-985 D15)."""
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY})
+
+
+@pytest.fixture
 def closed(monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
 
@@ -70,13 +76,14 @@ def test_category_colors_not_in_contract(request, phase):
     assert "categoryColors" not in comp["layers"][0] and comp["layers"][0]["colorField"] == "retailer"
 
 
-def test_category_order_needs_color_field(map_parity):
+def test_category_order_needs_color_field(map_parity_dashboard):
     comp, findings = _run(categoryOrder=["a"])
     assert _codes(findings) == [INVALID_PROP_VALUE] and "categoryOrder" not in comp["layers"][0]
     comp, findings = _run(categoryOrder=["a"], colorField="retailer")
     assert not findings and comp["layers"][0]["categoryOrder"] == ["a"]
-    comp, findings = _run(neutralValues=["a"], splitFields=["retailer"])
-    assert not findings
+    comp, findings = _run(neutralValues=["a"], splitFields=["retailer"])  # a split layer is a placement too (D2)
+    assert not [f for f in findings if f["prop"].endswith("neutralValues")]
+    assert comp["layers"][0]["neutralValues"] == ["a"]
 
 
 @pytest.mark.parametrize("key,cap", [("categoryOrder", 64), ("neutralValues", 8)])
@@ -90,7 +97,7 @@ def test_category_order_shape_and_cap(map_parity, key, cap):
         assert key not in comp["layers"][0]
 
 
-def test_intensity_requires_regions_and_color_field(map_parity):
+def test_intensity_requires_regions_and_color_field(map_parity_dashboard):
     comp, findings = _run(intensityField="stores", colorField="retailer")
     assert _codes(findings) == [INVALID_PROP_VALUE]  # point layer
     comp, findings = _run(intensityField="stores", **REGION)
