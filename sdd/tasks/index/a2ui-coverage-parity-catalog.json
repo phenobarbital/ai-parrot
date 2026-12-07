@@ -119,7 +119,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -129,8 +129,9 @@
       "parallelism_notes": "depends on TASK-6192 (MAP_PARITY, _gate_open, MAP_PARITY_LAYER_PROPS in _interactions.py) and on the TASK-6190 fields only through its fixtures (dict envelopes; no import); creates test_coverage_parity_conformance.py; edits _conformance_map.py",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6193-map-parity-conformance.md"
+      "completed_at": "2026-12-07T18:51:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6193-map-parity-conformance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6194",
