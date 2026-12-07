@@ -55,7 +55,7 @@ acceptance is the contract. The gaps that no authoring can close come from props
 | Both maps redraw with the six filters (E3:1914-1924) | catalog text: "page and overlay filters do not narrow the map" (`map.py:49`) | `MapLayer.aggregate` + prose |
 | Two static SVG maps: Canada left, US Albers with Alaska/Hawaii insets, white background (E3:1338-1350) | one Leaflet map in Web Mercator on a grey background | `Map.framing` |
 | Covered % as `10%` (E3:1798 `fmtPercent0`) | ratio measures render with two decimals (`9.85%`) | measure `decimals` |
-| Region table sorted by total, no total row (E3:1756-1758) | grouped tables sort groups by label and always add "Grand Total" | `groupSort`, `totalRow`, `totalLabel` |
+| Region table sorted by total, no total row (E3:1756-1758) | grouped tables keep today's group order (not by total) and always add "Grand Total" | `groupSort`, `totalRow`, `totalLabel` |
 | Donut: main measure (Covered) in a strong colour, the rest (Uncovered) grey, `1,047 (10%)` outside each slice, legend at the right (E3:1600-1660) | theme palette (navy / teal), category name as label, legend below | Chart `categoryOrder` + `neutralValues` (roles, D2), `pointLabels: "value-pct"`, `legendPosition` |
 
 Carlos's exact hex values are **not** reproduced (colour decision): the port shows the same *meaning* (main measure in
@@ -150,7 +150,8 @@ artifact is unchanged while the gates are closed (D11). Agent-chat surfaces may 
 *How a component asks.* Category-coloured marks — a MapLayer with `colorField`; a Chart's donut/pie slices and
 `colorBy: "category"` bars (category = `x`); the series of a multi-series Chart (category = the series key) — take the
 `categorical` role; so do the segments of a `variant: "split"` bar and stacked series (category = the segment/series
-column) and the bands of a split-fill region (D15: domain `splitDomain`, values = the band labels). Two optional props
+column) and the bands of a split-fill region (D15: domain `splitDomain`, values = the band labels; a band's size = the sum
+of its field over the layer's unfiltered rows). Two optional props
 steer it (on MapLayer and Chart):
 - `categoryOrder: [string]` (1-64 unique non-empty strings): the authored assignment order.
 - `neutralValues: [string]` (1-8 unique non-empty strings): values drawn `neutral` (e.g. "Uncovered", "Unknown").
@@ -293,7 +294,7 @@ unsupported spec renders the raw value; output is text (escaped), never HTML.
 
 **D8 — DataTable (`report-parity`).** Measure items gain `decimals` (int 0-4; display only; `ratio` and `avg` measures, a ratio shown as a
 percentage; unset = today's formatting; rounding half away from zero as `Intl.NumberFormat`).
-Grouped tables gain `groupSort: {"by": "<measure field>" | "label", "dir": "asc" | "desc"}` (default `{"by": "label", "dir": "asc"}` = today; `dir`
+Grouped tables gain `groupSort: {"by": "<measure field>" | "label", "dir": "asc" | "desc"}` (unset = today's order, unchanged — the renderer's current group order per look, e.g. source order in the System A ledger; `dir`
 omitted → `asc`; ties → label asc; nulls last; top-level groups only; a user's header sort overrides it),
 `totalRow: bool` (default true = today; the grand-total row only) and `totalLabel: str` (≤ 40 chars; default the renderer's
 label today: "Grand Total" in the System A look, else "Total"). Both are top-level DataTable props; D14 extends the same two
@@ -360,13 +361,13 @@ from `sparkline` in `KPICard.properties` (RB FEAT-43 RB10, the D11 marker patter
   aggregated per column with `pivot.aggregate` (default `sum`) over the rows of that column; no row → empty cell.
   `decimals` applies to the row's own `format` (`number`, `percent`, `currency`; `integer` ignores it). Totals: unlike
   metrics are never summed across rows, so a `pivot.measures` table draws **no Total row** (`totalRow` is ignored);
-  `totalColumn` (default true) gives each row the measure's `aggregate` over its columns, except `format: "percent"`
+  `totalColumn` (default true) gives each row the measure's `aggregate` over the **source rows** of all its columns (not over the column cells), except `format: "percent"`
   rows, whose total cell is empty.
 - `pivot.delta: {label (≤ 40), higherIsBetter?: bool (default true)}`: a last column = last column − first column
   (in column order), signed, coloured `positive`/`negative` by `higherIsBetter`; never summed into totals.
 - `interactions.rowClick` on `variant: "pivot"` (today refused): payload `{row: {<pivot.rows>: <row key>}}`; dropped
   on a `pivot.measures` table (its rows are measures, not keys) and on the Total row (no event).
-- `variant: "compare"` + `compare: {key, column, measures: [{field, label (≤ 40), higherIsBetter?}] (1-6),
+- `variant: "compare"` + `compare: {key, column, measures: [{field, label (≤ 40), higherIsBetter? (default true)}] (1-6),
   defaultA?, defaultB?, sort?: "absDelta" | "key"}`: two selects with the distinct `column` values in row order
   (defaults: the last two), and per `key` the columns A, B, Δ = B − A for each measure; `sort: "absDelta"` (default)
   orders by |Δ| of the first measure (descending), then |Δ| of the second, then key (code-point ascending), null Δ
@@ -1033,3 +1034,4 @@ Transcript: `/tmp/claude-1000/s/078647856250/scratchpad/codex-cruce-out.md` (sum
 | 0.2 | 2026-12-07 | Claude | codex review folded (see §9): maps narrow only when targeted; aggregate names incl. `regionName`/`valueField`/tooltip; numeric and empty-region rules; legend merge; insets background; colour maths; table/donut details; gate/finding boundary; edit sites |
 | 0.3 | 2026-12-07 | Claude | rev 0.3 — colour policy per Juan 2026-12-07: D2 `categoryColors` (hex) replaced by colour roles (`categoryOrder`, `neutralValues`, surface colour domains, 8 + Others, stable under filters); D3 intensity = OKLab mix from `neutral` to the categorical hue (option A); D9 donut Covered = `primary`, Uncovered = `neutral`; gates, conformance, tests, acceptance updated; relation to the P6 parity specs; codex triage §9b |
 | 0.4 | 2026-12-07 | Claude | rev 0.4 — one catalog contract for P3 and P6: D12-D18 (KPICard `sparkline`, Chart `tone`/`legendValues`, pivot v2 + compare, `us-insets`/MapLayer `tone`/insets clicks/region labels/split fill, `Narrative`, overlay `subtitle`/`size`) behind gate `dashboard-parity`; one `framing` enum; one totals shape for grouped and pivot; tone = role names; D19 one release (1.9.0) for the three gates; modules M7-M10; cross-check with FEAT-1098/43/1099/44 and codex pass (§9c) |
+| 0.4.1 | 2026-12-07 | Claude | task-writing fixes: D8 `groupSort` unset = today's order (was wrongly stated as label asc); D14 measures-mode total column aggregates source rows; compare `higherIsBetter` default true; D2 split-band size = band-field sum over unfiltered rows |
