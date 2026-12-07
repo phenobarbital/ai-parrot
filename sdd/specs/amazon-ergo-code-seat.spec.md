@@ -30,6 +30,17 @@ docs:
 > `us.amazon.ergo-1.0` → 200, verified live). `REQUIRES_REGION_PREFIX["ergo-1.0"]` is now `"us"`, and the live
 > tests, unit tests and the benchmark Ergo arm use `us.amazon.ergo-1.0`. G1, AC1 and the M1 test rows below are
 > updated; any other `global.amazon.ergo-1.0` in this spec is the original research record.
+>
+> **Revision 2026-12-07 (b) — Ergo output floor 32,768, not 8,192.** The 8,192 floor failed the benchmark twice:
+> on 2026-12-05 and on the 2026-12-07 `us.` re-run, Ergo's first edit turn spent the whole budget on reasoning
+> and stopped on `max_tokens` with no tool call (TASK-6052 Completion Note). An Ergo-only run at 32,768 passed
+> 109/109 with clean lint in 12 turns (29,420 output tokens in total, no turn near the limit).
+> `MODEL_MIN_OUTPUT_TOKENS["amazon.ergo-1.0"]` is now `32_768` (the seat profile's own maximum), and the benchmark's
+> Ergo arm requests `ERGO_MAX_TOKENS = 32_768`. G3, M3's responsibility, AC7, the M3 floor test row and the
+> "Empty answers" / "Quota reservation" risks below are updated. TASK-6052's gate is re-evaluated by a full
+> 4-way re-run with this budget, and TASK-6053 reads that report. Because the seat now uses the `us.` profile, the
+> deferred `us.amazon.ergo-1.0` price row (§1) is triggered: TASK-6053 configures the seat as
+> `us.amazon.ergo-1.0` and prices it at the US cross-Region rate, $1.10 in / $3.30 out per 1M tokens (AWS model card).
 
 ---
 
@@ -54,7 +65,7 @@ the exact tool-calling request the `nova` dispatcher already sends. Ergo also re
 - **G2** — A real-credential test proves Ergo answers on Converse and completes one tool-calling
   round on the OpenAI-compatible bedrock-runtime route, and cannot pass by being skipped.
 - **G3** — The `nova` backend sends Ergo to bedrock-runtime while every other nova model stays on
-  bedrock-mantle; Ergo requests carry no `temperature` and at least 8,192 output tokens.
+  bedrock-mantle; Ergo requests carry no `temperature` and at least 32,768 output tokens (revised 2026-12-07).
 - **G4** — A one-off, 4-way coding comparison exists: the repository's own code, Ergo, codex
   `gpt-5.6-luna`, and agy with `gemini-4-hydrogen`; scored by executed checks first and then by a
   provenance-blind verdict from Fable.
@@ -275,7 +286,7 @@ Totals: 6 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
   `packages/ai-parrot/tests/flows/dev_loop/test_nova_dispatcher.py`,
   `packages/ai-parrot/tests/flows/dev_loop/test_nova_clamping.py`
 - **Responsibility**: route Ergo to bedrock-runtime without moving any other nova model; never send
-  Ergo a temperature; never send it fewer than 8,192 output tokens.
+  Ergo a temperature; never send it fewer than 32,768 output tokens (revised 2026-12-07; was 8,192).
 - **Depends on**: nothing
 - **Interface Skeleton**:
   ```python
@@ -284,7 +295,7 @@ Totals: 6 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
       ...,
       "amazon.ergo-1.0": 131_072,
   }
-  MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 8_192}
+  MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 32_768}   # revised 2026-12-07; was 8_192
   """Output floor for models whose reasoning is billed as output."""
   RUNTIME_OPENAI_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})
   """Bare ids served on bedrock-runtime's OpenAI-compatible route and NOT on bedrock-mantle."""
@@ -359,7 +370,7 @@ Totals: 6 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single cha
 
   async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
       """Run the task through NovaCodeDispatcher.dispatch (verified: dispatchers/llm.py:167) with
-      a NovaCodeDispatchProfile(model=ERGO_MODEL, max_tokens=8192) and cwd=workdir."""
+      a NovaCodeDispatchProfile(model=ERGO_MODEL, max_tokens=ERGO_MAX_TOKENS) and cwd=workdir (32,768 since 2026-12-07)."""
 
   # benchmarks/coder_seat_compare/score.py  (new)
   def score_candidate(arm: str, candidate: Path, pristine_tests: Path) -> Score:
@@ -455,7 +466,7 @@ needed. Modify only `score.py`, `task.py`, `__main__.py` and the existing harnes
 | `test_ergo_prefixed_ids_pass_through` | M1 | `global.amazon.ergo-1.0` and `us.amazon.ergo-1.0` are returned verbatim |
 | `test_ergo_bare_base_id_gets_default_prefix` | M1 | `translate("amazon.ergo-1.0") == "us.amazon.ergo-1.0"` (the base id cannot be invoked in-region) |
 | `test_bare_model_id_strips_only_profile_prefixes` | M3 | `global.`/`us.` removed; `qwen.…`, `zai.…` and `amazon.ergo-1.0` unchanged |
-| `test_ergo_floor_raises_small_request` | M3 | `effective_max_tokens("global.amazon.ergo-1.0", 4096, …) == 8192` |
+| `test_ergo_floor_raises_small_request` | M3 | `effective_max_tokens("us.amazon.ergo-1.0", 4096, …) == 32_768` (and 8192 → 32_768) |
 | `test_floor_does_not_touch_other_models` | M3 | a Mantle id keeps its requested value |
 | `test_ergo_uses_runtime_base_url` | M3 | the client built for `nova:global.amazon.ergo-1.0` has the bedrock-runtime `/openai/v1` URL |
 | `test_mantle_model_keeps_mantle_base_url` | M3 | the client built for `nova:qwen.qwen3-coder-480b-a35b-instruct` in the same process keeps the Mantle URL |
@@ -507,7 +518,7 @@ No new shared fixtures. Benchmark tests use `tmp_path` workspaces and the reposi
 - [ ] **AC5** — A `nova` client for any id not in `RUNTIME_OPENAI_MODELS` targets the same Mantle URL
       as before this feature, in the same process as an Ergo client.
 - [ ] **AC6** — No request for Ergo carries `temperature`, in client init or in completion arguments.
-- [ ] **AC7** — Ergo requests carry `max_tokens >= 8192`; other models' values are unchanged.
+- [ ] **AC7** — Ergo requests carry `max_tokens >= 32768` (revised 2026-12-07; was 8192); other models' values are unchanged.
 - [ ] **AC8** — `python -m benchmarks.coder_seat_compare` without `--live` runs with no network call
       and no model CLI, and scores the reference candidate as a full pass.
 - [ ] **AC9** — Every candidate is scored by the same pinned tests, taken from a pristine copy the
@@ -669,9 +680,10 @@ The `results/` files of Module 5 are generated output, not edit sites.
 - **HTTP 400 on temperature.** Measured: `temperature: 0.2` → "This model accepts 'temperature' only
   with the value 1." Dropped in both places it can enter (AC6).
 - **Empty answers.** Ergo's reasoning is billed as output; AWS advises ≥ 8,192 tokens and documents
-  an empty answer with stop reason `max_tokens` as the symptom. The floor covers the default profile.
+  an empty answer with stop reason `max_tokens` as the symptom. Measured: 8,192 was not enough for an edit
+  turn in the benchmark (twice), 32,768 was. The floor (32,768) covers the default profile.
 - **Quota reservation.** Each request reserves its full output limit against the account quota, so
-  the seat stays near need — the floor is 8,192, not the 131,072 ceiling.
+  the seat stays near need — the floor is 32,768 (the seat profile's maximum), not the 131,072 ceiling.
 - **Silent SKIP.** A wrong id is classified "unavailable" in the live matrix; Ergo probes are strict.
 - **Multi-turn is unproven.** The only live evidence is one single-turn call with one tool over raw
   HTTP. Module 2 covers the client path; the benchmark's Ergo arm is the first real multi-turn run.
@@ -857,3 +869,5 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-04 | Jesus Lara | Initial draft from the FEAT-964 proposal |
+| 0.2 | 2026-12-07 | Claude Code (for Jesus Lara) | Default Ergo profile `us.`, not `global.` (rotated key) |
+| 0.3 | 2026-12-07 | Claude Code (for Jesus Lara) | Ergo output floor 32,768; seat priced on the `us.` profile |
