@@ -204,6 +204,7 @@ KPICARD_INSTRUCTIONS = (
     "({source, column, fn}: recompute the figure from rows of a DataTable/Chart so the KPI follows a "
     "cross-filter on report pages; `value` stays the fallback). `interactions` takes `kpiClick` only; "
     "`/$event` carries {metric, value, period} (period is null without a period selector).⟧ "
+    "⟦dashboard-parity|`sparkline` ('bars'/'line': how `series` is drawn; needs `series`). ⟧"
     "Display-only."
 )
 

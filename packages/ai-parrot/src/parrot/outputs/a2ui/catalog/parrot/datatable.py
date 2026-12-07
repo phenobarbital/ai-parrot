@@ -279,6 +279,12 @@ DATATABLE_INSTRUCTIONS = (
     "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
     "⟦ratio-subtotals| A grouped measure may be {field, aggregate: 'ratio', numerator, denominator}: rows show "
     "their own `field`; subtotals and the total are Σnumerator / Σdenominator (margin %, % worked).⟧"
+    "⟦report-parity| Measures take `decimals` (0-4; ratio/avg display). Grouped tables take `groupSort` {by: a "
+    "measure `field` or 'label', dir}, `totalRow` (bool) and `totalLabel` (<= 40 chars).⟧"
+    "⟦dashboard-parity| Pivots take `measures` (1-6 {field, label, format, decimals}, instead of `measure`; "
+    "metrics become rows), `delta` {label}, `totalColumn`, and `totalRow`/`totalLabel`; a pivot emits rowClick "
+    "only with `rows` and a single `measure`. `variant` 'compare' takes `compare` {key, column, measures "
+    "[{field, label}], defaultA, defaultB, sort}.⟧"
     " Display-only."
 )
 
