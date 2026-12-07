@@ -57,7 +57,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "depends on TASK-6192 (_interactions.offered_schema strip of the new MapLayer/StructuredMapConfig/Chart props must exist before the derived Chart/Map schemas gain them, else the exported artifact moves) and shares test_coverage_parity_gate.py (created by TASK-6192); edits models/outputs.py",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6190-parity-model-fields.md"
+      "completed_at": "2026-12-07T18:49:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6190-parity-model-fields.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6191",

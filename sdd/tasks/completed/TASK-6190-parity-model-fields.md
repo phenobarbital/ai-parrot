@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6192
@@ -341,4 +341,4 @@ artifact entry) and offer open, no colour-valued prop.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint (3 aggregate models, MapLayer/StructuredMapConfig/StructuredChartConfig fields). Artifact byte-identical (closed). Validation commands green. Pre-existing ruff finding in outputs.py untouched.
