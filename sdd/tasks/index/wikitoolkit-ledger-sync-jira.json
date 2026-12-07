@@ -1,0 +1,199 @@
+{
+  "feature": "wikitoolkit-ledger-sync-jira",
+  "feature_id": "FEAT-986",
+  "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-07T22:44:38+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_issue_linked.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_jira_export.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_cli_ledger_jira.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_cli_ledger_groups.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_export_snapshot.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_ledger_list_issues.py",
+          "packages/ai-parrot/tests/sdd/test_config.py",
+          "tests/sdd_scripts/test_close_resolved_issues.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:ea284fe06841a7dbadbd0c58ae030e1ac09cd8f5dd8e6ad3fd95ed3abc7a4eef"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6202",
+      "slug": "ledger-issue-linked-event",
+      "title": "`issue.linked` event — payload, reducer, writer and row key",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies: owns ledger/events.py, index.py and service.py, which no other task touches",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6202-ledger-issue-linked-event.md"
+    },
+    {
+      "id": "TASK-6203",
+      "slug": "jira-sync-config-block",
+      "title": "`jira` block in `sdd/config.json` (`JiraSyncSettings`)",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies: owns sdd/config.py, sdd/config.json and tests/sdd/test_config.py, which no other task modifies",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6203-jira-sync-config-block.md"
+    },
+    {
+      "id": "TASK-6204",
+      "slug": "jira-export-planner",
+      "title": "`jira_export` — models, labels, `JiraWriter` protocol and the pure planner",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies: creates ledger/jira_export.py with pure code that reads issue rows as plain mappings and imports nothing from TASK-6202/6203",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6204-jira-export-planner.md"
+    },
+    {
+      "id": "TASK-6205",
+      "slug": "jira-export-push",
+      "title": "`jira_export.push` — create Epics/Tasks, record links, finish closed issues",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6202",
+        "TASK-6203",
+        "TASK-6204"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports IssueLinkedPayload and calls LedgerService.link_issue from TASK-6202 (ledger/events.py, service.py); imports JiraSyncSettings from TASK-6203 (sdd/config.py); modifies ledger/jira_export.py and test_ledger_jira_export.py created by TASK-6204",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6205-jira-export-push.md"
+    },
+    {
+      "id": "TASK-6206",
+      "slug": "jira-toolkit-writer",
+      "title": "`JiraToolkitWriter` and `build_writer` — the JiraToolkit-backed writer",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6205"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies ledger/jira_export.py and test_ledger_jira_export.py after TASK-6205 (same files, serialized) and reuses its JiraSyncSettings import and `settings` test fixture",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6206-jira-toolkit-writer.md"
+    },
+    {
+      "id": "TASK-6207",
+      "slug": "ledger-jira-cli",
+      "title": "`wikitoolkit ledger jira push|status` commands",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6206"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports push, plan_sync and build_writer from ledger/jira_export.py, complete only after TASK-6206 (build_writer)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6207-ledger-jira-cli.md"
+    },
+    {
+      "id": "TASK-6208",
+      "slug": "sdd-done-jira-reconcile",
+      "title": "`/sdd-done` — finish the Jira Tasks of the issues it closes",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6203"
+      ],
+      "parallel": true,
+      "parallelism_notes": "reads SddConfig.jira created by TASK-6203 (sdd/config.py); reaches the push only through the ledger runner, so no edge to TASK-6205/6206/6207",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6208-sdd-done-jira-reconcile.md"
+    },
+    {
+      "id": "TASK-6209",
+      "slug": "ledger-jira-sync-wiki-page",
+      "title": "Documentation — `wiki/sdd-tooling/sdd/ledger-jira-sync.md`",
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6202",
+        "TASK-6203",
+        "TASK-6207",
+        "TASK-6208"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents symbols created by TASK-6202 (issue.linked, link_issue), TASK-6203 (jira block), TASK-6207 (ledger jira commands, and through it jira_export) and TASK-6208 (CloseReport.jira)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6209-ledger-jira-sync-wiki-page.md"
+    }
+  ]
+}
