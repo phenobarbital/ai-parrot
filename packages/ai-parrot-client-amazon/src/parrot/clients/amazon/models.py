@@ -52,12 +52,11 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 from functools import lru_cache
 from typing import Optional
-
-from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
@@ -234,18 +233,20 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
 }
 
 
-class BedrockRetirement(BaseModel):
+@dataclass(frozen=True)
+class BedrockRetirement:
     """End-of-life record for a Bedrock model AWS no longer serves.
+
+    Stdlib-only on purpose: the benchmark's scoring sandbox imports this module
+    with pytest alone on its path, so no third-party import may appear here.
 
     Attributes:
         bedrock_id: Base Bedrock model ID, without a region prefix.
         eol: AWS end-of-life date, or ``None`` when AWS publishes none.
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    bedrock_id: str = Field(..., description="Base Bedrock model ID, without a region prefix.")
-    eol: Optional[date] = Field(default=None, description="AWS end-of-life date; None when AWS publishes none.")
+    bedrock_id: str
+    eol: Optional[date] = None
 
 
 class RetiredModelError(ValueError):
