@@ -212,7 +212,8 @@ def _check_narrative(comp: dict[str, Any], findings: list[Any]) -> None:
 
 
 def _text(text: Any, role: str) -> BasicNode:
-    return BasicNode(component="Text", text=str(text), metadata={"extensions": {"parrot_role": role}})
+    value = text if isinstance(text, dict) else str(text)  # a binding/call passes through unchanged
+    return BasicNode(component="Text", text=value, metadata={"extensions": {"parrot_role": role}})
 
 
 @register_component("Narrative")

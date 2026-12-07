@@ -300,7 +300,9 @@ def _check_parity_layer(
     if "aggregate" not in layer:
         return
     label_field = layer.get("labelField")
-    if "labelField" in layer and not is_binding(label_field) and label_field not in types:
+    if "labelField" in layer and not is_binding(label_field) and (
+        not isinstance(label_field, str) or label_field not in types
+    ):
         _invalid(comp, index, layer, "labelField", f"labelField {label_field!r} is not an aggregated name", findings)
     template = layer.get("tooltipTemplate")
     if isinstance(template, str) and not is_binding(template):

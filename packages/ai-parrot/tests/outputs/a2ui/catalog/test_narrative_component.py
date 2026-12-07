@@ -131,3 +131,12 @@ def test_narrative_nested_unknown_keys_dropped(gates):
     assert "agent" not in comp and _codes(warnings) == [INVALID_PROP_VALUE]
     comp, warnings = _strip(agent=_agent(contextFrom=[1]), sections=[{"heading": "h", "paragraphs": [5]}])
     assert comp["sections"] == [] and "contextFrom" not in comp["agent"]
+
+
+def test_lowering_preserves_bindings():
+    comp = Component.model_validate({
+        "id": "n", "component": "Narrative", "title": {"path": "/title"},
+        "sections": [{"heading": {"path": "/h"}, "paragraphs": [{"path": "/p"}]}],
+    })
+    tree = NarrativeComponent().lower(comp, {})
+    assert [c.text for c in tree.children] == [{"path": "/title"}, {"path": "/h"}, {"path": "/p"}]

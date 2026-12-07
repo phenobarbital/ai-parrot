@@ -147,6 +147,13 @@ def test_aggregate_fields_checked(map_parity):
     assert _codes(findings) == [INVALID_PROP_VALUE] and "aggregate" not in comp["layers"][0]
 
 
+@pytest.mark.parametrize("bad", [[], {"x": 1}, 5])
+def test_aggregate_label_field_malformed_does_not_raise(map_parity, bad):
+    comp, findings = _run(aggregate=copy.deepcopy(AGGREGATE), labelField=bad, **REGION)
+    assert "labelField" not in comp["layers"][0]
+    assert INVALID_PROP_VALUE in _codes(findings)
+
+
 def test_aggregate_exposes_measure_names(map_parity):
     comp, findings = _run(
         aggregate=copy.deepcopy(AGGREGATE), colorField="hue_region", intensityField="tied_pct",
