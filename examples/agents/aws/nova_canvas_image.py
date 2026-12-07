@@ -26,8 +26,9 @@ global inference profile, so the ID is never region-prefixed (that is what
 the text path's ``_translate_model()``). It is available in us-east-1,
 eu-west-1 and ap-northeast-1 only, and the Converse API does NOT serve it.
 
-⚠️  Lifecycle: AWS marks Nova Canvas **Legacy with EOL 2026-09-30**. Do not
-build new work on it without a migration plan.
+⚠️  Retired: Nova Canvas reached end of life on **2026-09-30** and AWS names
+no replacement. ``generate_image()`` now raises ``RetiredModelError`` before
+sending any request; this example is kept for reference only.
 
 See examples/agents/aws/README.md for full setup instructions.
 """

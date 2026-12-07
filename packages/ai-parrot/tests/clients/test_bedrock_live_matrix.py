@@ -18,9 +18,11 @@ a case. Run it and read the pass/skip/fail breakdown to see, empirically,
 which models this AWS account can actually use today.
 
 Excluded on purpose (not chat/completion models, so ``ask()`` does not
-apply): ``nova-sonic`` / ``nova-2-sonic`` (speech-to-speech, real-time
-bidirectional protocol — see ``NovaClient`` instead), ``nova-canvas`` /
-``nova-reel`` (image/video generation, not chat completion).
+apply): ``nova-2-sonic`` (speech-to-speech, real-time bidirectional
+protocol — see ``NovaClient`` instead). Retired models
+(``parrot.clients.amazon.models.RETIRED_MODELS``: Nova Sonic v1, Premier,
+Canvas, Reel, Claude Sonnet 4, 3.7 Sonnet, 3.5 Haiku) are not listed —
+AWS took them out of service and ``translate()`` refuses them.
 
 Run with::
 
@@ -150,11 +152,16 @@ def _classify(exc: Exception) -> str:
     return "error"
 
 
-async def _probe_ask(client, model: str) -> None:
+STRICT_MODELS: frozenset[str] = frozenset({"ergo-1.0", "us.amazon.ergo-1.0"})
+"""Models whose probe must fail rather than skip when unavailable."""
+
+
+async def _probe_ask(client, model: str, *, strict: bool = False) -> None:
     """Send the minimal prompt to *model* and assert a real text reply came back.
 
     Skips (does not fail) the case when the provider reports an
-    account/entitlement/DNS problem; fails on anything else.
+    account/entitlement/DNS problem, unless *strict* is true. Fails on
+    anything else.
     """
     try:
         try:
@@ -176,12 +183,14 @@ async def _probe_ask(client, model: str) -> None:
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}"[:300]
         if _classify(exc) == "unavailable":
+            if strict:
+                raise AssertionError(f"{model}: unavailable but required (strict) — {detail}") from exc
             pytest.skip(f"{model}: not available on this account/region — {detail}")
         raise AssertionError(f"{model}: unexpected error — {detail}") from exc
 
-    assert isinstance(result.output, str) and result.output.strip(), (
-        f"{model}: empty response (stop_reason={getattr(result, 'stop_reason', None)!r})"
-    )
+    assert (
+        isinstance(result.output, str) and result.output.strip()
+    ), f"{model}: empty response (stop_reason={getattr(result, 'stop_reason', None)!r})"
     print(f"OK  {model!r} -> {result.output.strip()[:60]!r}")
 
 
@@ -192,29 +201,33 @@ async def _probe_ask(client, model: str) -> None:
 # --------------------------------------------------------------------------- #
 
 CONVERSE_MODELS = [
-    # Claude 5 (2026 generation, FEAT-405) — region-prefix auto-applied.
+    # Claude 5 generation — translate() adds the default "us." profile
+    # (BEDROCK_REGION_PREFIX=global switches the ones that publish global.).
+    "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-5",
     "claude-sonnet-5",
+    "claude-haiku-5-5",
     "claude-fable-5",
     "claude-fable-5-1",
-    # Claude 4.6 — speculative dated IDs per models.py; may not exist on
-    # Bedrock yet, in which case they report SKIP, not FAIL.
+    "claude-fable-5-2",
+    # Claude 4.8 / 4.7 / 4.6
+    "claude-opus-4-8",
+    "claude-opus-4-7",
     "claude-sonnet-4-6",
     "claude-opus-4-6",
-    # Claude 4.5 / 4.1 / 4 / 3.x
+    # Claude 4.5 / 4.1
     "claude-sonnet-4-5",
     "claude-haiku-4-5",
     "claude-opus-4-5",
     "claude-opus-4-1",
-    "claude-sonnet-4-20250514",
-    "claude-3-7-sonnet-20250219",
-    "claude-3-5-haiku-20241022",
     # Amazon Nova (text-capable only)
     "nova-pro",
     "nova-lite",
     "nova-micro",
-    "nova-premier",
     "nova-2-lite",
+    # Amazon Ergo 1.0 (FEAT-964) — inference-profile only; translate() adds "us.".
+    "ergo-1.0",
     # Third-party models served on Bedrock
     "llama4-maverick-17b-instruct",
     "qwen3-coder-480b-a35b",
@@ -230,7 +243,7 @@ async def test_bedrock_converse_model_live(model):
     if reason:
         pytest.skip(reason)
     client = BedrockConverseClient()
-    await _probe_ask(client, model)
+    await _probe_ask(client, model, strict=model in STRICT_MODELS)
 
 
 # --------------------------------------------------------------------------- #
@@ -263,3 +276,56 @@ async def test_bedrock_mantle_model_live(model):
         pytest.skip(reason)
     client = BedrockMantleClient()
     await _probe_ask(client, model)
+
+
+async def test_ergo_runtime_openai_tool_round():
+    """Ergo completes one tool-calling round through the nova seat's runtime route."""
+    if not _bedrock_bearer_available():
+        pytest.skip("no Bedrock API key (AWS_NOVA_API_KEY or AWS_BEARER_TOKEN_BEDROCK)")
+
+    from parrot.flows.dev_loop.dispatchers import NovaCodeDispatcher
+    from parrot.flows.dev_loop.models import NovaCodeDispatchProfile
+
+    dispatcher = NovaCodeDispatcher(max_concurrent=1, redis_url="redis://localhost:6379/15", stream_ttl_seconds=60)
+    profile = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", max_tokens=8192, temperature=0.2)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Return the weather for a city.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+            },
+        }
+    ]
+    args = dispatcher._completion_args(profile, tools)
+    assert "temperature" not in args
+    assert args["max_tokens"] >= 32_768
+    client = dispatcher._create_mantle_client(profile.llm)
+    assert "bedrock-runtime" in client.base_url
+    try:
+        await dispatcher._ensure_client_ready(client)
+        response = await asyncio.wait_for(
+            dispatcher._chat_completion(
+                client=client,
+                model="us.amazon.ergo-1.0",
+                messages=[{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
+                args=args,
+            ),
+            timeout=TIMEOUT_SECONDS,
+        )
+        message = dispatcher._response_message(response)
+        tool_calls = dispatcher._message_tool_calls(message)
+        assert len(tool_calls) == 1
+        tool_call = tool_calls[0]
+        assert dispatcher._tool_call_name(tool_call) == "get_weather"
+        arguments, parse_error = dispatcher._parse_tool_arguments(tool_call)
+        assert not parse_error
+        assert arguments is not None and "city" in arguments
+        assert response.choices[0].finish_reason == "tool_calls"
+    finally:
+        await client.close()

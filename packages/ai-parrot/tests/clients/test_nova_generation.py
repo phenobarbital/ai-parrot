@@ -45,6 +45,14 @@ class Host(NovaGeneration):
     def _translate_model(self, model):
         return model or "amazon.nova-canvas-v1:0"
 
+    @staticmethod
+    def _translate_in_region_model(model):
+        # Canvas/Reel reached end of life (2026-09-30), so the real resolver
+        # raises RetiredModelError (covered in test_nova_client.py). These tests
+        # exercise payload building and decoding, so the stub passes the id
+        # through unchanged.
+        return model
+
     async def _ensure_client(self):
         return self._client
 

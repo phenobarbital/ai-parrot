@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6052
@@ -187,9 +187,22 @@ The extended `test_bundled_tables_price_the_published_roster_models` is the test
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Gate read**: true | false (results.json: tests <passed>/<total>)
-**Notes**:
+**Completed by**: sdd-worker
+**Date**: 2026-12-05
+**Gate read**: false (results.json: tests 2/61)
+**Notes**: AC13 keeps the seat out, so none of the six files was changed (AC14 applies only when the seat ships).
+See `benchmarks/coder_seat_compare/results/report.md`.
 
 **Deviations from spec**: catalog anchor is `"gpt-5.6-sol",` (catalog.py:358), the last entry of the same tuple the spec cites at :357.
+
+**Re-run 2026-12-07 — gate true, seat shipped** (operator request, after spec revision 2026-12-07 (b)):
+- **Gate read**: true (results.json at 2d4e890f3b: ergo tests 109/109, lint clean, `deterministic_pass: true`).
+- The six edits applied in 10d9f25516, with the revised id `us.amazon.ergo-1.0` instead of the blueprint's
+  `global.amazon.ergo-1.0` (spec revision 2026-12-07: the project key allows only the `us.` profile).
+- Price: `us.amazon.ergo-1.0` at $1.10 in / $3.30 out per 1M tokens (US cross-Region rate on the AWS model card),
+  not the blueprint's global $1.00 / $3.00; the spec's deferred `us.` price row is triggered by the seat's profile.
+- Not in `complexity.strong_models`. The operator-local `.parrot/mcp-toolkits.yaml` is not touched.
+- **Deviations**: also updated the Ergo prose in `wiki/sdd-tooling/dev_loop/nova-backend.md` and the "not shipped"
+  line in `sdd-coder-orchestrator.md` (TASK-6054's text was written for gate false and would now be wrong).
+- Validation: `test_price_coverage.py` + `test_roster.py` 117 passed; the 14 test files that read the template,
+  example, catalog or price table: 406 passed.

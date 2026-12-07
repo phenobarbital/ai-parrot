@@ -20,6 +20,10 @@
     "qwen.qwen3-coder-480b-a35b-instruct": {
       "input_per_1m": 0.45,
       "output_per_1m": 1.8
+    },
+    "us.amazon.ergo-1.0": {
+      "input_per_1m": 1.1,
+      "output_per_1m": 3.3
     }
   }
 }

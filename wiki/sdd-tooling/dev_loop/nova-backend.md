@@ -35,9 +35,11 @@ have completed the Anthropic form can point either key back at a
 
 A Claude model **cannot** hold the `nova` development seat: Bedrock offers
 no Chat Completions API for the Anthropic family, so the dev seat is
-limited to models Bedrock serves over `bedrock-mantle` (MiniMax, Kimi,
-GLM). A Claude development seat is served by the existing `claude-code`
-backend instead.
+limited to models Bedrock serves over an OpenAI-compatible route:
+`bedrock-mantle` (MiniMax, Kimi, GLM) or, for the ids listed under
+[Two surfaces](#two-surfaces-bedrock-mantle-and-bedrock-runtime-feat-964),
+`bedrock-runtime`. A Claude development seat is served by the existing
+`claude-code` backend instead.
 
 ### Curated model ids (verified against the Bedrock model cards)
 
@@ -50,12 +52,20 @@ backend instead.
 | Nova Pro | `us.amazon.nova-pro-v1:0` | Converse alternative for either no-tools seat (previous Nova generation) |
 | Claude Opus 5 | `us.anthropic.claude-opus-5` | selectable for the adversarial seat; requires the per-account Anthropic use-case form; no in-region access in us-west-2/us-east-2 — needs a geo/global prefix |
 | Claude Haiku 4.5 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | selectable for the mechanical seat; requires the per-account Anthropic use-case form |
-| Claude Fable 5 | `global.anthropic.claude-fable-5` | available via `translate()`; not a default for any seat |
+| Claude Fable 5 | `us.anthropic.claude-fable-5` | available via `translate()` (`global.` with `BEDROCK_REGION_PREFIX=global`); not a default for any seat |
+| Amazon Ergo 1.0 | `us.amazon.ergo-1.0` | bedrock-runtime route only (not on mantle); no temperature; >= 32,768 output tokens; the `ergo` plain dev seat (FEAT-964) |
 
 None of `minimax.minimax-m2.5` / `moonshotai.kimi-k2.5` / `zai.glm-5` have
 a geo or global inference profile — they are never region-prefixed,
 regardless of `region_prefix` (see `models/bedrock_models.py`'s
 `REQUIRES_REGION_PREFIX` allowlist).
+
+Every Claude model that Anthropic's Bedrock model table lists with a `us.`
+profile defaults to `us.` in `translate()`: the project's Bedrock key is denied
+every `global.anthropic.*` profile. Set `BEDROCK_REGION_PREFIX` (for example
+`global`, which carries no regional price premium) to switch the default
+process-wide. It applies only to models that publish that profile
+(`REGION_PREFIX_PROFILES`), and an explicit `region_prefix` still takes precedence.
 
 ## Enabling the dev seat
 
@@ -81,6 +91,39 @@ never handed a tool at all (not a sandboxed profile — the model literally
 has no tool configuration to invoke), and its verdict always reports
 `files_modified == []` regardless of what the model claims.
 
+## Two surfaces: bedrock-mantle and bedrock-runtime (FEAT-964)
+
+The dev seat picks its endpoint per model
+(`NovaCodeDispatcher._resolve_base_url`). An id whose bare form (inference
+profile prefix removed, `bare_model_id`) is in `RUNTIME_OPENAI_MODELS` goes to
+`https://bedrock-runtime.{region}.amazonaws.com/openai/v1`; every other id
+stays on `bedrock-mantle`. Both routes use the `AWS_NOVA_API_KEY` bearer token.
+`DEV_LOOP_NOVA_MANTLE_BASE_URL` overrides only the mantle URL. The runtime
+route always takes its region from `DEV_LOOP_NOVA_MANTLE_REGION`; there is no
+separate runtime setting.
+
+Amazon Ergo 1.0 is the only model on the runtime route today. Two rules apply
+to it: `temperature` is never sent (`FIXED_TEMPERATURE_MODELS`; the service
+answers HTTP 400 otherwise), and `max_tokens` is raised to at least 32,768
+(`MODEL_MIN_OUTPUT_TOKENS`) because its reasoning is billed as output. AWS advises
+at least 8,192, but in the FEAT-964 comparison 8,192 ran out on Ergo's first edit
+turn. The floor stays well below the 131,072 ceiling because every request reserves
+its full output limit against the account quota.
+
+**Ergo ships as the `ergo` plain `sdd-coder` seat** (`backend: nova`,
+`model: us.amazon.ergo-1.0`, priced at $1.10 in / $3.30 out per 1M tokens, the US
+cross-Region rate). With an 8,192-token budget it failed the FEAT-964 comparison
+twice (2/61, then 25/109): its first edit turn reached the limit with no text and
+no tool call. With 32,768 it passed 109/109 with clean lint, and the blind judge
+ranked it second of four. That is one task and one repetition: enough to qualify a
+plain seat, not to make it a strong one. Operators with an existing
+`.parrot/mcp-toolkits.yaml` add the seat line by hand. See the
+[comparison report](../../../benchmarks/coder_seat_compare/results/report.md).
+Its token and cost figures for the `agy` arm are double the real ones (a parsing
+bug, since fixed): the run used 40,018 input and 9,409 output tokens, about $0.13.
+The Converse path (public id `ergo-1.0`) was not verified live: the test account
+lacked `bedrock:InvokeModel` on the inference profile.
+
 ## Credentials — two paths
 
 Bedrock Converse (adversarial + mechanical seats, via `NovaClient`) and
@@ -104,7 +147,7 @@ Bedrock Converse (adversarial + mechanical seats, via `NovaClient`) and
 |---|---|---|
 | `DEV_LOOP_NOVA_CODE_MODEL` | `minimax.minimax-m2.5` | dev seat (`build_dispatcher`'s `nova` branch) |
 | `DEV_LOOP_NOVA_MANTLE_BASE_URL` | derived from region (below) | dev seat's `bedrock-mantle` client |
-| `DEV_LOOP_NOVA_MANTLE_REGION` | `BEDROCK_AWS_REGION` → `AWS_REGION_NAME` → `us-east-1` | derives the mantle base URL when `DEV_LOOP_NOVA_MANTLE_BASE_URL` is unset: `https://bedrock-mantle.{region}.api.aws/v1` |
+| `DEV_LOOP_NOVA_MANTLE_REGION` | `BEDROCK_AWS_REGION` → `AWS_REGION_NAME` → `us-east-1` | derives the mantle base URL when `DEV_LOOP_NOVA_MANTLE_BASE_URL` is unset: `https://bedrock-mantle.{region}.api.aws/v1`; also the bedrock-runtime route for `RUNTIME_OPENAI_MODELS` (Ergo) |
 | `DEV_LOOP_NOVA_REVIEW_MODEL` | `us.amazon.nova-2-lite-v1:0` | adversarial seat |
 | `DEV_LOOP_NOVA_MECHANICAL_MODEL` | `us.amazon.nova-2-lite-v1:0` | mechanical seat (PR enrichment) |
 | `DEV_LOOP_ADVERSARIAL_BACKEND` | `codex` | adversarial-seat selector — `codex` or `nova` |

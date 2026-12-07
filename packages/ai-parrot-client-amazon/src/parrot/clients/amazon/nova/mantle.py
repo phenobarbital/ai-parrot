@@ -30,7 +30,7 @@ from ....conf import (
     BEDROCK_MANTLE_BASE_URL,
 )
 from ...openai_base import OpenAIBaseClient
-from ..models import AmazonModel
+from ..models import RETIRED_MODELS, AmazonModel
 
 
 class BedrockMantleClient(OpenAIBaseClient):
@@ -99,6 +99,7 @@ class BedrockMantleClient(OpenAIBaseClient):
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("bedrock-mantle", "mantle")
     models: type[Enum] = AmazonModel
+    deprecated_models: dict = RETIRED_MODELS
     _default_model: str = "openai.gpt-oss-120b"
     # No verified Mantle-servable fallback model exists yet. This used to be
     # "google.gemma-4-26b-a4b", but a live probe (2026-09-05) got back
@@ -121,8 +122,7 @@ class BedrockMantleClient(OpenAIBaseClient):
         resolved_key = api_key or BEDROCK_MANTLE_API_KEY or AWS_NOVA_API_KEY
         resolved_region = region or BEDROCK_AWS_REGION or AWS_NOVA_REGION or AWS_REGION_NAME or "us-east-1"
         resolved_base_url = (
-            base_url or BEDROCK_MANTLE_BASE_URL
-            or f"https://bedrock-mantle.{resolved_region}.api.aws/v1"
+            base_url or BEDROCK_MANTLE_BASE_URL or f"https://bedrock-mantle.{resolved_region}.api.aws/v1"
         )
         # FEAT-438 G5: AbstractClient.__init__ now only creates an instance
         # attribute when the caller explicitly passes fallback_model=, so

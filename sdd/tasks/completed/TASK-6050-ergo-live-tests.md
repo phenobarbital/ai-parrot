@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6047, TASK-6048
@@ -247,10 +247,20 @@ The test itself is the deliverable — see the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker orchestrator (execution 7a605853-e48a-4989-b388-a71a95356196)
+**Date**: 2026-12-04
+**Notes**: Code written by gpt-5.6-luna (codex, attempt fef8d8f255084ae8b8a3966230f55014; 3 attempts, 546s),
+delivery 28c6e8c1db, adopted verbatim after review as 8be6a16157. The engine reported `validation_failed`
+because every test in the file is `real_llm` and the task gate deselects that marker (pytest exit 5) —
+ledger issue:5d5d7ac36a3f. Checked by hand: without `PARROT_TEST_REAL_LLM` the file collects and 31 tests
+skip, both Ergo cases are listed, ruff is clean. Merge validation 7a605853:chunk2:merge exit 0 (this file:
+31 deselected). Review coder-review:856754f5a92efea2923fd209. Closed with `close_task.sh` instead of
+`finalize` because the TASK-6051 review fix had already moved HEAD past this commit when the review was recorded.
+**AC2 / AC3 are not proven**: the live run is TASK-6052, on the host.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Deviations from spec**: none
 
-**Deviations from spec**: none | describe if any
+**After the feature code review**: the delivery could not have passed live — the runtime tool round never
+readied the lazily created SDK client (the blueprint omitted it too). Fixed in e6f0133116 and checked offline:
+with a fake key and a dead local URL the call now fails with a connection error, not `AttributeError`.
+The skip without a bearer token (task constraint) versus the spec's "never skips" is filed in the ledger.

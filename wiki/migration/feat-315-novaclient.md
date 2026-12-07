@@ -23,7 +23,10 @@ provider key, or `VoiceProvider.NOVA_SONIC` (`ai-parrot-integrations`).
   `reconnect_required` behavior as before.
 - **Generation** (Nova Canvas / Nova Reel): `generate_image()` /
   `video_generation()` — new capabilities, not available in
-  `NovaSonicClient`.
+  `NovaSonicClient`. *Retired 2026-12-07:* AWS took Canvas and Reel (and
+  Nova Sonic v1) out of service on 2026-09-30 / 2026-09-14 with no
+  replacement; both methods now raise `RetiredModelError`
+  (`parrot.clients.amazon.models.RETIRED_MODELS`).
 
 This is an **intentional breaking change** — there is no compatibility
 shim and no deprecated alias. `ai-parrot` and `ai-parrot-integrations`
