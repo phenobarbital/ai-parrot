@@ -140,7 +140,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -151,8 +151,9 @@
       "parallelism_notes": "depends on TASK-6193 (imports _LIST_CAPS/_list_problem from _conformance_map; same file test_coverage_parity_conformance.py) and TASK-6191 (DataTable decimals/groupSort/totalRow schema keys it validates); edits _conformance.py",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6194-report-parity-table-chart-conformance.md"
+      "completed_at": "2026-12-07T18:52:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6194-report-parity-table-chart-conformance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6195",

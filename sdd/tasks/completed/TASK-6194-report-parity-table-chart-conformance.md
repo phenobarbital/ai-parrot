@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6191, TASK-6193
@@ -277,4 +277,4 @@ See the blueprint test block: closed drops, the D8 rules, the D2 Chart placement
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as spec; validation commands green; mutation-checked seriesDomain and decimals rules. Pre-existing ruff B007 (line ~1272) untouched.
