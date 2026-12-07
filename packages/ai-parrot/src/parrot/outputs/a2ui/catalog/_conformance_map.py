@@ -446,7 +446,7 @@ def _check_map_layers(comp: dict[str, Any], findings: list[Any]) -> None:
         _check_parity_map(comp, findings)
         if dashboard_open:
             dict_layers = [(i, layer) for i, layer in enumerate(layers) if isinstance(layer, dict)]
-            for (index, layer), names in zip(dict_layers, exposed):
+            for (index, layer), names in zip(dict_layers, exposed, strict=True):
                 _check_dashboard_layer(comp, index, layer, names, findings)
     else:
         for key in [k for k in _ix.MAP_PARITY_MAP_PROPS if k in comp]:

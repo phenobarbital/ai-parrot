@@ -124,6 +124,14 @@ DASHBOARD_PARITY_PROPS: Final[dict[str, tuple[str, ...]]] = {
 _DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
 #: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
 _DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
+#: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
+GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}
+
+
+def component_offered(name: str) -> bool:
+    """True unless ``name`` is a gated parrot component whose gate is closed (read at call time, D16)."""
+    feature = GATED_COMPONENTS.get(name)
+    return feature is None or _gate_open(feature)
 _GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
     MAP_PARITY: (MAP_REGIONS,),
     DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),

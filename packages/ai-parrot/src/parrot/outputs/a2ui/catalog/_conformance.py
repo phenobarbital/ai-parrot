@@ -101,7 +101,7 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
 STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
-    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery"}
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative"}
 )
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
@@ -738,6 +738,10 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_dashboard_props(comp, name, findings)
     elif name == "KPICard":
         _check_dashboard_props(comp, name, findings)
+    elif name == "Narrative":
+        from parrot.outputs.a2ui.catalog.parrot.narrative import _check_narrative  # local: import cycle
+
+        _check_narrative(comp, findings)
     _check_caps(name, comp, findings)
 
 

@@ -372,6 +372,9 @@ def catalog_instructions(catalog_ids: Sequence[str] | None = None) -> str:
         header_ids = list(catalog_ids)
 
     headers = [h for h in (catalog_header_instructions(cid) for cid in header_ids) if h]
+    from parrot.outputs.a2ui.catalog.parrot._interactions import component_offered  # local: import cycle
+
+    defs = [d for d in defs if d.catalog_id != DEFAULT_CATALOG_ID or component_offered(d.name)]
     lines = [f"{d.name}: {instructions_text(d)}" for d in defs if d.instructions]
     return "\n".join([*headers, *lines])
 
@@ -434,7 +437,9 @@ def _component_exists(name: str, resolved_catalog_id: str) -> bool:
     if resolved_catalog_id == DEFAULT_CATALOG_ID:
         if name in _basic_component_names():
             return True
-        return (DEFAULT_CATALOG_ID, name) in _CATALOG
+        from parrot.outputs.a2ui.catalog.parrot._interactions import component_offered  # local: import cycle
+
+        return (DEFAULT_CATALOG_ID, name) in _CATALOG and component_offered(name)
     return (resolved_catalog_id, name) in _CATALOG
 
 
