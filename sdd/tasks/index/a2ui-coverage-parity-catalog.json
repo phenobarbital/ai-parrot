@@ -57,7 +57,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6192 (_interactions.offered_schema strip of the new MapLayer/StructuredMapConfig/Chart props must exist before the derived Chart/Map schemas gain them, else the exported artifact moves) and shares test_coverage_parity_gate.py (created by TASK-6192); edits models/outputs.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6190-parity-model-fields.md"
     },
@@ -77,7 +77,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -87,7 +87,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6192 (offered_schema strip of the DataTable report-parity keys) and TASK-6190 (same file test_coverage_parity_gate.py); edits parrot/datatable.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6191-datatable-report-parity-schema.md"
     },
@@ -98,14 +98,14 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "first task: creates MAP_PARITY/REPORT_PARITY, _gate_open and the offered_schema strip in parrot/_interactions.py and test_coverage_parity_gate.py; lands before TASK-6190/6191 (lower ids) because their model/schema additions are only artifact-neutral once the strip exists",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6192-parity-gates-and-offered-strip.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -125,7 +125,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6192 (MAP_PARITY, _gate_open, MAP_PARITY_LAYER_PROPS in _interactions.py) and on the TASK-6190 fields only through its fixtures (dict envelopes; no import); creates test_coverage_parity_conformance.py; edits _conformance_map.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6193-map-parity-conformance.md"
     },
@@ -136,7 +136,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -146,7 +146,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6193 (imports _LIST_CAPS/_list_problem from _conformance_map; same file test_coverage_parity_conformance.py) and TASK-6191 (DataTable decimals/groupSort/totalRow schema keys it validates); edits _conformance.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6194-report-parity-table-chart-conformance.md"
     },
@@ -157,7 +157,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -166,7 +166,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6194 (same file _conformance.py: _check_chart_parity dispatch branch it extends) and transitively TASK-6190/6192 (same files models/outputs.py, parrot/_interactions.py); creates test_dashboard_parity_gate.py and test_dashboard_parity_conformance.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6195-dashboard-parity-kpi-chart-overlay.md"
     },
@@ -177,7 +177,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "L",
       "depends_on": [
@@ -186,7 +186,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6195 (same files parrot/_interactions.py, _conformance.py, test_dashboard_parity_gate.py, test_dashboard_parity_conformance.py; DASHBOARD_PARITY constant) and transitively TASK-6191/6194 (same file parrot/datatable.py; totals rules in _check_report_table)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6196-pivot-v2-and-compare.md"
     },
@@ -197,7 +197,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "L",
       "depends_on": [
@@ -206,7 +206,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6196 (same files parrot/_interactions.py and both test_dashboard_parity_* files) and transitively TASK-6193/6195 (same file _conformance_map.py: _check_parity_layer; models/outputs.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6197-map-dashboard-parity-props.md"
     },
@@ -217,7 +217,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -226,7 +226,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6197 (same file parrot/_interactions.py: GATED_COMPONENTS inserted after _DASHBOARD_LAYER_PROPS) and transitively TASK-6196 (same file _conformance.py: KPICard dispatch branch from TASK-6195); runs in parallel with TASK-6199 (no shared file)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6198-narrative-component.md"
     },
@@ -237,7 +237,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -246,7 +246,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6197 (map segment documents MapLayer tone/splitFields/framing us-insets; its coverage example validates through _conformance_map) and transitively TASK-6196 (same file parrot/datatable.py), TASK-6195 (same file parrot/kpicard.py; DASHBOARD_PARITY) and TASK-6194 (_check_chart_parity for the donut in the example); runs in parallel with TASK-6198 (no shared file)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6199-parity-guide-segments.md"
     },
@@ -257,7 +257,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -275,7 +275,7 @@
       "parallel": true,
       "parallelism_notes": "docs: depends on every task creating a documented symbol — TASK-6190 (MapLayerAggregate, model fields), TASK-6191 (DataTable D8 keys), TASK-6192 (MAP_PARITY/REPORT_PARITY), TASK-6193 (_check_parity_layer, _check_layer_aggregate), TASK-6194 (report-parity drop rules), TASK-6195 (DASHBOARD_PARITY, sparkline, overlay args), TASK-6196 (pivot v2, compare), TASK-6197 (MapSplitField, _check_dashboard_layer), TASK-6198 (NarrativeComponent, component_offered), TASK-6199 (guide segments); only file is the wiki page, shared later with TASK-6201",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-07T18:46:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6200-parity-techwiki.md"
     },
