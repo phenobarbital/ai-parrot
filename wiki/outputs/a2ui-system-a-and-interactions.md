@@ -25,6 +25,12 @@ shipped the renderer interaction tests; the AC18 first-shot measurement was miss
   vocabulary, the gate and the seven reaction `FunctionDefinition`s.
 - [`parrot.outputs.a2ui.catalog._conformance`](ref:parrot.outputs.a2ui.catalog._conformance) — `validate_components`,
   `strip_unknown_props`, `overlay_chain_issues`.
+- [`parrot.models.outputs.MapLayerAggregate`](ref:parrot.models.outputs.MapLayerAggregate) — the `MapLayer.aggregate` model
+  (FEAT-985), with `MapAggregateHue`, `MapAggregateMeasure` and `MapSplitField`.
+- [`parrot.outputs.a2ui.catalog.parrot._interactions.component_offered`](ref:parrot.outputs.a2ui.catalog.parrot._interactions.component_offered)
+  — the component-level gate (`GATED_COMPONENTS`).
+- [`parrot.outputs.a2ui.catalog.parrot.narrative.NarrativeComponent`](ref:parrot.outputs.a2ui.catalog.parrot.narrative.NarrativeComponent)
+  — the `Narrative` component (FEAT-985, `dashboard-parity`).
 
 ### Vocabulary and phases
 
@@ -387,6 +393,102 @@ Instruction prose uses conjunctions such as `⟦cross-filter+!grouped-interactio
    "args": {"column": "region", "values": [{"path": "/$event/row/region"}]}}}}}
 ```
 
+## Catalog 1.9.0 candidate (FEAT-985: coverage, report and dashboard parity — closed)
+
+FEAT-985 adds the props a coverage map, a report table/donut and a dashboard need, behind **three closed gates**:
+`map-parity`, `report-parity` and `dashboard-parity`. While they are closed the exported artifact, its lock and every
+instruction text are byte-identical to 1.8.0: `offered_schema` strips each prop (and the `$defs` / enum values they
+add), conformance drops each one as `UNKNOWN_PROP`, and the `⟦gate|…⟧` guide segments are hidden. The release opens all
+three together (one `ENABLED_FEATURES` change plus the 1.9.0 regeneration, D19). **No prop takes a colour value**: colours
+are tenant theme roles (primary / neutral / categorical / intensity / positive / negative). `categoryColors` is
+**refused** by design: it is in no schema and conformance drops it as `UNKNOWN_PROP` in every phase.
+
+The gates nest through `_interactions._GATE_REQUIRES`, read at call time by `_gate_open(feature)`: `map-parity` needs
+`map-regions`; `dashboard-parity` needs `map-parity` and `report-parity`. `render_instructions` resolves each term with
+`_gate_open`, so a `⟦map-parity|…⟧` segment hides exactly like the props.
+
+### Map parity (`map-parity`, closed; requires `map-regions`)
+
+`MapLayer` gains `label`, `category_order` (`categoryOrder`, ≤ 64 strings), `neutral_values` (`neutralValues`, ≤ 8),
+`intensity_field` (`intensityField`, a numeric 0..1 column lightening/darkening each region's hue), `marker_shape`
+(`markerShape`, 'dot' | 'flag'), `toggle` (layer-control checkbox), `visible` (initial visibility of a toggle layer) and
+`aggregate` (`MapLayerAggregate`). `StructuredMapConfig` gains `legend_placement` (`legendPlacement`, 'overlay' | 'side'),
+`base_layer_attribution` (`baseLayerAttribution`, plain text ≤ 200 chars) and `framing` ('geo' | 'us-ca-insets'). The
+gate constants are `MAP_PARITY`, `MAP_PARITY_LAYER_PROPS` and `MAP_PARITY_MAP_PROPS`; while closed the strip also removes
+the `$defs` `MapAggregateHue`, `MapAggregateMeasure` and `MapLayerAggregate`.
+
+`aggregate` re-derives a region layer from rows: `{hue: {field, weight?}, measures: {name: {aggregate: sum | ratio |
+countDistinct, field | numerator/denominator}}}`. With a valid `aggregate`, `colorField`, `intensityField`, `valueField`,
+`labelField` and every `{name}` of `tooltipTemplate` resolve against `{regionField, regionName, hue.field} ∪ measures`
+instead of the row columns (`regionField` and the aggregate's own fields still name row columns). A malformed entry
+drops the whole prop (G5); a measure named like `regionField`'s value, `regionName` or `hue.field` is a *collision* and
+drops only that measure.
+
+The D6 filter rule **replaces** "page and overlay filters do not narrow the map" once the gate opens: a page `FilterBar`
+narrows a Map only when it lists the Map in `targets`, and then each layer whose rows carry the filter's column (others
+untouched); overlay filters follow the same rule. While the gate is closed the old sentence stays (`⟦overlays+!map-parity|…⟧`).
+
+### Report parity (`report-parity`, closed)
+
+`StructuredChartConfig` gains `category_order` / `neutral_values` (same caps), `legend_position` (`legendPosition`,
+'bottom' | 'right'), `series_domain` (`seriesDomain`, the category column the `y` series come from) and widens
+`point_labels` to `true | 'last' | 'value-pct'` (while closed the enum is restored to the 1.8.0 `const` form).
+`DataTable` gains measure `decimals` (integer 0-4), `groupSort` ({by: a measure `field` or 'label', dir}), `totalRow` and
+`totalLabel` (≤ 40 chars). `totalRow` is the grand-total row switch and is unrelated to `totalRows`, the server row
+count. The gate constant is `REPORT_PARITY`; the helpers `_check_report_table` and `_check_chart_parity` live in
+`_conformance.py`.
+
+### Dashboard parity (`dashboard-parity`, closed; requires both)
+
+- `KPICard.sparkline` ('bars' | 'line'; needs `series`) — the gate's schema marker.
+- `StructuredChartConfig.tone` (`primary | neutral | positive | negative`, single-series non-category charts only) and
+  `legend_values` (`legendValues`: 'value' | 'pct' | 'value-pct', pie/donut only).
+- `DataTable` pivot v2: `pivot.measures` (1-6 `{field, label, format?, decimals?}`, exclusive with `pivot.measure`; with
+  it `pivot.required` is `["column"]`, `sort`/`mutedRows` are dropped and the pivot emits no `rowClick`), `pivot.delta`
+  (`{label ≤ 40, higherIsBetter?}`), top-level `totalColumn`, `totalRow` / `totalLabel` also on pivots, `variant:
+  "compare"` with `compare` (`{key, column, measures (1-6), defaultA?, defaultB?, sort?: absDelta | key}`). A pivot with
+  `rows` and a single `measure` emits `rowClick`. Closed, the schema is exactly 1.8.0's (`pivot.required` is
+  `["rows", "column", "measure"]`, no `compare` variant).
+- Map: `MapLayer.tone` ('primary' | 'positive' | 'negative'), `split_fields` (`splitFields`, 2-4 `MapSplitField`
+  `{field, label ≤ 40}` numeric bands per region) with `split_domain` (`splitDomain`), `framing` 'us-insets' (US states
+  only, no `baseLayer`), and `labelField` on region layers in an insets framing. `splitFields` is exclusive with
+  `colorField`, `valueField`, `intensityField` and `tone`; it needs an insets framing and a `splitDomain`.
+- `openOverlay` takes `subtitle` and `size` ('narrow' | 'wide'). While closed they are stripped from the exported args
+  and a producer that still sends them gets a **soft** `UNKNOWN_PROP` drop (never a hard `INVALID_REACTION_ARGS`).
+- The component-level gate: `_interactions.GATED_COMPONENTS` maps `Narrative` to `DASHBOARD_PARITY` and
+  `component_offered(name)` is read by `export`, `catalog_instructions` and `_component_exists`. While closed, `Narrative`
+  is absent from the export and the guide and an envelope using it fails with `UNKNOWN_COMPONENT`.
+- `Narrative` (`parrot.outputs.a2ui.catalog.parrot.narrative`): display-only; static `sections`
+  (`{heading ≤ 120, tone, paragraphs, bullets}`, plain text) or an `agent` ({sections 1-12 `{label, instruction}`,
+  instructions, concurrency, retry, retryDelayMs, context, contextFrom, restrictions, exportFileName, generateLabel,
+  periodLabel}) that the renderer runs **only** when the viewer presses Generate. The catalog names no agent, URL or
+  credential. Static surfaces lower to a `Column` of plain `Text` nodes.
+
+### Validation of the parity props
+
+Closed, each prop below is one `UNKNOWN_PROP` finding (nested paths such as `measures.0.decimals`); open, each drop is
+one `INVALID_PROP_VALUE` finding with `action: "dropped"` (bindings are never judged).
+
+| Prop | Dropped (open gate) when |
+|---|---|
+| `categoryOrder` / `neutralValues` | not a list of unique non-empty strings, over 64 / 8, or no `colorField` / `splitFields` (Chart: no category-coloured marks or series) |
+| `intensityField` | no `regions`, no `colorField` / `tone`, `valueField` set, or not numeric among the exposed names |
+| `markerShape` | on a region layer or outside 'dot' / 'flag' |
+| `visible` / `toggle` / `label` | `visible` without `toggle: true`; wrong type |
+| `aggregate` | no `regions`, malformed, or a field naming no row column (whole prop); a colliding measure (that measure only) |
+| `colorField` / `valueField` / `labelField` / `tooltipTemplate` with `aggregate` | name outside the aggregated names |
+| `legendPlacement` / `baseLayerAttribution` / `framing` | out of enum; attribution without `baseLayer`, > 200 chars or containing `<` / `>`; an insets framing with a `baseLayer` or a layer without `regions` ('us-insets': not `us-states`) |
+| `tone` / `splitFields` / `splitDomain` / region `labelField` (Map) | see the rules above; `splitFields` + `splitDomain` drop together with one finding |
+| Chart `seriesDomain`, `tone`, `legendValues` | fewer than 2 `y` series; multi-series or category-coloured chart; not pie/donut |
+| DataTable `decimals`, `groupSort`, `totalRow`, `totalLabel` | out of range / unknown `by` / wrong type; `groupSort` off `variant: grouped`; totals off grouped (pivot needs `dashboard-parity`) |
+| pivot `measures`, `delta`, `totalColumn`, `compare`, `variant: compare` | see the pivot v2 rules; `variant` 'compare' without `compare` drops `variant`; a pivot with neither `measure` nor `measures` is reported with `action: "kept"` |
+| `openOverlay` `subtitle` / `size` | closed only: soft `UNKNOWN_PROP`; open: `size` outside 'narrow' / 'wide' is a hard `INVALID_REACTION_ARGS` |
+| `Narrative` | closed: `UNKNOWN_COMPONENT`; open: sections over 24 truncated, a section over its caps dropped, `tone` outside the roles dropped, `agent` dropped on a malformed `sections` entry (other `agent` keys dropped one by one) |
+
+The checks live in `catalog/_conformance_map.py` (`_check_parity_layer`, `_check_layer_aggregate`, `_check_dashboard_layer`,
+`_check_parity_map`) and `catalog/_conformance.py` (`_check_report_table`, `_check_chart_parity`, `_check_pivot_v2`,
+`_check_dashboard_props`, `_strip_overlay_extras`); the Narrative caps are `narrative._check_narrative`.
+
 ### Fixture-only examples
 
 An `EXAMPLES` entry may carry `"guide": False`: it is still validated by every example test and written to `valid/`
@@ -427,10 +529,17 @@ scripts/a2ui/measure_first_shot.py --features cross-filter`; `--dry-run` exercis
   `INTERACTION_TARGET_TYPE`.
 - `Chart` `drill` is not an agent-authorable property; the deferred drill fixtures use a test-only property added
   by `enable_all_features`.
+- **The FEAT-985 gates nest.** Opening `dashboard-parity` alone offers nothing: `_gate_open` also needs `map-parity`
+  and `report-parity` (and `map-parity` needs `map-regions`).
+- **DataAgent sees the new Chart fields regardless of gates.** `bots/data.py` builds `StructuredChartConfig` directly, so
+  its model gets `categoryOrder`, `tone`, ... even while closed; the catalog strip and conformance are what hide them.
+- The FEAT-985 release opens all three gates together with the 1.9.0 regeneration (D19); until then this page's
+  "closed" status holds and `Narrative` does not exist for validation.
 
 ## Related
 
 - [A2UI v1](a2ui-v1.md) — the wire protocol and the catalog this feature extends.
 - [A2UI linked surfaces](a2ui-linked-surfaces.md) — the linked-canvas data model the aggregate exception refers to.
+- Spec `sdd/specs/a2ui-coverage-parity-catalog.spec.md` (FEAT-985) — the coverage / report / dashboard parity contract.
 - [Inline A2UI component routing](inline-a2ui-component-routing.md) — the inline authoring lane that hides interactions.
 - Spec `sdd/specs/a2ui-filterbar-catalog-gate.spec.md` (FEAT-967) and `sdd/state/FEAT-967/source-parity.md` — the FilterBar v2 contract and source-resolution parity cases.

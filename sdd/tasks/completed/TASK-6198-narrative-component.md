@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6197
@@ -403,4 +403,4 @@ See the test file: hidden-while-closed (export, instructions, validation, artifa
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint; component-level gate (GATED_COMPONENTS/component_offered) hides Narrative from export, instructions and validation while closed; artifact byte-identical; mutation-checked export skip. Also fixed a zip(strict=True) ruff finding in _conformance_map.py (TASK-6197 code), unlisted file touched for lint only.

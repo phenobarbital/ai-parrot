@@ -88,6 +88,72 @@ MICRO_CHARTS: Final[str] = "micro-charts"
 MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
 #: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
 MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
+#: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
+#: requires ``map-regions``).
+MAP_PARITY: Final[str] = "map-parity"
+#: FEAT-985 D1-D4, D6: the MapLayer props ``map-parity`` hides.
+MAP_PARITY_LAYER_PROPS: Final[tuple[str, ...]] = (
+    "label",
+    "categoryOrder",
+    "neutralValues",
+    "intensityField",
+    "markerShape",
+    "toggle",
+    "visible",
+    "aggregate",
+)
+#: FEAT-985 D5: the Map props ``map-parity`` hides.
+MAP_PARITY_MAP_PROPS: Final[tuple[str, ...]] = ("legendPlacement", "baseLayerAttribution", "framing")
+#: FEAT-985 D8/D9: DataTable/Chart parity props (closed until navigator-svelte FEAT-1099 renders them).
+REPORT_PARITY: Final[str] = "report-parity"
+#: Root ``$defs`` the MapLayer ``aggregate`` model adds; stripped with it so the closed artifact keeps no orphan def.
+_MAP_PARITY_DEFS: Final[tuple[str, ...]] = ("MapAggregateHue", "MapAggregateMeasure", "MapLayerAggregate")
+_REPORT_PARITY_CHART_PROPS: Final[tuple[str, ...]] = ("categoryOrder", "neutralValues", "legendPosition", "seriesDomain")
+_REPORT_PARITY_TABLE_PROPS: Final[tuple[str, ...]] = ("groupSort", "totalRow", "totalLabel")
+#: FEAT-985 rev 0.4 (P6): dashboard parity (closed until navigator-svelte FEAT-1098 renders it; requires both gates above).
+DASHBOARD_PARITY: Final[str] = "dashboard-parity"
+#: FEAT-985 D18: the top-level props ``dashboard-parity`` hides per component (nested ones are stripped explicitly).
+DASHBOARD_PARITY_PROPS: Final[dict[str, tuple[str, ...]]] = {
+    "KPICard": ("sparkline",),
+    "Chart": ("tone", "legendValues"),
+    "DataTable": ("totalColumn", "compare"),  # + pivot.measures/delta, pivot totals, "compare" enum value (TASK-6196)
+    "Map": (),  # "us-insets" enum value; MapLayer: tone, splitFields, splitDomain (TASK-6197)
+}
+#: FEAT-985 D18: the openOverlay args ``dashboard-parity`` hides.
+_DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
+#: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
+_DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
+#: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
+GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}
+
+
+def component_offered(name: str) -> bool:
+    """True unless ``name`` is a gated parrot component whose gate is closed (read at call time, D16)."""
+    feature = GATED_COMPONENTS.get(name)
+    return feature is None or _gate_open(feature)
+
+
+#: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
+_GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
+    MAP_PARITY: (MAP_REGIONS,),
+    DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),
+}
+
+
+def _gate_open(feature: str) -> bool:
+    """``feature`` is enabled and so is every gate it requires, transitively (read at call time, D16)."""
+    if feature not in ENABLED_FEATURES:
+        return False
+    return all(_gate_open(required) for required in _GATE_REQUIRES.get(feature, ()))
+
+
+def _single_enum_to_const(prop: Any) -> None:
+    """Turn every ``anyOf`` branch whose ``enum`` holds ONE value back into Pydantic's ``const`` form, in place."""
+    if not isinstance(prop, dict):
+        return
+    for branch in prop.get("anyOf") or []:
+        if isinstance(branch, dict) and isinstance(branch.get("enum"), list) and len(branch["enum"]) == 1:
+            branch["const"] = branch.pop("enum")[0]
 
 #: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
 DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
@@ -269,6 +335,11 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
             "contentId": {**_COMPONENT_ID, "description": "Literal id of the overlay content root (no binding)."},
             "presentation": {"enum": ["modal", "drawer"], "default": "modal"},
             "title": _DYNAMIC_STRING,
+            "subtitle": {
+                **_DYNAMIC_STRING,
+                "description": "Shown under the title; /$event/... paths resolve as for `title`.",
+            },
+            "size": {"enum": ["narrow", "wide"], "description": "narrow ~520 px or wide ~1,180 px; default width if omitted."},
             "filters": {
                 "type": "array",
                 "items": {
@@ -363,6 +434,9 @@ def offered_reaction_args(name: str) -> dict[str, Any]:
     props = schema.get("properties", {})
     if name == "back" and "drill" not in ENABLED_FEATURES:
         props.pop("widget", None)
+    if name == "openOverlay" and not _gate_open(DASHBOARD_PARITY):
+        for arg in _DASHBOARD_OVERLAY_ARGS:
+            props.pop(arg, None)
     if name == "clear" and isinstance(props.get("scope"), dict):
         extra = [value for value in ("selection", "drill") if value in ENABLED_FEATURES]
         props["scope"]["enum"] = ["filters", "all", *extra]
@@ -505,6 +579,46 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         if isinstance(layer.get("properties"), dict):
             for name in MAP_REGION_PROPS:
                 layer["properties"].pop(name, None)
+    if component == "Map" and not _gate_open(MAP_PARITY):
+        for name in MAP_PARITY_MAP_PROPS:
+            props.pop(name, None)
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_PARITY_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        for name in _MAP_PARITY_DEFS:
+            defs.pop(name, None)
+    if component == "Chart" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_CHART_PROPS:
+            props.pop(name, None)
+        _drop_enum_values(props.get("pointLabels"), ("value-pct",))
+        _single_enum_to_const(props.get("pointLabels"))
+    if component == "DataTable" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_TABLE_PROPS:
+            props.pop(name, None)
+        measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
+        if isinstance(measure, dict) and isinstance(measure.get("properties"), dict):
+            measure["properties"].pop("decimals", None)
+    if not _gate_open(DASHBOARD_PARITY):
+        for name in DASHBOARD_PARITY_PROPS.get(component, ()):
+            props.pop(name, None)
+    if component == "DataTable" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("variant"), ("compare",))
+        pivot = props.get("pivot")
+        if isinstance(pivot, dict):
+            if isinstance(pivot.get("properties"), dict):
+                pivot["properties"].pop("measures", None)
+                pivot["properties"].pop("delta", None)
+            pivot["required"] = ["rows", "column", "measure"]
+    if component == "Map" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("framing"), ("us-insets",))
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in _DASHBOARD_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        defs.pop("MapSplitField", None)
     return out
 
 
@@ -523,7 +637,7 @@ def render_instructions(text: str) -> str:
     def _term(term: str) -> bool:
         negate = term.startswith("!")
         feature = term.lstrip("!")
-        on = bool(ENABLED_FEATURES) if feature == "*" else feature in ENABLED_FEATURES
+        on = bool(ENABLED_FEATURES) if feature == "*" else _gate_open(feature)
         return on != negate
 
     def _pick(match: re.Match[str]) -> str:

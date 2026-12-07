@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6190, TASK-6191, TASK-6192, TASK-6193, TASK-6194, TASK-6195, TASK-6196, TASK-6197, TASK-6198, TASK-6199
@@ -169,4 +169,4 @@ Docs-only; the techwiki check is the gate.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Docs-only. New FEAT-985 section (three closed gates + validation table), Public API refs, Gotchas, Related. 'parrot sdd techwiki check' -> Docs: required — ok; export artifact test green.

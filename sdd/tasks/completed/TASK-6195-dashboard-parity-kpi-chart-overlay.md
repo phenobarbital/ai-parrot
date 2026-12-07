@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6194
@@ -425,4 +425,4 @@ See the two test files: closed strips + requirement + byte-identical artifact; o
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint; artifact byte-identical; validation commands green (193 across catalog tests); mutation-checked three rules.
