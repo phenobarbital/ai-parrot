@@ -306,7 +306,7 @@ async def test_ergo_runtime_openai_tool_round():
     ]
     args = dispatcher._completion_args(profile, tools)
     assert "temperature" not in args
-    assert args["max_tokens"] >= 8192
+    assert args["max_tokens"] >= 32_768
     client = dispatcher._create_mantle_client(profile.llm)
     assert "bedrock-runtime" in client.base_url
     try:

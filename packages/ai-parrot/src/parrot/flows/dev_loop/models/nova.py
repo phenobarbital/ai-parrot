@@ -58,8 +58,10 @@ MODEL_MAX_OUTPUT_TOKENS: dict[str, int] = {
 }
 
 # Output floor for models whose reasoning is billed as output (FEAT-964). AWS advises at least
-# 8,192 for Ergo; fewer returns an empty answer that stopped on max_tokens.
-MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 8_192}
+# 8,192 for Ergo, but in the FEAT-964 coding benchmark an 8,192 budget ran out on Ergo's first edit
+# turn (empty answer, stop reason max_tokens) and 32,768 completed the task. The floor stays far
+# below the 131,072 ceiling because every request reserves its full output limit against the quota.
+MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 32_768}
 
 # Bare ids served on bedrock-runtime's OpenAI-compatible route and NOT on bedrock-mantle (FEAT-964).
 RUNTIME_OPENAI_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})

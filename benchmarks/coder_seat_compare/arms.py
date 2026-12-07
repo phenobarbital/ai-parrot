@@ -18,6 +18,8 @@ from benchmarks.coder_seat_compare.models import ArmRun
 CODEX_MODEL = "gpt-5.6-luna"
 AGY_MODEL = "gemini-4-hydrogen"
 ERGO_MODEL = "us.amazon.ergo-1.0"
+# Output budget per Ergo turn: 8,192 ran out on the first edit turn (2026-12-05 and 2026-12-07 runs).
+ERGO_MAX_TOKENS = 32_768
 ARM_TIMEOUT_S = 900.0
 _DRAIN_TIMEOUT_S = 10.0
 # Captured before `import parrot`: navconfig loads project env files (secrets) into os.environ.
@@ -271,8 +273,18 @@ async def run_cli_arm(arm: str, argv: list[str], workdir: Path) -> ArmRun:
     )
 
 
-async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
-    """Run the task through the production ``NovaCodeDispatcher`` seat loop."""
+async def run_ergo_arm(workdir: Path, prompt: str, max_tokens: int = ERGO_MAX_TOKENS) -> ArmRun:
+    """Run the task through the production ``NovaCodeDispatcher`` seat loop.
+
+    Args:
+        workdir: The arm's materialized task directory (under ``WORKTREE_BASE_PATH``).
+        prompt: The task prompt sent to the seat.
+        max_tokens: Output budget per model turn. Ergo reasons inside this budget; the seat
+            profile accepts at most 32768.
+
+    Returns:
+        The arm's run record.
+    """
     started = time.monotonic()
     try:
         from parrot import conf
@@ -310,7 +322,7 @@ async def run_ergo_arm(workdir: Path, prompt: str) -> ArmRun:
         profile = NovaCodeDispatchProfile(
             subagent="sdd-coder",  # as the sdd-coder engine does; the profile default is the orchestrator
             model=ERGO_MODEL,
-            max_tokens=8192,
+            max_tokens=max_tokens,
             timeout_seconds=int(ARM_TIMEOUT_S),
         )
         launched = True

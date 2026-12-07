@@ -159,7 +159,7 @@ class TestErgoRuntimeRoute:
 
     def test_ergo_completion_args_floor_max_tokens(self, dispatcher):
         profile = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", max_tokens=4096)
-        assert dispatcher._completion_args(profile, tools=[])["max_tokens"] == 8192
+        assert dispatcher._completion_args(profile, tools=[])["max_tokens"] == 32_768
 
     def test_ergo_client_init_drops_temperature(self, dispatcher, monkeypatch):
         calls = []
