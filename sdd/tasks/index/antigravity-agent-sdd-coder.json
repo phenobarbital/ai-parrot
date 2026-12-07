@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-04T15:16:35+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-05T03:53:36+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -51,16 +51,17 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency. Creates CostSource/CostCoverage and the cost fields that TASK-6058, TASK-6061 and TASK-6066 read (models/telemetry.py, session_state.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6057-cost-provenance-schema.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T20:49:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6057-cost-provenance-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6058",
@@ -69,7 +70,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -78,9 +79,10 @@
       "parallel": true,
       "parallelism_notes": "Needs AttemptTelemetry.total_cost_usd/cost_source/cost_coverage from TASK-6057 (models/telemetry.py) and SeatUsageSummary.cost_source/cost_coverage (session_state.py); extends test_antigravity_telemetry.py created by TASK-6057.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6058-cost-transport-attribution.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T21:11:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6058-cost-transport-attribution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6059",
@@ -89,16 +91,17 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: leaf module dispatchers/agy_usage.py; its fixture test skips until TASK-6063 commits the capture.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6059-agy-usage-codec.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T20:49:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6059-agy-usage-codec.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6060",
@@ -107,16 +110,17 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: reuses feature_launcher helpers unchanged; creates test_antigravity_review_guards.py that TASK-6062 extends.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6060-google-coding-preflight.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T20:49:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6060-google-coding-preflight.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6061",
@@ -125,7 +129,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -136,9 +140,10 @@
       "parallel": true,
       "parallelism_notes": "Builds AttemptTelemetry with cost fields from TASK-6057; imports AgyUsageCodec from TASK-6059 (dispatchers/agy_usage.py); modifies google_coding.py and test_google_coding_dispatcher.py after TASK-6060 (same files).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6061-google-coding-usage-telemetry.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T21:05:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6061-google-coding-usage-telemetry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6062",
@@ -147,7 +152,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -156,9 +161,10 @@
       "parallel": true,
       "parallelism_notes": "Appends the live-gate guard tests to test_antigravity_review_guards.py, which TASK-6060 creates (same file).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6062-live-capability-probe.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T21:11:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6062-live-capability-probe.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6063",
@@ -167,7 +173,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -178,8 +184,9 @@
       "parallelism_notes": "Runs test_antigravity_live.py written by TASK-6062; validates the committed capture with test_agy_usage_codec.py created by TASK-6059. Exclusive: operator-only live run with host provider credentials, provider quota and remote sandboxes; a sandboxed worker cannot do it.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6063-operator-phase0-probe-run.md"
+      "completed_at": "2026-12-05T00:49:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6063-operator-phase0-probe-run.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6064",
@@ -188,16 +195,17 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: pure, SDK-free module dispatchers/antigravity_remote.py on stdlib hashlib.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6064-remote-manifest-diff.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T20:49:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6064-remote-manifest-diff.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6065",
@@ -206,16 +214,17 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: new models/google_antigravity.py on LLMCodeDispatchProfile, plus a keyword on gemini4_agents.list_environment_files; creates test_google_antigravity_dispatcher.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6065-antigravity-profile-strict-listing.md"
+      "started_at": "2026-12-04T20:32:21+00:00",
+      "completed_at": "2026-12-04T21:11:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6065-antigravity-profile-strict-listing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6066",
@@ -224,7 +233,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -237,8 +246,9 @@
       "parallelism_notes": "Emits AttemptTelemetry cost fields from TASK-6057; reads sdd/state/FEAT-966/probe-verdict.json committed by TASK-6063 (c2_hash_source, c2_listing_scope); imports build_baseline/diff_manifests/validate_remote_diff from TASK-6064; imports GoogleAntigravityDispatchProfile and list_environment_files(strict=) from TASK-6065 and extends its test file.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6066-google-antigravity-dispatcher.md"
+      "completed_at": "2026-12-05T01:03:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6066-google-antigravity-dispatcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6067",
@@ -247,7 +257,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -258,8 +268,9 @@
       "parallelism_notes": "Gated on c1_local_tools in the verdict committed by TASK-6063; modifies dispatchers/google_antigravity.py and test_google_antigravity_dispatcher.py after TASK-6066 (same files).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6067-local-tools-bridge.md"
+      "completed_at": "2026-12-05T01:14:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6067-local-tools-bridge.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6068",
@@ -268,7 +279,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -278,8 +289,9 @@
       "parallelism_notes": "Imports GoogleAntigravityDispatcher from TASK-6066 (dispatchers/google_antigravity.py) into dispatchers/__init__.py and agent_builder.py; must keep TASK-6066's lazy-import test green.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6068-register-google-antigravity-backend.md"
+      "completed_at": "2026-12-05T01:14:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6068-register-google-antigravity-backend.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6069",
@@ -288,7 +300,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -299,8 +311,9 @@
       "parallelism_notes": "Takes agy model ids from the agy models output in TASK-6063's Completion Note; modifies catalog.py and test_catalog.py after TASK-6068 (same files).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6069-examples-agy-doc-catalog.md"
+      "completed_at": "2026-12-05T01:26:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6069-examples-agy-doc-catalog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6070",
@@ -309,7 +322,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -322,8 +335,9 @@
       "parallelism_notes": "Uses measurement_projection from TASK-6058 (sdd_coder/telemetry.py); asserts google_coding rows carry the usage TASK-6061 emits; appends to test_antigravity_live.py created by TASK-6062; needs backend google_antigravity accepted by RosterSeat/build_dispatcher from TASK-6068.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6070-live-lifecycle-suite.md"
+      "completed_at": "2026-12-05T01:26:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6070-live-lifecycle-suite.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6071",
@@ -332,7 +346,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -343,8 +357,9 @@
       "parallelism_notes": "Imports measurement_projection from TASK-6058 (sdd_coder/telemetry.py); its temporary roster uses backend google_antigravity, accepted only after TASK-6068 (models/base.py, roster.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6071-mcp-verification-script.md"
+      "completed_at": "2026-12-05T01:27:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6071-mcp-verification-script.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6072",
@@ -353,7 +368,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -365,8 +380,9 @@
       "parallelism_notes": "Runs the live tests of TASK-6070 and the script of TASK-6071 against the final bridge set by TASK-6067. Exclusive: operator-only live run with host provider credentials, provider quota and remote sandboxes.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6072-operator-live-verification.md"
+      "completed_at": "2026-12-05T03:14:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6072-operator-live-verification.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6073",
@@ -375,7 +391,7 @@
       "feature_id": "FEAT-966",
       "feature": "antigravity-agent-sdd-coder",
       "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -388,8 +404,73 @@
       "parallelism_notes": "Documents the bridge state decided by TASK-6067, the example roster from TASK-6069, the live suite of TASK-6070 and the script of TASK-6071; last in the graph.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6073-documentation-antigravity-seats.md"
+      "completed_at": "2026-12-05T01:28:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6073-documentation-antigravity-seats.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6106",
+      "slug": "antigravity-review-fixes",
+      "title": "Antigravity seat review fixes — usage on failure, salvaged final_output, remote_sync prompt and listing, telemetry",
+      "feature_id": "FEAT-966",
+      "feature": "antigravity-agent-sdd-coder",
+      "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6066",
+        "TASK-6067"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Ledger review fixes (issue:496382454e40, issue:4f6d3d00b051) filed by /sdd-fix; modifies dispatchers/google_antigravity.py and gemini4_runtime.py after TASK-6066/6067.",
+      "assigned_to": "agent:sdd-fix:a4dd1580",
+      "started_at": "2026-12-05T02:15:04+00:00",
+      "completed_at": "2026-12-05T02:15:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6106-antigravity-review-fixes.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6121",
+      "slug": "managed-agent-thinking-level",
+      "title": "Forward the client's thinking_level and model into the Antigravity managed-agent payload",
+      "feature_id": "FEAT-966",
+      "feature": "antigravity-agent-sdd-coder",
+      "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6068"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Ledger fix issue:53717a3f4761 filed by /sdd-fix (owner decision: forward and see); modifies gemini4_agents.py after TASK-6068/6072.",
+      "assigned_to": "agent:sdd-fix:3a96f6fb",
+      "started_at": "2026-12-05T03:35:15+00:00",
+      "completed_at": "2026-12-05T03:40:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6121-managed-agent-thinking-level.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6122",
+      "slug": "probe-c2-thinking-level-rejection",
+      "title": "C2 probe records a thinking_level rejection and still runs the sandbox roundtrip",
+      "feature_id": "FEAT-966",
+      "feature": "antigravity-agent-sdd-coder",
+      "spec": "sdd/specs/antigravity-agent-sdd-coder.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6121"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Ledger fix issue:8c3a1fde20ff filed by /sdd-fix (owner decision: keep the effort mapping, fix the C2 probe); modifies test_antigravity_live.py and test_antigravity_review_guards.py after TASK-6121.",
+      "assigned_to": "agent:sdd-fix:3a96f6fb",
+      "started_at": "2026-12-05T03:50:32+00:00",
+      "completed_at": "2026-12-05T03:53:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6122-probe-c2-thinking-level-rejection.md",
+      "verification": "verified"
     }
   ]
 }

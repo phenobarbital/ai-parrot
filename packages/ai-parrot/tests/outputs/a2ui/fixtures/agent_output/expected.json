@@ -86,6 +86,12 @@
         "cross-filter"
       ]
     },
+    "filterbar_derived": {
+      "degrades": {},
+      "requires": [
+        "filterbar-v2"
+      ]
+    },
     "kpi_aggregate": {
       "degrades": {
         "phase1": 0
@@ -112,11 +118,23 @@
         "nested-grouping"
       ]
     },
+    "select_detail": {
+      "degrades": {},
+      "requires": [
+        "selection"
+      ]
+    },
     "system_a_page": {
       "degrades": {
         "phase1": 0
       },
       "requires": []
+    },
+    "tabs_detail": {
+      "degrades": {},
+      "requires": [
+        "tabs"
+      ]
     }
   }
 }

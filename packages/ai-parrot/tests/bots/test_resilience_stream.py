@@ -8,6 +8,7 @@ from parrot.bots.basic import BasicBot
 from parrot.clients.base import AbstractClient
 from parrot.clients.models import ResiliencePolicy
 from parrot.core.exceptions import BudgetExhausted
+from parrot.exceptions import PublicAgentError
 
 
 class StreamClient(AbstractClient):
@@ -172,3 +173,13 @@ async def test_stream_per_call_model_not_forwarded_to_secondary():
     bot._secondary_client = secondary
     chunks = [c async for c in bot.execute_llm_stream(primary, prompt="q", model="primary-only-model")]
     assert chunks == ["s1"] and "model" not in seen
+
+
+async def test_stream_fallback_does_not_absorb_public_error():
+    primary = StreamClient([PublicAgentError("Quota", code="quota")])
+    other = StreamClient(["nope"])
+    bot = _bot(primary, resilience=ResiliencePolicy(secondary_llm=other))
+    bot._secondary_client = other
+    with pytest.raises(PublicAgentError):
+        await _collect(bot, primary)
+    assert other.streams == 0

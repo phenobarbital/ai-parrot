@@ -98,4 +98,4 @@ def test_invalid_fixtures_needing_every_flag(enable_all_features, name):
 
 
 def test_the_gate_is_closed_by_default_so_phase1_fixtures_use_the_fixture():
-    assert _interactions.ENABLED_FEATURES == frozenset()
+    assert _interactions.ENABLED_FEATURES == frozenset({"cross-filter", "filterbar-v2"})

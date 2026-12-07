@@ -146,6 +146,29 @@ def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value))
 
 
+def _v2_filter_display(props: dict[str, Any], control: str | None, descriptor: Any) -> str:
+    """Static-summary value for a v2 filter (spec §2 SSR column); never shows a configured default as active."""
+    descriptor = descriptor if isinstance(descriptor, dict) else {}
+    if "optionsFrom" in descriptor or control == "dateRange" or "boundsFrom" in descriptor:
+        return "all"
+    if control == "toggle":
+        value = props.get("value")
+        options = props.get("options") or []
+        if isinstance(value, list) and value and options and isinstance(options[0], dict):
+            return str(options[0].get("label", options[0].get("value", "")))
+        return "all"
+    if control is None:  # legacy filter that only opted in through a key such as `default`
+        return "not applied" if "default" in descriptor else "all"
+    simple = (
+        descriptor.get("multiple") is True
+        and "default" not in descriptor
+        and "param" not in descriptor
+        and descriptor.get("sort") in (None, "none")
+        and descriptor.get("counts") is not True
+    )
+    return "all" if simple else "not applied"
+
+
 @register_a2ui_renderer(
     _SURFACE_NAME,
     RendererCapabilities(
@@ -649,7 +672,15 @@ class SSRHTMLRenderer(AbstractA2UIRenderer):
             if not isinstance(child, BasicNode):
                 continue
             props = child.model_extra or {}
-            label = props.get("label") or node_extensions(child).get("parrot_filter_column", "")
+            ext = node_extensions(child)
+            label = props.get("label") or ext.get("parrot_filter_column", "")
+            control = ext.get("parrot_filter_control")
+            descriptor = ext.get("parrot_filter_descriptor")
+            if control == "search":
+                continue  # a search has no "all" value (spec §2)
+            if control is not None or isinstance(descriptor, dict):
+                parts.append(f"{_esc(label)} = {_esc(_v2_filter_display(props, control, descriptor))}")
+                continue
             value = props.get("value")
             options = props.get("options") or []
             if isinstance(value, list) and value:

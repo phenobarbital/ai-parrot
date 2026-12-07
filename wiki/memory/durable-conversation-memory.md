@@ -81,6 +81,45 @@ never retried. Inside the bot, a rejected append fails the round (see the failur
 Publishing writes to a durable `SqliteOutbox` first (so an in-flight turn survives a pod crash) and only then
 relays to Redis Streams with back-pressure `block`.
 
+## Suppressing a turn (persist_turn=False)
+
+`BaseBot.ask` and `BaseBot.ask_stream` accept a keyword-only `persist_turn: bool = True`. With
+`persist_turn=False` the turn is **not persisted**, on every path of the call (normal completion,
+budget-exhausted partial, absorbed stream error, caller cancel / `aclose()`, public-error partial,
+output-stream block after a prefix, HITL re-entry). It skips:
+
+- appending the current turn to working memory (no session save lock, no sequence allocation);
+- the outbox append / `TurnCompletedEvent` on the turn bus;
+- the turn's compaction commit (the commit is built and discarded);
+- `MessageAddedEvent` / `Stage2CompactionNeededEvent`;
+- the agent-memory `response` event.
+
+It does **not** change anything else: the history read (including its hydration / render
+side effects), the LLM input, guardrails, tools, the `BeforeInvokeEvent` / `AfterInvokeEvent` /
+`InvokeFailedEvent` lifecycle events (their content equals the `True` run's) and token usage.
+
+The flag is independent of `use_conversation_history`: `(history=True, persist_turn=False)` means
+"see the thread, add nothing"; `(history=False, persist_turn=False)` is the repair pass. The caller's
+`turn_id=` is still honoured but nothing is written under it, so a repair pass that reuses the outer
+turn's id leaves the stored turn untouched. The flag is a per-call parameter, never a context
+variable, so it does not leak into nested agent calls.
+
+Only `BaseBot.ask` / `BaseBot.ask_stream` honour it — not `conversation()`, `invoke()` or subclasses
+with their own persistence. It is for internal passes and **cannot be set from a client**: AgentTalk
+and ChatHandler drop a `persist_turn` key from the request body (any value, `null` included) and log a
+warning.
+
+```python
+# an internal repair pass inside one user turn
+async for chunk in super().ask_stream(
+    repair_prompt,
+    use_conversation_history=False,
+    turn_id=turn_id,
+    persist_turn=False,
+):
+    yield chunk
+```
+
 ## Typed storage errors
 
 All storage failures derive from `StorageError`. `StorageUnavailableError` (disconnected or transport failure) and

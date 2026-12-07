@@ -1,6 +1,8 @@
 // FEAT-598 (TASK-3795): the bundled lane — on_mount fetch with bearer, 404 keeps snapshot + "unavailable",
 // loading while snapshot_at is null, manual never fetches, baked surfaces never fetch (AC10/AC11/AC16).
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { features } = vi.hoisted(() => ({
@@ -365,5 +367,94 @@ describe('A2UISurface linked lane', () => {
     await waitFor(() => expect(screen.getByTestId('notice-error-sales')).toBeInTheDocument());
     expect(screen.getByText('seeded')).toBeInTheDocument();
     expect(screen.queryByText('from-a')).not.toBeInTheDocument();
+  });
+});
+
+describe('host sources (FEAT-972)', () => {
+  const FIXTURE = resolve(
+    process.cwd(),
+    '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json',
+  );
+  const HOSTS = {
+    reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({ Authorization: 'Bearer h' }) },
+  };
+
+  /** The shared fixture with three tables, one per source, so every key's rows are visible text. */
+  function hostEnvelope(): A2UIEnvelope {
+    const surface = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+    surface.components = [
+      { id: 'root', component: 'Column', children: ['t_activity', 't_sales', 't_top'] },
+      { id: 't_activity', component: 'DataTable', columns: [{ name: 'program' }], data: { path: '/activity/rows' } },
+      { id: 't_sales', component: 'DataTable', columns: [{ name: 'region' }], data: { path: '/sales/rows' } },
+      { id: 't_top', component: 'DataTable', columns: [{ name: 'region' }], data: { path: '/sales_top/rows' } },
+    ];
+    surface.dataModel = { activity: { rows: [] }, sales: { rows: [] }, sales_top: { rows: [] } };
+    return { version: 'v1.0', createSurface: surface } as A2UIEnvelope;
+  }
+
+  function hostFetch(refresh?: () => Response) {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/refresh')) return refresh ? refresh() : new Response('{}');
+      if (url.startsWith('https://rb.example/api/')) {
+        return new Response(JSON.stringify({ rows: [{ region: 'LIVE-EU', amount: 3 }] }));
+      }
+      return new Response(JSON.stringify([{ program: 'live-prog', day: 'd', visits: 1 }]));
+    });
+  }
+
+  it('hosts prop reaches the lane', async () => {
+    const spy = hostFetch();
+    render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    const hostCalls = callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data');
+    expect(hostCalls).toHaveLength(1);
+    expect(hostCalls[0][1].headers).toMatchObject({ Authorization: 'Bearer h' });
+    expect(hostCalls[0][1].method).toBe('POST');
+  });
+
+  it('without hosts the static sources stay on snapshot and the notice never asks to save', async () => {
+    const spy = hostFetch();
+    render(A2UISurface, { envelope: hostEnvelope() });
+    await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
+    expect(callsTo(spy, 'rb.example')).toHaveLength(0);
+    for (const key of ['sales', 'sales_top']) {
+      const text = screen.getByTestId(`notice-snapshot-${key}`).textContent ?? '';
+      expect(text).toContain('live data is not available in this view');
+      expect(text).not.toContain('save the surface');
+    }
+  });
+
+  it('a python-transformed slug source still says to save the surface', async () => {
+    vi.spyOn(globalThis, 'fetch');
+    render(A2UISurface, { envelope: envelopeWithSource({ transform: { python: { name: 'x' } } }) });
+    await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
+    expect(screen.getByTestId('notice-snapshot-sales').textContent).toContain('save the surface');
+  });
+
+  it('server refresh keeps live host rows', async () => {
+    hostFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            envelope: {
+              surfaceId: 's1',
+              components: [],
+              dataModel: {
+                activity: { rows: [{ program: 'fresh-prog' }] },
+                sales: { rows: [{ region: 'STALE' }] },
+                sales_top: { rows: [{ region: 'STALE' }] },
+              },
+            },
+          }),
+        ),
+    );
+    render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS, persistedSurfaceId: 'surf-1' });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    await fireEvent.click(screen.getByText('Refresh'));
+    await waitFor(() => expect(screen.getByText('fresh-prog')).toBeInTheDocument());
+    expect(screen.queryByText('STALE')).not.toBeInTheDocument();
+    expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0);
   });
 });

@@ -48,6 +48,24 @@ def _unmapped_note(report: RunReport) -> str:
     return note
 
 
+def _runner_error_note(report: RunReport) -> str:
+    """Explain a red report in which no test failed: the runner itself failed (issue:df61dfc19c1e).
+
+    Args:
+        report: A report that exited non-zero (or wrote no report) without any failing test.
+
+    Returns:
+        The verdict note, with the runner's output excerpt when the adapter kept one.
+    """
+    note = (
+        f"{report.suite}: runner error, not a test failure -- {report.runner} exited {report.exit_code} "
+        f"(status {report.status}) with {report.passed} passed and no failing test"
+    )
+    if report.diagnostic:
+        note += f"; output:\n{report.diagnostic}"
+    return note
+
+
 def build_verdict(
     *,
     tier: str,
@@ -116,12 +134,15 @@ def build_verdict(
             has_unclassified_failure = True
         if report.unmapped:
             verdict_notes.append(_unmapped_note(report))
-        if report.status in {"unavailable", "no_report"} and report.exit_code != 0:
+        runner_failed = (
+            (report.status in {"unavailable", "no_report"} and report.exit_code != 0)
+            or (report.status == "failed" and not failed_nodes)
+            or (report.exit_code != 0 and not failed_nodes and report.status != "timed_out")
+        )
+        if runner_failed:
             has_unclassified_failure = True
-        if report.status == "failed" and not failed_nodes:
-            has_unclassified_failure = True
-        if report.exit_code != 0 and not failed_nodes and report.status != "timed_out":
-            has_unclassified_failure = True
+            if not failed_nodes and not reported_failures and not report.unmapped:
+                verdict_notes.append(_runner_error_note(report))
 
     for runner in sorted(runners_without_baseline):
         verdict_notes.append(f"no baseline for {runner}")

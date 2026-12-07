@@ -147,3 +147,9 @@ async def test_close_is_private_and_owned_by_toolkit() -> None:
 
     assert runtime.closed is True
     assert "graphdb_close" not in toolkit.list_tool_names()
+
+
+def test_describe_table_docstring_explains_column_rights() -> None:
+    """The model-facing description names both column rights."""
+    doc = GraphDatabaseToolkit.describe_table.__doc__ or ""
+    assert "project" in doc and "use" in doc

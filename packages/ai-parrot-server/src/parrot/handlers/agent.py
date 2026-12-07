@@ -74,6 +74,7 @@ from parrot.auth.context import UserContext
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.exceptions import find_public_error
 from parrot.core.events.lifecycle import (
     AfterToolCallEvent,
     BeforeToolCallEvent,
@@ -87,6 +88,7 @@ from .connection_events import KEEPALIVE_SECONDS
 if TYPE_CHECKING:
     from ..manager import BotManager
     from ..manager.scoped import ScopedBotEntry
+    from parrot.auth.permission import PermissionContext
 
 # FEAT-146: Web HITL ContextVar helpers
 from .web_hitl import set_current_web_session, reset_current_web_session
@@ -155,12 +157,59 @@ def _sse_frame(event: str, data: Any) -> bytes:
     return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
 
 
+def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
+    """Return ``(payload, omitted_reason)`` for the final stream envelope (FEAT-970).
+
+    ``(None, None)`` when ``message.data`` is None. A DataFrame becomes a list of records and a
+    Pydantic model its ``model_dump(mode="json")``; any other value is returned as is. The payload
+    is trial-encoded with ``json_encoder``; when that raises, returns
+    ``(None, "not_serializable")``. Never raises.
+    """
+    data = getattr(message, "data", None)
+    if data is None:
+        return None, None
+    try:
+        if isinstance(data, pd.DataFrame):
+            payload: Any = data.to_dict(orient="records")
+        elif isinstance(data, BaseModel):
+            payload = data.model_dump(mode="json")
+        else:
+            payload = data
+        json_encoder(payload)
+    except Exception:  # noqa: BLE001 - a bad data value must never break a streamed turn
+        return None, "not_serializable"
+    return payload, None
+
+
+def _public_error(exc: BaseException) -> Optional[dict[str, Any]]:
+    """Return ``{"error", "code", "details"}`` for the ``PublicAgentError`` that
+    ``parrot.exceptions.find_public_error`` finds in ``exc`` (precedence included); None when there
+    is none. ``details`` that ``json_encoder`` cannot serialize become ``{}`` and a warning is logged.
+    Never raises."""
+    found = find_public_error(exc)
+    if found is None:
+        return None
+    details: Any = found.details
+    try:
+        json_encoder(details)
+    except Exception:  # noqa: BLE001 - bad details must never break error delivery
+        logging.getLogger(__name__).warning(
+            "Public error %r has details that cannot be serialized; sending {}", found.code
+        )
+        details = {}
+    return {"error": found.message, "code": found.code, "details": details}
+
+
 _SSE_PUMP_STOP_TIMEOUT = 5.0
 
 
 @contextlib.asynccontextmanager
 async def _sse_tool_events(
-    stream_resp: web.StreamResponse, turn_id: str, *, transport: asyncio.Transport | None = None
+    stream_resp: web.StreamResponse,
+    turn_id: str,
+    *,
+    transport: asyncio.Transport | None = None,
+    detach: asyncio.Event | None = None,
 ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
     """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
 
@@ -184,6 +233,10 @@ async def _sse_tool_events(
     When the body fails, its exception propagates even if the final flush fails; if the client cancels during
     that flush, the body's exception is logged here because it can no longer reach the caller.
     Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+
+    When ``detach`` is set (FEAT-973: the client left), the writer task writes nothing more (no
+    ``tool_event``, no keep-alive) and ends at its next wake-up, ``_publish`` drops events instead of
+    queueing them, and ``flush`` writes nothing; the subscriptions stay until the context exits.
     """
     logger = logging.getLogger(__name__)
     registry = get_global_registry()
@@ -194,6 +247,8 @@ async def _sse_tool_events(
 
     def _publish(event: Any) -> None:
         nonlocal seq
+        if detach is not None and detach.is_set():
+            return
         seq += 1
         # The shared wire formatter replaces failed-tool exception text before
         # the event reaches any AgentTalk SSE response.
@@ -224,6 +279,11 @@ async def _sse_tool_events(
                 frame = _sse_frame("tool_event", data)
             except TimeoutError:
                 frame = b": keep-alive\n\n"
+            if detach is not None and detach.is_set():
+                # FEAT-973 M4: the client left — write nothing more (no tool_event, no keep-alive).
+                if queued:
+                    queue.task_done()
+                return
             try:
                 await stream_resp.write(frame)
             except asyncio.CancelledError:
@@ -628,6 +688,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("PBAC MCP server filtering failed (fail-open): %s", exc)
             return mcp_server_configs
 
+    async def _session_identity(self) -> Optional["PermissionContext"]:
+        """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
+
+        Default ``None`` (the HTTP session decides, as before). A host subclass that has already
+        authorized the caller (e.g. ReportBuilder's DesignTalk) overrides it. Never derive it from
+        the request body, query string or headers.
+        """
+        return None
+
     async def _build_eval_context(self) -> Any:
         """Build an EvalContext from the current request session.
 
@@ -1016,6 +1085,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "configure_llm",
             "configure_store",
             "default_tools",
+            "session",
         }
         if not method_name:
             return None
@@ -1037,6 +1107,24 @@ class AgentTalk(SafeUploadMixin, BaseView):
         DatasetManager per call, so concurrent requests never see each other's catalog.
         """
         session_tool.register_dataframes(dm.get_active_dataframes(), alias_map=dm._get_alias_map())
+
+    def _public_error_response(self, exc: BaseException) -> Optional[web.Response]:
+        """Return ``self.json_response({"message", "code", "details"}, status=<found>.status)`` for the
+        public error ``_public_error`` finds in ``exc`` (same precedence and ``details`` fallback), and
+        log one WARNING without a traceback; None when there is none. Never raises. Never uses
+        ``self.error`` (navigator maps 409/422/503 to a raised 400)."""
+        try:
+            payload = _public_error(exc)
+            found = find_public_error(exc)
+            if payload is None or found is None:
+                return None
+            self.logger.warning("AgentTalk: public error %s (%s)", payload["code"], type(exc).__name__)
+            return self.json_response(
+                {"message": payload["error"], "code": payload["code"], "details": payload["details"]},
+                status=found.status,
+            )
+        except Exception:  # noqa: BLE001 - contract: never raises
+            return None
 
     async def _execute_agent_method(
         self,
@@ -1089,6 +1177,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         final_kwargs = method_params | remaining_kwargs
+        # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in final_kwargs:
+                final_kwargs.pop(server_only)
+                self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
         try:
             if use_background:
                 self._background_ready.set_result(
@@ -1106,6 +1199,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 }
             )
         except Exception as exc:  # pylint: disable=broad-except
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.error(
                 f"Error calling method {method_name}: {exc}",
                 exc_info=True,
@@ -2118,6 +2214,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=503,
             )
         except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.exception(
                 "AgentTalk resume: agent.resume failed for session %s: %s",
                 suspended.session_id,
@@ -2409,6 +2508,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        if "persist_turn" in data:
+            data.pop("persist_turn")
+            self.logger.warning("Ignoring client-supplied 'persist_turn' for agent %s (FEAT-975)", agent_name)
         explicit_context = data.get("dataset_context") is not None
         try:
             dataset_context = await self._resolve_dataset_context(agent, data, request_session)
@@ -2596,7 +2698,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
-            async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:
+            async with agent.session(
+                request=self.request,
+                app=app,
+                user_id=user_id,
+                session_id=user_session,
+                authorized_identity=await self._session_identity(),
+            ) as bot:
                 if method_name:
                     return await self._execute_agent_method(
                         bot=bot,
@@ -2802,6 +2910,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
+        except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is None:
+                raise
+            return public
         finally:
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
@@ -3553,9 +3666,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
         avatar_speaker = await self._maybe_start_avatar_speaker(session_id)
         # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
         stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
+        # FEAT-973 M4: set when a chunk write fails with a connection error on an opted-in agent.
+        client_gone = False
+        detach = asyncio.Event() if sse else None
         try:
             async with (
-                _sse_tool_events(stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None))
+                _sse_tool_events(
+                    stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None), detach=detach
+                )
                 if sse
                 else contextlib.nullcontext()
             ) as flush_tool_events:
@@ -3577,20 +3695,42 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     if isinstance(chunk, AIMessage):
                         ai_message = chunk
                     else:
-                        if sse:
-                            await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
-                        else:
-                            await stream_resp.write(chunk.encode("utf-8"))
-                        await stream_resp.drain()
+                        if client_gone:
+                            continue
+                        try:
+                            if sse:
+                                await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                            else:
+                                await stream_resp.write(chunk.encode("utf-8"))
+                            await stream_resp.drain()
+                        except ConnectionError:
+                            if not getattr(bot, "finish_turn_on_disconnect", False):
+                                raise
+                            client_gone = True
+                            if detach is not None:
+                                detach.set()
+                            self.logger.info(
+                                "AgentTalk client left agent '%s' turn %s; finishing the turn without writing",
+                                agent_name,
+                                stream_turn_id,
+                            )
+                            continue
                         if avatar_speaker is not None:
                             avatar_speaker.feed(chunk)
                 if flush_tool_events is not None:
                     # FEAT-952: every tool_event precedes the message frame (AC11).
                     await flush_tool_events()
 
+            if client_gone:
+                # Nobody is left to receive the chips: cancel the deferred task and reap it.
+                self._cancel_suggestions_task(ai_message)
+                _suggestions_task = getattr(ai_message, "_suggestions_task", None)
+                if _suggestions_task is not None:
+                    await asyncio.gather(_suggestions_task, return_exceptions=True)
+
             response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
-            if ai_message is not None:
+            if ai_message is not None and not client_gone:
                 envelope = {
                     "input": ai_message.input,
                     "output": ai_message.response or str(ai_message.output),
@@ -3630,6 +3770,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # {"version": "v1.0", "createSurface": {...}}) or a list of sobres;
                 # this handler is envelope-agnostic and forwards it verbatim — v1.0-ness
                 # is guaranteed upstream by parrot.outputs.a2ui.emission.finalize_a2ui_response.
+                # FEAT-970: carry AIMessage.data in the final envelope (both framings).
+                _data_payload, _data_omitted = _stream_data_payload(ai_message)
+                if _data_payload is not None:
+                    envelope["data"] = _data_payload
+                if _data_omitted is not None:
+                    envelope["data_omitted"] = _data_omitted
+                    self.logger.warning(
+                        "AgentTalk stream: data of type %s for agent %s turn %s is not serializable; omitted",
+                        type(getattr(ai_message, "data", None)).__name__,
+                        agent_name,
+                        getattr(ai_message, "turn_id", None),
+                    )
                 a2ui_envelope = getattr(ai_message, "a2ui_envelope", None)
                 if a2ui_envelope is not None:
                     envelope["a2ui_envelope"] = a2ui_envelope
@@ -3661,11 +3813,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # per-sentence consumer + the avatar "connected" gate, which is
             # what previously wedged the request). Hand off and clear the local
             # ref so the finally-block below does not also close it.
-            if avatar_speaker is not None:
+            if avatar_speaker is not None and not client_gone:
                 self._detach_avatar_finish(avatar_speaker, agent_name, session_id)
                 avatar_speaker = None
 
-            if sse:
+            if sse and not client_gone:
                 await stream_resp.write(_sse_frame("done", {}))
                 await stream_resp.drain()
 
@@ -3674,24 +3826,38 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
+            public = _public_error(e)
+            if public is not None:
+                self.logger.warning(
+                    "Public error in stream for agent '%s': %s (%s)", agent_name, public["code"], type(e).__name__
+                )
+            else:
+                self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
             try:
-                if sse:
-                    await stream_resp.write(
-                        _sse_frame("error", {"error": "Internal streaming error", "turn_id": stream_turn_id})
+                if client_gone:
+                    pass
+                elif sse:
+                    frame = (
+                        {**public, "turn_id": stream_turn_id}
+                        if public is not None
+                        else {"error": "Internal streaming error", "turn_id": stream_turn_id}
                     )
+                    await stream_resp.write(_sse_frame("error", frame))
                 else:
-                    error_payload = json_encoder({"error": "Internal streaming error"})
+                    error_payload = json_encoder(
+                        public if public is not None else {"error": "Internal streaming error"}
+                    )
                     await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
             except Exception:
                 self.logger.warning("Unable to deliver stream error for agent '%s'", agent_name, exc_info=True)
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
-            try:
-                await stream_resp.write_eof()
-            except Exception:
-                self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
+            if not client_gone:
+                try:
+                    await stream_resp.write_eof()
+                except Exception:
+                    self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
         return stream_resp
 
     def _format_response(

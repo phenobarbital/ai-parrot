@@ -6,6 +6,9 @@ Python classes. This module replaces the previous Cython implementation
 (``parrot/exceptions.pyx``) with an equivalent pure Python version that
 requires no compilation and supports standard Python subclassing.
 """
+import functools
+import re
+from collections.abc import Mapping
 from typing import Any, Optional
 
 
@@ -56,6 +59,82 @@ class DriverError(ParrotError):
 
 class ToolError(ParrotError):
     """Raised for errors related to tool operations."""
+
+
+_PUBLIC_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_CHAIN_LIMIT = 8
+
+
+class PublicAgentError(ParrotError):
+    """An error an agent reports to its client on purpose (FEAT-973).
+
+    Everything on it is shown to the caller: never put internal text, paths or secrets in it.
+
+    Args:
+        message: Text for the client.
+        code: Machine-readable code, ``^[a-z][a-z0-9_]{0,63}$``.
+        details: Extra public fields (JSON object). Copied into a plain dict.
+        status: HTTP status of the non-streaming response (400–599).
+
+    Raises:
+        ValueError: ``code`` does not match the pattern, or ``status`` is out of range.
+        TypeError: ``details`` is not a mapping.
+    """
+
+    def __init__(
+        self, message: str, *, code: str, details: Optional[Mapping[str, Any]] = None, status: int = 422
+    ) -> None:
+        super().__init__(message)
+        if not isinstance(code, str) or not _PUBLIC_CODE.fullmatch(code):
+            raise ValueError(f"invalid public error code: {code!r}")
+        if isinstance(status, bool) or not isinstance(status, int) or not 400 <= status <= 599:
+            raise ValueError(f"invalid public error status: {status!r}")
+        if details is not None and not isinstance(details, Mapping):
+            raise TypeError("details must be a mapping")
+        self.code: str = code
+        self.details: dict[str, Any] = dict(details or {})
+        self.status: int = status
+
+
+@functools.cache
+def typed_reply_errors() -> tuple[type[BaseException], ...]:
+    """Exception types AgentTalk answers with a dedicated reply (FEAT-973 Q5).
+
+    ``SessionDeletedError``, ``HydrationUnavailableError`` (``parrot.memory.hydration``),
+    ``AuthorizationRequired`` (``parrot.auth.exceptions``), ``CredentialRequired``
+    (``parrot.auth.credentials``), ``HumanInteractionInterrupt`` (``parrot.core.exceptions``).
+    Imports are function-scoped: ``parrot.core.exceptions`` imports this module.
+    """
+    from parrot.auth.credentials import CredentialRequired
+    from parrot.auth.exceptions import AuthorizationRequired
+    from parrot.core.exceptions import HumanInteractionInterrupt
+    from parrot.memory.hydration import HydrationUnavailableError, SessionDeletedError
+
+    return (SessionDeletedError, HydrationUnavailableError, AuthorizationRequired, CredentialRequired,
+            HumanInteractionInterrupt)
+
+
+def find_public_error(exc: BaseException) -> Optional[PublicAgentError]:
+    """Return the first ``PublicAgentError`` in ``exc`` or its ``__cause__``/``__context__`` chain.
+
+    ``exc`` itself counts; at most 8 links; cycle-safe. None when there is none or when ``exc`` is an
+    instance of ``typed_reply_errors()`` (Q5). Never raises.
+    """
+    try:
+        if isinstance(exc, typed_reply_errors()):
+            return None
+        seen: set[int] = set()
+        current: Optional[BaseException] = exc
+        for _ in range(_CHAIN_LIMIT):
+            if current is None or id(current) in seen:
+                return None
+            if isinstance(current, PublicAgentError):
+                return current
+            seen.add(id(current))
+            current = current.__cause__ or current.__context__
+    except Exception:  # noqa: BLE001 - contract: never raises
+        return None
+    return None
 
 
 class InvokeError(ParrotError):

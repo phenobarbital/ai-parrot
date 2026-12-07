@@ -29,7 +29,13 @@ def test_guide_budget_in_every_phase(phase1):
     assert len(build_guide(frozenset())) <= GUIDE_MAX_CHARS
 
 
-def test_closed_gate_has_no_interaction_section():
+def test_default_guide_prints_three_level_example_within_budget():
+    g = build_guide()
+    assert "nested_grouped_table_3" in g and len(g) <= GUIDE_MAX_CHARS
+
+
+def test_closed_gate_has_no_interaction_section(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     g = build_guide()
     assert not any(name in g for name in ALL_REACTIONS)
     assert "`interactions`" not in g and DIAGNOSTIC_TITLE not in g and "`aggregate`" not in g
@@ -64,10 +70,11 @@ def test_all_flags_name_all_seven_and_four_levels(enable_all_features):
 def test_phase1_has_no_deferred_examples(phase1):
     g = build_guide()
     for name, example in EXAMPLES.items():
-        assert (name in g) == (example["requires"] <= {"cross-filter"}), name
+        assert (name in g) == (example["requires"] <= {"cross-filter"} and example.get("guide", True)), name
 
 
-def test_enabled_argument_overrides_global():
+def test_enabled_argument_overrides_global(monkeypatch):
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state
     g = build_guide(frozenset({"cross-filter"}))
     assert "setFilter" in g and "setFilter" not in build_guide()
 
@@ -107,18 +114,25 @@ def test_examples_are_full_create_surface_documents():
         assert isinstance(example["requires"], frozenset)
 
 
-def test_deferred_examples_fail_while_gate_closed():
+def test_deferred_examples_fail_while_gate_closed(phase1):
     with pytest.raises(Exception):
         _validate("modal_chain")
+    with pytest.raises(Exception):
+        _validate("chart_drill")
+
+
+def test_modal_chain_validates_under_the_released_gate():
+    # The overlays gate is open since the navigator-svelte overlay chain shipped (FEAT-1083, #2484).
+    _validate("modal_chain")
 
 
 def test_prose_names_each_prop_per_component():
     _prose_names_each_prop_per_component(
         {
-            "KPICard": ["sub", "tone", "thresholds", "tag", "target"],
+            "KPICard": ["sub", "tone", "thresholds", "tag", "target", "notation", "signDisplay"],
             "InfoCard": ["variant", "eyebrow", "asOf", "asOfLabel"],
             "DataTable": ["variant", "groupBy", "measures", "pivot", "formats", "title"],
-            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit"],
+            "Chart": ["centerText", "endLabels", "rank", "thresholds", "variant", "limit", "valueFormat", "notation", "signDisplay", "pointLabels", "seriesStyles", "colorBy"],
         }
     )
 
@@ -204,6 +218,37 @@ def test_measure_first_shot_filters_by_candidate_phase_and_hashes_the_prompt_set
     assert module.prompt_set_hash(phase1) != module.prompt_set_hash(everything)
 
 
+def test_measure_first_shot_counts_a_truncated_response_as_a_failed_prompt(monkeypatch):
+    """A provider truncation (max_tokens) is a failed prompt in the report, never an aborted run."""
+    import asyncio
+
+    from parrot.exceptions import TruncatedResponseError
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    module = _measure_first_shot()
+    stub = module._StubClient()
+    truncate = module.INTENTS["kpi_aggregate"]["phrasings"][0]
+    real_ask = stub.ask
+
+    async def ask(prompt, **kwargs):
+        if truncate in prompt:
+            raise TruncatedResponseError("truncated by the provider (finish_reason='max_tokens')")
+        return await real_ask(prompt, **kwargs)
+
+    stub.ask = ask
+    try:
+        report = asyncio.run(module.run(stub, frozenset({"cross-filter"})))
+    finally:
+        clear_model_cache()
+    kpi = report["intents"]["kpi_aggregate"]
+    assert kpi["prompts"] == 5 and kpi["truncated"] == 1 and kpi["degraded"] == 1
+    assert kpi["within3"] == 4  # the other four phrasings still ran
+    assert report["overall"]["truncated"] == 1
+    assert report["prompts"] == sum(r["prompts"] for r in report["intents"].values())
+
+
 def test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree(tmp_path, monkeypatch):
     import subprocess
 
@@ -225,3 +270,130 @@ def test_candidate_commit_uses_the_repo_root_and_flags_a_dirty_tree(tmp_path, mo
     assert module._candidate_commit() == head
     (tmp_path / "f").write_text("b", encoding="utf-8")
     assert module._candidate_commit() == f"{head}-dirty"
+
+
+# --- FEAT-967 TASK-6093 ---------------------------------------------------------------------------------
+# FEAT-1078 section 2 golden FilterBar, copied from the spec (sdd/specs/a2ui-filterbar-catalog-gate.spec.md §4),
+# not from EXAMPLES.
+FEAT_1078_GOLDEN = {
+    "id": "fb",
+    "component": "FilterBar",
+    "cascade": True,
+    "filters": [
+        {"control": "select", "column": "region", "label": "Region", "optionsFrom": {"source": "visits"}},
+        {
+            "control": "select",
+            "column": "fiscal_month",
+            "label": "Fiscal month",
+            "optionsFrom": {"source": "visits"},
+            "sort": "chronological",
+            "default": ["last"],
+            "multiple": False,
+        },
+        {
+            "control": "checkboxes",
+            "column": "gtw",
+            "label": "GTW",
+            "options": [{"label": "Yes", "value": "Yes"}, {"label": "No", "value": "No"}],
+        },
+        {"control": "toggle", "column": "status", "label": "Active only", "value": "Active"},
+        {
+            "control": "dateRange",
+            "column": "termination_date",
+            "label": "Termination date",
+            "boundsFrom": {"source": "visits"},
+        },
+        {
+            "control": "search",
+            "id": "terms",
+            "columns": ["employee", "market", "reason", "termination_date"],
+            "label": "Search",
+            "targets": ["terms_table"],
+            "formats": {"termination_date": {"date": "M/D/YYYY"}},
+        },
+    ],
+}
+
+
+def test_filterbar_line_follows_gate(filterbar_v2_disabled):
+    assert "- FilterBar:" not in build_guide()
+    assert "filterbar_derived" not in build_guide()
+    on = build_guide(frozenset({"filterbar-v2"}))
+    assert "- FilterBar:" in on and "optionsFrom" in on and "filterbar_derived" in on
+
+
+def test_guide_budget_with_filterbar(enable_all_features):
+    assert len(build_guide()) <= GUIDE_MAX_CHARS
+    assert len(build_guide(frozenset({"filterbar-v2"}))) <= GUIDE_MAX_CHARS
+
+
+def test_filterbar_golden_matches_feat_1078():
+    comps = EXAMPLES["filterbar_derived"]["surface"]["createSurface"]["components"]
+    assert next(c for c in comps if c["component"] == "FilterBar") == FEAT_1078_GOLDEN
+
+
+def test_filterbar_example_fails_while_gate_closed(filterbar_v2_disabled):
+    with pytest.raises(Exception):
+        _validate("filterbar_derived")
+
+
+def test_fixture_only_example_never_printed(monkeypatch, enable_all_features):
+    monkeypatch.setitem(EXAMPLES, "zz_fixture", {**EXAMPLES["nested_grouped_table"], "guide": False})
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    for features in (frozenset(), all_gates):
+        assert "zz_fixture" not in build_guide(features)
+    _validate("zz_fixture")  # still validated like any other example
+
+
+def test_photogallery_line_in_every_phase():
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    for features in (frozenset(), frozenset({"cross-filter"}), all_gates):
+        assert "- PhotoGallery:" in build_guide(features)
+
+
+def test_photogallery_example_validates_and_is_fixture_only():
+    _validate("photo_gallery")
+    assert "photo_gallery" not in build_guide()
+
+
+def test_guide_budget_for_all_example_gates():
+    all_gates = frozenset().union(*(e["requires"] for e in EXAMPLES.values()))
+    assert len(build_guide(all_gates)) <= GUIDE_MAX_CHARS
+
+
+# --- FEAT-983 TASK-6179: drill / tabs / selection gated sections ---------------------------------------------------
+
+
+def test_gated_sections_drill_tabs_selection(monkeypatch):
+    base = ix.ENABLED_FEATURES - {"drill", "tabs", "selection"}
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base)
+    closed = build_guide()
+    for hidden in ("`drillInto`", "`selectTab`", "`select`", "chart_drill", "/$selection/"):
+        assert hidden not in closed
+    assert "Not available yet: drill, tabs, selection" in closed
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"drill"})
+    guide = build_guide()
+    assert "`drillInto`" in guide and "chart_drill" in guide and "`selectTab`" not in guide and "`select`" not in guide
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"tabs"})
+    guide = build_guide()
+    assert "`selectTab`" in guide and "`drillInto`" not in guide and "`select`" not in guide
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"selection"})
+    guide = build_guide()
+    assert "`select` {scope, key, context?}" in guide and "`selectTab`" not in guide and "`drillInto`" not in guide
+
+
+def test_chart_instructions_drill_prose_is_gated(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot._interactions import render_instructions
+    from parrot.outputs.a2ui.catalog.parrot.chart import CHART_INSTRUCTIONS
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"drill"})
+    assert "`drill`" not in render_instructions(CHART_INSTRUCTIONS)
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    assert "levels[0] must equal `x`" in render_instructions(CHART_INSTRUCTIONS)
+
+
+@pytest.mark.parametrize("name", ["tabs_detail", "select_detail"])
+def test_new_examples_are_fixture_only_and_validate(name, enable_all_features):
+    # Not printed: the all-features guide has ~0 chars of headroom under GUIDE_MAX_CHARS (see TASK-6179 note).
+    assert EXAMPLES[name]["guide"] is False and name not in build_guide()
+    _validate(name)

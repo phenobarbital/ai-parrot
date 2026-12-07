@@ -864,6 +864,39 @@ def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value))
 
 
+def _unsupported_filter_reason(child: BasicNode) -> str | None:
+    """Why the interactive renderer cannot implement this lowered filter, or ``None`` when it can (spec §2 table)."""
+    ext = node_extensions(child)
+    control = ext.get("parrot_filter_control")
+    descriptor = ext.get("parrot_filter_descriptor")
+    if control is None and not isinstance(descriptor, dict):
+        return None  # legacy
+    descriptor = descriptor if isinstance(descriptor, dict) else {}
+    if "optionsFrom" in descriptor:
+        return "FilterBar option lists derived from data need the A2UI renderer"
+    if control == "dateRange":
+        return "FilterBar date ranges need the A2UI renderer"
+    if control == "search":
+        return "FilterBar search boxes need the A2UI renderer"
+    if control == "toggle":
+        return None
+    if "boundsFrom" in descriptor:
+        return "FilterBar date bounds derived from data need the A2UI renderer"
+    if control is None:
+        return "FilterBar defaults need the A2UI renderer" if "default" in descriptor else None
+    if descriptor.get("multiple") is not True:
+        return "FilterBar single-selection filters need the A2UI renderer"
+    if "default" in descriptor:
+        return "FilterBar default selections need the A2UI renderer"
+    if "param" in descriptor:
+        return "FilterBar re-query parameters on typed controls need the A2UI renderer"
+    if descriptor.get("sort") not in (None, "none"):
+        return "FilterBar sorted options need the A2UI renderer"
+    if descriptor.get("counts") is True:
+        return "FilterBar option counts need the A2UI renderer"
+    return None
+
+
 @register_a2ui_renderer(
     _SURFACE_NAME,
     RendererCapabilities(
@@ -899,6 +932,8 @@ def _esc(value: Any) -> str:
         },
     ),
 )
+
+
 class InteractiveHTMLRenderer(AbstractA2UIRenderer):
     """Self-contained interactive HTML renderer (vendored Chart.js + vanilla JS)."""
 
@@ -1183,11 +1218,11 @@ class InteractiveHTMLRenderer(AbstractA2UIRenderer):
 
     def _render_prim_Row(self, node: BasicNode, degradations: list[dict[str, Any]]) -> str:
         if node_extensions(node).get("parrot_variant") == "filter-bar":
-            return self._render_filterbar_interactive(node)
+            return self._render_filterbar_interactive(node, degradations)
         cls = "a2ui-row kpi-grid" if is_kpi_row(node) else "a2ui-row"
         return f'<div class="{cls}">{self._render_children(node, degradations)}</div>'
 
-    def _render_filterbar_interactive(self, node: BasicNode) -> str:
+    def _render_filterbar_interactive(self, node: BasicNode, degradations: list[dict[str, Any]]) -> str:
         """Render a ``FilterBar`` (``parrot_variant: "filter-bar"`` Row) as the
         reference interactive control (TASK-2716): a searchable multiselect
         per filter, selection chips, a live filter-state summary, and a
@@ -1200,12 +1235,35 @@ class InteractiveHTMLRenderer(AbstractA2UIRenderer):
         ``parrot_filter_column``. The client-side filtering runtime lives in
         ``_BEHAVIOR_JS`` and hooks purely off the ``data-*`` attributes
         emitted here — never hardcoded to a specific dashboard.
+
+        FEAT-967: unsupported *bar* semantics (``targets``, ``cascade``, ``collapsible``, ``summary: false``)
+        degrade the whole bar before any child is rendered — the runtime filters document-wide, so a scoped bar
+        must never fall back to it. Each v2 child is otherwise implemented or degraded with one record.
         """
+        bar_props = node_extensions(node).get("parrot_filterbar_props")
+        if isinstance(bar_props, dict) and (
+            "targets" in bar_props
+            or bar_props.get("cascade") is True
+            or bar_props.get("collapsible") is True
+            or bar_props.get("summary") is False
+        ):
+            degradations.append(
+                degradation_record(
+                    node, f"{_SURFACE_NAME} cannot scope, cascade, collapse or hide the summary of a FilterBar"
+                )
+            )
+            return '<p class="filter-summary">Filters need the A2UI renderer.</p>'
         bar_id = f"filterbar-{node.id or uuid.uuid4().hex[:8]}"
         children = node.children if isinstance(node.children, list) else []
         controls = []
+        degraded_children = 0
         for child in children:
             if not isinstance(child, BasicNode):
+                continue
+            reason = _unsupported_filter_reason(child)
+            if reason is not None:
+                degradations.append(degradation_record(child, f"{_SURFACE_NAME}: {reason}"))
+                degraded_children += 1
                 continue
             props = child.model_extra or {}
             column = node_extensions(child).get("parrot_filter_column", "")
@@ -1233,6 +1291,8 @@ class InteractiveHTMLRenderer(AbstractA2UIRenderer):
                 f"<div>{opts_html}</div>"
                 "</div></div>"
             )
+        if degraded_children and not controls:
+            return '<p class="filter-summary">Filters need the A2UI renderer.</p>'
         return (
             f'<div class="filter-bar" data-filterbar="{bar_id}">'
             f'<span class="filter-label">Filters</span>'

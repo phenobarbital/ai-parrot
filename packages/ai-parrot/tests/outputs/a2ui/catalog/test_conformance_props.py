@@ -53,13 +53,12 @@ def test_strip_semantics():
 def test_strip_gate_leaves_other_components():
     comps = [
         _comp(id="a", component="Timeline", bogus=1),
-        _comp(id="b", component="FilterBar", bogus=1),
         _comp(id="c", component="Map", bogus=1),
         _comp(id="d", component="Column", bogus=1, children=["a"]),
     ]
     out, warns = _strip(comps)
     assert warns == [] and all(o is c for o, c in zip(out, comps))
-    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart"}
+    assert STRIP_COMPONENTS == {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery"}
 
 
 def test_unknown_prop_message_and_hint():
@@ -103,14 +102,17 @@ def test_binding_values_never_checked():
 
 def test_groupby_truncated_to_levels(monkeypatch):
     c = _comp(id="t", component="DataTable", columns=[{"name": "a"}], groupBy=["a", "b", "c"])
+    out, warns = _strip([c])  # the real gate (TASK-6150): 3 levels kept
+    assert out[0].model_extra["groupBy"] == ["a", "b", "c"] and warns == []
+    five = _comp(id="t", component="DataTable", columns=[{"name": "a"}], groupBy=["a", "b", "c", "d", "e"])
+    out, warns = _strip([five])
+    assert out[0].model_extra["groupBy"] == ["a", "b", "c", "d"] and warns[0]["action"] == "truncated"
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # closed gate: 2 levels
     out, warns = _strip([c])
     assert out[0].model_extra["groupBy"] == ["a", "b"] and warns[0]["action"] == "truncated"
-    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"nested-grouping"}))
-    out, warns = _strip([c])
-    assert out[0].model_extra["groupBy"] == ["a", "b", "c"] and warns == []
 
 
-def test_chart_nested_caps_and_drill_stripped_when_off():
+def test_chart_nested_caps_and_drill_stripped_when_off(gates_1_7_0):
     c = _comp(id="c", component="Chart", type="donut", x="a", y=["b"],
               centerText={"value": "v" * 20, "caption": "c" * 40}, drill={"levels": ["a", "b"]})
     out, warns = _strip([c])
@@ -130,7 +132,12 @@ def test_aggregate_unknown_while_gate_closed_and_known_when_open(phase1):
     assert _strip([c])[1] == []
 
 
-def test_aggregate_stripped_when_gate_closed():
+def test_aggregate_stripped_when_gate_closed(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # explicit closed state
     c = _comp(id="k", component="KPICard", label="a", value=1, aggregate={"source": "t", "column": "c", "fn": "sum"})
     out, warns = _strip([c])
     assert "aggregate" not in out[0].model_extra and warns[0]["code"] == "UNKNOWN_PROP"

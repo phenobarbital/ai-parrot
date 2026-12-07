@@ -400,3 +400,36 @@ async def test_execute_sources_never_mutates_the_request_filter(fake_qs, monkeyp
 
     assert outcome.outcomes["kpi"].error is None
     assert src.request.filter == {"graduation_details": {"@>": [{"course": "Pilates Mat"}]}}
+
+
+# --- FEAT-972: static (host-served) sources -----------------------------------------------------------------
+def _host_source(**changes: Any) -> Any:
+    from parrot.outputs.a2ui.linked.models import HostDataSource
+
+    payload = {"kind": "host_endpoint", "name": "entity:b", "endpoint": "/reports/1/b", "target": "/b/rows"}
+    payload.update(changes)
+    return HostDataSource.model_validate(payload)
+
+
+async def test_static_source_keys_is_transitive(linked_source):
+    """A host source, a view over it, and a slug source reading that view are static; a plain slug source is not."""
+    from parrot.outputs.a2ui.linked.executor import static_source_keys
+
+    slug_d = linked_source.model_copy(
+        update={"transform": TransformSpec(ops=[{"op": "union", "sources": ["c"]}]), "target": "/d/rows"}
+    )
+    sources = {
+        "a": linked_source,
+        "b": _host_source(),
+        "c": _derived_view("b", "c", [{"op": "limit", "n": 5}]),
+        "d": slug_d,
+    }
+    assert static_source_keys(sources) == {"b", "c", "d"}
+    assert static_source_keys({"a": linked_source}) == set()
+
+
+async def test_execute_sources_refuses_host_source(fake_qs, linked_source):
+    """execute_sources never runs a host source: ValueError naming the key, no QuerySource call."""
+    with pytest.raises(ValueError, match="b"):
+        await execute_sources({"a": linked_source, "b": _host_source()})
+    assert fake_qs.single_calls == []

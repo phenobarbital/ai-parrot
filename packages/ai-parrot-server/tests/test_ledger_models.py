@@ -88,6 +88,36 @@ class TestLedgerEvent:
         assert "event_class" in le.event_data
         assert le.event_data["event_class"] == "BeforeToolCallEvent"
 
+    def test_ledger_event_drops_invoke_content(self):
+        """FEAT-971 AC8/AC9: After event stored without question/response, with turn_id."""
+        from parrot.autonomous.ledger import LedgerEvent
+        from parrot.core.events.lifecycle.events import AfterInvokeEvent
+
+        tc = TraceContext(trace_id="t-7", span_id="s-7")
+        evt = AfterInvokeEvent(trace_context=tc, question="q", response="r", turn_id="T")
+        data = LedgerEvent.from_lifecycle(evt).event_data
+        assert "question" not in data and "response" not in data
+        assert data["turn_id"] == "T"
+
+    def test_exporters_drop_failed_question(self):
+        """FEAT-971 AC15 (ledger half)."""
+        from parrot.autonomous.ledger import LedgerEvent
+        from parrot.core.events.lifecycle.events import InvokeFailedEvent
+
+        tc = TraceContext(trace_id="t-8", span_id="s-8")
+        evt = InvokeFailedEvent(trace_context=tc, question="q", turn_id="T")
+        data = LedgerEvent.from_lifecycle(evt).event_data
+        assert "question" not in data and data["turn_id"] == "T"
+
+    def test_ledger_event_keeps_before_invoke_question(self):
+        """FEAT-971 AC20 / Q7: BeforeInvokeEvent.question is still stored."""
+        from parrot.autonomous.ledger import LedgerEvent
+        from parrot.core.events.lifecycle.events import BeforeInvokeEvent
+
+        tc = TraceContext(trace_id="t-9", span_id="s-9")
+        evt = BeforeInvokeEvent(trace_context=tc, question="q")
+        assert LedgerEvent.from_lifecycle(evt).event_data["question"] == "q"
+
 
 class TestLedgerConfig:
     """Tests for LedgerConfig defaults and validation."""

@@ -120,8 +120,10 @@ def test_chart_new_props_and_no_drill(enable_all_features):
     assert "drill" not in StructuredChartConfig.model_json_schema()["properties"]
 
 
-def test_chart_schema_has_no_drill_by_default():
-    assert "drill" not in CHART_SCHEMA["properties"]
+def test_chart_schema_has_no_drill_by_default(gates_1_7_0):
+    from parrot.outputs.a2ui.catalog.parrot._interactions import offered_schema
+
+    assert "drill" not in offered_schema("Chart", CHART_SCHEMA)["properties"]
     assert "interactions" not in StructuredChartConfig.model_json_schema()["properties"]
 
 
@@ -156,10 +158,21 @@ def test_chart_and_map_interaction_prose_follows_the_gate(phase1):
     assert "Map takes no `interactions`" in ix.render_instructions(MAP_INSTRUCTIONS)
 
 
+def test_map_and_table_prose_name_the_overlay_events_once_overlays_open(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot.datatable import DATATABLE_INSTRUCTIONS
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset({"cross-filter", "overlays"}))
+    map_text = ix.render_instructions(MAP_INSTRUCTIONS)
+    assert "Map takes no `interactions`" not in map_text
+    assert "`featureClick`" in map_text and "`blankClick`" in map_text
+    table_text = ix.render_instructions(DATATABLE_INSTRUCTIONS)
+    assert "`rowClick` only" not in table_text and "`cellClick`" in table_text
+
+
 _GATED_NAMES = ("interactions", "pointClick", "blankClick", "rowClick", "kpiClick", "aggregate", "setFilter", "clear")
 
 
-def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary():
+def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary(monkeypatch):
     """AC15: with the gate closed nothing in INSTRUCTIONS or the exported artifact names the vocabulary."""
     import re
 
@@ -167,6 +180,7 @@ def test_closed_gate_instructions_and_artifact_name_no_interaction_vocabulary():
     from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
     from parrot.outputs.a2ui.catalog.export import export_catalog_definition
 
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", frozenset())  # explicit closed state (production opens filterbar-v2)
     assert ix.ENABLED_FEATURES == frozenset()
     texts = {
         "catalog_instructions": catalog_instructions(catalog_ids=[DEFAULT_CATALOG_ID]),

@@ -156,3 +156,48 @@ def test_unmapped_note_without_rootdir_clause() -> None:
         "ai-parrot-client-anthropic[contract]: 1 junit testcase(s) could not be mapped to a pytest node id; "
         "their outcome cannot be attributed, so the gate fails closed",
     )
+
+
+def test_runner_error_note_names_exit_and_output() -> None:
+    """issue:df61dfc19c1e: a red exit with 19 passing tests says why instead of 'failed' with nothing."""
+    report = RunReport(
+        "pytest",
+        "ai-parrot",
+        19,
+        19,
+        0,
+        0,
+        0,
+        1.0,
+        1,
+        "failed",
+        diagnostic="INTERNALERROR> x",
+    )
+
+    verdict = build_verdict(tier="task", reports=(report,))
+
+    assert verdict.status == "failed"
+    assert verdict.failures == ()
+    assert len(verdict.notes) == 1
+    assert "ai-parrot: runner error, not a test failure" in verdict.notes[0]
+    assert "exited 1" in verdict.notes[0]
+    assert "19 passed" in verdict.notes[0]
+    assert "INTERNALERROR> x" in verdict.notes[0]
+
+
+def test_no_report_runner_error_note() -> None:
+    """A missing report identifies the runner error without inventing output."""
+    report = RunReport("pytest", "ai-parrot[contract]", 0, 0, 0, 0, 0, 1.0, 3, "no_report")
+
+    verdict = build_verdict(tier="task", reports=(report,))
+
+    assert len(verdict.notes) == 1
+    assert "exited 3 (status no_report)" in verdict.notes[0]
+    assert "; output:" not in verdict.notes[0]
+
+
+def test_failing_node_adds_no_runner_error_note() -> None:
+    """A real test failure retains existing failure reporting without a runner-error note."""
+    verdict = build_verdict(tier="task", reports=(_failed_report(),))
+
+    assert not any("runner error" in note for note in verdict.notes)

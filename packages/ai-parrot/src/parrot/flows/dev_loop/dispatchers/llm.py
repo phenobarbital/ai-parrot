@@ -56,6 +56,7 @@ from parrot.flows.dev_loop.models.telemetry import (
 from parrot.flows.dev_loop.dispatchers.claude import ClaudeCodeDispatcher
 from parrot.flows.dev_loop.experience import ExperienceInterceptor
 from parrot.flows.dev_loop.models import DispatchEvent, DispatchLabels, LLMCodeDispatchProfile
+from parrot.flows.dev_loop.protected_paths import refuse_protected_write
 from parrot.flows.dev_loop.session_state import SessionHost
 from parrot.flows.dev_loop.worktree_environment import command_policy_error, protected_argv, validate_write_path
 from parrot.flows.dev_loop.test_scope.guard import GuardOutcome, guard_argv
@@ -1790,6 +1791,7 @@ class LLMCodeDispatcher:
         path = self._resolve_repo_path(cwd, str(args["path"]))
         rel_path = os.path.relpath(path, cwd)
         validate_write_path(Path(cwd), Path(path))
+        refuse_protected_write(Path(cwd), Path(path))
         if not os.path.isfile(path):
             return {
                 "ok": False,
@@ -1880,6 +1882,7 @@ class LLMCodeDispatcher:
         path = self._resolve_repo_path(cwd, str(args["path"]))
         parent = os.path.dirname(path)
         validate_write_path(Path(cwd), Path(path))
+        refuse_protected_write(Path(cwd), Path(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         existed = os.path.exists(path)
@@ -2256,7 +2259,7 @@ class LLMCodeDispatcher:
                 for token in parts[2:4]:
                     if token.startswith(("a/", "b/")):
                         path = token[2:]
-                        self._resolve_repo_path(cwd, path)
+                        refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
             elif raw.startswith(("--- ", "+++ ")):
                 token = raw[4:].strip().split("\t", 1)[0]
                 if token == "/dev/null":
@@ -2265,7 +2268,7 @@ class LLMCodeDispatcher:
                     path = token[2:]
                 else:
                     path = token
-                self._resolve_repo_path(cwd, path)
+                refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
 
     def _resolve_repo_path(self, cwd: str, path: str) -> str:
         """Resolve a tool path against ``cwd``, confined to it.

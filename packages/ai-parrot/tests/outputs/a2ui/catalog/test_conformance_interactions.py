@@ -88,7 +88,12 @@ def test_not_allowed_on_component(phase1):
         assert _check([comp])[0]["code"] == "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
 
 
-def test_closed_gate_rejects_everything():
+def test_closed_gate_rejects_everything(monkeypatch):
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset())  # explicit closed state
     assert _check([_chart(SET_FILTER)])[0]["code"] == "INTERACTION_NOT_ALLOWED_ON_COMPONENT"
 
 
@@ -360,3 +365,118 @@ def test_unchanged_existing_state_is_not_retroactively_rejected(phase1):
         patch, origin=LLM, surface_catalog_id=D, props_mode="raise", is_update=True, existing_components=existing
     )
     assert [i["code"] for i in _hard(issues)] == ["INTERACTION_TARGET_TYPE"]
+
+
+# --- FEAT-983 TASK-6176: back.widget gating while drill is closed ------------------------------------------------
+
+BACK_WIDGET = {"functionCall": {"call": "back", "args": {"widget": "ch"}}}
+
+
+def _back_chart(action=BACK_WIDGET):
+    return _chart(action, event="blankClick")
+
+
+def test_back_widget_stripped_when_drill_closed(gates_1_7_0):
+    """Soft finding, key dropped, chart otherwise valid."""
+    from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+
+    out, warnings = strip_unknown_props([_back_chart()], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert [w["code"] for w in warnings] == ["UNKNOWN_PROP"] and warnings[0]["prop"] == "interactions.blankClick.widget"
+    cleaned = out[0].model_dump(by_alias=True, exclude_none=True) if hasattr(out[0], "model_dump") else out[0]
+    call = cleaned["interactions"]["blankClick"]["functionCall"]
+    assert "widget" not in call.get("args", {})
+    # list form is stripped too, and the original is never mutated
+    comp = _back_chart([BACK_WIDGET])
+    _, warnings = strip_unknown_props([comp], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert len(warnings) == 1
+    assert "widget" in comp.model_dump()["interactions"]["blankClick"][0]["functionCall"]["args"]
+    # no hard finding from the raw dict
+    assert _hard(_check([_back_chart()])) == []
+
+
+def test_back_widget_kept_when_drill_open(monkeypatch):
+    from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"drill"})
+    _, warnings = strip_unknown_props([_back_chart()], origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    assert warnings == []
+
+
+# --- FEAT-983 TASK-6178: select.context, clear.scope by phase, selectTab index bound -----------------------------
+
+
+def _select(args):
+    return _chart({"functionCall": {"call": "select", "args": args}})
+
+
+def test_select_context_shape(enable_all_features):
+    ok = {"scope": "store", "key": {"path": "/$event/store"}, "context": {"name": {"path": "/$event/name"}, "n": "x"}}
+    assert _check([_select(ok)]) == []
+    for bad in ([1, 2], 5, {"n": 3}):
+        issues = _check([_select({"scope": "store", "key": "k", "context": bad})])
+        assert [i["code"] for i in _hard(issues)] == ["INVALID_REACTION_ARGS"], bad
+    assert [i["code"] for i in _hard(_check([_select({"scope": "s", "key": "k", "bogus": 1})]))] == ["INVALID_REACTION_ARGS"]
+
+
+def test_clear_scope_enum_by_phase(monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    def scope():
+        return ix.offered_reaction_args("clear")["properties"]["scope"]["enum"]
+
+    base = ix.ENABLED_FEATURES - {"selection", "drill"}
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base)
+    assert scope() == ["filters", "all"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"selection"})
+    assert scope() == ["filters", "all", "selection"]
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", base | {"drill"})
+    assert scope() == ["filters", "all", "drill"]
+
+
+def _tabs(count=2):
+    return _c(id="t", component="Tabs", tabs=[{"title": f"T{i}", "child": "k"} for i in range(count)])
+
+
+def _tab_opener(index):
+    return _chart({"functionCall": {"call": "selectTab", "args": {"tabs": "t", "index": index}}})
+
+
+def test_selectTab_index_out_of_range(enable_all_features):
+    kid = _c(id="k", component="Text", text="t")
+    assert _hard(_check([_tab_opener(1), _tabs(2), kid])) == []
+    issues = _hard(_check([_tab_opener(2), _tabs(2), kid]))
+    assert [i["code"] for i in issues] == ["TAB_INDEX_OUT_OF_RANGE"]
+    # a bound index is rejected by the (unchanged) args schema, never by the range check
+    bound = [i["code"] for i in _hard(_check([_tab_opener({"path": "/$event/i"}), _tabs(2), kid]))]
+    assert "TAB_INDEX_OUT_OF_RANGE" not in bound
+
+
+def test_clear_scope_selection_and_drill_validate_end_to_end(enable_all_features, monkeypatch):
+    from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
+
+    def clear(scope):
+        return _chart({"functionCall": {"call": "clear", "args": {"scope": scope}}})
+
+    for scope in ("filters", "all", "selection", "drill"):
+        assert _hard(_check([clear(scope)])) == [], scope
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES - {"selection", "drill"})
+    issues = _hard(_check([clear("selection")]))
+    assert [i["code"] for i in issues] == ["INVALID_REACTION_ARGS"]
+
+
+def test_partial_update_tabs_shrink_flags_unchanged_emitter(enable_all_features):
+    kid = _c(id="k", component="Text", text="t")
+    existing = {c.id: c for c in (_tab_opener(1), _tabs(2), kid)}
+    issues = _hard(_check([_tabs(1)], is_update=True, existing_components=existing))
+    assert [i["code"] for i in issues] == ["TAB_INDEX_OUT_OF_RANGE"]
+
+
+def test_partial_update_drop_drill_flags_unchanged_emitter(enable_all_features):
+    pointing = {"functionCall": {"call": "drillInto", "args": {"value": "a", "widget": "tgt"}}}
+    emitter = _chart(pointing)
+    target = _c(id="tgt", component="Chart", type="bar", x="a", y=["b"], drill={"levels": ["a", "c"]})
+    plain = _c(id="tgt", component="Chart", type="bar", x="a", y=["b"])
+    assert _hard(_check([emitter, target])) == []
+    issues = _hard(_check([plain], is_update=True, existing_components={c.id: c for c in (emitter, target)}))
+    assert [i["code"] for i in issues] == ["DRILL_INVALID"]

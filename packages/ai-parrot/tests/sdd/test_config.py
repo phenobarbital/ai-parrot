@@ -48,6 +48,14 @@ def test_defaults_match_today() -> None:
     assert default_sdd_config() == cfg
 
 
+def test_fix_max_workers_default_and_bounds() -> None:
+    """FEAT-965: default 3; values below 1 are rejected."""
+    assert SddConfig().fix_max_workers == 3
+    assert SddConfig(fix_max_workers=5).fix_max_workers == 5
+    with pytest.raises(ValidationError):
+        SddConfig(fix_max_workers=0)
+
+
 def test_extra_keys_rejected() -> None:
     with pytest.raises(ValidationError):
         SddConfig(nope=1)
@@ -139,6 +147,7 @@ def test_find_repo_root_none(tmp_path: Path) -> None:
 def test_write_default_config_refuses_overwrite(tmp_path: Path) -> None:
     path = write_default_config(tmp_path)
     assert path.read_text(encoding="utf-8").endswith("}\n")
+    assert json.loads(path.read_text(encoding="utf-8"))["fix_max_workers"] == 3
     assert load_sdd_config(tmp_path) == SddConfig()
     with pytest.raises(FileExistsError):
         write_default_config(tmp_path)

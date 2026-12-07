@@ -34,12 +34,34 @@ MAP_INSTRUCTIONS = (
     "(source id), `columns` (name/type/title/format), optional `tooltipTemplate` "
     "(str.format_map template over feature properties), `labelField` (marker label "
     "property key), `dataShape` ('geojson'/'rows'), `totalCount`/`capped` (true "
-    "count vs. truncation), `geodesic` (path type) and `markerColor`. Optional "
+    "count vs. truncation), `geodesic` (path type) and `markerColor`. "
+    "Bubbles: `sizeField` (numeric column: radius ~ sqrt(value)) and `colorField` (categorical column: one "
+    "colour per value, legend drawn by the renderer). "
+    "⟦map-regions|Region fill: set `regions` ('us-states'/'ca-provinces') with `dataShape` 'rows' and `regionField` "
+    "(state/province code or name column); colour by `valueField` (numeric, `colorScale` 'blues'/'heat') or by "
+    "`colorField` (category). Do not send geometry. ⟧Optional "
     "`viewport` (bbox/center/zoom), `query` (echoed spatial filter: point/radius/"
     "unit), `baseLayer`, `title`, `description`. Bind features with "
     '`data: {"path": "/pointer"}` (per-layer geo features); `datasets` is '
     "input-only and never appears on the wire. On static surfaces the map "
-    "degrades to a titled layer summary. ⟦*|Map takes no `interactions` in this version. ⟧Display-only."
+    "degrades to a titled layer summary. ⟦*+!overlays|Map takes no `interactions` in this version. ⟧"
+    "⟦overlays|`interactions` takes `featureClick` (/$event {properties, id}: the clicked marker or shape) and "
+    "`blankClick` ({}) to open or close an overlay; ⟧"
+    "⟦overlays+!map-parity|page and overlay filters do not narrow the map. ⟧"
+    "⟦map-parity|Colours are theme roles, never a colour value: order a layer's identities with `categoryOrder` "
+    "(first 8 coloured, rest 'Others'), grey some with `neutralValues`. Layer props: `label` (display name), "
+    "`intensityField` (numeric 0..1 lightening each region's hue; regions only, with `colorField`), `markerShape` "
+    "('dot'/'flag', points only), `toggle` (layer control checkbox) with `visible`. A region layer with one row "
+    "per region sets `aggregate` {hue {field, weight}, measures {name: {aggregate sum|ratio|countDistinct, field "
+    "| numerator/denominator}}} so it can be re-derived. Map props: `legendPlacement` ('overlay'/'side'), "
+    "`baseLayerAttribution` (plain text, with `baseLayer`), `framing` ('geo'/'us-ca-insets': static insets "
+    "picture, region layers only, no `baseLayer`). A page FilterBar narrows a Map only when it lists the Map in "
+    "`targets`; it then narrows each layer whose rows carry the filter's column (others untouched). ⟧"
+    "⟦overlays+map-parity|Overlay filters follow the same rule. ⟧"
+    "⟦dashboard-parity|Region layers: `tone` ('primary'/'positive'/'negative': one hue, without `colorField`), "
+    "`splitFields` (2-4 {field, label} numeric bands per region) with `splitDomain` (colour domain), insets "
+    "framings only; `framing` also takes 'us-insets' (US states only); `labelField` then labels regions. ⟧"
+    "Display-only."
 )
 
 
@@ -51,18 +73,36 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
             ``labelField``, ``markerColor``, ``totalCount``, ``capped``, ...).
 
     Returns:
-        A ``" | "``-joined summary: layer id, then any of
-        ``labelField``/``markerColor``/``totalCount``/``capped`` that are set.
+        A ``" | "``-joined summary: layer id, then any of ``label`` (as ``name=``), ``aggregate`` (measure count),
+        ``labelField``/``markerColor``/``sizeField``/``colorField``/``regions``/``valueField``/
+        ``totalCount``/``capped`` that are set.
     """
     parts = [str(layer.get("layer", ""))]
+    if layer.get("label"):
+        parts.append(f"name={layer['label']}")
     label_field = layer.get("labelField")
     if label_field:
         parts.append(f"label={label_field}")
     marker_color = layer.get("markerColor")
     if marker_color:
         parts.append(f"color={marker_color}")
+    size_field = layer.get("sizeField")
+    if size_field:
+        parts.append(f"size={size_field}")
+    color_field = layer.get("colorField")
+    if color_field:
+        parts.append(f"colour={color_field}")
+    regions = layer.get("regions")
+    if regions:
+        parts.append(f"regions={regions}")
+    value_field = layer.get("valueField")
+    if value_field:
+        parts.append(f"value={value_field}")
     if "totalCount" in layer:
         parts.append(f"total={layer['totalCount']}")
+    aggregate = layer.get("aggregate")
+    if isinstance(aggregate, dict) and isinstance(aggregate.get("measures"), (list, dict)):
+        parts.append(f"aggregate={len(aggregate['measures'])} measures")
     if layer.get("capped"):
         parts.append("capped")
     return " | ".join(parts)

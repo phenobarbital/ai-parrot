@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import re
 from typing import Any, Final, Literal, Mapping, Sequence
 
 import jsonschema
@@ -24,7 +25,13 @@ from parrot.outputs.a2ui.catalog.base import (
     AGGREGATE_INVALID,
     AGGREGATE_SOURCE_DANGLING,
     DEFAULT_CATALOG_ID,
+    DRILL_INVALID,
     EVENT_NOT_EMITTED_BY_VARIANT,
+    FILTER_CONTROL_UNKNOWN,
+    FILTER_KEY_DUPLICATE,
+    FILTER_SHAPE_INVALID,
+    FILTER_TARGET_UNKNOWN,
+    FILTERBAR_DATE_RANGE_DUPLICATE,
     INTERACTION_EVENT_RESERVED,
     INTERACTION_NOT_ALLOWED_INLINE,
     INTERACTION_NOT_ALLOWED_ON_COMPONENT,
@@ -36,6 +43,7 @@ from parrot.outputs.a2ui.catalog.base import (
     OVERLAY_DEPTH_EXCEEDED,
     REACTION_NOT_ALLOWED_ON_EVENT,
     REACTION_NOT_YET_AVAILABLE,
+    TAB_INDEX_OUT_OF_RANGE,
     UNKNOWN_EXTENSION,
     UNKNOWN_PROP,
     UNKNOWN_REACTION,
@@ -44,6 +52,11 @@ from parrot.outputs.a2ui.catalog.base import (
     ProducerOrigin,
 )
 from parrot.outputs.a2ui.catalog.basic import BASIC_CATALOG_ID
+from parrot.outputs.a2ui.catalog._conformance_map import (  # FEAT-982 D5 (re-exported for tests); FEAT-985 D2 list rule
+    _LIST_CAPS,
+    _check_map_layers,
+    _list_problem,
+)
 from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DEFINED_REACTIONS,
@@ -54,8 +67,8 @@ from parrot.outputs.a2ui.catalog.parrot._interactions import (
     MAX_OVERLAY_DEPTH,
     POINT_CLICK_CHART_TYPES,
     max_group_levels,
+    offered_reaction_args,
     offered_schema,
-    reaction_args_schema,
     shipped_reactions,
 )
 from parrot.outputs.a2ui.models import Action, Component
@@ -87,7 +100,9 @@ COMMON_PROPS: Final[frozenset[str]] = frozenset(
 )
 
 #: D18 gate: only components whose ``INSTRUCTIONS`` are in step with their ``SCHEMA`` are stripped.
-STRIP_COMPONENTS: Final[frozenset[str]] = frozenset({"KPICard", "InfoCard", "DataTable", "Chart"})
+STRIP_COMPONENTS: Final[frozenset[str]] = frozenset(
+    {"KPICard", "InfoCard", "DataTable", "Chart", "FilterBar", "PhotoGallery", "Narrative"}
+)
 
 _TEXT_TONES: Final[tuple[str, ...]] = ("good", "warn", "bad", "info", "neutral")
 _TEXT_ALLOWED_EXTENSIONS: Final[frozenset[str]] = frozenset({"parrot_tone", "parrot_optional"})
@@ -233,6 +248,389 @@ def _check_caps(name: str, comp: dict[str, Any], findings: list[_Finding]) -> No
             )
 
 
+def _check_filter_items(comp: dict[str, Any], schema: Mapping[str, Any], findings: list[_Finding]) -> None:
+    """Drop ``filters[i]`` keys that the offered item schema does not declare (soft ``UNKNOWN_PROP``).
+
+    Bindings and non-dict items are left alone; only the analysed copy is mutated.
+    """
+    filters = comp.get("filters")
+    if not isinstance(filters, list):
+        return
+    filters_schema = (schema.get("properties") or {}).get("filters") or {}
+    allowed = ((filters_schema.get("items") or {}).get("properties") or {}) if isinstance(filters_schema, dict) else {}
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict):
+            continue
+        for key in [k for k in item if k not in allowed]:
+            item.pop(key)
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"FilterBar (id={comp.get('id')!r}) filters[{index}] has unknown key {key!r}. "
+                    f"Allowed keys: {_allowed_listing(allowed)}",
+                    comp,
+                    f"filters.{index}.{key}",
+                    "dropped",
+                )
+            )
+
+
+def _check_column_date_format(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Gate closed: drop ``columns[i].dateFormat``. Gate open: drop a value that is not a recipe pattern."""
+    columns = comp.get("columns")
+    if not isinstance(columns, list):
+        return
+    gate_open = _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
+    for index, column in enumerate(columns):
+        if not isinstance(column, dict) or "dateFormat" not in column:
+            continue
+        value = column["dateFormat"]
+        prop = f"columns.{index}.dateFormat"
+        if not gate_open:
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"DataTable (id={comp.get('id')!r}) columns[{index}] has unknown key 'dateFormat'.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+        elif not isinstance(value, str) or value.endswith("\n") or not re.match(_ix.DATE_RECIPE_PATTERN, value):
+            column.pop("dateFormat")
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"DataTable columns[{index}].dateFormat has value {value!r}; it must be a date recipe "
+                    "built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+                    comp,
+                    prop,
+                    "dropped",
+                )
+            )
+
+
+def _ratio_problem(measure: dict[str, Any], names: set[str], variant: Any) -> str | None:
+    """Return why ``measure`` cannot be rendered, or ``None`` when it is fine (FEAT-977 D3)."""
+    is_ratio = measure.get("aggregate") == "ratio"
+    if not is_ratio:
+        if "numerator" in measure or "denominator" in measure:
+            return "numerator/denominator are only valid on a ratio measure"
+        return None
+    if _ix.RATIO_SUBTOTALS not in _ix.ENABLED_FEATURES:
+        return "the ratio aggregate is not offered yet"
+    if variant != "grouped":
+        return "a ratio measure needs variant 'grouped'"
+    for key in ("numerator", "denominator"):
+        value = measure.get(key)
+        if not isinstance(value, str) or value not in names:
+            return f"{key} {value!r} names neither a column nor another measure's field"
+    return None
+
+
+def _check_measures(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop ratio measures the gate, the variant or a dangling name makes unrenderable (FEAT-977 D3)."""
+    measures = comp.get("measures")
+    if not isinstance(measures, list):
+        return
+    columns = comp.get("columns") if isinstance(comp.get("columns"), list) else []
+    names = {c["name"] for c in columns if isinstance(c, dict) and isinstance(c.get("name"), str)}
+    names |= {m["field"] for m in measures if isinstance(m, dict) and isinstance(m.get("field"), str)}
+    for index in range(len(measures) - 1, -1, -1):
+        measure = measures[index]
+        problem = _ratio_problem(measure, names, comp.get("variant")) if isinstance(measure, dict) else None
+        if problem is None:
+            continue
+        measures.pop(index)
+        findings.append(
+            _finding(
+                INVALID_PROP_VALUE,
+                f"DataTable (id={comp.get('id')!r}) measures[{index}] ({measure.get('field')!r}) dropped: {problem}.",
+                comp,
+                f"measures.{index}",
+                "dropped",
+            )
+        )
+
+
+def _check_pivot_gate(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """Drop pivot ``sort``/``mutedRows`` while the ``micro-charts`` gate is closed (FEAT-984 D3)."""
+    pivot = comp.get("pivot")
+    if _ix.MICRO_CHARTS in _ix.ENABLED_FEATURES or not isinstance(pivot, dict):
+        return
+    for key in _ix.MICRO_PIVOT_PROPS:
+        if key in pivot:
+            pivot.pop(key)
+            findings.append(
+                _finding(
+                    INVALID_PROP_VALUE,
+                    f"DataTable (id={comp.get('id')!r}) pivot.{key} is not offered yet; dropped.",
+                    comp,
+                    f"pivot.{key}",
+                    "dropped",
+                )
+            )
+
+
+def _drop_nested(
+    comp: dict[str, Any], holder: dict[str, Any], key: str, code: str, why: str, path: str, findings: list[_Finding]
+) -> None:
+    """Pop ``holder[key]`` and record one ``dropped`` finding at ``path``."""
+    holder.pop(key, None)
+    message = f"{comp.get('component')} (id={comp.get('id')!r}) {path} dropped: {why}."
+    findings.append(_finding(code, message, comp, path, "dropped"))
+
+
+def _group_sort_problem(value: Any, fields: set[str]) -> str | None:
+    if not isinstance(value, dict) or set(value) - {"by", "dir"}:
+        return "groupSort must be an object with by/dir only"
+    by = value.get("by")
+    if not isinstance(by, str) or (by != "label" and by not in fields):
+        return f"groupSort.by {by!r} is neither 'label' nor a measure field"
+    if "dir" in value and value["dir"] not in ("asc", "desc"):
+        return f"groupSort.dir {value['dir']!r} is not asc or desc"
+    return None
+
+
+def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D8: measure ``decimals`` (closed: UNKNOWN_PROP), ``groupSort``, ``totalRow``, ``totalLabel``."""
+    measures = comp.get("measures") if isinstance(comp.get("measures"), list) else []
+    if not _ix._gate_open(_ix.REPORT_PARITY):
+        for index, measure in enumerate(measures):
+            if isinstance(measure, dict) and "decimals" in measure:
+                _drop_nested(comp, measure, "decimals", UNKNOWN_PROP, "unknown key 'decimals'",
+                             f"measures.{index}.decimals", findings)
+        return
+    for index, measure in enumerate(measures):
+        if not isinstance(measure, dict) or "decimals" not in measure or _is_binding(measure["decimals"]):
+            continue
+        value = measure["decimals"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+            _drop_nested(comp, measure, "decimals", INVALID_PROP_VALUE, f"decimals {value!r} is not an integer 0..4",
+                         f"measures.{index}.decimals", findings)
+    fields = {m["field"] for m in measures if isinstance(m, dict) and isinstance(m.get("field"), str)}
+    for key in ("groupSort", "totalRow", "totalLabel"):
+        if key not in comp or _is_binding(comp[key]):
+            continue
+        value = comp[key]
+        problem = None
+        allowed = ("grouped", "pivot") if key != "groupSort" and _ix._gate_open(_ix.DASHBOARD_PARITY) else ("grouped",)
+        if comp.get("variant") not in allowed:
+            problem = f"{key} needs variant 'grouped'"
+            if comp.get("variant") == "pivot" and key != "groupSort":
+                problem = "pivot totals need dashboard-parity"
+        elif comp.get("variant") == "pivot" and key == "groupSort":
+            problem = "groupSort needs variant 'grouped'"
+        elif key == "groupSort":
+            problem = _group_sort_problem(value, fields)
+        elif key == "totalRow" and not isinstance(value, bool):
+            problem = "totalRow must be a boolean"
+        elif key == "totalLabel" and (not isinstance(value, str) or len(value) > 40):
+            problem = "totalLabel must be a string of at most 40 characters"
+        if problem is not None:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+
+
+def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D2/D9: Chart ``categoryOrder``/``neutralValues`` shape, caps and placement; ``seriesDomain``."""
+    if not _ix._gate_open(_ix.REPORT_PARITY):
+        return  # closed: the offered schema has none of them, _check_props already dropped them as UNKNOWN_PROP
+    y = comp.get("y")
+    series = len(y) if isinstance(y, list) else 1
+    coloured = (
+        comp.get("type") in ("pie", "donut")
+        or comp.get("colorBy") == "category"
+        or comp.get("variant") == "split"
+        or series >= 2
+    )
+    for key, cap in _LIST_CAPS.items():
+        if key not in comp or _is_binding(comp[key]):
+            continue
+        problem = _list_problem(key, comp[key], cap)
+        if problem is None and not coloured:
+            problem = f"{key} needs category-coloured marks or several series"
+        if problem is not None:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+    if "seriesDomain" in comp and not _is_binding(comp["seriesDomain"]):
+        value = comp["seriesDomain"]
+        problem = None
+        if not isinstance(value, str) or not value:
+            problem = "seriesDomain must be a non-empty string"
+        elif series < 2:
+            problem = "seriesDomain needs at least two y series"
+        if problem is not None:
+            _drop_nested(comp, comp, "seriesDomain", INVALID_PROP_VALUE, problem, "seriesDomain", findings)
+
+
+def _strip_overlay_extras(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D17: drop openOverlay ``subtitle``/``size`` (soft UNKNOWN_PROP) while ``dashboard-parity`` is closed."""
+    interactions = comp.get("interactions")
+    if not isinstance(interactions, dict):
+        return
+    for event, value in interactions.items():
+        for action in value if isinstance(value, list) else [value]:
+            call_obj = action.get("functionCall") if isinstance(action, dict) else None
+            args = call_obj.get("args") if isinstance(call_obj, dict) else None
+            if not (isinstance(call_obj, dict) and call_obj.get("call") == "openOverlay" and isinstance(args, dict)):
+                continue
+            for arg in _ix._DASHBOARD_OVERLAY_ARGS:
+                if arg not in args:
+                    continue
+                args.pop(arg)
+                findings.append(
+                    _finding(
+                        UNKNOWN_PROP,
+                        f"Component {comp.get('component')!r} (id={comp.get('id')!r}): `openOverlay.{arg}` is not "
+                        "available in this version; dropped.",
+                        comp,
+                        f"interactions.{event}.{arg}",
+                        "dropped",
+                    )
+                )
+
+
+def _check_dashboard_props(comp: dict[str, Any], name: str, findings: list[_Finding]) -> None:
+    """FEAT-985 D12/D13 (gate open): Chart tone/legendValues placement, KPICard sparkline needs series."""
+    if not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        return
+    if name == "KPICard":
+        if "sparkline" in comp and not _is_binding(comp["sparkline"]) and not comp.get("series"):
+            _drop_nested(comp, comp, "sparkline", INVALID_PROP_VALUE, "sparkline needs series", "sparkline", findings)
+        return
+    y = comp.get("y")
+    series = len(y) if isinstance(y, list) else 1
+    if "tone" in comp and not _is_binding(comp["tone"]):
+        multi = (
+            comp.get("type") in ("pie", "donut")
+            or comp.get("colorBy") == "category"
+            or comp.get("variant") == "split"
+            or series >= 2
+        )
+        if multi:
+            why = "tone applies to a single-series, non-category chart"
+            _drop_nested(comp, comp, "tone", INVALID_PROP_VALUE, why, "tone", findings)
+    if "legendValues" in comp and not _is_binding(comp["legendValues"]) and comp.get("type") not in ("pie", "donut"):
+        _drop_nested(comp, comp, "legendValues", INVALID_PROP_VALUE, "legendValues needs a pie or donut chart",
+                     "legendValues", findings)
+
+
+def _in(value: Any, names: set[str]) -> bool:
+    return isinstance(value, str) and value in names
+
+
+def _pivot_measures_problem(measures: Any, columns: set[str]) -> str | None:
+    if not isinstance(measures, list) or not 1 <= len(measures) <= 6:
+        return "pivot.measures must be a list of 1-6 objects"
+    for item in measures:
+        if not isinstance(item, dict) or not _in(item.get("field"), columns) or not isinstance(item.get("label"), str):
+            return "each pivot.measures entry needs a column `field` and a string `label`"
+        if "format" in item and item["format"] not in ("integer", "number", "percent", "currency"):
+            return f"pivot.measures format {item['format']!r} is not offered"
+        if "decimals" in item and (
+            isinstance(item["decimals"], bool) or not isinstance(item["decimals"], int) or not 0 <= item["decimals"] <= 4
+        ):
+            return "pivot.measures decimals must be an integer 0..4"
+    return None
+
+
+def _compare_problem(value: Any, columns: set[str]) -> str | None:
+    if not isinstance(value, dict) or set(value) - {"key", "column", "measures", "defaultA", "defaultB", "sort"}:
+        return "compare must be an object with key/column/measures/defaultA/defaultB/sort only"
+    if not _in(value.get("key"), columns) or not _in(value.get("column"), columns):
+        return "compare.key and compare.column must be columns"
+    measures = value.get("measures")
+    if not isinstance(measures, list) or not 1 <= len(measures) <= 6:
+        return "compare.measures must be a list of 1-6 objects"
+    for item in measures:
+        label = item.get("label") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or not _in(item.get("field"), columns) or not isinstance(label, str) or len(label) > 40:
+            return "each compare.measures entry needs a column `field` and a label of at most 40 characters"
+        if "higherIsBetter" in item and not isinstance(item["higherIsBetter"], bool):
+            return "compare.measures higherIsBetter must be a boolean"
+    if "sort" in value and value["sort"] not in ("absDelta", "key"):
+        return "compare.sort must be absDelta or key"
+    if any(k in value and not isinstance(value[k], str) for k in ("defaultA", "defaultB")):
+        return "compare.defaultA/defaultB must be strings"
+    return None
+
+
+def _check_pivot_v2(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D14: pivot measures/delta, totalColumn, compare (closed gate: nested keys are UNKNOWN_PROP)."""
+    pivot = comp.get("pivot") if isinstance(comp.get("pivot"), dict) else None
+    if not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        for key in ("measures", "delta"):
+            if pivot is not None and key in pivot:
+                _drop_nested(comp, pivot, key, UNKNOWN_PROP, f"unknown key {key!r}", f"pivot.{key}", findings)
+        return
+    declared = comp.get("columns") if isinstance(comp.get("columns"), list) else []
+    columns = {c["name"] for c in declared if isinstance(c, dict) and isinstance(c.get("name"), str)}
+    if pivot is not None:
+        if "measures" in pivot and not _is_binding(pivot["measures"]):
+            problem = "pivot.measure and pivot.measures are exclusive" if "measure" in pivot else (
+                _pivot_measures_problem(pivot["measures"], columns))
+            if problem is not None:
+                _drop_nested(comp, pivot, "measures", INVALID_PROP_VALUE, problem, "pivot.measures", findings)
+        if "measures" in pivot:
+            for key in ("sort", "mutedRows"):
+                if key in pivot:
+                    _drop_nested(comp, pivot, key, INVALID_PROP_VALUE, f"pivot.{key} is ignored with pivot.measures",
+                                 f"pivot.{key}", findings)
+        delta = pivot.get("delta")
+        if "delta" in pivot and not _is_binding(delta):
+            bad = not isinstance(delta, dict) or set(delta) - {"label", "higherIsBetter"}
+            bad = bad or not isinstance(delta.get("label"), str) or len(delta["label"]) > 40
+            bad = bad or not isinstance(delta.get("higherIsBetter", True), bool)
+            if bad:
+                _drop_nested(comp, pivot, "delta", INVALID_PROP_VALUE, "pivot.delta needs a label of at most 40 "
+                             "characters and an optional boolean higherIsBetter", "pivot.delta", findings)
+        if "measures" not in pivot and ("measure" not in pivot or "rows" not in pivot):
+            why = "a pivot needs `rows` with `measure`, or `measures`; kept as sent"
+            findings.append(_finding(INVALID_PROP_VALUE, f"DataTable (id={comp.get('id')!r}) pivot: {why}.",
+                                     comp, "pivot", "kept"))
+    if "totalColumn" in comp and not _is_binding(comp["totalColumn"]):
+        if not isinstance(comp["totalColumn"], bool):
+            _drop_nested(comp, comp, "totalColumn", INVALID_PROP_VALUE, "totalColumn must be a boolean",
+                         "totalColumn", findings)
+        elif comp.get("variant") != "pivot":
+            _drop_nested(comp, comp, "totalColumn", INVALID_PROP_VALUE, "totalColumn needs variant 'pivot'",
+                         "totalColumn", findings)
+    if "compare" in comp and not _is_binding(comp["compare"]):
+        problem = "compare needs variant 'compare'" if comp.get("variant") != "compare" else (
+            _compare_problem(comp["compare"], columns))
+        if problem is not None:
+            _drop_nested(comp, comp, "compare", INVALID_PROP_VALUE, problem, "compare", findings)
+    if comp.get("variant") == "compare" and "compare" not in comp:
+        _drop_nested(comp, comp, "variant", INVALID_PROP_VALUE, "variant 'compare' needs a compare object",
+                     "variant", findings)
+
+
+def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-983 D4: drop ``back.widget`` (soft UNKNOWN_PROP) while ``drill`` is closed."""
+    interactions = comp.get("interactions")
+    if not isinstance(interactions, dict):
+        return
+    for event, value in interactions.items():
+        for action in value if isinstance(value, list) else [value]:
+            call_obj = action.get("functionCall") if isinstance(action, dict) else None
+            args = call_obj.get("args") if isinstance(call_obj, dict) else None
+            if not (isinstance(call_obj, dict) and call_obj.get("call") == "back" and isinstance(args, dict)):
+                continue
+            if "widget" not in args:
+                continue
+            args.pop("widget")
+            findings.append(
+                _finding(
+                    UNKNOWN_PROP,
+                    f"Component {comp.get('component')!r} (id={comp.get('id')!r}): `back.widget` needs the "
+                    "drill feature, which is not available in this version; dropped (`back` closes the top overlay).",
+                    comp,
+                    f"interactions.{event}.widget",
+                    "dropped",
+                )
+            )
+
+
 def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[_Finding]) -> None:
     entry = _CATALOG.get((resolved, name))
     if entry is None or not entry.definition.schema_:
@@ -299,7 +697,22 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
             )
         elif key == "formats" and isinstance(value, dict):
             for column, fmt in list(value.items()):
-                if isinstance(fmt, dict) and fmt.get("kind") == "threshold":
+                if (
+                    isinstance(fmt, dict)
+                    and fmt.get("kind") == "indicator"
+                    and _ix.GROUPED_INTERACTIONS not in _ix.ENABLED_FEATURES
+                ):
+                    value.pop(column)
+                    findings.append(
+                        _finding(
+                            INVALID_PROP_VALUE,
+                            f"{name}.formats[{column!r}]: the 'indicator' format is not offered yet.",
+                            comp,
+                            f"formats.{column}",
+                            "dropped",
+                        )
+                    )
+                elif isinstance(fmt, dict) and fmt.get("kind") == "threshold":
                     problem = _thresholds_problem(fmt.get("thresholds"))
                     if problem:
                         value.pop(column)
@@ -312,6 +725,23 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
                                 "dropped",
                             )
                         )
+    if name == "FilterBar":
+        _check_filter_items(comp, schema, findings)
+    elif name == "DataTable":
+        _check_column_date_format(comp, findings)
+        _check_measures(comp, findings)
+        _check_pivot_gate(comp, findings)
+        _check_report_table(comp, findings)
+        _check_pivot_v2(comp, findings)
+    elif name == "Chart":
+        _check_chart_parity(comp, findings)
+        _check_dashboard_props(comp, name, findings)
+    elif name == "KPICard":
+        _check_dashboard_props(comp, name, findings)
+    elif name == "Narrative":
+        from parrot.outputs.a2ui.catalog.parrot.narrative import _check_narrative  # local: import cycle
+
+        _check_narrative(comp, findings)
     _check_caps(name, comp, findings)
 
 
@@ -373,8 +803,15 @@ def _analyze(
         and resolved in (BASIC_CATALOG_ID, DEFAULT_CATALOG_ID)
     ):
         _check_text_extensions(comp, findings)
+    if resolved == DEFAULT_CATALOG_ID and "drill" not in _ix.ENABLED_FEATURES:
+        _strip_back_widget(comp, findings)
+    if resolved == DEFAULT_CATALOG_ID and not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        _strip_overlay_extras(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
+    if resolved == DEFAULT_CATALOG_ID and name == "Map":
+        # Map is not in STRIP_COMPONENTS (D18: its INSTRUCTIONS are not in step), so its layer fields are checked here.
+        _check_map_layers(comp, findings)
     return comp, findings
 
 
@@ -384,7 +821,7 @@ def _analyze(
 
 #: Component types each reaction argument may name (spec: target-type table).
 _TARGET_TYPES: Final[dict[tuple[str, str], frozenset[str] | None]] = {
-    ("setFilter", "targets"): frozenset({"Chart", "DataTable", "KPICard", "Map"}),
+    ("setFilter", "targets"): frozenset({"Chart", "DataTable", "KPICard", "Map", "PhotoGallery"}),
     ("drillInto", "widget"): frozenset({"Chart"}),
     ("back", "widget"): frozenset({"Chart"}),
     ("selectTab", "tabs"): frozenset({"Tabs"}),
@@ -396,8 +833,16 @@ _AGGREGATE_SOURCES: Final[frozenset[str]] = frozenset({"DataTable", "Chart"})
 
 #: Findings about relations between components: re-checked for unchanged components on a partial update.
 _CROSS_COMPONENT_CODES: Final[frozenset[str]] = frozenset(
-    {INTERACTION_TARGET_DANGLING, INTERACTION_TARGET_TYPE, AGGREGATE_SOURCE_DANGLING}
+    {
+        INTERACTION_TARGET_DANGLING,
+        INTERACTION_TARGET_TYPE,
+        AGGREGATE_SOURCE_DANGLING,
+        FILTER_TARGET_UNKNOWN,
+        TAB_INDEX_OUT_OF_RANGE,
+        DRILL_INVALID,
+    }
 )
+_FILTER_TARGET_TYPES: Final[frozenset[str]] = frozenset({"Chart", "DataTable", "KPICard", "Map", "PhotoGallery"})
 
 
 def _hard(code: str, message: str, path: str | None) -> dict[str, Any]:
@@ -428,11 +873,97 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
             return f"a chart with variant {comp.get('variant')!r} emits no clicks"
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
-        if variant in ("grouped", "pivot"):
+        grouped_ok = variant == "grouped" and _ix.GROUPED_INTERACTIONS in _ix.ENABLED_FEATURES
+        pivot = comp.get("pivot") if isinstance(comp.get("pivot"), dict) else {}
+        pivot_ok = variant == "pivot" and _ix._gate_open(_ix.DASHBOARD_PARITY) and "measures" not in pivot
+        if variant in ("grouped", "pivot", "compare") and not (grouped_ok or pivot_ok):
             return f"a {variant!r} table emits no rowClick in this version"
         if comp.get("truncated") or comp.get("totalRows") is not None:
             return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"
     return None
+
+
+def _check_drill(comp: dict[str, Any]) -> list[dict[str, Any]]:
+    """FEAT-983 D3 (drill open): well-formed levels, ``x == levels[0]``, clickable type and no variant."""
+    owner = str(comp.get("id"))
+    drill = comp.get("drill")
+    where = f"Chart {owner!r}: drill"
+    if _is_binding(drill):
+        return [_hard(DRILL_INVALID, f"{where} must be a literal object, not a binding.", owner)]
+    errors = sorted(
+        jsonschema.Draft202012Validator(_ix.DRILL_SCHEMA).iter_errors(drill),
+        key=lambda e: [str(p) for p in e.path],
+    )
+    if errors:
+        detail = "; ".join(f"{'/'.join(str(p) for p in e.path) or 'drill'}: {e.message[:120]}" for e in errors[:3])
+        return [_hard(DRILL_INVALID, f"{where} is invalid ({detail}). levels: 2-4 unique column names.", owner)]
+    issues: list[dict[str, Any]] = []
+    levels = drill["levels"]
+    if comp.get("x") != levels[0]:
+        issues.append(
+            _hard(
+                DRILL_INVALID,
+                f"{where}.levels[0] must equal the chart `x` (got x={comp.get('x')!r}, levels[0]={levels[0]!r}).",
+                owner,
+            )
+        )
+    problem = _variant_problem(comp, "pointClick")
+    if problem:
+        issues.append(_hard(DRILL_INVALID, f"{where} needs a chart that emits point clicks: {problem}.", owner))
+    return issues
+
+
+def _check_drill_targets(
+    call: str,
+    args: Mapping[str, Any],
+    comp: dict[str, Any],
+    by_id: Mapping[str, dict[str, Any]],
+    *,
+    owner: str,
+) -> list[dict[str, Any]]:
+    """FEAT-983 D3: ``drillInto.widget`` (default: the emitter) and ``back.widget`` must name a Chart with ``drill``."""
+    if call == "drillInto":
+        target_id = args.get("widget", owner)
+    elif call == "back" and "widget" in args:
+        target_id = args["widget"]
+    else:
+        return []
+    if not isinstance(target_id, str):
+        return []
+    target = comp if target_id == owner else by_id.get(target_id)
+    if target is None or target.get("component") != "Chart":
+        return []  # dangling / wrong type: reported by _check_targets
+    if target.get("drill") is None:
+        return [
+            _hard(
+                DRILL_INVALID,
+                f"{call} on {owner!r} targets chart {target_id!r}, which declares no `drill`.",
+                owner,
+            )
+        ]
+    return []
+
+
+def _check_tab_index(
+    args: Mapping[str, Any], by_id: Mapping[str, dict[str, Any]], *, owner: str
+) -> list[dict[str, Any]]:
+    """FEAT-983 D7: a literal ``selectTab.index`` must be below the target ``Tabs``' tab count."""
+    index = args.get("index")
+    tabs_id = args.get("tabs")
+    target = by_id.get(tabs_id) if isinstance(tabs_id, str) else None
+    if isinstance(index, bool) or not isinstance(index, int) or target is None or target.get("component") != "Tabs":
+        return []
+    tabs = target.get("tabs")
+    if isinstance(tabs, list) and index >= len(tabs):
+        return [
+            _hard(
+                TAB_INDEX_OUT_OF_RANGE,
+                f"selectTab on {owner!r}: index {index} is out of range for Tabs {tabs_id!r} "
+                f"({len(tabs)} tabs, valid 0-{len(tabs) - 1}).",
+                owner,
+            )
+        ]
+    return []
 
 
 def _check_targets(
@@ -549,8 +1080,12 @@ def _check_action(
     args = {} if args is None else args
     if not isinstance(args, dict):
         return [_hard(INVALID_REACTION_ARGS, f"{where}: {call}.args must be an object.", owner)]
+    if call == "back" and "drill" not in _ix.ENABLED_FEATURES:
+        args = {k: v for k, v in args.items() if k != "widget"}  # soft-dropped by _strip_back_widget (FEAT-983 D4)
+    if call == "openOverlay" and not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        args = {k: v for k, v in args.items() if k not in _ix._DASHBOARD_OVERLAY_ARGS}  # soft-dropped (FEAT-985 D17)
     errors = sorted(
-        jsonschema.Draft202012Validator(reaction_args_schema(call)).iter_errors(args),
+        jsonschema.Draft202012Validator(offered_reaction_args(call)).iter_errors(args),
         key=lambda e: [str(p) for p in e.path],
     )
     if errors:
@@ -558,7 +1093,12 @@ def _check_action(
             f"{'/'.join(str(p) for p in e.path) or 'args'}: {e.message[:120]}" for e in errors[:3]
         )
         return [_hard(INVALID_REACTION_ARGS, f"{where}: invalid {call} arguments ({detail}).", owner)]
-    return _check_targets(call, args, by_id, complete=complete, owner=owner)
+    targets = _check_targets(call, args, by_id, complete=complete, owner=owner)
+    if call == "selectTab":
+        targets = targets + _check_tab_index(args, by_id, owner=owner)
+    if targets or "drill" not in _ix.ENABLED_FEATURES:
+        return targets
+    return _check_drill_targets(call, args, comp, by_id, owner=owner)
 
 
 def _check_interactions(
@@ -643,6 +1183,112 @@ def _pointer_get(data: Any, pointer: str) -> tuple[bool, Any]:
         else:
             return False, None
     return True, node
+
+
+def _is_opted_in(bar: Mapping[str, Any]) -> bool:
+    """FEAT-1078 §2 opted-in rule: a filter with ``control``/``optionsFrom``/``boundsFrom``/``default``, or the bar
+    sets ``cascade``/``collapsible``/``targets``. ``summary`` alone is not a trigger."""
+    filters = bar.get("filters")
+    if isinstance(filters, list):
+        for item in filters:
+            if isinstance(item, dict) and any(k in item for k in ("control", "optionsFrom", "boundsFrom", "default")):
+                return True
+    return any(k in bar for k in ("cascade", "collapsible", "targets"))
+
+
+def _target_issues(
+    targets: Any, by_id: Mapping[str, dict[str, Any]], *, complete: bool, path: str
+) -> list[dict[str, Any]]:
+    """``FILTER_TARGET_UNKNOWN`` findings for a ``targets`` id list (dangling only when the state is complete)."""
+    issues: list[dict[str, Any]] = []
+    if not isinstance(targets, list):
+        return issues
+    for target in targets:
+        if not isinstance(target, str):
+            continue
+        other = by_id.get(target)
+        if other is None:
+            if complete:
+                issues.append(
+                    _hard(FILTER_TARGET_UNKNOWN, f"FilterBar targets {target!r}, which is not a component of this surface.", path)
+                )
+        elif other.get("component") not in _FILTER_TARGET_TYPES:
+            issues.append(
+                _hard(
+                    FILTER_TARGET_UNKNOWN,
+                    f"FilterBar targets {target!r}, a {other.get('component')}; targets must be Chart, DataTable, "
+                    "KPICard, Map or PhotoGallery components.",
+                    path,
+                )
+            )
+    return issues
+
+
+def _check_filterbar(
+    comp: dict[str, Any], by_id: Mapping[str, dict[str, Any]], *, complete: bool
+) -> list[dict[str, Any]]:
+    """Hard findings for one opted-in FilterBar with ``filterbar-v2`` enabled.
+
+    Trust boundary: agent output — every value is type-checked before use; never raises.
+    """
+    from parrot.outputs.a2ui.catalog.parrot.filterbar import FILTER_CONTROLS  # local: avoids an import cycle
+
+    owner = str(comp.get("id"))
+    entry = _CATALOG.get((DEFAULT_CATALOG_ID, "FilterBar"))
+    if entry is None:
+        return []
+    schema = offered_schema("FilterBar", entry.definition.schema_)
+    item_schema = ((schema.get("properties") or {}).get("filters") or {}).get("items") or {}
+    allowed = item_schema.get("properties") or {}
+    validator = jsonschema.Draft202012Validator(item_schema)
+    issues: list[dict[str, Any]] = []
+    filters = comp.get("filters") if isinstance(comp.get("filters"), list) else []
+    seen: dict[str, int] = {}
+    date_ranges = 0
+    for index, item in enumerate(filters):
+        if not isinstance(item, dict):
+            continue
+        path = f"{owner}/filters.{index}"
+        control = item.get("control")
+        if isinstance(control, str) and control not in FILTER_CONTROLS:
+            issues.append(
+                _hard(
+                    FILTER_CONTROL_UNKNOWN,
+                    f"filters[{index}].control {control!r} is not one of: {', '.join(FILTER_CONTROLS)}.",
+                    path,
+                )
+            )
+            continue
+        cleaned = {k: v for k, v in item.items() if k in allowed}  # soft before hard: unknown keys are never shape errors
+        errors = sorted(validator.iter_errors(cleaned), key=lambda e: [str(p) for p in e.path])
+        if errors:
+            where = ".".join(str(p) for p in errors[0].path)
+            prefix = f"filters[{index}]" + (f".{where}" if where else "")
+            issues.append(_hard(FILTER_SHAPE_INVALID, f"{prefix}: {errors[0].message[:120]}", path))
+        key = item.get("id") if control == "search" else item.get("column")
+        if isinstance(key, str) and key:
+            slot = f"{'id' if control == 'search' else 'column'}:{key}"
+            if slot in seen:
+                what = "id" if control == "search" else "column"
+                issues.append(
+                    _hard(
+                        FILTER_KEY_DUPLICATE,
+                        f"filters[{index}] repeats {what} {key!r} already used by filters[{seen[slot]}].",
+                        path,
+                    )
+                )
+            else:
+                seen[slot] = index
+        if control == "dateRange":
+            date_ranges += 1
+        if control == "search":
+            issues.extend(_target_issues(item.get("targets"), by_id, complete=complete, path=path))
+    if date_ranges > 1:
+        issues.append(
+            _hard(FILTERBAR_DATE_RANGE_DUPLICATE, f"FilterBar has {date_ranges} dateRange filters; at most one.", owner)
+        )
+    issues.extend(_target_issues(comp.get("targets"), by_id, complete=complete, path=owner))
+    return issues
 
 
 def _check_aggregate(
@@ -888,8 +1534,16 @@ def validate_components(
             complete=complete,
             allow_interactions=allow_interactions,
         )
+        if data.get("component") == "Chart" and "drill" in data and "drill" in _ix.ENABLED_FEATURES:
+            found = found + _check_drill(data)
         if data.get("component") == "KPICard" and "cross-filter" in _ix.ENABLED_FEATURES:
             found = found + _check_aggregate(data, dicts, data_model, complete=complete)
+        if (
+            data.get("component") == "FilterBar"
+            and _ix.FILTERBAR_V2 in _ix.ENABLED_FEATURES
+            and _is_opted_in(data)
+        ):
+            found = found + _check_filterbar(data, dicts, complete=complete)
         if not is_incoming:  # unchanged components: only cross-component facts a patch can break
             found = [i for i in found if i["code"] in _CROSS_COMPONENT_CODES]
         issues.extend(found)
@@ -909,7 +1563,8 @@ def strip_unknown_props(
     Acts only on :data:`STRIP_COMPONENTS` (plus the LLM-origin ``Text`` extension
     rule). Unknown props, out-of-enum literals, inverted thresholds and unknown
     ``Text`` extensions are dropped; over-long strings and ``groupBy`` are
-    truncated. ``interactions``, structural fields and bindings are never touched
+    truncated. ``interactions`` is never touched, except ``back.widget`` while ``drill`` is closed (FEAT-983 D4);
+    structural fields and bindings are never touched
     and the inputs are never mutated.
 
     Returns:

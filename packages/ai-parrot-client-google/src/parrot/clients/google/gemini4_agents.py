@@ -63,7 +63,34 @@ class Gemini4AgentsMixin:
             client_model if client_model is not None else self.model,
             default=self._default_model,
         )
+        if wire_config["type"] == "antigravity":
+            self._apply_antigravity_client_settings(wire_config, resolved_client_model)
         return resolved_agent, wire_config, resolved_client_model
+
+    def _apply_antigravity_client_settings(self, wire_config: Dict[str, Any], model: str) -> None:
+        """Carry the client's model and thinking level into an Antigravity ``agent_config``.
+
+        The run then uses the model the response reports, and a client ``thinking_level`` is sent instead of
+        being dropped. A ``thinking_level`` already in ``wire_config`` wins over the client's level. The
+        provider decides whether it honours the level; a rejection propagates unchanged.
+
+        Args:
+            wire_config: The Antigravity ``agent_config`` being built, updated in place.
+            model: The resolved Gemini 4 model of the run.
+
+        Raises:
+            ValueError: If the thinking level is not supported by ``model``. Raised before any API call.
+        """
+        if wire_config.get("model") is None:
+            wire_config["model"] = model
+        level = wire_config.get("thinking_level")
+        if level is None:
+            level = getattr(self, "thinking_level", None)
+        if level is None:
+            wire_config.pop("thinking_level", None)
+            return
+        generation_config = gemini4_io.build_generation_config(model=model, thinking_level=level) or {}
+        wire_config["thinking_level"] = generation_config["thinking_level"]
 
     @classmethod
     def _build_managed_environment(
@@ -401,8 +428,14 @@ class Gemini4AgentsMixin:
         client = await self._ensure_client()
         return await client.aio.environments.files.download(path=remote_path, environment_id=environment_id)
 
-    async def list_environment_files(self, environment_id: str) -> List[Dict[str, Any]]:
-        """List every file in a remote sandbox, following ``client.aio.environments.files.list`` pages."""
+    async def list_environment_files(self, environment_id: str, *, strict: bool = False) -> List[Dict[str, Any]]:
+        """List every file in a remote sandbox, following ``client.aio.environments.files.list`` pages.
+
+        Args:
+            environment_id: The sandbox id.
+            strict: Raise ``RuntimeError`` instead of returning a list that may be incomplete: the page cap is
+                reached, a page token repeats, or a response carries no file list.
+        """
         self._validate_environment_id(environment_id)
         client = await self._ensure_client()
         files: List[Dict[str, Any]] = []
@@ -415,11 +448,19 @@ class Gemini4AgentsMixin:
             items = response.get("files") if isinstance(response, dict) else response
             if isinstance(items, list):
                 files.extend(item if isinstance(item, dict) else {"value": item} for item in items)
+            elif strict:
+                raise RuntimeError("Gemini environment file listing returned no file list; listing incomplete")
             token = response.get("next_page_token") if isinstance(response, dict) else None
-            if not token or token in seen:
+            if not token:
+                return files
+            if token in seen:
+                if strict:
+                    raise RuntimeError("Gemini environment file listing repeated a page token; listing incomplete")
                 return files
             seen.add(token)
             page = {"page_token": token}
+        if strict:
+            raise RuntimeError(f"Gemini environment file listing exceeded {_MAX_FILE_PAGES} pages; listing incomplete")
         self.logger.warning("Gemini environment file listing stopped after %d pages.", _MAX_FILE_PAGES)
         return files
 

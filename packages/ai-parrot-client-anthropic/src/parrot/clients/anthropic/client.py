@@ -39,6 +39,7 @@ from ...conf import (
     ANTHROPIC_AWS_WORKSPACE_ID,
     ANTHROPIC_AWS_API_KEY,
     BEDROCK_AWS_REGION,
+    AWS_BEARER_TOKEN_BEDROCK,
 )
 
 if TYPE_CHECKING:
@@ -218,12 +219,21 @@ class AnthropicClient(AbstractClient):
         from .backends import DirectBackend, BedrockBackend, AWSWorkspaceBackend
 
         if backend == "bedrock":
+            # A Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) wins over the AWS keys
+            # read from conf: those are often another service's (S3), and the SDK
+            # refuses a key and AWS credentials together. AWS keys passed as kwargs
+            # are used instead of the key, but the SDK still reads the key from the
+            # process env, so a key exported there plus explicit AWS kwargs is
+            # unsupported (the SDK raises "Cannot specify both").
+            _explicit_aws = bool(aws_access_key or aws_secret_key or aws_session_token)
+            _bedrock_key = (None if _explicit_aws else AWS_BEARER_TOKEN_BEDROCK) or None
             self._backend: "AnthropicBackendProtocol" = BedrockBackend(
                 aws_region=_bedrock_region,
-                aws_access_key=_access_key,
-                aws_secret_key=_secret_key,
-                aws_session_token=_session_token,
+                aws_access_key=None if _bedrock_key else _access_key,
+                aws_secret_key=None if _bedrock_key else _secret_key,
+                aws_session_token=None if _bedrock_key else _session_token,
                 region_prefix=region_prefix,
+                api_key=_bedrock_key,
             )
         elif backend == "aws":
             self._backend = AWSWorkspaceBackend(

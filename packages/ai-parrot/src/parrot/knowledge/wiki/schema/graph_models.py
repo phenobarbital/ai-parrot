@@ -47,6 +47,8 @@ class ConnectionSpec(BaseModel):
     generation: int
     billing_project: str | None = None
     location: str | None = None
+    # Legacy schema origin (`schema:<origin>` pages) this connection replaces; None means connection_id.
+    legacy_origin: str | None = Field(default=None, min_length=1)
 
 
 class GraphLimits(BaseModel):
@@ -90,7 +92,10 @@ class FacetStatus(BaseModel):
 
 
 class ColumnFact(BaseModel):
-    """Physical catalog facts; values are never sampled implicitly."""
+    """Physical catalog facts; values are never sampled implicitly.
+
+    ``project`` and ``use`` are the caller's rights in a filtered view and ``None`` in stored facts.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -100,6 +105,8 @@ class ColumnFact(BaseModel):
     ordinal: int
     comment: str | None = None
     default: str | None = None
+    project: bool | None = None
+    use: bool | None = None
 
 
 class Evidence(BaseModel):

@@ -1,0 +1,185 @@
+{
+  "feature": "afterinvoke-event-response",
+  "feature_id": "FEAT-971",
+  "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T02:30:51+00:00",
+  "completed_at": "2026-12-05T02:40:53+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/bots/test_invoke_event_attribution.py",
+          "packages/ai-parrot/tests/unit/bots/test_invoke_event_content.py",
+          "packages/ai-parrot/tests/unit/events/lifecycle/test_concrete_events.py",
+          "packages/ai-parrot/tests/unit/observability/test_event_fanout.py",
+          "packages/ai-parrot-server/tests/test_ledger_models.py",
+          "packages/ai-parrot/tests/unit/events/lifecycle/test_webhook_subscriber.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:9af6826fe5177eb734d6bd78e1b860b03c06da4af0a07c3118a54b948316c939"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6114",
+      "slug": "invoke-event-content-fields",
+      "title": "Invoke event content fields and constants",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Root task: only invoke.py and test_concrete_events.py, which no other task of this feature edits. Every other task imports INVOKE_CONTENT_FIELDS/INVOKE_CONTENT_EVENTS or the new dataclass fields it creates, so it has no dependency of its own and runs first.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:34:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6114-invoke-event-content-fields.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6115",
+      "slug": "exporter-redaction",
+      "title": "Fan-out and ledger drop invoke content",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6114"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits fanout.py, ledger.py and their two test files only — disjoint from TASK-6116 (webhook/subscribers __init__) and TASK-6117 (bots/base.py), so it runs in the same wave as both. Depends on TASK-6114 for the INVOKE_CONTENT_* constants it imports.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:35:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6115-exporter-redaction.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6116",
+      "slug": "webhook-redaction",
+      "title": "Exported WebhookSubscriber posts invoke content as null",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6114"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Creates subscribers/webhook.py and edits the two lifecycle __init__ re-exports plus test_webhook_subscriber.py — no file shared with TASK-6115 or TASK-6117, so parallel with them. Depends on TASK-6114: the subclass imports INVOKE_CONTENT_EVENTS/INVOKE_CONTENT_FIELDS from events/invoke.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:35:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6116-webhook-redaction.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6117",
+      "slug": "terminal-event-helpers",
+      "title": "Module-level helpers _invoke_content and _emit_terminal",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6114"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Inserts three module-level symbols in bots/base.py after line 169 and creates test_invoke_event_content.py; files disjoint from TASK-6115/6116, so parallel with them. Depends on TASK-6114 because its tests build AfterInvokeEvent with the new fields. Serialized before TASK-6118/6119, which edit the same base.py and test module.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:36:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6117-terminal-event-helpers.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6118",
+      "slug": "success-emission-wiring",
+      "title": "Success-path emission carries question, response and turn id",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6117"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits bots/base.py (conversation/ask/ask_stream After emissions) and test_invoke_event_content.py — the same two files as TASK-6117 and TASK-6119, hence serialized after 6117 (calls _invoke_content/_emit_terminal) and before 6119. FEAT-973 edits base.py ask_stream 2821-2828 in another worktree; the task keeps edits local (see Implementation Notes).",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:39:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6118-success-emission-wiring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6119",
+      "slug": "failure-emission-wiring",
+      "title": "Failure-path emission: InvokeFailedEvent content, one terminal event per turn",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6118"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits the same bots/base.py methods and test_invoke_event_content.py as TASK-6118, and its _invoke_terminal guard is set next to the After dispatches 6118 places — so it runs strictly after 6118. Overlaps FEAT-973's outer except Exception (2971) only by an in-place emission edit; noted in Implementation Notes.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:40:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6119-failure-emission-wiring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6120",
+      "slug": "observability-docs",
+      "title": "Document invoke-event content in the observability wiki",
+      "feature_id": "FEAT-971",
+      "feature": "afterinvoke-event-response",
+      "spec": "sdd/specs/afterinvoke-event-response.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6115",
+        "TASK-6116",
+        "TASK-6119"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Edits wiki/architecture/10-observability.md (no other task touches it) and appends one docs-contract test to test_invoke_event_content.py, the file TASK-6117/6118/6119 edit — so it must follow TASK-6119, the last of that chain. Also depends on TASK-6115 (exporter behaviour) and TASK-6116 (exported WebhookSubscriber) because the page documents what they ship.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T02:34:36+00:00",
+      "completed_at": "2026-12-05T02:40:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6120-observability-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

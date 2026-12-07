@@ -195,7 +195,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
             '__init__', '__del__', '__getattribute__', '__setattr__',
             'configure', '_setup_database_tools', 'save', 'delete',
             'update', 'insert', '__dict__', '__class__', 'retrieval',
-            '_define_prompt', 'configure_llm', 'configure_store', 'default_tools'
+            '_define_prompt', 'configure_llm', 'configure_store', 'default_tools', 'session'
         }
         if not method_name:
             return None
@@ -457,6 +457,11 @@ class ChatHandler(SafeUploadMixin, BaseView):
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, 'name', chatbot)
             )
+        if 'persist_turn' in data:
+            data.pop('persist_turn')
+            self.logger.warning(
+                "Ignoring client-supplied 'persist_turn' for chatbot %s (FEAT-975)", getattr(chatbot, 'name', chatbot)
+            )
         tenant = await resolve_request_tenant(app, self.request)
         sanitize_search_params(data)
         try:
@@ -503,6 +508,12 @@ class ChatHandler(SafeUploadMixin, BaseView):
                         )
                     try:
                         method_params = {**method_params, **data}
+                        for server_only in ('authorized_identity', 'persist_turn'):
+                            if server_only in method_params:
+                                method_params.pop(server_only)
+                                self.logger.warning(
+                                    "Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name
+                                )
                         response = await method(
                             **method_params
                         )

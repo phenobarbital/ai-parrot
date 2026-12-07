@@ -814,7 +814,11 @@ async def test_gemini_client_managed_agent_variants(
     payload = create.await_args.kwargs
     expected_agent = agent.value if isinstance(agent, ManagedAgent) else agent
     assert payload["agent"] == expected_agent
-    assert payload["agent_config"] == {"type": expected_type}
+    # TASK-6121: an Antigravity config also carries the client's model, so the run uses the model it reports.
+    expected_config = {"type": expected_type}
+    if expected_type == "antigravity":
+        expected_config["model"] = client.model
+    assert payload["agent_config"] == expected_config
     if expected_type == "deep-research":
         DeepResearchAgentConfig.model_validate(payload["agent_config"])
 

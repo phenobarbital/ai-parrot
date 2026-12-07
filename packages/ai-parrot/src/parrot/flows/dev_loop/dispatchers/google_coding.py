@@ -12,18 +12,22 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import uuid
 from collections.abc import Mapping
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot import conf
+from parrot.core.events.lifecycle import TraceContext
+from parrot.core.events.lifecycle.events.client import AfterClientCallEvent
 from parrot.flows.dev_loop._subagent_defs import (
     CONVENTIONS_PREAMBLE,
     load_project_conventions,
@@ -40,6 +44,7 @@ from parrot.flows.dev_loop.dispatchers._shared import (
     DispatchExecutionError,
     DispatchOutputValidationError,
 )
+from parrot.flows.dev_loop.dispatchers.agy_usage import AgyUsageCodec
 from parrot.flows.dev_loop.dispatchers.gemini import GeminiCodeDispatcher
 from parrot.flows.dev_loop.experience import ExperienceInterceptor
 from parrot.flows.dev_loop.models import (
@@ -50,9 +55,11 @@ from parrot.flows.dev_loop.models import (
     GeminiCodeDispatchProfile,
     GoogleCodingDispatchProfile,
 )
+from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.session_state import SessionHost
 from parrot.knowledge.wiki.experience.fastpath import agy_exit_code, redact
 from parrot.knowledge.wiki.experience.models import CommandOutcome
+from parrot.observability.context import usage_attribution
 
 # agy's ``--sandbox`` can only read its workspace (the dispatch ``cwd``), so the
 # ``--json-schema`` file must live inside it. The directory carries its own
@@ -287,6 +294,7 @@ class GoogleCodingDispatcher:
         self.stream_ttl_seconds = stream_ttl_seconds
         self.agy_bin = agy_bin
         self._redis: Any = None
+        self._event_registry_resolver: Optional[Callable[[str], Optional[Any]]] = None
 
         resolved = shutil.which(self.agy_bin) or shutil.which("agy")
         self.resolved_bin = resolved or self.agy_bin
@@ -383,6 +391,8 @@ class GoogleCodingDispatcher:
 
         async with self._semaphore:
             collector = _AgyExperienceCollector()
+            codec = AgyUsageCodec()
+            t0 = time.perf_counter()
             attempt_uid = f"{run_id}:{node_id}:{uuid.uuid4().hex[:12]}"
             interceptor: Optional[ExperienceInterceptor] = None
             try:
@@ -390,6 +400,20 @@ class GoogleCodingDispatcher:
             except Exception:  # noqa: BLE001 - experience memory is fail-open
                 self.logger.debug("experience interceptor unavailable", exc_info=True)
             try:
+                try:
+                    self._preflight_agy(cwd, profile)
+                except DispatchExecutionError as exc:
+                    await self._publish_event(
+                        stream_key,
+                        kind="dispatch.failed",
+                        run_id=run_id,
+                        node_id=node_id,
+                        payload={
+                            "error_class": "AgyPreflightError",
+                            "error_message": str(exc),
+                        },
+                    )
+                    raise
                 schema_path = self._materialize_json_schema(output_model, cwd)
                 prompt = self._build_agy_prompt(profile, brief, output_model, cwd=cwd)
                 command = self._build_command(
@@ -424,6 +448,7 @@ class GoogleCodingDispatcher:
                             run_id=run_id,
                             node_id=node_id,
                             experience=collector,
+                            usage=codec,
                         )
                         return_code = await process.wait()
                         stderr = await stderr_task
@@ -503,7 +528,20 @@ class GoogleCodingDispatcher:
                 )
                 return result
             finally:
+                exc_val = sys.exc_info()[1]
                 try:
+                    try:
+                        self._emit_attempt_telemetry(self._terminal_telemetry(codec, profile, exc_val))
+                    except Exception:  # noqa: BLE001 - telemetry must never change a dispatch result
+                        self.logger.warning("Failed to build attempt telemetry for run=%s", run_id, exc_info=True)
+                    if process is not None:
+                        await self._emit_usage_event(
+                            codec,
+                            run_id=run_id,
+                            node_id=node_id,
+                            profile=profile,
+                            duration_ms=(time.perf_counter() - t0) * 1000,
+                        )
                     if interceptor is not None:
                         await interceptor.replay(collector.finish())
                 except Exception:  # noqa: BLE001 - replay is fail-open and must not mask the dispatch result
@@ -553,7 +591,8 @@ class GoogleCodingDispatcher:
         *,
         cwd: str = "",
     ) -> str:
-        body = load_subagent_definition(profile.subagent)
+        host = "google" if profile.subagent == "sdd-coder" else "claude"
+        body = load_subagent_definition(profile.subagent, host=host)
         conventions = load_project_conventions(cwd or None)
         output_prompt = self._build_prompt(brief, output_model)
         return (
@@ -626,15 +665,40 @@ class GoogleCodingDispatcher:
         if os.path.basename(schema_dir).startswith(_SCHEMA_DIR_PREFIX):
             shutil.rmtree(schema_dir, ignore_errors=True)
 
+    def _preflight_agy(self, cwd: str, profile: GoogleCodingDispatchProfile) -> None:
+        """Fail closed before any agy process starts (FEAT-966 AC-4).
+
+        Order: (1) ``require_official_agy`` on the resolved binary — always; (2) ``_require_agy_hooks(cwd)`` when
+        ``profile.dangerously_skip_permissions``. A valid hook in the main checkout does not satisfy this for a
+        different ``cwd``.
+
+        Raises:
+            DispatchExecutionError: Carrying the launcher's message (checkout path and remedy).
+        """
+        from pathlib import Path  # noqa: PLC0415
+
+        from parrot.flows.dev_loop.feature_launcher import (  # noqa: PLC0415
+            LaunchError,
+            _require_agy_hooks,
+            require_official_agy,
+        )
+
+        try:
+            require_official_agy(Path(self.resolved_bin))
+            if profile.dangerously_skip_permissions:
+                _require_agy_hooks(Path(cwd))
+        except LaunchError as exc:
+            raise DispatchExecutionError(str(exc)) from exc
+
     async def _create_process(
         self,
         command: Sequence[str],
         cwd: str,
         env: Optional[Mapping[str, str]] = None,
     ) -> Any:
-        extra: Dict[str, Any] = {}
-        if env is not None:
-            extra["env"] = {**os.environ, **env}
+        from parrot.flows.dev_loop.feature_launcher import agy_environment  # noqa: PLC0415
+
+        extra: Dict[str, Any] = {"env": agy_environment({**os.environ, **(env or {})}, unattended=True)}
         return await asyncio.create_subprocess_exec(
             *command,
             cwd=cwd,
@@ -653,6 +717,98 @@ class GoogleCodingDispatcher:
             return data.decode("utf-8", errors="replace")
         return str(data or "")
 
+    def set_event_registry_resolver(self, resolver: Callable[[str], Optional[Any]]) -> None:
+        """Wire a ``run_id -> EventRegistry`` lookup for harvested usage."""
+        self._event_registry_resolver = resolver
+
+    async def _emit_usage_event(
+        self,
+        codec: AgyUsageCodec,
+        *,
+        run_id: str,
+        node_id: str,
+        profile: GoogleCodingDispatchProfile,
+        duration_ms: float,
+    ) -> None:
+        """Emit one fail-open lifecycle event for a completed agy process."""
+        if self._event_registry_resolver is None:
+            return
+        try:
+            registry = self._event_registry_resolver(run_id)
+            if registry is None:
+                return
+            usage = codec.result()
+            cost = self._reported_cost(codec)
+            reported = usage.model_fields_set if usage is not None else set()
+            with usage_attribution(run_id, seat=node_id):
+                event = AfterClientCallEvent(
+                    trace_context=TraceContext.new_root(),
+                    client_name="agy",
+                    model=codec.resolved_model or profile.model or "",
+                    duration_ms=duration_ms,
+                    input_tokens=usage.input_tokens if usage is not None else None,
+                    output_tokens=usage.output_tokens if usage is not None else None,
+                    source_type="dispatcher",
+                    source_name="agy",
+                    cache_read_tokens=usage.cache_read_tokens if "cache_read_tokens" in reported else None,
+                    cache_creation_tokens=usage.cache_creation_tokens if "cache_creation_tokens" in reported else None,
+                    reasoning_output_tokens=(
+                        usage.reasoning_output_tokens if "reasoning_output_tokens" in reported else None
+                    ),
+                    source_cost_usd=cost,
+                    pricing_policy="billed" if cost is not None else "subscription",
+                )
+                await registry.emit(event)
+                registry.forward_to_global(event)
+        except Exception:  # noqa: BLE001 - telemetry must never break a dispatch
+            self.logger.warning(
+                "Failed to emit AfterClientCallEvent for run=%s node=%s",
+                run_id,
+                node_id,
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _reported_cost(codec: AgyUsageCodec) -> Optional[float]:
+        """The stream's cost when it is a usable amount (finite and not negative), else None."""
+        cost = codec.source_cost_usd
+        return cost if cost is not None and math.isfinite(cost) and cost >= 0 else None
+
+    @staticmethod
+    def _terminal_telemetry(
+        codec: AgyUsageCodec,
+        profile: GoogleCodingDispatchProfile,
+        error: Optional[BaseException],
+    ) -> AttemptTelemetry:
+        """Build one attempt's terminal telemetry, bounding values taken from the undocumented agy stream."""
+        usage = codec.result()
+        tokens = (usage.input_tokens, usage.output_tokens) if usage is not None else (None, None)
+        input_tokens, output_tokens = (value if value is not None and value >= 0 else None for value in tokens)
+        total_cost_usd, cost_source, cost_coverage = codec.cost_fields()
+        if total_cost_usd != GoogleCodingDispatcher._reported_cost(codec):
+            total_cost_usd, cost_source = None, "quota/unavailable"
+        return AttemptTelemetry(
+            resolved_model=(codec.resolved_model or profile.model or "")[:200],
+            turns=codec.turns,
+            terminal="failed" if error is not None else "completed",
+            error_class=type(error).__name__[:120] if error is not None else "",
+            provider_input_tokens=input_tokens,
+            provider_output_tokens=output_tokens,
+            total_cost_usd=total_cost_usd,
+            cost_source=cost_source,
+            cost_coverage=cost_coverage,
+        )
+
+    def _emit_attempt_telemetry(self, telemetry: AttemptTelemetry) -> None:
+        """Hand terminal telemetry to the bound session host's optional hook."""
+        try:
+            host = _SESSION_HOST_CTX.get()
+            hook = getattr(host, "on_attempt_telemetry", None) if host is not None else None
+            if hook is not None:
+                hook(telemetry)
+        except Exception:  # noqa: BLE001 - telemetry must never break a dispatch
+            self.logger.debug("attempt telemetry hook failed", exc_info=True)
+
     async def _stream_stdout_events(
         self,
         stdout: Any,
@@ -661,6 +817,7 @@ class GoogleCodingDispatcher:
         run_id: str,
         node_id: str,
         experience: Optional[_AgyExperienceCollector] = None,
+        usage: Optional[AgyUsageCodec] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str]:
         if stdout is None:
             return None, ""
@@ -688,6 +845,8 @@ class GoogleCodingDispatcher:
 
             if experience is not None:
                 experience.observe(event)
+            if usage is not None:
+                usage.observe(event)
 
             event_type = event.get("type") or event.get("event")
             if event_type == "result":

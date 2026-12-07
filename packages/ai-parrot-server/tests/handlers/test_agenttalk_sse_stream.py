@@ -75,9 +75,10 @@ def _frames(recorder: _Recorder) -> list[tuple[str, dict[str, Any]]]:
     return parsed
 
 
-def _message() -> AIMessage:
+def _message(data: Any = None) -> AIMessage:
     """Build the final AI message used by the streaming fakes."""
     return AIMessage(
+        data=data,
         input="hello",
         output="world",
         response="world",
@@ -996,3 +997,93 @@ async def test_tool_events_isolated_with_same_message_id(monkeypatch: pytest.Mon
         tool_events = [data for event, data in _frames(recorder) if event == "tool_event"]
         assert [data["event"] for data in tool_events] == ["started", "finished"]
         assert [data["turn_id"] for data in tool_events] == ["1", "1"]
+
+
+def _chunked_message(recorder: _Recorder) -> dict[str, Any]:
+    """Parse the final envelope of a ``chunked-aimessage`` body."""
+    return json.loads(recorder.body.split(b"\n\x00", maxsplit=1)[1])
+
+
+async def test_stream_message_carries_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A final message with data delivers it under ``data`` in the SSE message event (AC1)."""
+    recorder = await _stream(monkeypatch, _Bot(_message({"rows": [1, 2]})), sse=True)
+    message = next(data for event, data in _frames(recorder) if event == "message")
+    assert message["data"] == {"rows": [1, 2]}
+    assert "data_omitted" not in message
+
+
+async def test_stream_data_parity_between_framings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SSE and chunked envelopes are equal, data included (AC2)."""
+    sse_recorder = await _stream(monkeypatch, _Bot(_message({"rows": [1, 2]})), sse=True)
+    chunked_recorder = await _stream(monkeypatch, _Bot(_message({"rows": [1, 2]})), sse=False)
+    sse_message = next(data for event, data in _frames(sse_recorder) if event == "message")
+    chunked_message = _chunked_message(chunked_recorder)
+    sse_message["metadata"].pop("response_time")
+    chunked_message["metadata"].pop("response_time")
+    assert chunked_message["data"] == {"rows": [1, 2]}
+    assert sse_message == chunked_message
+
+
+async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A DataFrame arrives as a list of row dicts (AC3)."""
+    import pandas as pd
+
+    frame = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
+    recorder = await _stream(monkeypatch, _Bot(_message(frame)), sse=True)
+    message = next(data for event, data in _frames(recorder) if event == "message")
+    assert message["data"] == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
+
+
+async def test_stream_data_model_becomes_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Pydantic model arrives as its JSON dump; a date is a string (AC3)."""
+    import datetime
+
+    from pydantic import BaseModel
+
+    class Result(BaseModel):
+        name: str
+        day: datetime.date
+
+    recorder = await _stream(monkeypatch, _Bot(_message(Result(name="n", day=datetime.date(2026, 12, 4)))), sse=True)
+    message = next(data for event, data in _frames(recorder) if event == "message")
+    assert message["data"] == {"name": "n", "day": "2026-12-04"}
+
+
+@pytest.mark.parametrize("sse", [True, False])
+async def test_stream_without_data_has_no_data_key(monkeypatch: pytest.MonkeyPatch, sse: bool) -> None:
+    """data=None yields neither ``data`` nor ``data_omitted`` (AC4)."""
+    recorder = await _stream(monkeypatch, _Bot(_message()), sse=sse)
+    if sse:
+        message = next(data for event, data in _frames(recorder) if event == "message")
+    else:
+        message = _chunked_message(recorder)
+    assert "data" not in message
+    assert "data_omitted" not in message
+
+
+async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unencodable value is omitted with a marker; the stream still completes (AC5, AC6)."""
+
+    class Secret:
+        def __repr__(self) -> str:
+            return "SECRET-VALUE"
+
+    def _reject(value: Any) -> Any:
+        if isinstance(value, dict) and any(isinstance(v, Secret) for v in value.values()):
+            raise TypeError("cannot encode")
+        return real_encoder(value)
+
+    real_encoder = agent_module.json_encoder
+    monkeypatch.setattr(agent_module, "json_encoder", _reject)
+    logger = MagicMock()
+    recorder = await _stream(monkeypatch, _Bot(_message({"k": Secret()})), sse=True, logger=logger)
+
+    frames = _frames(recorder)
+    assert [event for event, _ in frames] == ["chunk", "chunk", "message", "done"]
+    message = frames[2][1]
+    assert "data" not in message
+    assert message["data_omitted"] == "not_serializable"
+    assert logger.warning.call_count == 1
+    logged = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+    assert "dict" in logged
+    assert "SECRET-VALUE" not in logged

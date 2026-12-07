@@ -361,6 +361,14 @@ class ChartCenterText(BaseModel):
     caption: Optional[str] = Field(default=None, max_length=32, description="Small caption under the value.")
 
 
+class ChartSeriesStyle(BaseModel):
+    """Per-series line style of a Chart (FEAT-977 D5)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    line: Literal["solid", "dashed", "dotted"] = Field(default="solid", description="Line dash of the series.")
+
+
 class StructuredChartConfig(BaseModel):
     """Library-agnostic chart configuration mirroring the frontend AppChartConfig.
 
@@ -533,7 +541,7 @@ class StructuredChartConfig(BaseModel):
         default=None,
         description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
     )
-    variant: Optional[Literal["half", "split", "ranked"]] = Field(
+    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer"]] = Field(
         default=None,
         description=(
             "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "
@@ -541,6 +549,49 @@ class StructuredChartConfig(BaseModel):
         ),
     )
     limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
+    value_format: Optional[Literal["number", "currency", "percent"]] = Field(
+        default=None,
+        alias="valueFormat",
+        description="Meaning of the y values for axis, tooltip and labels; percent values are ratios (0.05 = 5%).",
+    )
+    notation: Optional[Literal["full", "compact"]] = Field(
+        default=None,
+        description="Default full. compact: >= 1M -> 2 decimals + M, >= 1K -> 1 decimal + K; percent never compacted.",
+    )
+    sign_display: Optional[Literal["auto", "always"]] = Field(
+        default=None,
+        alias="signDisplay",
+        description="Default auto. always: positive values carry '+', for variance charts.",
+    )
+    point_labels: Optional[Union[bool, Literal["last", "value-pct"]]] = Field(
+        default=None, alias="pointLabels", description="Value label on every point (true) or only the last ('last')."
+    )
+    series_styles: Optional[dict[str, ChartSeriesStyle]] = Field(
+        default=None, alias="seriesStyles", description="Per y column style, e.g. {'budget': {'line': 'dashed'}}."
+    )
+    color_by: Optional[Literal["series", "category"]] = Field(
+        default=None, alias="colorBy", description="Default series. category: one palette colour per x category."
+    )
+    category_order: Optional[List[str]] = Field(
+        default=None, alias="categoryOrder", max_length=64, description="Category/series values in colour-assignment order."
+    )
+    neutral_values: Optional[List[str]] = Field(
+        default=None, alias="neutralValues", max_length=8, description="Values drawn in the theme's neutral colour."
+    )
+    legend_position: Optional[Literal["bottom", "right"]] = Field(
+        default=None, alias="legendPosition", description="Legend below (default) or right of the chart."
+    )
+    series_domain: Optional[str] = Field(
+        default=None,
+        alias="seriesDomain",
+        description="Category column the y series come from (colour domain of the series), e.g. worker_type.",
+    )
+    tone: Optional[Literal["primary", "neutral", "positive", "negative"]] = Field(
+        default=None, description="Colour role of a single-series, non-category chart (default primary)."
+    )
+    legend_values: Optional[Literal["value", "pct", "value-pct"]] = Field(
+        default=None, alias="legendValues", description="Pie/donut legend rows: value, pct or value-pct."
+    )
 
     @field_validator("data", mode="before")
     @classmethod
@@ -741,6 +792,38 @@ class MapColumn(BaseModel):
     )
 
 
+class MapAggregateHue(BaseModel):
+    """Dominant-category rule of an aggregated region layer (FEAT-985 D6)."""
+
+    field: str = Field(..., description="Category column of the rows; the region takes the value with the largest weight.")
+    weight: Optional[str] = Field(default=None, description="Numeric column summed per category; None = row count.")
+
+
+class MapAggregateMeasure(BaseModel):
+    """One aggregated region property (FEAT-985 D6)."""
+
+    aggregate: Literal["sum", "ratio", "countDistinct"] = Field(..., description="sum | ratio (Σnum/Σden) | countDistinct.")
+    field: Optional[str] = Field(default=None, description="sum / countDistinct: the row column.")
+    numerator: Optional[str] = Field(default=None, description="ratio: column summed above the line.")
+    denominator: Optional[str] = Field(default=None, description="ratio: column summed below the line.")
+
+
+class MapLayerAggregate(BaseModel):
+    """Region layers: group the (filtered) rows by regionField into hue + measures (FEAT-985 D6)."""
+
+    hue: Optional[MapAggregateHue] = Field(default=None, description="Dominant category per region.")
+    measures: dict[str, MapAggregateMeasure] = Field(
+        default_factory=dict, description="Aggregated property name -> measure."
+    )
+
+
+class MapSplitField(BaseModel):
+    """One band of a split-fill region (FEAT-985 D15)."""
+
+    field: str = Field(..., description="Numeric column; the band width is its share of the region's sum.")
+    label: str = Field(..., max_length=40, description="Band label; its colour comes from the splitDomain domain.")
+
+
 class MapLayer(BaseModel):
     """One layer per dataset — data schema + presentation schema (FEAT-221).
 
@@ -802,6 +885,71 @@ class MapLayer(BaseModel):
             "Optional marker/pin color for this layer (CSS color name or hex). "
             "Derived from the user's request; None = frontend default."
         ),
+    )
+    size_field: Optional[str] = Field(
+        default=None, alias="sizeField", description="Numeric column sizing each marker (radius ~ sqrt(value))."
+    )
+    color_field: Optional[str] = Field(
+        default=None,
+        alias="colorField",
+        description="Categorical column colouring each marker; the renderer adds a legend.",
+    )
+    regions: Optional[Literal["us-states", "ca-provinces"]] = Field(
+        default=None, description="Renderer-provided region geometry; rows join by regionField."
+    )
+    region_field: Optional[str] = Field(
+        default=None,
+        alias="regionField",
+        description=(
+            "Column with the region code or name (USPS code / state name; CA postal abbreviation / province name)."
+        ),
+    )
+    value_field: Optional[str] = Field(
+        default=None, alias="valueField", description="Numeric column filling each region on a sequential scale."
+    )
+    color_scale: Optional[Literal["blues", "heat"]] = Field(
+        default=None, alias="colorScale", description="Sequential palette for valueField; renderer default 'blues'."
+    )
+    label: Optional[str] = Field(
+        default=None, description="Display name of the layer (legend, layer control); default = layer."
+    )
+    category_order: Optional[List[str]] = Field(
+        default=None,
+        alias="categoryOrder",
+        max_length=64,
+        description="colorField values in colour-assignment order (theme categorical role; first 8 coloured, rest 'Others').",
+    )
+    neutral_values: Optional[List[str]] = Field(
+        default=None,
+        alias="neutralValues",
+        max_length=8,
+        description="colorField values drawn in the theme's neutral colour (no categorical slot).",
+    )
+    intensity_field: Optional[str] = Field(
+        default=None,
+        alias="intensityField",
+        description="Region layers with colorField: numeric 0..1 column lightening/darkening each region's hue.",
+    )
+    marker_shape: Optional[Literal["dot", "flag"]] = Field(
+        default=None, alias="markerShape", description="Point marker shape; renderer default 'dot'."
+    )
+    toggle: Optional[bool] = Field(default=None, description="List the layer in the map's layer control (checkbox).")
+    visible: Optional[bool] = Field(default=None, description="Initial visibility of a toggle layer; default true.")
+    aggregate: Optional[MapLayerAggregate] = Field(
+        default=None, description="Region layers: group the (filtered) rows by regionField into hue + measures."
+    )
+    tone: Optional[Literal["primary", "positive", "negative"]] = Field(
+        default=None, description="Single hue of a region layer without colorField/splitFields (theme role)."
+    )
+    split_fields: Optional[List[MapSplitField]] = Field(
+        default=None,
+        alias="splitFields",
+        min_length=2,
+        max_length=4,
+        description="Insets framings: vertical bands per region, widths proportional to these numeric fields.",
+    )
+    split_domain: Optional[str] = Field(
+        default=None, alias="splitDomain", description="Colour domain (a category column name) of the band labels."
     )
 
 
@@ -898,6 +1046,18 @@ class StructuredMapConfig(BaseModel):
         default=None,
         alias="baseLayer",
         description="Optional base-tile/style hint (e.g. OSM tile URL or Mapbox style id).",
+    )
+    legend_placement: Optional[Literal["overlay", "side"]] = Field(
+        default=None, alias="legendPlacement", description="Legend as an overlay (default) or a column left of the map."
+    )
+    base_layer_attribution: Optional[str] = Field(
+        default=None,
+        alias="baseLayerAttribution",
+        max_length=200,
+        description="Plain-text attribution shown with baseLayer (no HTML).",
+    )
+    framing: Optional[Literal["geo", "us-ca-insets", "us-insets"]] = Field(
+        default=None, description="geo (default) or a static insets picture of region layers (no tiles, no zoom)."
     )
     title: Optional[str] = Field(
         default=None,

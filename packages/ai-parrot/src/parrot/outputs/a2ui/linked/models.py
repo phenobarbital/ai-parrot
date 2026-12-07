@@ -278,7 +278,54 @@ class DerivedDataSource(BaseModel):
         return self
 
 
-LinkedSource = Annotated[Union[LinkedDataSource, DerivedDataSource], Field(discriminator="kind")]
+_HOST_ENDPOINT_RE = re.compile(r"(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}")  # used with fullmatch
+
+
+class HostDataSource(BaseModel):
+    """A source the host application serves from its own backend (FEAT-972).
+
+    The renderer POSTs ``{"params": …}`` to the host base URL it is configured with, joined with
+    ``endpoint``. Never executed by the Python lanes.
+    """
+
+    model_config = _CFG
+    kind: Literal["host_endpoint"]
+    host: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    name: str = Field(min_length=1, max_length=200)
+    endpoint: str
+    params: dict[str, ParamSpec] = Field(default_factory=dict)
+    locked: list[str] = Field(default_factory=list)
+    transform: TransformSpec | None = None
+    target: str
+    snapshot_at: datetime | None = None
+    snapshot_truncated: bool = False
+    refresh: RefreshPolicy = Field(default_factory=RefreshPolicy)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _check_endpoint(cls, value: str) -> str:
+        if not _HOST_ENDPOINT_RE.fullmatch(value):
+            raise ValueError(f"endpoint {value!r} must be an absolute path of safe segments (no scheme, host, '.', '%')")
+        return value
+
+    @field_validator("target")
+    @classmethod
+    def _check_target(cls, value: str) -> str:
+        if not value or not is_valid_pointer(value):
+            raise ValueError(f"target {value!r} must be a non-empty absolute JSON pointer")
+        return value
+
+    @model_validator(mode="after")
+    def _check_locked_and_transform(self) -> HostDataSource:
+        missing = [name for name in self.locked if name not in self.params]
+        if missing:
+            raise ValueError(f"locked parameter names are not declared in params: {missing}")
+        if self.transform is not None and self.transform.python is not None:
+            raise ValueError("transform.python is not allowed on a host_endpoint source")
+        return self
+
+
+LinkedSource = Annotated[Union[LinkedDataSource, DerivedDataSource, HostDataSource], Field(discriminator="kind")]
 
 
 class LinkedSources(RootModel[dict[str, LinkedSource]]):

@@ -112,20 +112,28 @@ def _rate(part: int, total: int) -> float:
 
 async def run(client: Any, features: frozenset[str], attempts_budget: int = 3, model: str = "") -> dict[str, Any]:
     """Run every enabled prompt and return the full report (counts and rates, overall and per intent)."""
+    from parrot.exceptions import TruncatedResponseError
     from parrot.outputs.a2ui.producer import generate_envelope
 
     pairs = prompt_set(features)
     per_intent: dict[str, dict[str, Any]] = {}
     for intent, phrasing in pairs:
-        result = await generate_envelope(client, phrasing, max_attempts=attempts_budget, model=model)
         row = per_intent.setdefault(
             intent,
             {
-                "prompts": 0, "attempt1": 0, "within3": 0, "degraded": 0, "stripped": 0,
+                "prompts": 0, "attempt1": 0, "within3": 0, "degraded": 0, "stripped": 0, "truncated": 0,
                 "interaction": INTENTS[intent]["interaction"],
             },
         )
         row["prompts"] += 1
+        try:
+            result = await generate_envelope(client, phrasing, max_attempts=attempts_budget, model=model)
+        except TruncatedResponseError:
+            # The provider hit its output-token limit. generate_envelope does not retry that, so the prompt
+            # failed: it counts against attempt-1 and within-3 (a degradation) instead of aborting the run.
+            row["truncated"] += 1
+            row["degraded"] += 1
+            continue
         row["attempt1"] += int(not result.degraded and result.attempts == 1)
         row["within3"] += int(not result.degraded and result.attempts <= attempts_budget)
         row["degraded"] += int(result.degraded)
@@ -144,6 +152,7 @@ async def run(client: Any, features: frozenset[str], attempts_budget: int = 3, m
             "within3_rate": _rate(sum(r["within3"] for r in per_intent.values()), len(pairs)),
             "degraded": sum(r["degraded"] for r in per_intent.values()),
             "stripped": sum(r["stripped"] for r in per_intent.values()),
+            "truncated": sum(r["truncated"] for r in per_intent.values()),
         },
         "interaction": {
             "denominator": denominator,

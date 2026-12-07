@@ -34,7 +34,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
 _COMMUNITY_ALGORITHM_VERSION = "louvain-v1"
 _MAX_REPAIR_CALLS = 1
 _MAX_PROVIDER_FAILURES = 3
-_MAX_DESCRIPTION_CHARS = 240
+MAX_DESCRIPTION_CHARS = 240
 _MAX_COMPOSITE_OPTIONS = 64
 _PROMPT_VERSION = "enrichment-v3"
 _MAX_NEW_CATEGORIES = 8
@@ -199,7 +199,7 @@ class GraphEnricher:
         )
         communities = build_communities(base)
         enriched = base.model_copy(
-            update={"communities": communities, "enrichment_digest": _snapshot_digest(base, communities)}
+            update={"communities": communities, "enrichment_digest": snapshot_digest(base, communities)}
         )
         enriched = GraphSnapshot.model_validate(enriched.model_dump(mode="python"))
         # Failed or partial LLM results must stay retryable.
@@ -494,6 +494,23 @@ def _enrichment_current(prior: TableNode, taxonomy: Taxonomy, previous: GraphSna
     )
 
 
+def snapshot_enrichment_current(snapshot: GraphSnapshot, taxonomy: Taxonomy, model: str | None) -> bool:
+    """Whether a published snapshot's enrichment uses the current taxonomy, model, and prompt version.
+
+    Args:
+        snapshot: The published graph snapshot.
+        taxonomy: The configured taxonomy; only its ``version`` is read.
+        model: The configured enrichment model.
+
+    Returns:
+        False when the snapshot's taxonomy version differs, otherwise whether every table's LLM evidence names this
+        model and the current prompt version.
+    """
+    return snapshot.taxonomy_version == taxonomy.version and all(
+        _enrichment_current(table, taxonomy, snapshot, model) for table in snapshot.tables
+    )
+
+
 def _deterministic_tables(
     tables: tuple[TableNode, ...], taxonomy: Taxonomy, previous: GraphSnapshot | None, model: str | None
 ) -> tuple[TableNode, ...]:
@@ -581,6 +598,29 @@ def _tables_needing_enrichment(
     )
 
 
+def _pruned_support(evidence: tuple[Evidence, ...], current_refs: set[str]) -> tuple[Evidence, ...]:
+    """Drop support references to tables or columns that are no longer in the snapshot.
+
+    Args:
+        evidence: A category record's evidence.
+        current_refs: Node ids and encoded column ids of every table in the snapshot.
+
+    Returns:
+        The evidence with stale physical references removed and emptied items dropped; unchanged items are
+        returned as they are, so an unaffected record compares equal.
+    """
+    result: list[Evidence] = []
+    for item in evidence:
+        kept = tuple(
+            ref for ref in item.source_refs if not (ref.startswith(("table:", "column:")) and ref not in current_refs)
+        )
+        if kept == item.source_refs:
+            result.append(item)
+        elif kept:
+            result.append(item.model_copy(update={"source_refs": kept}))
+    return tuple(result)
+
+
 def _apply_llm_output(
     tables: tuple[TableNode, ...],
     targets: tuple[TableNode, ...],
@@ -591,11 +631,33 @@ def _apply_llm_output(
     *,
     model: str | None,
 ) -> tuple[tuple[TableNode, ...], tuple[CategoryRecord, ...]]:
-    """Apply each table's own validated reply with provenance and return accepted proposed categories."""
+    """Apply validated replies and return updated tables and category records.
+
+    Each target is updated only from its own validated reply that answers it (``_answers``), with model evidence
+    from ``_llm_evidence`` plus ``_comment_evidence`` when its prompt showed a table comment. A target without
+    such a reply stays ``enrichment_pending``; human descriptions and categories are never replaced.
+    Proposals are accepted per reply through ``_accept_proposals``, capped at ``_MAX_NEW_CATEGORIES`` per run.
+    A model category asserted by an answering target whose evidence cites a removed table or column is refreshed
+    once by the first asserting target: stale references are pruned, the target's model evidence is used only when
+    nothing remains, and comment provenance is retained with a marker on the target when needed.
+
+    Args:
+        tables: Current snapshot tables.
+        targets: Tables selected for enrichment.
+        replies: Validated replies and their prompt digests by target table id.
+        taxonomy: Current category taxonomy.
+        samples: Optional samples available to description cleaning.
+        existing: Category records from the current snapshot.
+        model: Model that produced the replies.
+
+    Returns:
+        Updated tables and accepted proposals followed by refreshed records.
+    """
     proposed: list[CategoryRecord] = []
     mappings: dict[str, dict[str, str]] = {}
     for table in targets:
-        if table.node_id not in replies:
+        # A reply that does not answer its table leaves it pending; its proposals would be unreferenced.
+        if table.node_id not in replies or not _answers(replies[table.node_id][0], table.node_id):
             continue
         output, digest = replies[table.node_id]
         mappings[table.node_id], accepted = _accept_proposals(
@@ -611,6 +673,10 @@ def _apply_llm_output(
         )
         proposed.extend(accepted)
 
+    current_refs = {ref for table in tables for ref in _table_refs(table)}
+    existing_by_id = {category.category_id: category for category in existing}
+    created = {category.category_id for category in proposed}
+    refreshed: dict[str, CategoryRecord] = {}
     target_ids = {table.node_id for table in targets}
     known_ids = {category.category_id for category in taxonomy.categories}
     known_ids.update(category.category_id for category in existing if _is_llm_category(category, taxonomy))
@@ -645,6 +711,24 @@ def _apply_llm_output(
         llm_categories.intersection_update(valid_category_ids)
         category_ids = tuple(sorted(set(human_categories) | deterministic_categories | llm_categories))
         model_evidence = (_llm_evidence(table, model, prompt_digest), *_comment_evidence(table))
+        for category_id in sorted(llm_categories):
+            record = existing_by_id.get(category_id)
+            if record is None or category_id in created or category_id in refreshed:
+                continue
+            if not _is_llm_category(record, taxonomy):
+                continue
+            pruned = _pruned_support(record.evidence, current_refs)
+            if pruned != record.evidence:
+                evidence = pruned or model_evidence
+                # Text written from a commented prompt stays comment-derived (FEAT-976 R-E2 comment marker).
+                if any(item.kind == "comment" for item in record.evidence) and all(
+                    item.kind != "comment" for item in evidence
+                ):
+                    marker = Evidence(
+                        kind="comment", source_refs=(table.node_id,), detail="record text from a commented prompt"
+                    )
+                    evidence = (*evidence, marker)
+                refreshed[category_id] = record.model_copy(update={"evidence": evidence})
         category_evidence = {}
         for category_id in category_ids:
             current = table.category_evidence.get(category_id, ())
@@ -666,7 +750,7 @@ def _apply_llm_output(
             updates["description"] = description
             updates["description_evidence"] = model_evidence
         result.append(table.model_copy(update=updates))
-    return tuple(result), tuple(proposed)
+    return tuple(result), (*proposed, *refreshed.values())
 
 
 def _accept_proposals(
@@ -681,8 +765,31 @@ def _accept_proposals(
     extra_evidence: tuple[Evidence, ...],
     capacity: int,
 ) -> tuple[dict[str, str], tuple[CategoryRecord, ...]]:
-    """Validate, deduplicate, and cap the categories one reply proposes."""
-    records = {category.category_id: category for category in existing}
+    """Validate, deduplicate, and cap the categories one reply proposes.
+
+    A proposal maps to a current taxonomy category or a model-created category when its normalized id, label, or
+    alias matches. Otherwise, it is created within ``capacity`` with LLM evidence on ``source_refs`` plus
+    ``extra_evidence``. A proposal matching a category the taxonomy removed is dropped while that category's record
+    remains in ``existing``. Once no table references the removed record, ``_merge_categories`` removes it from the
+    snapshot, and a later proposal with the same label creates a model category; this is the accepted FEAT-976 AC4
+    limit.
+
+    Args:
+        output: Validated output from one enrichment reply.
+        taxonomy: Current category taxonomy.
+        existing: Category records in the snapshot and accepted earlier in this run.
+        model: Model that produced the reply.
+        prompt_digest: Digest of the prompt that produced the reply.
+        samples: Optional samples available to description cleaning.
+        source_refs: Current source references supporting a new category.
+        extra_evidence: Additional evidence, such as a comment marker.
+        capacity: Remaining number of new categories allowed in this run.
+
+    Returns:
+        Mapping from normalized proposal ids to category ids and accepted records.
+    """
+    # Only current taxonomy and model-created categories may absorb a proposal (FEAT-976 R-E1).
+    records = {category.category_id: category for category in existing if _is_llm_category(category, taxonomy)}
     records.update({category.category_id: category for category in taxonomy.categories})
     known: dict[str, str] = {}
     for category_id in sorted(records):
@@ -692,6 +799,14 @@ def _accept_proposals(
             if normalized:
                 known.setdefault(normalized, category.category_id)
 
+    # Any other existing category was removed from the taxonomy: a proposal must never revive it.
+    blocked = {
+        normalized
+        for category in existing
+        if category.category_id not in records
+        for value in (category.category_id, category.label, *category.aliases)
+        if (normalized := _normalise(value).replace(" ", "_"))
+    }
     mapping: dict[str, str] = {}
     accepted: list[CategoryRecord] = []
     for proposal in output.new_categories:
@@ -712,6 +827,10 @@ def _accept_proposals(
         }
         if matches:
             mapping[category_id] = sorted(matches)[0]
+            continue
+        if any(
+            _normalise(value).replace(" ", "_") in blocked for value in (category_id, proposal.label, *proposal.aliases)
+        ):
             continue
         if len(accepted) >= capacity:
             continue
@@ -988,7 +1107,7 @@ def _clean_description(value: str | None, samples: dict[str, list[dict[str, Any]
     if not isinstance(value, str):
         return None
     value = " ".join(value.split())
-    if not value or len(value) > _MAX_DESCRIPTION_CHARS:
+    if not value or len(value) > MAX_DESCRIPTION_CHARS:
         return None
     sample_values = {
         str(sample_value).casefold()
@@ -1035,7 +1154,7 @@ def _parse_enrichment_response(response: Any) -> _EnrichmentOutput | None:
         parsed = _EnrichmentOutput.model_validate(value)
     except ValidationError:
         return None
-    return parsed if parsed.descriptions or parsed.categories else None
+    return parsed if parsed.descriptions or parsed.categories or parsed.new_categories else None
 
 
 def _enrichment_prompt(
@@ -1054,8 +1173,9 @@ def _enrichment_prompt(
             "Classify one database table from metadata only. "
             "Return JSON with descriptions and categories keyed by table id.",
             f"Allowed category ids: {categories}",
-            "You may propose new categories in new_categories (label, description, aliases); "
-            "reference them in categories by their label.",
+            "You may propose new categories in new_categories (label, description, aliases); a proposal is kept "
+            "only when categories references it by its label's normalized id (lowercase letters and digits, other "
+            "characters replaced by underscores).",
             f"{table.node_id}: {table.ref.schema_name}.{table.ref.table}; "
             f"comment={table.comment or ''}; columns={columns}{support}",
         )
@@ -1101,7 +1221,7 @@ def _cache_key(
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str:
+def snapshot_digest(snapshot: GraphSnapshot, communities: tuple[CommunityRecord, ...]) -> str:
     """Produce a stable digest without storing raw samples or prompts."""
     payload = {
         "connection_id": snapshot.connection_id,

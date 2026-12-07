@@ -352,3 +352,114 @@ async def test_get_never_executes(query):
     service.validate_for_persistence.assert_not_awaited()
     service.ensure_snapshot.assert_not_awaited()
     service.refresh.assert_not_awaited()
+
+
+# --- FEAT-972: host_endpoint sources over HTTP (real LinkedSurfaceService) ----------------------------------
+class _RecordingGuard:
+    """Allow-all guard that records every authorize_source call."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    async def authorize_source(self, ctx, resources) -> None:
+        self.calls.append(resources)
+
+
+_HOST_STAMP = "2026-09-26T12:00:00+00:00"
+
+
+def _host_pin_envelope(*, host_snapshot: bool = True) -> dict:
+    """Slug ``activity`` + host ``host`` + derived ``view`` over the host (the static group)."""
+    import parrot.outputs.a2ui.catalog.parrot  # noqa: F401 — registers Chart under the default catalog
+    from parrot.outputs.a2ui.linked.conditions import derive_conditions
+    from parrot.outputs.a2ui.linked.models import SourceRequest
+
+    request = SourceRequest(placeholders={"firstdate": "YESTERDAY"})
+    envelope = _linked_envelope()
+    activity = envelope["metadata"]["extensions"]["parrot_data_sources"]["activity"]
+    activity.update(
+        {
+            "conditions": derive_conditions(request, locked={}),
+            "request": request.model_dump(mode="json", by_alias=True),
+            "params": {},
+        }
+    )
+    host = {
+        "kind": "host_endpoint",
+        "name": "entity:host",
+        "endpoint": "/reports/1/host",
+        "target": "/host/rows",
+        "snapshot_at": _HOST_STAMP if host_snapshot else None,
+    }
+    view = {
+        "kind": "derived",
+        "from": "host",
+        "transform": {"ops": [{"op": "limit", "n": 5}]},
+        "target": "/view/rows",
+        "snapshot_at": _HOST_STAMP,
+    }
+    envelope["metadata"]["extensions"]["parrot_data_sources"].update({"host": host, "view": view})
+    envelope["dataModel"] = {
+        "activity": {"rows": []},
+        "host": {"rows": [{"day": "h"}] if host_snapshot else []},
+        "view": {"rows": [{"day": "h"}]},
+    }
+    return envelope
+
+
+def _patch_execute(monkeypatch) -> list:
+    from parrot.outputs.a2ui.linked import executor as executor_mod
+    from parrot.outputs.a2ui.linked.executor import ExecutionOutcome, SourceOutcome
+
+    seen: list = []
+
+    async def _fake(sources, **kwargs):
+        seen.append(sorted(sources))
+        return ExecutionOutcome(
+            outcomes={
+                "activity": SourceOutcome(key="activity", rows=[{"day": "fresh"}], snapshot_at=datetime.now(UTC))
+            }
+        )
+
+    monkeypatch.setattr(executor_mod, "execute_sources", _fake)
+    return seen
+
+
+async def test_pin_surface_with_host_source(monkeypatch):
+    seen = _patch_execute(monkeypatch)
+    guard = _RecordingGuard()
+    store = _store()
+    app = _app(store, LinkedSurfaceService(guard=guard))
+    body = {"kind": "dashboard", "title": "Host", "envelope": _host_pin_envelope()}
+
+    response = await _post(_handler(app, path="/api/v1/ui/surfaces", json_body=body))
+
+    assert response.status == 201
+    assert seen == [["activity"]]
+    assert {r.source_id for r in guard.calls} == {"public:activity"}  # never the host key nor its view
+    saved = store.save.call_args.args[0].envelope
+    assert saved["dataModel"]["host"]["rows"] == [{"day": "h"}]  # static snapshot kept as authored
+    assert saved["dataModel"]["activity"]["rows"] == [{"day": "fresh"}]
+
+    store = _store()
+    app = _app(store, LinkedSurfaceService(guard=_RecordingGuard()))
+    body = {"kind": "dashboard", "title": "Host", "envelope": _host_pin_envelope(host_snapshot=False)}
+    response = await _post(_handler(app, path="/api/v1/ui/surfaces", json_body=body))
+    assert response.status == 422
+    assert (await _decode(response))["errors"][0]["code"] == "HOST_SOURCE_SNAPSHOT_REQUIRED"
+    store.save.assert_not_awaited()
+
+
+async def test_pin_recipe_backed_host_source_rejected(monkeypatch):
+    _patch_execute(monkeypatch)
+    guard = _RecordingGuard()
+    store = _store()
+    app = _app(store, LinkedSurfaceService(guard=guard))
+    body = {"kind": "dashboard", "title": "Host", "envelope": _host_pin_envelope(), "recipe_name": "r"}
+
+    response = await _post(_handler(app, path="/api/v1/ui/surfaces", json_body=body))
+
+    assert response.status == 422
+    assert (await _decode(response))["errors"][0]["code"] == "HOST_SOURCE_RECIPE_BACKED"
+    store.save.assert_not_awaited()
+    assert guard.calls == []

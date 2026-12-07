@@ -33,8 +33,27 @@ FEATURE_REACTIONS: Final[dict[str, frozenset[str]]] = {
     "drill": frozenset({"drillInto", "back"}),
 }
 
-# The gate starts CLOSED (R3-4); Module 8 (TASK-5979) opens it with {"cross-filter"}.
-ENABLED_FEATURES: frozenset[str] = frozenset()
+# Phase gate (R3-4). FEAT-977 TASK-6150 opened "nested-grouping"; FEAT-967 TASK-6098 opened "filterbar-v2";
+# FEAT-950 TASK-5979 ADDS "cross-filter" (never replaces the set). "overlays" opened after navigator-svelte FEAT-1083 (#2484)
+# shipped the overlay chain (openOverlay/back, DataTable cellClick, Map featureClick/blankClick).
+# parrot-catalog 1.8.0 opens ratio-subtotals, grouped-interactions, micro-charts (FEAT-984 TASK-6167/6168/6169),
+# map-regions (FEAT-982 TASK-6175) and drill, tabs, selection (FEAT-983 TASK-6181/6182/6183) in ONE export; the
+# first-shot measurement prerequisite was waived by Juan on 2026-12-06.
+ENABLED_FEATURES: frozenset[str] = frozenset(
+    {
+        "cross-filter",
+        "filterbar-v2",
+        "nested-grouping",
+        "overlays",
+        "ratio-subtotals",
+        "grouped-interactions",
+        "micro-charts",
+        "map-regions",
+        "drill",
+        "tabs",
+        "selection",
+    }
+)
 
 MAX_OVERLAY_DEPTH: Final[int] = 4
 MAX_ACTIONS_PER_EVENT: Final[int] = 3
@@ -51,6 +70,126 @@ def shipped_reactions() -> frozenset[str]:
 def max_group_levels() -> int:
     """Return 4 when ``nested-grouping`` is enabled, else 2."""
     return 4 if "nested-grouping" in ENABLED_FEATURES else 2
+
+
+#: FEAT-967: the FilterBar v2 descriptor and the column date recipe (closed until the gate task opens it).
+FILTERBAR_V2: Final[str] = "filterbar-v2"
+#: FEAT-977 D3: ratio measures (closed until navigator-svelte computes Σn/Σd).
+RATIO_SUBTOTALS: Final[str] = "ratio-subtotals"
+#: FEAT-977 D8: ``indicator`` format and grouped ``rowClick`` (closed until navigator-svelte draws/emits them).
+GROUPED_INTERACTIONS: Final[str] = "grouped-interactions"
+#: FEAT-982: Map region choropleth props (closed until navigator-svelte FEAT-1091 renders them).
+MAP_REGIONS: Final[str] = "map-regions"
+#: FEAT-982: the MapLayer props the ``map-regions`` gate hides.
+MAP_REGION_PROPS: Final[tuple[str, ...]] = ("regions", "regionField", "valueField", "colorScale")
+#: FEAT-984 D3: Chart variants minibars/dots/thermometer and pivot sort/mutedRows (closed until navigator-svelte FEAT-1093).
+MICRO_CHARTS: Final[str] = "micro-charts"
+#: FEAT-984: the Chart variants offered only while ``micro-charts`` is open.
+MICRO_CHART_VARIANTS: Final[tuple[str, ...]] = ("minibars", "dots", "thermometer")
+#: FEAT-984 D2: pivot props offered only while ``micro-charts`` is open.
+MICRO_PIVOT_PROPS: Final[tuple[str, ...]] = ("sort", "mutedRows")
+#: FEAT-985 D11: Map styling, layer control, filterable regions (closed until navigator-svelte FEAT-1099 renders them;
+#: requires ``map-regions``).
+MAP_PARITY: Final[str] = "map-parity"
+#: FEAT-985 D1-D4, D6: the MapLayer props ``map-parity`` hides.
+MAP_PARITY_LAYER_PROPS: Final[tuple[str, ...]] = (
+    "label",
+    "categoryOrder",
+    "neutralValues",
+    "intensityField",
+    "markerShape",
+    "toggle",
+    "visible",
+    "aggregate",
+)
+#: FEAT-985 D5: the Map props ``map-parity`` hides.
+MAP_PARITY_MAP_PROPS: Final[tuple[str, ...]] = ("legendPlacement", "baseLayerAttribution", "framing")
+#: FEAT-985 D8/D9: DataTable/Chart parity props (closed until navigator-svelte FEAT-1099 renders them).
+REPORT_PARITY: Final[str] = "report-parity"
+#: Root ``$defs`` the MapLayer ``aggregate`` model adds; stripped with it so the closed artifact keeps no orphan def.
+_MAP_PARITY_DEFS: Final[tuple[str, ...]] = ("MapAggregateHue", "MapAggregateMeasure", "MapLayerAggregate")
+_REPORT_PARITY_CHART_PROPS: Final[tuple[str, ...]] = ("categoryOrder", "neutralValues", "legendPosition", "seriesDomain")
+_REPORT_PARITY_TABLE_PROPS: Final[tuple[str, ...]] = ("groupSort", "totalRow", "totalLabel")
+#: FEAT-985 rev 0.4 (P6): dashboard parity (closed until navigator-svelte FEAT-1098 renders it; requires both gates above).
+DASHBOARD_PARITY: Final[str] = "dashboard-parity"
+#: FEAT-985 D18: the top-level props ``dashboard-parity`` hides per component (nested ones are stripped explicitly).
+DASHBOARD_PARITY_PROPS: Final[dict[str, tuple[str, ...]]] = {
+    "KPICard": ("sparkline",),
+    "Chart": ("tone", "legendValues"),
+    "DataTable": ("totalColumn", "compare"),  # + pivot.measures/delta, pivot totals, "compare" enum value (TASK-6196)
+    "Map": (),  # "us-insets" enum value; MapLayer: tone, splitFields, splitDomain (TASK-6197)
+}
+#: FEAT-985 D18: the openOverlay args ``dashboard-parity`` hides.
+_DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
+#: FEAT-985 D15: the MapLayer props ``dashboard-parity`` hides.
+_DASHBOARD_LAYER_PROPS: Final[tuple[str, ...]] = ("tone", "splitFields", "splitDomain")
+#: FEAT-985 D16/M10: components hidden as a whole (export, guide, validation) while their gate is closed.
+GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}
+
+
+def component_offered(name: str) -> bool:
+    """True unless ``name`` is a gated parrot component whose gate is closed (read at call time, D16)."""
+    feature = GATED_COMPONENTS.get(name)
+    return feature is None or _gate_open(feature)
+
+
+#: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
+_GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
+    MAP_PARITY: (MAP_REGIONS,),
+    DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),
+}
+
+
+def _gate_open(feature: str) -> bool:
+    """``feature`` is enabled and so is every gate it requires, transitively (read at call time, D16)."""
+    if feature not in ENABLED_FEATURES:
+        return False
+    return all(_gate_open(required) for required in _GATE_REQUIRES.get(feature, ()))
+
+
+def _single_enum_to_const(prop: Any) -> None:
+    """Turn every ``anyOf`` branch whose ``enum`` holds ONE value back into Pydantic's ``const`` form, in place."""
+    if not isinstance(prop, dict):
+        return
+    for branch in prop.get("anyOf") or []:
+        if isinstance(branch, dict) and isinstance(branch.get("enum"), list) and len(branch["enum"]) == 1:
+            branch["const"] = branch.pop("enum")[0]
+
+#: FEAT-1078 date tokens (YYYY, YY, M, MM, D, DD, MMM) joined by 1-3 non-alphanumeric separators.
+DATE_RECIPE_PATTERN: Final[str] = r"^(YYYY|YY|MMM|MM|M|DD|D)([^A-Za-z0-9]{1,3}(YYYY|YY|MMM|MM|M|DD|D))*$"
+
+DATE_RECIPE_SCHEMA: Final[dict[str, Any]] = {
+    "type": "string",
+    "pattern": DATE_RECIPE_PATTERN,
+    "description": "Date display/search recipe built from YYYY, YY, M, MM, D, DD, MMM, e.g. M/D/YYYY.",
+}
+
+FORMAT_RECIPE_SCHEMA: Final[dict[str, Any]] = {
+    "oneOf": [
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["date"],
+            "properties": {"date": DATE_RECIPE_SCHEMA},
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["display"],
+            "properties": {
+                "display": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "type": {"type": "string"},
+                        "format": {"type": "string"},
+                        "ratioInUnitRange": {"type": "boolean"},
+                    },
+                }
+            },
+        },
+    ]
+}
 
 
 TONE_THRESHOLDS_SCHEMA: Final[dict[str, Any]] = {
@@ -173,10 +312,14 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
     "select": {
         "type": "object",
         "additionalProperties": False,
-        "description": "Records the selected entity for a named scope; has no reader until master/detail ships.",
+        "description": (
+            "Records the selected entity for a named scope, read at /$selection/<scope>/key and "
+            "/$selection/<scope>/<contextKey>; re-selecting the same key clears it."
+        ),
         "properties": {
             "scope": {"type": "string", "description": "Name of the selection scope."},
             "key": _DYNAMIC_STRING,
+            "context": {"type": "object", "additionalProperties": _DYNAMIC_STRING},
         },
         "required": ["scope", "key"],
     },
@@ -192,6 +335,11 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
             "contentId": {**_COMPONENT_ID, "description": "Literal id of the overlay content root (no binding)."},
             "presentation": {"enum": ["modal", "drawer"], "default": "modal"},
             "title": _DYNAMIC_STRING,
+            "subtitle": {
+                **_DYNAMIC_STRING,
+                "description": "Shown under the title; /$event/... paths resolve as for `title`.",
+            },
+            "size": {"enum": ["narrow", "wide"], "description": "narrow ~520 px or wide ~1,180 px; default width if omitted."},
             "filters": {
                 "type": "array",
                 "items": {
@@ -245,6 +393,25 @@ for _name in DEFINED_REACTIONS:
     )
 
 
+DRILL_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "In-place drill: clicking a category regroups this chart by the next level (needs row-level data).",
+    "properties": {
+        "levels": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 2,
+            "maxItems": 4,
+            "uniqueItems": True,
+        },
+        "breadcrumb": {"type": "boolean", "default": True},
+        "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "countDistinct"], "default": "sum"},
+    },
+    "required": ["levels"],
+}
+
+
 def reaction_args_schema(name: str) -> dict[str, Any]:
     """Return a deep copy of the argument schema of reaction ``name``.
 
@@ -252,6 +419,28 @@ def reaction_args_schema(name: str) -> dict[str, Any]:
         KeyError: If ``name`` is not one of :data:`DEFINED_REACTIONS`.
     """
     return copy.deepcopy(_ARGS[name])
+
+
+def offered_reaction_args(name: str) -> dict[str, Any]:
+    """Args schema of reaction ``name`` limited to the enabled phase (FEAT-983 D4, D6).
+
+    ``back`` loses ``widget`` while ``drill`` is closed; ``clear.scope`` offers ``selection`` and ``drill``
+    only with their features. Read lazily from ``ENABLED_FEATURES``; never mutates ``_ARGS``.
+
+    Raises:
+        KeyError: If ``name`` is not one of :data:`DEFINED_REACTIONS`.
+    """
+    schema = copy.deepcopy(_ARGS[name])
+    props = schema.get("properties", {})
+    if name == "back" and "drill" not in ENABLED_FEATURES:
+        props.pop("widget", None)
+    if name == "openOverlay" and not _gate_open(DASHBOARD_PARITY):
+        for arg in _DASHBOARD_OVERLAY_ARGS:
+            props.pop(arg, None)
+    if name == "clear" and isinstance(props.get("scope"), dict):
+        extra = [value for value in ("selection", "drill") if value in ENABLED_FEATURES]
+        props["scope"]["enum"] = ["filters", "all", *extra]
+    return schema
 
 
 def _action_schema() -> dict[str, Any]:
@@ -307,6 +496,24 @@ def interactions_schema(component: str, *, enabled_only: bool = True) -> dict[st
     return {"type": "object", "additionalProperties": False, "properties": props}
 
 
+def _is_indicator_branch(branch: dict[str, Any]) -> bool:
+    """True for the ``formats`` branch whose ``kind`` is the constant ``indicator``."""
+    kind = branch.get("properties", {}).get("kind")
+    return isinstance(kind, dict) and kind.get("const") == "indicator"
+
+
+def _drop_enum_values(prop: Any, values: tuple[str, ...]) -> None:
+    """Remove ``values`` from a prop's ``enum`` (top level or any ``anyOf`` branch), in place, order kept."""
+    if not isinstance(prop, dict):
+        return
+    if isinstance(prop.get("enum"), list):
+        prop["enum"] = [v for v in prop["enum"] if v not in values]
+    branches = prop.get("anyOf")
+    if isinstance(branches, list):
+        for branch in branches:
+            _drop_enum_values(branch, values)
+
+
 def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     """Return the schema of ``component`` limited to what is offered in the enabled phase.
 
@@ -318,30 +525,123 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         return out
     if component == "KPICard" and "cross-filter" not in ENABLED_FEATURES:
         props.pop("aggregate", None)
+    if component == "Chart" and "drill" not in ENABLED_FEATURES:
+        props.pop("drill", None)
     if "interactions" in props or component in EVENT_REACTIONS:
         narrowed = interactions_schema(component)
         if narrowed is None:
             props.pop("interactions", None)
         else:
             props["interactions"] = narrowed
+    if component == "Chart" and MICRO_CHARTS not in ENABLED_FEATURES:
+        _drop_enum_values(props.get("variant"), MICRO_CHART_VARIANTS)
     if component == "DataTable" and isinstance(props.get("groupBy"), dict):
         props["groupBy"]["maxItems"] = max_group_levels()
+    if component == "FilterBar" and FILTERBAR_V2 not in ENABLED_FEATURES:
+        from parrot.outputs.a2ui.catalog.parrot.filterbar import (  # local: gate read at call time, no import cycle
+            FILTERBAR_LEGACY_ITEM_SCHEMA,
+            FILTERBAR_V2_BAR_PROPS,
+        )
+
+        for name in FILTERBAR_V2_BAR_PROPS:
+            props.pop(name, None)
+        filters = props.get("filters")
+        if isinstance(filters, dict):
+            filters["items"] = copy.deepcopy(FILTERBAR_LEGACY_ITEM_SCHEMA)
+    if component == "DataTable" and FILTERBAR_V2 not in ENABLED_FEATURES:
+        column = out.get("$defs", {}).get("TableColumn", {})
+        if isinstance(column.get("properties"), dict):
+            column["properties"].pop("dateFormat", None)
+    if component == "DataTable" and GROUPED_INTERACTIONS not in ENABLED_FEATURES:
+        formats = props.get("formats")
+        branches = formats.get("additionalProperties", {}).get("oneOf") if isinstance(formats, dict) else None
+        if isinstance(branches, list):
+            formats["additionalProperties"]["oneOf"] = [
+                b for b in branches if not (isinstance(b, dict) and _is_indicator_branch(b))
+            ]
+    if component == "DataTable" and MICRO_CHARTS not in ENABLED_FEATURES:
+        pivot = props.get("pivot")
+        pivot_props = pivot.get("properties") if isinstance(pivot, dict) else None
+        if isinstance(pivot_props, dict):
+            for name in MICRO_PIVOT_PROPS:
+                pivot_props.pop(name, None)
+    if component == "DataTable" and RATIO_SUBTOTALS not in ENABLED_FEATURES:
+        measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
+        measure_props = measure.get("properties") if isinstance(measure, dict) else None
+        if isinstance(measure_props, dict):
+            aggregate = measure_props.get("aggregate")
+            if isinstance(aggregate, dict) and isinstance(aggregate.get("enum"), list):
+                aggregate["enum"] = [a for a in aggregate["enum"] if a != "ratio"]
+            measure_props.pop("numerator", None)
+            measure_props.pop("denominator", None)
+    if component == "Map" and MAP_REGIONS not in ENABLED_FEATURES:
+        layer = out.get("$defs", {}).get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_REGION_PROPS:
+                layer["properties"].pop(name, None)
+    if component == "Map" and not _gate_open(MAP_PARITY):
+        for name in MAP_PARITY_MAP_PROPS:
+            props.pop(name, None)
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in MAP_PARITY_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        for name in _MAP_PARITY_DEFS:
+            defs.pop(name, None)
+    if component == "Chart" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_CHART_PROPS:
+            props.pop(name, None)
+        _drop_enum_values(props.get("pointLabels"), ("value-pct",))
+        _single_enum_to_const(props.get("pointLabels"))
+    if component == "DataTable" and not _gate_open(REPORT_PARITY):
+        for name in _REPORT_PARITY_TABLE_PROPS:
+            props.pop(name, None)
+        measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
+        if isinstance(measure, dict) and isinstance(measure.get("properties"), dict):
+            measure["properties"].pop("decimals", None)
+    if not _gate_open(DASHBOARD_PARITY):
+        for name in DASHBOARD_PARITY_PROPS.get(component, ()):
+            props.pop(name, None)
+    if component == "DataTable" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("variant"), ("compare",))
+        pivot = props.get("pivot")
+        if isinstance(pivot, dict):
+            if isinstance(pivot.get("properties"), dict):
+                pivot["properties"].pop("measures", None)
+                pivot["properties"].pop("delta", None)
+            pivot["required"] = ["rows", "column", "measure"]
+    if component == "Map" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("framing"), ("us-insets",))
+        defs = out.get("$defs", {})
+        layer = defs.get("MapLayer", {})
+        if isinstance(layer.get("properties"), dict):
+            for name in _DASHBOARD_LAYER_PROPS:
+                layer["properties"].pop(name, None)
+        defs.pop("MapSplitField", None)
     return out
 
 
-_GATED_PROSE = re.compile(r"\u27e6(!?)([a-z*-]+)\|(.*?)\u27e7", re.DOTALL)
+_GATED_PROSE = re.compile(r"\u27e6([a-z0-9*!+-]+)\|(.*?)\u27e7", re.DOTALL)
 
 
 def render_instructions(text: str) -> str:
     """Resolve the phase-gated segments of a component's ``INSTRUCTIONS`` against the current gate.
 
     A segment is written ``\u27e6feature|text\u27e7`` (kept when ``feature`` is enabled; ``*`` means any feature),
-    or ``\u27e6!feature|text\u27e7`` (kept when it is not). Read at call time, never snapshotted (D16).
+    or ``\u27e6!feature|text\u27e7`` (kept when it is not). Terms may be joined with ``+``
+    (``\u27e6cross-filter+!grouped-interactions|text\u27e7``): the segment is kept when every term holds.
+    Read at call time, never snapshotted (D16).
     """
 
+    def _term(term: str) -> bool:
+        negate = term.startswith("!")
+        feature = term.lstrip("!")
+        on = bool(ENABLED_FEATURES) if feature == "*" else _gate_open(feature)
+        return on != negate
+
     def _pick(match: re.Match[str]) -> str:
-        negate, feature, body = match.groups()
-        on = bool(ENABLED_FEATURES) if feature == "*" else feature in ENABLED_FEATURES
-        return body if on != bool(negate) else ""
+        condition, body = match.groups()
+        return body if all(_term(term) for term in condition.split("+")) else ""
 
     return _GATED_PROSE.sub(_pick, text)

@@ -283,6 +283,8 @@ def export_catalog_definition(
     """
     from parrot.outputs.a2ui.catalog.parrot._interactions import (
         DEFINED_REACTIONS,
+        component_offered,
+        offered_reaction_args,
         offered_schema,
         shipped_reactions,
     )
@@ -305,6 +307,8 @@ def export_catalog_definition(
     for definition in list_components():
         if definition.catalog_id != catalog_id or definition.is_primitive:
             continue
+        if catalog_id == DEFAULT_CATALOG_ID and not component_offered(definition.name):
+            continue  # FEAT-985 M10: a gated component is absent while its gate is closed
         schema: dict[str, Any] = dict(definition.schema_) if definition.schema_ else {"type": "object"}
         if catalog_id == DEFAULT_CATALOG_ID:
             schema = offered_schema(definition.name, schema)  # lazy phase gating (D16)
@@ -319,9 +323,14 @@ def export_catalog_definition(
             continue
         if fn_definition.name in DEFINED_REACTIONS and fn_definition.name not in shipped_reactions():
             continue  # defined, not offered (D16)
+        args_schema = (
+            offered_reaction_args(fn_definition.name)
+            if catalog_id == DEFAULT_CATALOG_ID and fn_definition.name in DEFINED_REACTIONS
+            else fn_definition.args_schema
+        )
         functions[fn_definition.name] = function_document(
             fn_definition.name,
-            fn_definition.args_schema,
+            args_schema,
             catalog_id=catalog_id,
             return_type=fn_definition.return_type,
             allowed_callers=fn_definition.allowed_callers,

@@ -38,7 +38,7 @@ from parrot.knowledge.wiki.schema.graph_models import (
 from parrot.knowledge.wiki.schema.graph_runtime import GraphQueryRuntime
 from parrot.knowledge.wiki.schema.graph_service import DatabaseGraphService
 from parrot.knowledge.wiki.schema.store import SchemaStore
-
+from parrot.knowledge.wiki.store import WikiPageRecord
 
 def _limits(**overrides: int) -> GraphLimits:
     """Return small explicit host-owned budgets."""
@@ -346,6 +346,26 @@ async def test_refresh_partial_failure_and_idempotence(store: SchemaStore) -> No
     assert current.failed_objects[beta.node_id] == "catalog_read_failed"
 
 
+async def test_service_passes_the_declared_legacy_origin(store: SchemaStore) -> None:
+    """A connection's declared legacy origin reaches the first publication guard."""
+    table = _table("orders", ("id",))
+    await store.initialize_graph()
+    await store.upsert_pages(
+        [
+            WikiPageRecord(
+                concept_id="table:legacy_alias/public.orders", category="table", source_id="schema:legacy_alias"
+            )
+        ]
+    )
+    connection = _connection().model_copy(update={"legacy_origin": "legacy_alias"})
+    service = DatabaseGraphService(store, (connection,), _limits(), _Enricher())  # type: ignore[arg-type]
+    service._adapters["warehouse"] = _BuildAdapter([_scan((table,))])  # type: ignore[assignment]
+
+    with pytest.raises(GraphError) as caught:
+        await service.build("warehouse", sample_policy=_sample_policy(), access=_access((table,)))
+    assert caught.value.code == "migration_required"
+
+
 async def test_sampling_is_refused_before_any_io(store: SchemaStore) -> None:
     """A disabled policy builds; an enabled one is refused, even with full grants, before any scan or sample."""
     table = _table("orders", ("id", "customer_id"))
@@ -575,6 +595,11 @@ async def _governed(store: SchemaStore) -> tuple[TableNode, ...]:
         "(SELECT 1 FROM public.customers c WHERE c.id = o.customer_id)",
         "DROP TABLE public.orders",
         "SHOW search_path",
+        "SELECT id FROM public.orders TABLESAMPLE SYSTEM (10)",
+        "SELECT id FROM public.orders TABLESAMPLE BERNOULLI (5) REPEATABLE (1)",
+        "SELECT id FROM public.orders FOR SYSTEM_TIME AS OF '2024-01-01'",
+        "SELECT id FROM ONLY public.orders",
+        "SELECT t.id FROM (SELECT id FROM public.orders) AS t TABLESAMPLE SYSTEM (10)",
     ],
 )
 async def test_review_attacks_never_reach_the_engine(
@@ -613,6 +638,48 @@ async def test_governed_queries_still_run(store: SchemaStore, monkeypatch: pytes
 
     assert (await runtime.execute(_request(sql))).rows == ((1,),)
     assert len(sent) == 1
+
+
+async def test_cte_in_another_scope_does_not_mask_a_real_table(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CTE name visible only in a derived table does not hide an unqualified real table elsewhere."""
+    tables = await _governed(store)
+    runtime, sent = _pg_runtime(store, _access(tables, functions=frozenset({"count"})), monkeypatch)
+    sql = (
+        "SELECT (SELECT count(*) FROM vault) AS n, x.id "
+        "FROM (WITH vault AS (SELECT id FROM public.orders) SELECT id FROM vault) AS x"
+    )
+
+    report = await runtime.validate(_request(sql))
+
+    assert (report.valid, report.code) == (False, "unsupported_source")
+    with pytest.raises(GraphError):
+        await runtime.execute(_request(sql))
+    assert sent == []
+
+
+async def test_bigquery_table_modifiers_are_denied(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sampling and time travel are outside the BigQuery subset and never reach the transport."""
+    runtime, transport = await _bigquery_runtime(store, monkeypatch)
+    for sql in (
+        "SELECT a FROM ds.pub TABLESAMPLE SYSTEM (10 PERCENT)",
+        "SELECT a FROM ds.pub FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'",
+    ):
+        report = await runtime.validate(_request(sql))
+        assert report.code == "unsupported_sql"
+    assert transport.queries == []
+
+
+async def test_bigquery_qualified_table_named_like_a_cte_is_catalog_qualified(
+    store: SchemaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A schema-qualified table is physical even when a CTE has the same name."""
+    runtime, _transport = await _bigquery_runtime(store, monkeypatch)
+
+    report = await runtime.validate(_request("WITH pub AS (SELECT a FROM ds.pub) SELECT a FROM ds.pub"))
+
+    assert (report.valid, report.code) == (True, "ok")
 
 
 async def test_revoked_star_column_and_user_type_deny(store: SchemaStore, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1032,10 +1099,32 @@ async def test_annotate_table_rejects_invalid_input(store: SchemaStore) -> None:
         {"table_id": table.node_id, "description": "x" * 241},
         {"table_id": table.node_id, "description": "Known description.", "support_refs": (foreign.node_id,)},
         {"table_id": table.node_id, "description": "Known description.", "support_refs": ()},
+        {"table_id": table.node_id, "description": "First paragraph.\n\nSecond paragraph."},
+        {"table_id": table.node_id, "description": "Known description.", "author": ""},
+        {"table_id": table.node_id, "description": "Known description.", "author": "   "},
+        {"table_id": table.node_id, "description": "Known description.", "author": "a" * 65},
+        {"table_id": table.node_id, "description": "Known description.", "author": "oper\nator"},
     )
     for request in invalid:
         with pytest.raises(GraphError) as caught:
-            await service.annotate_table("warehouse", author="operator", **request)
+            await service.annotate_table("warehouse", **{"author": "operator", **request})
         assert caught.value.code == "invalid_request"
         assert "Known description." not in str(caught.value)
         assert (await store.read_graph("warehouse")).revision == 1
+
+
+async def test_annotate_table_collapses_one_paragraph_and_strips_author(store: SchemaStore) -> None:
+    """Single line breaks inside one paragraph collapse, and the recorded author is stripped."""
+    table = _table("orders", ("id", "customer_id"))
+    await _publish(store, _snapshot((table,)))
+    enricher = _Enricher()
+    enricher.taxonomy = SimpleNamespace(version="taxonomy-v1", categories=())
+    service = DatabaseGraphService(store, (_connection(),), _limits(), enricher)  # type: ignore[arg-type]
+
+    await service.annotate_table(
+        "warehouse", table.node_id, author="  operator  ", description="Host maintained\norders."
+    )
+
+    annotated = await store.read_graph("warehouse")
+    assert annotated.tables[0].description == "Host maintained orders."
+    assert annotated.tables[0].description_evidence[0].detail == "host annotation by operator"

@@ -83,6 +83,8 @@ X-Parrot-Stream: chunked-aimessage+suggestions
    - `sources` (array; empty when sources are excluded)
    - `tool_calls` (array; empty when tool calls are excluded)
    - `a2ui_envelope` (object, optional)
+   - `data` (any JSON value, optional — only when the turn has data)
+   - `data_omitted` (string, optional — `"not_serializable"` when the turn had data that could not be encoded)
    - `suggestions` (array, optional, only when `suggestions_trailer: false`)
 4. **Trailer 1** (optional) — `b"\n\x00"` + JSON with keys:
    - `auth_required` (object)
@@ -92,9 +94,44 @@ X-Parrot-Stream: chunked-aimessage+suggestions
    - `suggestions` (array)
    - `turn_id` (string)
 
+**Where `data` comes from.** `data` is the turn's `AIMessage.data`. The agent sets it; when it does not, `BaseBot.ask_stream` fills it from the last tool call that has a result and no error, provided `return_sources` is true (the same rule as the non-streaming `ask()`). A DataFrame is sent as a list of row records and a Pydantic model as its JSON dump (`model_dump(mode="json")`); any other value is sent as is. When the turn has no data, neither key is present. When the value cannot be JSON-encoded, `data` is omitted, `data_omitted` is `"not_serializable"`, a warning with the type name (never the value) is logged, and the stream still completes with `message` and `done`. `data` is not scanned by output guardrails.
+
 #### Error frame
 
-When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). That string is the fixed message `"Internal streaming error"` in both framings; the exception text and traceback are logged only, never sent to the client.
+When the stream fails, the final frame is `b"\n\x00"` + JSON with key `error` (string). For an unexpected exception that string is the fixed message `"Internal streaming error"` in both framings; the exception text and traceback are logged only, never sent to the client. When the agent raised a `PublicAgentError` (see [Public errors](#public-errors)), the trailer carries its `error` (message), `code` and `details` instead. A successful raw stream ends with the NUL-separated envelope (and any optional trailers) and EOF; raw framing has no `done`. A failed raw stream ends with the NUL `error` trailer and EOF.
+
+#### Public errors
+
+An agent reports a failure to its client on purpose by raising `PublicAgentError`:
+
+```python
+from parrot.exceptions import PublicAgentError
+
+raise PublicAgentError(
+    "The document changed while the turn ran",
+    code="doc_conflict",          # ^[a-z][a-z0-9_]{0,63}$
+    details={"revision": 3},      # JSON object, optional
+    status=409,                   # 400-599, default 422; used by the non-streaming responses
+)
+```
+
+`code` and `status` are validated at construction (`ValueError`). **Everything on the error is sent to the client**: never put secrets, internal identifiers, paths or raw exception text in it. `details` that cannot be serialized to JSON are replaced by `{}` and the fact is logged.
+
+`parrot.exceptions.find_public_error(exc)` also finds a public error in the `__cause__` / `__context__` chain of another exception (at most 8 links), so a wrapped one is still delivered.
+
+| Path | Unexpected exception | `PublicAgentError` |
+|---|---|---|
+| SSE `error` frame | `{"error": "Internal streaming error", "turn_id": ...}` | `{"error": "<message>", "code": "...", "details": {...}, "turn_id": "..."}` |
+| raw framing trailer | `\n\x00{"error": "Internal streaming error"}` | `\n\x00{"error": "<message>", "code": "...", "details": {...}}` |
+| non-streaming (`ask` / `followup`) | propagates as before | HTTP `status` of the error, JSON `{"message": "<message>", "code": "...", "details": {...}}` |
+| agent method (`method_name`, foreground) | HTTP 500 `Error calling method ...: <exc>` (unchanged) | same status and JSON as non-streaming |
+| HITL resume | HTTP 500 `resume failed: <exc>` (unchanged) | same status and JSON as non-streaming |
+
+- **Precedence.** `SessionDeletedError`, `HydrationUnavailableError`, `AuthorizationRequired`, `CredentialRequired` and `HumanInteractionInterrupt` keep their dedicated reply even when they wrap a `PublicAgentError` (`find_public_error` returns None for them).
+- **Raised inside the model stream.** `BaseBot.ask_stream` saves the partial turn and re-raises a public error, so the client receives the `error` frame, not `message` + `done`. Ordinary model errors keep the fallback `AIMessage`.
+- **Model fallback.** With a resilience policy (or contrastive mode) a public error is never absorbed by the secondary model: it reaches the client.
+- **`background=true` agent methods** keep their acknowledgement; a later public error is only logged.
+- **Scope.** The REST voice endpoint (`AgentVoiceTalk`) inherits all of this. The WebSocket and realtime voice handlers, `A2UIHandler`, `InfographicTalk` and `AgentTranscribeOnly` do not.
 
 ### Server-Sent Events framing
 
@@ -132,7 +169,7 @@ The JSON is on a single line; `json_encoder` ensures no newline splits the frame
 | `auth_required` | `{"auth_required": {...}, "turn_id": "...", "retry_safe": true}` | after `message`, only when the turn collected an auth requirement |
 | `suggestions` | `{"suggestions": [...], "turn_id": "..."}` | after `auth_required`, only with `suggestions_trailer: true` and a non-empty list |
 | `done` | `{}` | last frame of a successful stream |
-| `error` | `{"error": "Internal streaming error", "turn_id": "..."}` | last frame of a failed stream; no `done` follows |
+| `error` | `{"error": "Internal streaming error", "turn_id": "..."}`, or for a public error `{"error": "<message>", "code": "...", "details": {...}, "turn_id": "..."}` | last frame of a failed stream; no `done` follows |
 
 #### Order
 
@@ -174,6 +211,20 @@ Additional fields per event type:
 #### Keep-alive
 
 While the `ask_stream` loop runs, a background task writes the SSE comment `: keep-alive\n\n` each time `KEEPALIVE_SECONDS` (25 s) pass with no tool event to write. The comment is ignored by SSE parsers. The timer is reset by tool events only, not by text chunks. No keep-alive is written after the flush that precedes the `message` event, and none in chunked mode.
+
+#### Client disconnects
+
+By default, when the client leaves mid-stream the next chunk write raises, the handler stops reading `ask_stream` and the turn is abandoned: the agent never produces its final message nor runs its end-of-turn work.
+
+An agent opts in to finishing the turn with the class attribute `finish_turn_on_disconnect = True` (on `AbstractBot`, default `False`). When a chunk write (or its drain) raises a `ConnectionError` on an opted-in agent, the handler:
+
+- keeps reading `ask_stream` until it ends, so the agent finishes and records the turn;
+- writes nothing more: no chunk, `tool_event`, keep-alive, `message`, `auth_required`, `suggestions`, `done` or `error` frame, and it does not call `write_eof`; the avatar speaker is fed nothing more and is closed;
+- stops the SSE tool-event writer and drops new lifecycle events;
+- cancels a deferred suggestions task (`suggestions_trailer`) and waits for it, since nobody is left to receive the chips;
+- logs one INFO line with the agent name and turn id. A failure of the agent after the client left is logged as usual and nothing is written.
+
+Limits: only a `ConnectionError` on a chunk write counts as a disconnect. When the application enables aiohttp `handler_cancellation`, the server cancels the handler on disconnect and the turn is cancelled as before. The server sets no time limit on a turn that continues without a client: the agent needs its own deadline.
 
 #### Turn id
 
@@ -263,7 +314,7 @@ Browser `EventSource` cannot be used because it only supports GET requests, and 
 - **Keep-alives** — exist only in SSE mode and only while the agent runs (before the `message` event). The chunked framing sends no keep-alives.
 - **Admin UI** — still uses the chunked framing; it does not support SSE.
 - **`AgentTranscribeOnly`** — never streams; it only transcribes and returns a JSON response.
-- **Error messages** — in SSE mode, the `error` event carries a fixed message `"Internal streaming error"` and the turn ID; the exception text is logged only, never sent to the client.
+- **Error messages** — for an unexpected exception the `error` event carries the fixed message `"Internal streaming error"` and the turn ID; the exception text is logged only, never sent to the client. A `PublicAgentError` is the exception: its message, `code` and `details` are sent (see [Public errors](#public-errors)).
 - **Tool events** — are real-time and every `tool_event` precedes the `message` event. They are emitted on the global lifecycle registry and filtered by a per-request scope the server mints, so requests that reuse a `message_id` never see each other's tools. A call's `started` frame is written before its `finished` or `failed` frame.
 - **Slow clients** — shutdown waits up to five seconds for queued tool events and an active keep-alive write. On timeout, the connection is aborted, discarding unsent data, before the writer is cancelled; the client may receive no terminal frame. Normal shutdown never cancels a shared transport drain waiter.
 - **Failed tools** — the `tool_event` failure message is `Tool execution failed`; private exception details stay in server logs.

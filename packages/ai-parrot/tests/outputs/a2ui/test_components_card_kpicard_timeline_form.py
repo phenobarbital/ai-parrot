@@ -324,3 +324,96 @@ def test_infocard_lower_backward_compatible_and_static_content():
     tree = _lower_info(title="T", eyebrow="E", asOf="2026-12-03")
     roles = [c.metadata.extensions.model_dump()["parrot_role"] for c in tree.child.children]
     assert roles == ["eyebrow", "title", "asof"]
+
+
+class TestKPICardBindableProps:
+    """FEAT-972 M8: ``trend`` / ``comparisonPeriod`` accept exactly ``{"path": <string>}``."""
+
+    def test_kpicard_trend_and_comparison_period_accept_binding(self):
+        from parrot.outputs.a2ui.catalog._model import component_model
+
+        model = component_model("KPICard")
+        bound = model.model_validate(
+            {"label": "L", "value": {"path": "/k/v"}, "trend": {"path": "/k/t"}, "comparisonPeriod": {"path": "/k/p"}}
+        )
+        assert bound.model_dump(exclude_none=True)["trend"] == {"path": "/k/t"}
+        surface = CreateSurface(
+            surfaceId="s",
+            catalogId="https://parrot.dev/catalogs/v1",
+            components=[
+                Component(
+                    id="root", component="KPICard", label="L", value=1, trend={"path": "/k/t"},
+                    comparisonPeriod={"path": "/k/p"},
+                )
+            ],
+            dataModel={"k": {"t": "up", "p": "vs Q2"}},
+        )
+        validate_envelope(surface)
+
+    @pytest.mark.parametrize("prop", ["trend", "comparisonPeriod"])
+    def test_kpicard_binding_schema_is_path_string_only(self, prop):
+        import jsonschema
+
+        schema = kpicard.KPICARD_SCHEMA["properties"][prop]
+        valid = jsonschema.Draft202012Validator(schema)
+        assert valid.is_valid({"path": "/a/b"})
+        for bad in ({"path": 1}, {"path": "/a", "extra": 1}, {}, {"call": "f"}, ["x"], 5):
+            assert not valid.is_valid(bad), bad
+
+    def test_kpicard_malformed_binding_degrades(self):
+        """A malformed binding is never rendered and never raises: it is absent for the Text fallback / extensions."""
+        comp = Component(
+            id="root", component="KPICard", label="L", value=1, trend={"path": 1}, comparisonPeriod={"path": 1}
+        )
+        tree = kpicard.KPICardComponent().lower(comp, {})
+        assert "parrot_comparison_period" not in tree.metadata.extensions.root
+        roles = {n.metadata.extensions.root.get("parrot_role") for n in tree.child.children if n.metadata}
+        assert "delta" not in roles
+
+    def test_kpicard_trend_literal_still_enum_checked(self):
+        from parrot.outputs.a2ui.catalog._conformance import validate_components
+        from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, ProducerOrigin
+
+        def run(trend):
+            return validate_components(
+                [Component(id="k", component="KPICard", label="L", value=1, trend=trend)],
+                origin=ProducerOrigin.LLM,
+                surface_catalog_id=DEFAULT_CATALOG_ID,
+                props_mode="raise",
+            )
+
+        assert [i["code"] for i in run("sideways")] == ["INVALID_PROP_VALUE"]
+        assert run("up") == []
+        assert run({"path": "/k/t"}) == []
+
+    def test_kpicard_lower_never_stringifies_binding(self):
+        comp = Component(
+            id="root", component="KPICard", label="L", value=1, delta=2, trend={"path": "/k/t"},
+            comparisonPeriod={"path": "/k/p"}, higherIsBetter=False,
+        )
+        tree = kpicard.KPICardComponent().lower(comp, {})
+        dumped = json.dumps(tree.model_dump(mode="json", exclude_none=True))
+        assert "/k/t" not in dumped and "/k/p" not in dumped
+        delta = next(n for n in tree.child.children if n.metadata and n.metadata.extensions.root.get("parrot_role") == "delta")
+        assert delta.metadata.extensions.root.get("parrot_trend") is None
+
+    def test_kpicard_bound_props_bake_then_lower(self):
+        from parrot.outputs.a2ui.baking import bake_envelope
+
+        surface = CreateSurface(
+            surfaceId="s",
+            catalogId="https://parrot.dev/catalogs/v1",
+            components=[
+                Component(
+                    id="root", component="KPICard", label="L", value=1, delta=2, trend={"path": "/k/t"},
+                    comparisonPeriod={"path": "/k/p"},
+                )
+            ],
+            dataModel={"k": {"t": "up", "p": "vs Q2"}},
+        )
+        baked = bake_envelope(surface)[0]
+        assert baked["trend"] == "up" and baked["comparisonPeriod"] == "vs Q2"
+        tree = kpicard.KPICardComponent().lower(Component.model_validate(baked), {})
+        assert tree.metadata.extensions.root["parrot_comparison_period"] == "vs Q2"
+        delta = next(n for n in tree.child.children if n.metadata and n.metadata.extensions.root.get("parrot_role") == "delta")
+        assert delta.metadata.extensions.root["parrot_trend"] == "up"

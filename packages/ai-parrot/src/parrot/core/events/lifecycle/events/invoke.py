@@ -45,6 +45,9 @@ class AfterInvokeEvent(LifecycleEvent):
         tenant: Optional server-resolved tenant identifier.
         user_id: Optional user identifier for usage attribution.
         session_id: Optional session identifier for correlation.
+        question: Full question of the turn (FEAT-971); in-process only.
+        response: Persisted answer text, None for structured-only output (FEAT-971); in-process only.
+        turn_id: Turn identifier, equal to the persisted turn's id (FEAT-971).
     """
 
     agent_name: str = ""
@@ -55,6 +58,9 @@ class AfterInvokeEvent(LifecycleEvent):
     tenant: Optional[str] = None  # FEAT-710: server-resolved tenant
     user_id: Optional[str] = None  # FEAT-710: per-user attribution
     session_id: Optional[str] = None  # FEAT-710: per-session correlation
+    question: Optional[str] = None  # FEAT-971: full question of the turn
+    response: Optional[str] = None  # FEAT-971: persisted answer text (None for structured-only output)
+    turn_id: Optional[str] = None  # FEAT-971: turn identifier for correlation
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,8 @@ class InvokeFailedEvent(LifecycleEvent):
         tenant: Optional server-resolved tenant identifier.
         user_id: Optional user identifier for usage attribution.
         session_id: Optional session identifier for correlation.
+        question: Full question of the failed turn (FEAT-971); in-process only.
+        turn_id: Turn identifier when assigned before the failure, else None (FEAT-971).
     """
 
     agent_name: str = ""
@@ -82,3 +90,11 @@ class InvokeFailedEvent(LifecycleEvent):
     tenant: Optional[str] = None
     user_id: Optional[str] = None
     session_id: Optional[str] = None
+    question: Optional[str] = None  # FEAT-971: full question of the failed turn
+    turn_id: Optional[str] = None  # FEAT-971: turn id when assigned before the failure
+
+
+#: FEAT-971 — conversation-content fields that every exporter ai-parrot ships drops.
+INVOKE_CONTENT_FIELDS: frozenset[str] = frozenset({"question", "response"})
+#: FEAT-971 — the events whose INVOKE_CONTENT_FIELDS exporters drop (BeforeInvokeEvent is NOT one).
+INVOKE_CONTENT_EVENTS: tuple[type, ...] = (AfterInvokeEvent, InvokeFailedEvent)

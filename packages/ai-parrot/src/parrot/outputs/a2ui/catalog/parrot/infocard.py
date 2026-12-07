@@ -27,8 +27,19 @@ INFOCARD_SCHEMA: dict[str, Any] = {
         "footer": {"type": "string"},
         "variant": {
             "type": "string",
-            "enum": ["default", "hero"],
-            "description": "`hero` = page header block rendered without a card frame; use one per page, first.",
+            "enum": ["default", "hero", "banner"],
+            "description": (
+                "`hero` = page header block rendered without a card frame; use one per page, first. "
+                "`banner` = a full-width section title strip; any number per page; `asOf`/`asOfLabel` apply."
+            ),
+        },
+        "titleStyle": {
+            "type": "string",
+            "enum": ["editorial", "plain"],
+            "description": (
+                "Hero title face. plain = the sans heading, upright, no underline; "
+                "editorial = serif italic bold underlined. Omitted = plain under System A."
+            ),
         },
         "eyebrow": {
             "type": "string",
@@ -44,6 +55,14 @@ INFOCARD_SCHEMA: dict[str, Any] = {
             "maxLength": LENGTH_CAPS["InfoCard.asOfLabel"],
             "description": "Label before the stamp; default 'Data as of'.",
         },
+        "logo": {
+            "type": "string",
+            "enum": ["tenant", "none"],
+            "description": (
+                "Hero only. tenant = the program's logo from its branding (the app-header logo), at the left of "
+                "the title; none or omitted = no logo. Never a URL."
+            ),
+        },
     },
     "required": ["title"],
 }
@@ -53,7 +72,13 @@ INFOCARD_INSTRUCTIONS = (
     "`subtitle`, `body`, `image`, `badge`, `footer`. "
     "Page header: `variant`='hero' renders a frameless header block (exactly one hero per page, first); "
     "add `eyebrow` (short uppercase line above the title, <= 48 chars), `asOf` (ISO-8601 'data as of' "
-    "stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). Display-only."
+    "stamp or a binding) and `asOfLabel` (default 'Data as of', <= 32 chars). "
+    "`variant`='banner' is a full-width section title strip (any number per page, e.g. "
+    "'Actuals as of October 2026'). "
+    "On a hero, set `titleStyle` 'editorial' only when the source's title is serif italic underlined; "
+    "omitted means 'plain' (sans, upright) under System A. "
+    "On a hero, set `logo` 'tenant' to show the program's logo left of the title (never an image URL). "
+    "Display-only."
 )
 
 

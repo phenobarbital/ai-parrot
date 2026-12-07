@@ -18,7 +18,13 @@ from pydantic import BaseModel, Field
 
 from parrot.auth.exceptions import AuthorizationRequired
 from parrot.outputs.a2ui.linked import has_data_sources
-from parrot.outputs.a2ui.linked.models import DerivedDataSource, LinkedDataSource, LinkedSource, LinkedSources
+from parrot.outputs.a2ui.linked.models import (
+    DerivedDataSource,
+    HostDataSource,
+    LinkedDataSource,
+    LinkedSource,
+    LinkedSources,
+)
 from parrot.outputs.a2ui.models import CreateSurface
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -124,20 +130,61 @@ class LinkedSurfaceService:
                 self.logger.warning("linked source %r (slug=%s, tenant=%s) denied for owner", key, src.slug, src.tenant)
                 raise
 
-    async def validate_for_persistence(self, envelope: CreateSurface, *, owner_pctx: "PermissionContext") -> None:
-        """No-op for baked envelopes (AC11); for linked ones: TOOL-origin validation + guard + owner check (AC14)."""
+    async def validate_for_persistence(
+        self, envelope: CreateSurface, *, owner_pctx: "PermissionContext", recipe_backed: bool = False
+    ) -> None:
+        """No-op for baked envelopes (AC11); for linked ones: TOOL-origin validation + guard + owner check (AC14).
+
+        Static sources (host-served, and every source depending on one) are never authorized or executed: each
+        needs a snapshot to be pinned. ``recipe_backed`` surfaces refuse host sources outright (FEAT-972).
+        """
         # function-local: linked/ must never import catalog/ at module import time (spec §7 one-way rule)
         from parrot.outputs.a2ui.catalog import ProducerOrigin, validate_envelope
-        from parrot.outputs.a2ui.catalog.base import CatalogValidationError
+        from parrot.outputs.a2ui.catalog.base import (
+            HOST_SOURCE_RECIPE_BACKED,
+            HOST_SOURCE_SNAPSHOT_REQUIRED,
+            CatalogValidationError,
+        )
+        from parrot.outputs.a2ui.linked.executor import static_source_keys
         from parrot.outputs.a2ui.linked.pytransform import validate_python_transform
 
         if not has_data_sources(envelope):
             return
         validate_envelope(envelope, origin=ProducerOrigin.TOOL)  # raises CatalogValidationError (→ 422 at caller)
-        await self._assert_sources_allowed(_sources(envelope), owner_pctx)
+        sources = _sources(envelope)
+        if recipe_backed:
+            hosts = [key for key, src in sources.items() if isinstance(src, HostDataSource)]
+            if hosts:
+                raise CatalogValidationError(
+                    "a recipe-backed surface cannot carry host_endpoint sources",
+                    issues=[
+                        {
+                            "code": HOST_SOURCE_RECIPE_BACKED,
+                            "path": f"parrot_data_sources.{key}",
+                            "message": f"host_endpoint source {key!r} cannot be persisted on a recipe-backed surface.",
+                        }
+                        for key in hosts
+                    ],
+                )
+        static = static_source_keys(sources)
+        data_model = envelope.data_model or {}
+        missing = [key for key in sources if key in static and not _has_snapshot(data_model, key, sources[key])]
+        if missing:
+            raise CatalogValidationError(
+                "static linked sources need a snapshot to be persisted",
+                issues=[
+                    {
+                        "code": HOST_SOURCE_SNAPSHOT_REQUIRED,
+                        "path": f"parrot_data_sources.{key}",
+                        "message": f"Static source {key!r} has no snapshot (snapshot_at and rows are required).",
+                    }
+                    for key in missing
+                ],
+            )
+        await self._assert_sources_allowed({k: s for k, s in sources.items() if k not in static}, owner_pctx)
 
         issues: list[dict[str, Any]] = []
-        for key, src in _sources(envelope).items():
+        for key, src in sources.items():
             if src.transform is None or src.transform.python is None:
                 continue
             for problem in validate_python_transform(src.transform.python):
@@ -157,18 +204,18 @@ class LinkedSurfaceService:
 
         if not has_data_sources(envelope):
             return envelope
-        sources = _sources(envelope)
+        from parrot.outputs.a2ui.linked.executor import static_source_keys
+
+        all_sources = _sources(envelope)
+        static = static_source_keys(all_sources)
+        sources = {key: src for key, src in all_sources.items() if key not in static}
+        if not sources:  # only static sources: nothing to authorize or execute
+            return envelope
         self._require_guard()
         await self._assert_sources_allowed(sources, owner_pctx)
 
         data_model = envelope.get("dataModel") or {}
-
-        def _has_snapshot(key: str, src: LinkedSource) -> bool:
-            root = data_model.get(key)
-            rows = root.get("rows") if isinstance(root, Mapping) else None
-            return src.snapshot_at is not None and isinstance(rows, list)
-
-        if sources and all(_has_snapshot(key, src) for key, src in sources.items()):
+        if all(_has_snapshot(data_model, key, src) for key, src in sources.items()):
             return envelope
 
         outcome = await execute_sources(
@@ -188,9 +235,11 @@ class LinkedSurfaceService:
         self, envelope: dict[str, Any], *, params: Mapping[str, Any], owner_pctx: "PermissionContext"
     ) -> RefreshOutcome:
         """Re-authorise, execute with overrides, patch successful sources; never persists (S11)."""
-        from parrot.outputs.a2ui.linked.executor import ERROR_STATUS, execute_sources
+        from parrot.outputs.a2ui.linked.executor import ERROR_STATUS, execute_sources, static_source_keys
 
-        sources = _sources(envelope)
+        all_sources = _sources(envelope)
+        static = static_source_keys(all_sources)
+        sources = {key: src for key, src in all_sources.items() if key not in static}
         await self._assert_sources_allowed(sources, owner_pctx)
 
         # `params` is the flat RefreshSurfaceRequest.params dict: a key naming a source with a mapping value is
@@ -221,7 +270,7 @@ class LinkedSurfaceService:
 
         patched = _patch(copy.deepcopy(envelope), outcome)
 
-        warnings: list[str] = []
+        warnings: list[str] = [f"source {key}: static" for key in all_sources if key in static]
         for key, result in outcome.outcomes.items():
             if result.error is not None:
                 warnings.append(f"source {key}: {result.error}")
@@ -259,9 +308,11 @@ class LinkedSurfaceService:
             LinkedGuardRequired: No data-plane guard is configured.
             AuthorizationRequired: ``pctx`` cannot read the requested source.
         """
-        from parrot.outputs.a2ui.linked.executor import ERROR_STATUS, execute_sources
+        from parrot.outputs.a2ui.linked.executor import ERROR_STATUS, execute_sources, static_source_keys
 
         sources = _sources(envelope)
+        if key in static_source_keys(sources):  # static: never authorized, never executed (FEAT-972)
+            return SourceFetchOutcome(key=key, error_status=404, error_code="source_not_found")
         src = sources.get(key)
         if not isinstance(src, LinkedDataSource):
             return SourceFetchOutcome(key=key, error_status=404, error_code="source_not_found")
@@ -293,6 +344,13 @@ class LinkedSurfaceService:
             snapshot_at=result.snapshot_at,
             warnings=warnings,
         )
+
+
+def _has_snapshot(data_model: Mapping[str, Any], key: str, src: LinkedSource) -> bool:
+    """True when ``src`` carries ``snapshot_at`` and ``dataModel[key].rows`` is a list."""
+    root = data_model.get(key)
+    rows = root.get("rows") if isinstance(root, Mapping) else None
+    return src.snapshot_at is not None and isinstance(rows, list)
 
 
 def _patch(envelope: dict[str, Any], outcome: "ExecutionOutcome") -> dict[str, Any]:

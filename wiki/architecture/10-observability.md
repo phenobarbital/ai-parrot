@@ -162,3 +162,82 @@ lost. AI-Parrot handles this automatically:
 >
 > Long-running processes (servers, the autonomous orchestrator) are
 > unaffected — they naturally yield between calls.
+
+## 10.5 Invoke events carry the turn (question, response, turn id)
+
+An in-process subscriber can write a complete turn log (prompt and reply) from the lifecycle events an
+agent already emits, without coupling to agent code. Two events gained fields:
+
+| Event | New fields |
+|---|---|
+| `AfterInvokeEvent` | `question`, `response`, `turn_id` |
+| `InvokeFailedEvent` | `question`, `turn_id` (no `response`: a failed turn has none) |
+
+All are `Optional[str]` with `None` defaults. `BeforeInvokeEvent.question` is unchanged (still cut to 512
+characters); the full question travels on the two events above.
+
+### Values
+
+| Field | Value |
+|---|---|
+| `question` | the complete `question` argument of the invocation |
+| `response` | the **persisted** answer text: after the OUTPUT guardrails in `ask` / `conversation` (an empty persisted string stays `""`); the streamed text in `ask_stream`. `None` when the client returned only structured output (a dict, a DataFrame, ...) — structured output is never stringified onto the event |
+| `turn_id` | the bot's own turn id, the one persisted. `ask_stream` stamps it on the final `AIMessage` as well, whatever id the client minted. On `InvokeFailedEvent` it is `None` when the failure precedes its assignment |
+
+Extraction never fails a turn: any attribute that cannot be read yields `None` for that field.
+
+### Where the content does and does not travel
+
+`question` and `response` are conversation content and stay in-process. They are named in
+`INVOKE_CONTENT_FIELDS` (and the events they are dropped from in `INVOKE_CONTENT_EVENTS`), both in
+`parrot.core.events.lifecycle.events.invoke`. Every exporter ai-parrot ships drops them and keeps `turn_id`:
+
+| Exporter | Behaviour |
+|---|---|
+| Usage fan-out to the EventBus (`observability/fanout.py`) | `question` and `response` are in the forward denylist |
+| Autonomous ledger (`LedgerEvent.from_lifecycle`) | removed from `event_data` for `AfterInvokeEvent` / `InvokeFailedEvent` only; `BeforeInvokeEvent.question` is still stored as before |
+| `parrot.core.events.lifecycle.WebhookSubscriber` | posts them as `null` (same body shape, signature and retry behaviour) |
+
+Import `WebhookSubscriber` from `parrot.core.events.lifecycle`, not from `navigator_eventbus`: the
+upstream class posts `event.to_dict()` verbatim. A host that imports the upstream class, or that serializes
+whole events with its own subscriber, must drop `INVOKE_CONTENT_FIELDS` itself or accept storing the
+conversation content.
+
+### Terminal-event rule
+
+Each LLM invocation of `ask`, `ask_stream` and `conversation` emits exactly one of `AfterInvokeEvent` /
+`InvokeFailedEvent`, and every subscriber receives it even if the calling task is cancelled meanwhile.
+
+- `AfterInvokeEvent` is emitted last, once the turn is final: guardrails ran, the turn was persisted and every
+  step whose failure reaches the caller (LLM close, context-manager exits, inline suggestions) completed.
+- An exception that propagates out of the method, or a cancellation before that point, emits
+  `InvokeFailedEvent` (`error_type="CancelledError"` for a cancellation).
+- A stream closed by the caller emits `InvokeFailedEvent(error_type="GeneratorExit", error_message="Closed by caller")`.
+- An LLM error absorbed by `ask_stream` into a fallback message is a completed turn and emits `AfterInvokeEvent`.
+- An INPUT-guardrail-blocked request, and deterministic slash-command / direct-skill replies (`/skills`), make no
+  LLM call and emit no invoke event at all.
+
+### Writing a turn log
+
+```python
+from parrot.core.events.lifecycle.events import AfterInvokeEvent, InvokeFailedEvent
+
+
+async def log_turn(event: AfterInvokeEvent | InvokeFailedEvent) -> None:
+    ok = isinstance(event, AfterInvokeEvent)
+    await turn_store.write(
+        turn_id=event.turn_id,
+        user_id=event.user_id,
+        session_id=event.session_id,
+        question=event.question,
+        response=event.response if ok else None,
+        status="ok" if ok else event.error_type,
+    )
+
+
+bot.events.subscribe(AfterInvokeEvent, log_turn)
+bot.events.subscribe(InvokeFailedEvent, log_turn)
+```
+
+`TurnCompletedEvent` (FEAT-886) carries the saved turn too, but it is published to the turn bus only, never
+to the lifecycle `EventRegistry`, and it is not emitted for failed turns; it is not the audit event.
