@@ -226,8 +226,15 @@ def _invoke_batch_id(tmp_path: Path, receipt: LedgerReceipt | None):
         return CliRunner().invoke(
             ledger,
             [
-                "outbox", "integrate", "--repo-root", str(tmp_path), "--ledger-dir", str(tmp_path),
-                "--batch-id", _batch().batch_id, "--json",
+                "outbox",
+                "integrate",
+                "--repo-root",
+                str(tmp_path),
+                "--ledger-dir",
+                str(tmp_path),
+                "--batch-id",
+                _batch().batch_id,
+                "--json",
             ],
         )
 
@@ -307,3 +314,32 @@ def test_delivery_report_labels_skipped_ids_as_events(capsys: pytest.CaptureFixt
     output = capsys.readouterr().out
     assert "skipped redundant event(s): close-event, unclaim-event" in output
     assert "redundant close(s)" not in output
+
+
+@pytest.mark.parametrize(
+    ("error_code", "expected"),
+    [
+        ("sandbox-host-only", "run it from a host shell"),
+        ("push-guarded", "git -C /repo config --show-origin --get-all remote.origin.pushurl"),
+    ],
+)
+def test_delivery_report_hints_guard_and_sandbox_refusals(
+    capsys: pytest.CaptureFixture[str], error_code: str, expected: str
+) -> None:
+    """issue:f35f51d21b25 — a refusal caused by the push guard or the sandbox names its remedy."""
+    from parrot.knowledge.wiki.cli import _emit_delivery_reports
+
+    report = LedgerDeliveryReport(
+        status="pending",
+        batch_id="123e4567-e89b-42d3-a456-426614174000",
+        attempts=0,
+        remote_head=None,
+        commit_sha=None,
+        added=0,
+        remaining=1,
+        error_code=error_code,
+    )
+    _emit_delivery_reports([report], False, "/repo")
+    output = capsys.readouterr().out
+    assert f"error: {error_code}" in output
+    assert "hint:" in output and expected in output

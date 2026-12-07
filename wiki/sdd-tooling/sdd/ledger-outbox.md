@@ -63,6 +63,12 @@ Never restore the whole `sdd/ledger/` directory: ID allocation and archives are 
 
 Retry the immutable batch with `wikitoolkit ledger outbox integrate --repo-root <worktree> --batch-id <id>`. Remote verification makes a push that succeeded before a crash idempotent and writes its receipt only after the content is confirmed.
 
+### Push guard and the worker sandbox
+
+`integrate` pushes, so it runs only on the host. Inside an SDD worker sandbox it refuses with `sandbox-host-only` (exit 2) before any git work and leaves the batch sealed for the host.
+
+On the host, `--repo-root` may name a feature worktree that a sandboxed worker used. The temporary delivery checkout is created from the primary checkout, so it never inherits that worktree's `remote.origin.pushurl=no_push` guard (FEAT-813, issue:f35f51d21b25). If the guard sits in the shared git config or the primary checkout's `config.worktree`, delivery stops with `push-guarded` (exit 2) before it commits, and the text output prints the command that shows where the push URL is set. Where a push may run at all: `.claude/rules/worktree-management.md` § Where a push may run.
+
 ### Source machine unavailable
 
 Undelivered events exist only in that machine's journal and outbox. Recover them from its backup of `<ledger-dir>/events.jsonl` and `<ledger-dir>/outbox/`; a feature PR is not a backup of unshipped ledger data.
