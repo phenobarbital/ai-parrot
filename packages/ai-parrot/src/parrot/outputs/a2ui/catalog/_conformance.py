@@ -52,7 +52,11 @@ from parrot.outputs.a2ui.catalog.base import (
     ProducerOrigin,
 )
 from parrot.outputs.a2ui.catalog.basic import BASIC_CATALOG_ID
-from parrot.outputs.a2ui.catalog._conformance_map import _check_map_layers  # FEAT-982 D5 (re-exported for tests)
+from parrot.outputs.a2ui.catalog._conformance_map import (  # FEAT-982 D5 (re-exported for tests); FEAT-985 D2 list rule
+    _LIST_CAPS,
+    _check_map_layers,
+    _list_problem,
+)
 from parrot.outputs.a2ui.catalog.parrot import _interactions as _ix
 from parrot.outputs.a2ui.catalog.parrot._interactions import (
     DEFINED_REACTIONS,
@@ -369,6 +373,93 @@ def _check_pivot_gate(comp: dict[str, Any], findings: list[_Finding]) -> None:
             )
 
 
+def _drop_nested(
+    comp: dict[str, Any], holder: dict[str, Any], key: str, code: str, why: str, path: str, findings: list[_Finding]
+) -> None:
+    """Pop ``holder[key]`` and record one ``dropped`` finding at ``path``."""
+    holder.pop(key, None)
+    message = f"{comp.get('component')} (id={comp.get('id')!r}) {path} dropped: {why}."
+    findings.append(_finding(code, message, comp, path, "dropped"))
+
+
+def _group_sort_problem(value: Any, fields: set[str]) -> str | None:
+    if not isinstance(value, dict) or set(value) - {"by", "dir"}:
+        return "groupSort must be an object with by/dir only"
+    by = value.get("by")
+    if not isinstance(by, str) or (by != "label" and by not in fields):
+        return f"groupSort.by {by!r} is neither 'label' nor a measure field"
+    if "dir" in value and value["dir"] not in ("asc", "desc"):
+        return f"groupSort.dir {value['dir']!r} is not asc or desc"
+    return None
+
+
+def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D8: measure ``decimals`` (closed: UNKNOWN_PROP), ``groupSort``, ``totalRow``, ``totalLabel``."""
+    measures = comp.get("measures") if isinstance(comp.get("measures"), list) else []
+    if not _ix._gate_open(_ix.REPORT_PARITY):
+        for index, measure in enumerate(measures):
+            if isinstance(measure, dict) and "decimals" in measure:
+                _drop_nested(comp, measure, "decimals", UNKNOWN_PROP, "unknown key 'decimals'",
+                             f"measures.{index}.decimals", findings)
+        return
+    for index, measure in enumerate(measures):
+        if not isinstance(measure, dict) or "decimals" not in measure or _is_binding(measure["decimals"]):
+            continue
+        value = measure["decimals"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+            _drop_nested(comp, measure, "decimals", INVALID_PROP_VALUE, f"decimals {value!r} is not an integer 0..4",
+                         f"measures.{index}.decimals", findings)
+    fields = {m["field"] for m in measures if isinstance(m, dict) and isinstance(m.get("field"), str)}
+    for key in ("groupSort", "totalRow", "totalLabel"):
+        if key not in comp or _is_binding(comp[key]):
+            continue
+        value = comp[key]
+        problem = None
+        if comp.get("variant") != "grouped":
+            problem = f"{key} needs variant 'grouped'"
+            if comp.get("variant") == "pivot" and key != "groupSort":
+                problem = "pivot totals need dashboard-parity"
+        elif key == "groupSort":
+            problem = _group_sort_problem(value, fields)
+        elif key == "totalRow" and not isinstance(value, bool):
+            problem = "totalRow must be a boolean"
+        elif key == "totalLabel" and (not isinstance(value, str) or len(value) > 40):
+            problem = "totalLabel must be a string of at most 40 characters"
+        if problem is not None:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+
+
+def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D2/D9: Chart ``categoryOrder``/``neutralValues`` shape, caps and placement; ``seriesDomain``."""
+    if not _ix._gate_open(_ix.REPORT_PARITY):
+        return  # closed: the offered schema has none of them, _check_props already dropped them as UNKNOWN_PROP
+    y = comp.get("y")
+    series = len(y) if isinstance(y, list) else 1
+    coloured = (
+        comp.get("type") in ("pie", "donut")
+        or comp.get("colorBy") == "category"
+        or comp.get("variant") == "split"
+        or series >= 2
+    )
+    for key, cap in _LIST_CAPS.items():
+        if key not in comp or _is_binding(comp[key]):
+            continue
+        problem = _list_problem(key, comp[key], cap)
+        if problem is None and not coloured:
+            problem = f"{key} needs category-coloured marks or several series"
+        if problem is not None:
+            _drop_nested(comp, comp, key, INVALID_PROP_VALUE, problem, key, findings)
+    if "seriesDomain" in comp and not _is_binding(comp["seriesDomain"]):
+        value = comp["seriesDomain"]
+        problem = None
+        if not isinstance(value, str) or not value:
+            problem = "seriesDomain must be a non-empty string"
+        elif series < 2:
+            problem = "seriesDomain needs at least two y series"
+        if problem is not None:
+            _drop_nested(comp, comp, "seriesDomain", INVALID_PROP_VALUE, problem, "seriesDomain", findings)
+
+
 def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
     """FEAT-983 D4: drop ``back.widget`` (soft UNKNOWN_PROP) while ``drill`` is closed."""
     interactions = comp.get("interactions")
@@ -495,6 +586,9 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_column_date_format(comp, findings)
         _check_measures(comp, findings)
         _check_pivot_gate(comp, findings)
+        _check_report_table(comp, findings)
+    elif name == "Chart":
+        _check_chart_parity(comp, findings)
     _check_caps(name, comp, findings)
 
 

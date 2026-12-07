@@ -6,8 +6,9 @@ import copy
 
 import pytest
 
-from parrot.outputs.a2ui.catalog._conformance import _check_map_layers
-from parrot.outputs.a2ui.catalog.base import INVALID_PROP_VALUE, UNKNOWN_PROP
+from parrot.outputs.a2ui.catalog._conformance import _check_map_layers, strip_unknown_props
+from parrot.outputs.a2ui.catalog._model import clear_model_cache
+from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID, INVALID_PROP_VALUE, UNKNOWN_PROP, ProducerOrigin
 from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
 
 GATES_1_8_0 = frozenset(
@@ -187,3 +188,128 @@ def test_attribution_needs_base_layer(map_parity):
     assert _codes(findings) == [INVALID_PROP_VALUE] and "legendPlacement" not in comp
     comp, findings = _run({"legendPlacement": "side"})
     assert not findings
+
+
+@pytest.fixture
+def report_parity(monkeypatch):
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.REPORT_PARITY})
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def report_closed(monkeypatch):
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+def _strip(component: str, **props):
+    cleaned, warnings = strip_unknown_props(
+        [{"id": "c", "component": component, **props}], origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID
+    )
+    return cleaned[0], warnings
+
+
+def _wcodes(warnings) -> list[str]:
+    return sorted(w["code"] for w in warnings)
+
+
+DONUT = {"type": "donut", "x": "status", "y": ["stores"], "data": {"path": "/d"}}
+BAR = {"type": "bar", "x": "status", "y": ["stores"], "data": {"path": "/d"}}
+GROUPED = {"columns": [{"name": "region", "title": "Region"}, {"name": "stores", "title": "Stores"}],
+           "data": {"path": "/t"}, "variant": "grouped", "groupBy": ["region"],
+           "measures": [{"field": "stores", "aggregate": "sum"}]}
+
+
+def test_report_parity_closed_drops_unknown(report_closed):
+    comp, warnings = _strip("DataTable", **{**GROUPED, "groupSort": {"by": "label"}, "totalRow": True,
+                                            "totalLabel": "T",
+                                            "measures": [{"field": "stores", "aggregate": "sum", "decimals": 1}]})
+    assert _wcodes(warnings) == [UNKNOWN_PROP] * 4
+    assert "decimals" not in comp["measures"][0]
+    comp, warnings = _strip("Chart", **{**DONUT, "categoryOrder": ["a"], "neutralValues": ["b"],
+                                        "legendPosition": "right", "seriesDomain": "w"})
+    assert _wcodes(warnings) == [UNKNOWN_PROP] * 4
+    comp, warnings = _strip("Chart", **{**DONUT, "pointLabels": "value-pct"})
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "pointLabels" not in comp
+
+
+@pytest.mark.parametrize("phase", ["report_closed", "report_parity"])
+def test_chart_category_colors_unknown(request, phase):
+    request.getfixturevalue(phase)
+    comp, warnings = _strip("Chart", **{**DONUT, "categoryColors": {"a": "#fff"}})
+    assert _wcodes(warnings) == [UNKNOWN_PROP] and "categoryColors" not in comp
+
+
+def test_group_sort_by_unknown_dropped(report_parity):
+    comp, warnings = _strip("DataTable", **GROUPED, groupSort={"by": "nope"})
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "groupSort" not in comp
+    for ok in ({"by": "stores"}, {"by": "label", "dir": "desc"}):
+        comp, warnings = _strip("DataTable", **GROUPED, groupSort=ok)
+        assert not warnings and comp["groupSort"] == ok
+    comp, warnings = _strip("DataTable", **GROUPED, groupSort={"by": "stores", "dir": "up"})
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE]
+
+
+def test_decimals_totals_rules(report_parity):
+    for bad in (5, "2", True, -1):
+        table = {**GROUPED, "measures": [{"field": "stores", "aggregate": "avg", "decimals": bad}]}
+        comp, warnings = _strip("DataTable", **table)
+        assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "decimals" not in comp["measures"][0], bad
+    for ok in (0, 4):
+        table = {**GROUPED, "measures": [{"field": "stores", "aggregate": "avg", "decimals": ok}]}
+        comp, warnings = _strip("DataTable", **table)
+        assert not warnings and comp["measures"][0]["decimals"] == ok
+    comp, warnings = _strip("DataTable", **GROUPED, totalLabel="x" * 41)
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "totalLabel" not in comp
+    comp, warnings = _strip("DataTable", **GROUPED, totalLabel="x" * 40, totalRow=False)
+    assert not warnings
+    comp, warnings = _strip("DataTable", **GROUPED, totalRow="yes")
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE]
+    flat = {"columns": GROUPED["columns"], "data": {"path": "/t"}, "totalRow": True, "groupSort": {"by": "label"}}
+    comp, warnings = _strip("DataTable", **flat)
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] * 2
+    assert "totalRow" not in comp and "groupSort" not in comp
+
+
+def test_chart_category_order_needs_color_field(report_parity):
+    comp, warnings = _strip("Chart", **BAR, categoryOrder=["a"])
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "categoryOrder" not in comp
+    for chart in (
+        {**DONUT, "categoryOrder": ["a"]},
+        {**BAR, "colorBy": "category", "categoryOrder": ["a"]},
+        {**BAR, "variant": "split", "categoryOrder": ["a"]},
+        {**BAR, "y": ["a", "b"], "categoryOrder": ["a"], "neutralValues": ["a"]},
+    ):
+        comp, warnings = _strip("Chart", **chart)
+        assert not warnings, chart
+
+
+@pytest.mark.parametrize("key,cap", [("categoryOrder", 64), ("neutralValues", 8)])
+def test_chart_category_order_shape_and_cap(report_parity, key, cap):
+    ok = [str(i) for i in range(cap)]
+    comp, warnings = _strip("Chart", **DONUT, **{key: ok})
+    assert not warnings and comp[key] == ok
+    for bad in ([str(i) for i in range(cap + 1)], ["a", "a"], [""], [1]):
+        comp, warnings = _strip("Chart", **DONUT, **{key: bad})
+        assert key not in comp, bad
+        assert INVALID_PROP_VALUE in _wcodes(warnings) or UNKNOWN_PROP in _wcodes(warnings)
+
+
+def test_series_domain_and_split_lists(report_parity):
+    comp, warnings = _strip("Chart", **{**BAR, "y": ["a", "b"]}, seriesDomain="worker_type")
+    assert not warnings and comp["seriesDomain"] == "worker_type"
+    comp, warnings = _strip("Chart", **BAR, seriesDomain="worker_type")
+    assert _wcodes(warnings) == [INVALID_PROP_VALUE] and "seriesDomain" not in comp
+
+
+def test_p3_donut_is_clean(report_parity):
+    comp, warnings = _strip("Chart", **DONUT, categoryOrder=["Covered"], neutralValues=["Uncovered"],
+                            pointLabels="value-pct", legendPosition="right")
+    assert not warnings
+    assert comp["pointLabels"] == "value-pct" and comp["legendPosition"] == "right"
