@@ -76,7 +76,7 @@ def bare_model_id(model: str) -> str:
     """Return *model* without a leading Bedrock inference-profile prefix.
 
     Args:
-        model: A Bedrock model id, possibly prefixed (``global.amazon.ergo-1.0``).
+        model: A Bedrock model id, possibly prefixed (``us.amazon.ergo-1.0``).
 
     Returns:
         The id with one leading ``us.``/``eu.``/``apac.``/``au.``/``global.`` removed; any other

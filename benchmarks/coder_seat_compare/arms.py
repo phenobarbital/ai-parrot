@@ -17,7 +17,7 @@ from benchmarks.coder_seat_compare.models import ArmRun
 
 CODEX_MODEL = "gpt-5.6-luna"
 AGY_MODEL = "gemini-4-hydrogen"
-ERGO_MODEL = "global.amazon.ergo-1.0"
+ERGO_MODEL = "us.amazon.ergo-1.0"
 ARM_TIMEOUT_S = 900.0
 _DRAIN_TIMEOUT_S = 10.0
 # Captured before `import parrot`: navconfig loads project env files (secrets) into os.environ.

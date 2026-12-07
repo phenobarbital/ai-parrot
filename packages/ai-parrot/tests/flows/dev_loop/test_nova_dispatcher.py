@@ -120,7 +120,7 @@ class TestMantleClientFactory:
 class TestErgoRuntimeRoute:
     """FEAT-964: Ergo goes to bedrock-runtime; other nova models stay on Mantle."""
 
-    ERGO = "nova:global.amazon.ergo-1.0"
+    ERGO = "nova:us.amazon.ergo-1.0"
     QWEN = "nova:qwen.qwen3-coder-480b-a35b-instruct"
 
     @pytest.fixture(autouse=True)
@@ -134,7 +134,7 @@ class TestErgoRuntimeRoute:
     def test_ergo_uses_runtime_base_url(self, dispatcher):
         client = dispatcher._create_mantle_client(self.ERGO)
         assert client.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
-        assert client.model == "global.amazon.ergo-1.0"
+        assert client.model == "us.amazon.ergo-1.0"
 
     def test_mantle_model_keeps_mantle_base_url(self, dispatcher):
         ergo = dispatcher._create_mantle_client(self.ERGO)
@@ -152,13 +152,13 @@ class TestErgoRuntimeRoute:
         assert qwen.base_url == "https://custom.example/v1"
 
     def test_ergo_completion_args_omit_temperature(self, dispatcher):
-        ergo = NovaCodeDispatchProfile(model="global.amazon.ergo-1.0", temperature=0.2)
+        ergo = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", temperature=0.2)
         qwen = NovaCodeDispatchProfile(model="qwen.qwen3-coder-480b-a35b-instruct", temperature=0.2)
         assert "temperature" not in dispatcher._completion_args(ergo, tools=[])
         assert dispatcher._completion_args(qwen, tools=[])["temperature"] == 0.2
 
     def test_ergo_completion_args_floor_max_tokens(self, dispatcher):
-        profile = NovaCodeDispatchProfile(model="global.amazon.ergo-1.0", max_tokens=4096)
+        profile = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", max_tokens=4096)
         assert dispatcher._completion_args(profile, tools=[])["max_tokens"] == 8192
 
     def test_ergo_client_init_drops_temperature(self, dispatcher, monkeypatch):

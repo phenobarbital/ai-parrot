@@ -150,7 +150,7 @@ def _classify(exc: Exception) -> str:
     return "error"
 
 
-STRICT_MODELS: frozenset[str] = frozenset({"ergo-1.0", "global.amazon.ergo-1.0"})
+STRICT_MODELS: frozenset[str] = frozenset({"ergo-1.0", "us.amazon.ergo-1.0"})
 """Models whose probe must fail rather than skip when unavailable."""
 
 
@@ -283,7 +283,7 @@ async def test_ergo_runtime_openai_tool_round():
     from parrot.flows.dev_loop.models import NovaCodeDispatchProfile
 
     dispatcher = NovaCodeDispatcher(max_concurrent=1, redis_url="redis://localhost:6379/15", stream_ttl_seconds=60)
-    profile = NovaCodeDispatchProfile(model="global.amazon.ergo-1.0", max_tokens=8192, temperature=0.2)
+    profile = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", max_tokens=8192, temperature=0.2)
     tools = [
         {
             "type": "function",
@@ -308,7 +308,7 @@ async def test_ergo_runtime_openai_tool_round():
         response = await asyncio.wait_for(
             dispatcher._chat_completion(
                 client=client,
-                model="global.amazon.ergo-1.0",
+                model="us.amazon.ergo-1.0",
                 messages=[{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
                 args=args,
             ),

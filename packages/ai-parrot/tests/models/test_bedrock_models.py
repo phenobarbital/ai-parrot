@@ -142,14 +142,14 @@ class TestPassThrough:
 
 
 class TestAmazonErgo:
-    """Amazon Ergo 1.0 — inference-profile only, default global prefix (FEAT-964)."""
+    """Amazon Ergo 1.0 — inference-profile only, default us prefix (FEAT-964)."""
 
-    def test_ergo_public_id_translates_to_global_profile(self):
-        assert translate("ergo-1.0") == "global.amazon.ergo-1.0"
-        assert translate("ergo-1.0", region_prefix="us") == "us.amazon.ergo-1.0"
+    def test_ergo_public_id_translates_to_us_profile(self):
+        assert translate("ergo-1.0") == "us.amazon.ergo-1.0"
+        assert translate("ergo-1.0", region_prefix="global") == "global.amazon.ergo-1.0"
         assert AmazonModel.ERGO_1_0.value == "ergo-1.0"
         assert PUBLIC_TO_BEDROCK["ergo-1.0"] == "amazon.ergo-1.0"
-        assert REQUIRES_REGION_PREFIX["ergo-1.0"] == "global"
+        assert REQUIRES_REGION_PREFIX["ergo-1.0"] == "us"
 
     def test_ergo_prefixed_ids_pass_through(self):
         assert translate("global.amazon.ergo-1.0") == "global.amazon.ergo-1.0"
@@ -157,7 +157,7 @@ class TestAmazonErgo:
 
     def test_ergo_bare_base_id_gets_default_prefix(self):
         # The base id is not invocable in-region; the repair path adds the default prefix.
-        assert translate("amazon.ergo-1.0") == "global.amazon.ergo-1.0"
+        assert translate("amazon.ergo-1.0") == "us.amazon.ergo-1.0"
 
 
 class TestNewMapEntries:

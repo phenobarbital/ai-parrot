@@ -76,10 +76,10 @@ class TestErgoFloor:
         assert bare_model_id("zai.glm-5") == "zai.glm-5"
 
     def test_ergo_floor_raises_small_request(self, logger):
-        assert effective_max_tokens("global.amazon.ergo-1.0", 4096, logger) == 8192
+        assert effective_max_tokens("us.amazon.ergo-1.0", 4096, logger) == 8192
 
     def test_ergo_request_above_floor_unchanged(self, logger):
-        assert effective_max_tokens("global.amazon.ergo-1.0", 16_384, logger) == 16_384
+        assert effective_max_tokens("us.amazon.ergo-1.0", 16_384, logger) == 16_384
 
     def test_floor_does_not_touch_other_models(self, logger, caplog):
         with caplog.at_level(logging.INFO):

@@ -24,6 +24,12 @@ docs:
 > Source: `sdd/proposals/amazon-ergo-code-seat.proposal.md` (research state: `sdd/state/FEAT-964/`).
 > FEAT-964 was reserved during the proposal phase (ledger label `amazon-argo-code-seat`, a typo of
 > this slug); it is used verbatim and no second ID was reserved.
+>
+> **Revision 2026-12-07 — default profile `us.`, not `global.`** The project's Bedrock key was rotated;
+> its IAM policy allows only regional US inference profiles in us-east-2 (`global.amazon.ergo-1.0` → 403,
+> `us.amazon.ergo-1.0` → 200, verified live). `REQUIRES_REGION_PREFIX["ergo-1.0"]` is now `"us"`, and the live
+> tests, unit tests and the benchmark Ergo arm use `us.amazon.ergo-1.0`. G1, AC1 and the M1 test rows below are
+> updated; any other `global.amazon.ergo-1.0` in this spec is the original research record.
 
 ---
 
@@ -44,7 +50,7 @@ the exact tool-calling request the `nova` dispatcher already sends. Ergo also re
 
 ### Goals
 
-- **G1** — Ergo resolves through the Amazon model tables: public id `ergo-1.0` → `global.amazon.ergo-1.0`.
+- **G1** — Ergo resolves through the Amazon model tables: public id `ergo-1.0` → `us.amazon.ergo-1.0` (revised 2026-12-07; was `global.`).
 - **G2** — A real-credential test proves Ergo answers on Converse and completes one tool-calling
   round on the OpenAI-compatible bedrock-runtime route, and cannot pass by being skipped.
 - **G3** — The `nova` backend sends Ergo to bedrock-runtime while every other nova model stays on
@@ -445,9 +451,9 @@ needed. Modify only `score.py`, `task.py`, `__main__.py` and the existing harnes
 ### Unit Tests
 | Test | Module | Description |
 |---|---|---|
-| `test_ergo_public_id_translates_to_global_profile` | M1 | `translate("ergo-1.0") == "global.amazon.ergo-1.0"`; `AmazonModel.ERGO_1_0.value == "ergo-1.0"` |
+| `test_ergo_public_id_translates_to_us_profile` | M1 | `translate("ergo-1.0") == "us.amazon.ergo-1.0"`; `AmazonModel.ERGO_1_0.value == "ergo-1.0"` |
 | `test_ergo_prefixed_ids_pass_through` | M1 | `global.amazon.ergo-1.0` and `us.amazon.ergo-1.0` are returned verbatim |
-| `test_ergo_bare_base_id_gets_default_prefix` | M1 | `translate("amazon.ergo-1.0") == "global.amazon.ergo-1.0"` (the base id cannot be invoked in-region) |
+| `test_ergo_bare_base_id_gets_default_prefix` | M1 | `translate("amazon.ergo-1.0") == "us.amazon.ergo-1.0"` (the base id cannot be invoked in-region) |
 | `test_bare_model_id_strips_only_profile_prefixes` | M3 | `global.`/`us.` removed; `qwen.…`, `zai.…` and `amazon.ergo-1.0` unchanged |
 | `test_ergo_floor_raises_small_request` | M3 | `effective_max_tokens("global.amazon.ergo-1.0", 4096, …) == 8192` |
 | `test_floor_does_not_touch_other_models` | M3 | a Mantle id keeps its requested value |
@@ -490,8 +496,8 @@ No new shared fixtures. Benchmark tests use `tmp_path` workspaces and the reposi
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC1** — `translate("ergo-1.0")` returns `global.amazon.ergo-1.0`; `AmazonModel.ERGO_1_0` exists;
-      `translate("amazon.ergo-1.0")` returns `global.amazon.ergo-1.0`.
+- [ ] **AC1** — `translate("ergo-1.0")` returns `us.amazon.ergo-1.0`; `AmazonModel.ERGO_1_0` exists;
+      `translate("amazon.ergo-1.0")` returns `us.amazon.ergo-1.0`.
 - [ ] **AC2** — With `PARROT_TEST_REAL_LLM=1` and Bedrock credentials, the Converse case for `ergo-1.0`
       passes, and an "unavailable" error for it is a FAIL, not a SKIP.
 - [ ] **AC3** — With the same opt-in, `test_ergo_runtime_openai_tool_round` passes: one well-formed

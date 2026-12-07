@@ -82,8 +82,10 @@ REQUIRES_REGION_PREFIX: dict[str, str] = {
     # "us." geo inference profile is the only way to call it.
     "llama4-maverick-17b-instruct": "us",
     # Amazon Ergo 1.0 is served only through inference profiles (global. / us.);
-    # its base id cannot be invoked in-region.
-    "ergo-1.0": "global",
+    # its base id cannot be invoked in-region. Default to "us.": the project's
+    # Bedrock key is allowed only regional US profiles (global.amazon.ergo-1.0 is
+    # 403 for it, us.amazon.ergo-1.0 answers — verified live 2026-12-07).
+    "ergo-1.0": "us",
 }
 
 # Static map: public model ID → Bedrock base ID.
