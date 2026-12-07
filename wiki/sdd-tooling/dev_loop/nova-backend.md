@@ -52,13 +52,20 @@ limited to models Bedrock serves over an OpenAI-compatible route:
 | Nova Pro | `us.amazon.nova-pro-v1:0` | Converse alternative for either no-tools seat (previous Nova generation) |
 | Claude Opus 5 | `us.anthropic.claude-opus-5` | selectable for the adversarial seat; requires the per-account Anthropic use-case form; no in-region access in us-west-2/us-east-2 — needs a geo/global prefix |
 | Claude Haiku 4.5 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | selectable for the mechanical seat; requires the per-account Anthropic use-case form |
-| Claude Fable 5 | `global.anthropic.claude-fable-5` | available via `translate()`; not a default for any seat |
+| Claude Fable 5 | `us.anthropic.claude-fable-5` | available via `translate()` (`global.` with `BEDROCK_REGION_PREFIX=global`); not a default for any seat |
 | Amazon Ergo 1.0 | `us.amazon.ergo-1.0` | bedrock-runtime route only (not on mantle); no temperature; >= 8,192 output tokens; evaluated and **not shipped** as a seat |
 
 None of `minimax.minimax-m2.5` / `moonshotai.kimi-k2.5` / `zai.glm-5` have
 a geo or global inference profile — they are never region-prefixed,
 regardless of `region_prefix` (see `models/bedrock_models.py`'s
 `REQUIRES_REGION_PREFIX` allowlist).
+
+Every Claude model that Anthropic's Bedrock model table lists with a `us.`
+profile defaults to `us.` in `translate()`: the project's Bedrock key is denied
+every `global.anthropic.*` profile. Set `BEDROCK_REGION_PREFIX` (for example
+`global`, which carries no regional price premium) to switch the default
+process-wide. It applies only to models that publish that profile
+(`REGION_PREFIX_PROFILES`), and an explicit `region_prefix` still takes precedence.
 
 ## Enabling the dev seat
 

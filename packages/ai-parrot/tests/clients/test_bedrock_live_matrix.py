@@ -199,13 +199,19 @@ async def _probe_ask(client, model: str, *, strict: bool = False) -> None:
 # --------------------------------------------------------------------------- #
 
 CONVERSE_MODELS = [
-    # Claude 5 (2026 generation, FEAT-405) — region-prefix auto-applied.
+    # Claude 5 generation — translate() adds the default "us." profile
+    # (BEDROCK_REGION_PREFIX=global switches the ones that publish global.).
+    "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-5",
     "claude-sonnet-5",
+    "claude-haiku-5-5",
     "claude-fable-5",
     "claude-fable-5-1",
-    # Claude 4.6 — speculative dated IDs per models.py; may not exist on
-    # Bedrock yet, in which case they report SKIP, not FAIL.
+    "claude-fable-5-2",
+    # Claude 4.8 / 4.7 / 4.6
+    "claude-opus-4-8",
+    "claude-opus-4-7",
     "claude-sonnet-4-6",
     "claude-opus-4-6",
     # Claude 4.5 / 4.1 / 4 / 3.x
@@ -222,7 +228,7 @@ CONVERSE_MODELS = [
     "nova-micro",
     "nova-premier",
     "nova-2-lite",
-    # Amazon Ergo 1.0 (FEAT-964) — inference-profile only; translate() adds "global.".
+    # Amazon Ergo 1.0 (FEAT-964) — inference-profile only; translate() adds "us.".
     "ergo-1.0",
     # Third-party models served on Bedrock
     "llama4-maverick-17b-instruct",

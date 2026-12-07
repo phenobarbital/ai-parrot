@@ -17,10 +17,20 @@ import pytest
 from parrot.clients.amazon.models import (
     AmazonModel,
     PUBLIC_TO_BEDROCK,
+    REGION_PREFIX_ENV,
+    REGION_PREFIX_PROFILES,
     REQUIRES_REGION_PREFIX,
     _is_bedrock_id,
+    _parse_prefix_override,
     translate,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_region_prefix_override(monkeypatch):
+    """Pin the table defaults: navconfig may export BEDROCK_REGION_PREFIX from env/.env."""
+    monkeypatch.delenv(REGION_PREFIX_ENV, raising=False)
+
 
 class TestBedrockModelTranslateNova:
     def test_nova_sonic_v1(self):
@@ -122,7 +132,7 @@ class TestPrefixPolicy:
 class TestPassThrough:
     """Recognised region prefixes and vendor namespaces."""
 
-    @pytest.mark.parametrize("prefix", ["us.", "eu.", "apac.", "au.", "global."])
+    @pytest.mark.parametrize("prefix", ["us.", "eu.", "apac.", "au.", "jp.", "global."])
     def test_known_prefixes_pass_through(self, prefix):
         already = f"{prefix}anthropic.claude-opus-5"
         assert translate(already) == already
@@ -160,6 +170,112 @@ class TestAmazonErgo:
         assert translate("amazon.ergo-1.0") == "us.amazon.ergo-1.0"
 
 
+# Anthropic's Bedrock "API model IDs" table, read 2026-12-07
+# (https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy).
+DOCUMENTED_CLAUDE_BASE_IDS = {
+    "claude-opus-5-5": "anthropic.claude-opus-5-5",
+    "claude-opus-5": "anthropic.claude-opus-5",
+    "claude-sonnet-5-5": "anthropic.claude-sonnet-5-5",
+    "claude-sonnet-5": "anthropic.claude-sonnet-5",
+    "claude-haiku-5-5": "anthropic.claude-haiku-5-5",
+    "claude-fable-5": "anthropic.claude-fable-5",
+    "claude-fable-5-1": "anthropic.claude-fable-5-1",
+    "claude-fable-5-2": "anthropic.claude-fable-5-2",
+    "claude-opus-4-8": "anthropic.claude-opus-4-8",
+    "claude-opus-4-7": "anthropic.claude-opus-4-7",
+    "claude-opus-4-6": "anthropic.claude-opus-4-6-v1",
+    "claude-sonnet-4-6": "anthropic.claude-sonnet-4-6",
+    "claude-opus-4-5": "anthropic.claude-opus-4-5-20251101-v1:0",
+    "claude-sonnet-4-5": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "claude-haiku-4-5": "anthropic.claude-haiku-4-5-20251001-v1:0",
+    "claude-opus-4-1": "anthropic.claude-opus-4-1-20250805-v1:0",
+}
+
+
+class TestClaudeBedrockTable:
+    """Claude rows match Anthropic's Bedrock model table (issue:5c0fef9e18b8)."""
+
+    @pytest.mark.parametrize(("public_id", "base_id"), sorted(DOCUMENTED_CLAUDE_BASE_IDS.items()))
+    def test_documented_base_id(self, public_id, base_id):
+        assert PUBLIC_TO_BEDROCK[public_id] == base_id
+
+    @pytest.mark.parametrize("public_id", sorted(DOCUMENTED_CLAUDE_BASE_IDS))
+    def test_documented_claude_model_defaults_to_us_profile(self, public_id):
+        assert REQUIRES_REGION_PREFIX[public_id] == "us"
+        assert translate(public_id) == f"us.{DOCUMENTED_CLAUDE_BASE_IDS[public_id]}"
+
+    def test_no_speculative_dated_4_6_ids(self):
+        assert not [bid for bid in PUBLIC_TO_BEDROCK.values() if "20260115" in bid]
+
+    def test_dated_alias_gets_the_alias_default(self):
+        assert translate("claude-sonnet-4-5-20250929") == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        assert translate("claude-opus-4-1-20250805") == "us.anthropic.claude-opus-4-1-20250805-v1:0"
+
+    @pytest.mark.parametrize(
+        ("member", "public_id"),
+        [
+            ("CLAUDE_OPUS_5_5", "claude-opus-5-5"),
+            ("CLAUDE_SONNET_5_5", "claude-sonnet-5-5"),
+            ("CLAUDE_HAIKU_5_5", "claude-haiku-5-5"),
+            ("CLAUDE_OPUS_4_8", "claude-opus-4-8"),
+            ("CLAUDE_OPUS_4_7", "claude-opus-4-7"),
+        ],
+    )
+    def test_amazon_model_members(self, member, public_id):
+        assert AmazonModel[member].value == public_id
+        assert public_id in PUBLIC_TO_BEDROCK
+
+    def test_profiles_cover_the_allowlist(self):
+        assert set(REGION_PREFIX_PROFILES) == set(REQUIRES_REGION_PREFIX)
+        for public_id, default in REQUIRES_REGION_PREFIX.items():
+            assert default in REGION_PREFIX_PROFILES[public_id], public_id
+
+    def test_jp_prefixed_id_is_already_resolved(self, caplog):
+        with caplog.at_level("WARNING", logger="parrot.clients.amazon.models"):
+            assert translate("jp.anthropic.claude-opus-4-8", region_prefix="us") == "jp.anthropic.claude-opus-4-8"
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+class TestRegionPrefixOverride:
+    """BEDROCK_REGION_PREFIX replaces the default prefix where the model publishes it."""
+
+    def test_global_override_switches_models_with_a_global_profile(self, monkeypatch):
+        monkeypatch.setenv(REGION_PREFIX_ENV, "global")
+        assert translate("claude-opus-5") == "global.anthropic.claude-opus-5"
+        assert translate("claude-opus-5-5") == "global.anthropic.claude-opus-5-5"
+        assert translate("ergo-1.0") == "global.amazon.ergo-1.0"
+        assert translate("anthropic.claude-fable-5") == "global.anthropic.claude-fable-5"
+
+    def test_override_skips_models_without_that_profile(self, monkeypatch):
+        monkeypatch.setenv(REGION_PREFIX_ENV, "global")
+        assert translate("claude-opus-4-1") == "us.anthropic.claude-opus-4-1-20250805-v1:0"
+        assert translate("llama4-maverick-17b-instruct") == "us.meta.llama4-maverick-17b-instruct-v1:0"
+        monkeypatch.setenv(REGION_PREFIX_ENV, "jp")
+        assert translate("claude-opus-5") == "us.anthropic.claude-opus-5"
+        assert translate("claude-opus-5-5") == "jp.anthropic.claude-opus-5-5"
+
+    def test_override_value_is_normalised(self, monkeypatch):
+        monkeypatch.setenv(REGION_PREFIX_ENV, " EU. ")
+        assert translate("claude-sonnet-4-6") == "eu.anthropic.claude-sonnet-4-6"
+
+    def test_explicit_region_prefix_beats_the_override(self, monkeypatch):
+        monkeypatch.setenv(REGION_PREFIX_ENV, "global")
+        assert translate("claude-opus-5", region_prefix="us") == "us.anthropic.claude-opus-5"
+
+    def test_override_never_prefixes_models_outside_the_allowlist(self, monkeypatch):
+        monkeypatch.setenv(REGION_PREFIX_ENV, "global")
+        assert translate("glm-5") == "zai.glm-5"
+        assert translate("nova-pro") == "amazon.nova-pro-v1:0"
+        assert translate("claude-3-7-sonnet-20250219") == "anthropic.claude-3-7-sonnet-20250219-v1:0"
+
+    def test_unknown_override_is_ignored_with_a_warning(self, monkeypatch, caplog):
+        monkeypatch.setenv(REGION_PREFIX_ENV, "mars-test")
+        _parse_prefix_override.cache_clear()  # the warning is logged once per distinct value
+        with caplog.at_level("WARNING", logger="parrot.clients.amazon.models"):
+            assert translate("claude-opus-5") == "us.anthropic.claude-opus-5"
+        assert any(REGION_PREFIX_ENV in r.getMessage() for r in caplog.records)
+
+
 class TestNewMapEntries:
     """Claude Opus 5 / Fable 5 — 2026 generation, no ``-vN:0`` suffix."""
 
@@ -171,19 +287,19 @@ class TestNewMapEntries:
 
     def test_opus5_default_prefix_applied(self):
         # No explicit region_prefix -> REQUIRES_REGION_PREFIX default kicks
-        # in ("global" for Opus 5 — no regional inference profile exists),
-        # and the suffix-less base id is preserved.
-        assert translate("claude-opus-5") == "global.anthropic.claude-opus-5"
+        # in ("us": Opus 5 publishes us./eu./au./global. profiles, and the
+        # project key is denied global.*), and the suffix-less base id is kept.
+        assert translate("claude-opus-5") == "us.anthropic.claude-opus-5"
 
     def test_fable5_default_prefix_applied(self):
-        assert translate("claude-fable-5") == "global.anthropic.claude-fable-5"
+        assert translate("claude-fable-5") == "us.anthropic.claude-fable-5"
         assert "-v1:0" not in translate("claude-fable-5")
 
     def test_bedrock_translate_fable_5_2(self) -> None:
-        """The new model gets its documented default global prefix."""
-        assert translate("claude-fable-5-2") == "global.anthropic.claude-fable-5-2"
-        assert translate("claude-fable-5-2", region_prefix="us") == "us.anthropic.claude-fable-5-2"
-        assert REQUIRES_REGION_PREFIX["claude-fable-5-2"] == "global"
+        """Fable 5.2 publishes global. and us.; the default is us."""
+        assert translate("claude-fable-5-2") == "us.anthropic.claude-fable-5-2"
+        assert translate("claude-fable-5-2", region_prefix="global") == "global.anthropic.claude-fable-5-2"
+        assert REQUIRES_REGION_PREFIX["claude-fable-5-2"] == "us"
         assert PUBLIC_TO_BEDROCK["claude-fable-5-2"] == "anthropic.claude-fable-5-2"
         assert AmazonModel.CLAUDE_FABLE_5_2.value == "claude-fable-5-2"
 
@@ -213,12 +329,14 @@ class TestUnprefixedIdRepair:
 
     def test_bare_base_id_gains_required_prefix(self):
         """A base ID whose model has no in-region access gets its prefix."""
-        assert translate("anthropic.claude-opus-5") == "global.anthropic.claude-opus-5"
-        assert translate("anthropic.claude-fable-5") == "global.anthropic.claude-fable-5"
+        assert translate("anthropic.claude-opus-5") == "us.anthropic.claude-opus-5"
+        assert translate("anthropic.claude-fable-5") == "us.anthropic.claude-fable-5"
+        assert translate("anthropic.claude-sonnet-4-5-20250929-v1:0") == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
     def test_complete_base_id_still_passes_through(self):
-        """A valid, prefix-free base ID must NOT be rewritten."""
-        bid = "anthropic.claude-sonnet-4-5-20250929-v1:0"
+        """A prefix-free base ID of a model outside the allowlist must NOT be rewritten."""
+        bid = "anthropic.claude-sonnet-4-20250514-v1:0"
+        assert "claude-sonnet-4-20250514" not in REQUIRES_REGION_PREFIX
         assert translate(bid) == bid
 
     def test_already_prefixed_id_untouched(self):
