@@ -78,7 +78,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -89,8 +89,9 @@
       "parallelism_notes": "depends on TASK-6192 (offered_schema strip of the DataTable report-parity keys) and TASK-6190 (same file test_coverage_parity_gate.py); edits parrot/datatable.py",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6191-datatable-report-parity-schema.md"
+      "completed_at": "2026-12-07T18:49:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6191-datatable-report-parity-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6192",

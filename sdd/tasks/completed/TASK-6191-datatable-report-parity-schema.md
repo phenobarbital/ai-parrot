@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6190, TASK-6192
@@ -202,4 +202,4 @@ One test: closed DataTable schema equals the committed artifact entry; open offe
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint; closed DataTable equals committed entry; validation commands green.
