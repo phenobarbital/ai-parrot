@@ -467,8 +467,7 @@ REVIEW_ONLY_BACKENDS: Tuple[BackendInfo, ...] = (
         model_env="DEV_LOOP_MANTLE_REVIEW_MODEL",
         default_model="gpt-5.6-sol",
         models=("gpt-5.6-sol",),
-        requires="AWS credentials with a Bedrock API key (bedrock-mantle); "
-        "reuses AWS_NOVA_API_KEY",
+        requires="AWS credentials with a Bedrock API key (bedrock-mantle); " "reuses AWS_NOVA_API_KEY",
         roles=("judge", "adversarial"),
         notes="Read-only BY CONSTRUCTION — its profile has no tools/"
         "sandbox field to set. Holds the third default judge seat that "

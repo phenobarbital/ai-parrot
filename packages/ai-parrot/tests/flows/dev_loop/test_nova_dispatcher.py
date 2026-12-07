@@ -60,9 +60,7 @@ class TestNovaCodeDispatcher:
             pass
 
         with pytest.raises(DispatchExecutionError, match="chat completion"):
-            await dispatcher._chat_completion(
-                client=NoHook(), model="m", messages=[], args={}
-            )
+            await dispatcher._chat_completion(client=NoHook(), model="m", messages=[], args={})
 
     @pytest.mark.asyncio
     async def test_chat_completion_delegates_to_client_hook(self, dispatcher):
@@ -110,9 +108,7 @@ class TestMantleClientFactory:
         from parrot import conf
 
         monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", "ABSK-test-key")
-        monkeypatch.setattr(
-            conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://custom.example/v1"
-        )
+        monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://custom.example/v1")
         client = dispatcher._create_mantle_client("nova:minimax.minimax-m2.5")
         assert client.base_url == "https://custom.example/v1"
 

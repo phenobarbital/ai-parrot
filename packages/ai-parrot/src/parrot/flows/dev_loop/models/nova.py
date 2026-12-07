@@ -90,9 +90,7 @@ def bare_model_id(model: str) -> str:
     return model
 
 
-def effective_max_tokens(
-    model: str, requested: int, logger: logging.Logger
-) -> int:
+def effective_max_tokens(model: str, requested: int, logger: logging.Logger) -> int:
     """Apply ``model``'s verified output floor and ceiling to ``requested``.
 
     Adjusts — never raises (spec Q5): a profile requesting more tokens than
