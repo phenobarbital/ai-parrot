@@ -13,6 +13,7 @@
   import type { RecordedVoiceNote } from "$lib/utils/voice-recorder";
   import { chatWithBot } from "$lib/api/botChat";
   import { createApiClient } from "$lib/api/http";
+  import { getAgent } from "$lib/api/agents";
   import { streamChatWithAgent, streamChatWithBot } from "$lib/api/stream";
   import { ChunkAccumulator } from "$lib/utils/chunk-accumulator";
   import { browser } from "$app/environment";
@@ -80,7 +81,7 @@
     agentId,
     chatbotId,
     chartBackend = "chartjs",
-    allow_custom_llm = false,
+    allow_custom_llm,
     apiUrl,
     welcomeIcon,
     botMode = false,
@@ -386,6 +387,27 @@
     }
     scrollToBottom();
   }
+
+  let serverAllowsCustomLlm = $state(false);
+  const canOverrideLlm = $derived(allow_custom_llm ?? serverAllowsCustomLlm);
+
+  // Embedded chat panels have no detail response to pass in. Resolve their
+  // permission from the server and discard responses for a previous agent.
+  $effect(() => {
+    const currentAgent = agentId;
+    const suppliedPermission = allow_custom_llm;
+    let cancelled = false;
+    serverAllowsCustomLlm = false;
+    if (suppliedPermission === undefined) {
+      getAgent(currentAgent, scopedClient).then(
+        (agent) => {
+          if (!cancelled) serverAllowsCustomLlm = agent.can_override_llm === true;
+        },
+        () => { /* An unavailable capability leaves model controls disabled. */ },
+      );
+    }
+    return () => { cancelled = true; };
+  });
 
   // Initialize streaming toggle from localStorage (runs on mount and on agentId change)
   $effect(() => {
@@ -798,6 +820,7 @@
     kwargs?: Record<string, string>,
     existingUserMsgId?: string,
   ) {
+    if (!canOverrideLlm) llm = undefined;
     let sessionId = currentSessionId;
     let isNewConversation = false;
 
@@ -903,7 +926,8 @@
       let assistantMsg: AgentMessage;
 
       // ── Streaming branch ──
-      if (streamEnabled) {
+      // StreamHandler only permits superusers to override; AgentTalk honors bot opt-in too.
+      if (streamEnabled && !llm) {
         isStreaming = true;
         streamingMessageId = pendingResponseId;
         const streamController = new AbortController();
@@ -1275,6 +1299,7 @@
         // ── Bot mode: call /api/v1/chat/{chatbot_id} ──
         const botPayload: BotChatRequest = {
           query,
+          ...(llm && { llm }),
           session_id: sessionId,
           message_id: turnId,
           ...(followupTurnId && { turn_id: followupTurnId }),
@@ -1387,7 +1412,7 @@
         // 2. Call API (non-blocking - allows more questions)
         // FEAT-169: when the avatar is live, route text turns through the avatar voice endpoint
         const result =
-          avatarLive && !methodName && !botMode
+          avatarLive && !methodName && !botMode && !llm
             ? await sendAvatarTextTurn(
                 agentId,
                 sessionId,
@@ -2098,6 +2123,7 @@
     option: "retry" | "details" | "model",
     payload?: string,
   ) {
+    if (option === "model" && !canOverrideLlm) return;
     // Get the last user message context
     // We assume regeneration applies to the *last* exchange usually
     const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
@@ -2608,6 +2634,7 @@
                       onRetry={handleRetry}
                       onDetailedFeedback={handleDetailedFeedback}
                       onRegenerate={handleRegenerate}
+                      allow_custom_llm={canOverrideLlm}
                       onDelete={handleDeleteMessage}
                       onOpenSpreadsheet={handleOpenSpreadsheet}
                       onMoveToCanvas={handleMoveToCanvas}
@@ -2673,7 +2700,7 @@
               {followupTurnId}
               onClearFollowup={clearFollowup}
               {recentQuestions}
-              {allow_custom_llm}
+              allow_custom_llm={canOverrideLlm}
               hideOutputMode={botMode || isCompact}
               enterToSend={isCompact}
               {streamEnabled}

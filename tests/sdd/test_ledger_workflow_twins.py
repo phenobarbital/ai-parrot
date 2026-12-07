@@ -230,6 +230,25 @@ class TestFixTwins:
             bodies.append(body)
         assert bodies[0] == bodies[1] == bodies[2]
 
+    def test_all_twins_delegate_to_a_detached_worker(self):
+        """FEAT-965: delegated groups launch a detached worker and hand the claim off."""
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            for token in (
+                "parrot sdd launch worker <issue-short-id> --tmux --detach",
+                "parrot sdd launch worker FEAT-<NNN> --tmux --detach",
+                "parrot sdd launch workers --json",
+                "not started (worker cap)",
+                "--inline",
+                'group.execution == "inline"',
+                "handed off to",
+                "launch pending",
+                "claim_actor",
+                'planner_version == "2"',
+            ):
+                assert token in content, f"{path}: {token}"
+            assert 'planner_version == "1"' not in content, path
+
     def test_workflow_files_exist(self):
         for file_path in self.ALL:
             assert (_WORKTREE_ROOT / file_path).exists(), f"Missing workflow file: {file_path}"

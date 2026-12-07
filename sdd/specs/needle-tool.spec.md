@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-874
 **Date**: 2026-11-10
 **Author**: Jesus Lara / Codex
-**Status**: approved
+**Status**: frozen (marked 2026-12-02)
 **Target version**: next minor
 
 ## 1. Motivation & Business Requirements

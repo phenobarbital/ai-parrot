@@ -22,7 +22,7 @@ from parrot.human.models import (
     Severity,
     TimeoutAction,
 )
-
+from .human.conftest import _RecordingHitlJournal
 
 @pytest.fixture
 def mock_channel():
@@ -50,7 +50,10 @@ def mock_redis():
 @pytest.fixture
 def manager(mock_channel, mock_redis):
     """Create a manager with mocked dependencies."""
-    mgr = HumanInteractionManager(channels={"test": mock_channel})
+    mgr = HumanInteractionManager(
+        channels={"test": mock_channel},
+        event_journal=_RecordingHitlJournal(mock_redis),
+    )
     mgr._redis = mock_redis
     return mgr
 
@@ -231,7 +234,7 @@ class TestRequestHumanInput:
 
         # Load the interaction back when receive_response calls _load_interaction
         manager._redis.get = AsyncMock(
-            return_value=interaction.model_dump_json()
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
         )
 
         result = await manager.request_human_input(
@@ -384,10 +387,14 @@ class TestAsyncMode:
         # Back the mocked redis with a tiny in-memory store so the persisted
         # terminal result can be read back via get_result.
         store: dict = {}
+        manager._redis._store = store
         manager._redis.setex = AsyncMock(
             side_effect=lambda key, ttl, val: store.__setitem__(key, val)
         )
         manager._redis.get = AsyncMock(side_effect=lambda key: store.get(key))
+        manager._redis.set = AsyncMock(
+            side_effect=lambda key, value, nx, ex: None if nx and key in store else store.setdefault(key, value)
+        )
 
         iid = await manager.request_human_input_async(
             interaction, channel="test"
@@ -415,6 +422,238 @@ class TestClose:
         mock_redis.close.assert_called_once()
         assert manager._redis is None
         assert len(manager._pending_futures) == 0
+
+
+class TestTerminalClaims:
+    """Test atomic terminal-result ownership and local reconciliation."""
+
+    @pytest.mark.asyncio
+    async def test_terminal_result_claim(self, manager, mock_redis):
+        """Only the first journal-backed writer owns result and evidence."""
+        interaction = HumanInteraction(interaction_id="claim", question="Claim?")
+        journal = manager._event_journal
+        journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
+        first = InteractionResult(interaction_id="claim", status=InteractionStatus.COMPLETED)
+        second = InteractionResult(interaction_id="claim", status=InteractionStatus.CANCELLED)
+        first_event = manager._terminal_event(interaction=interaction, result=first)
+        second_event = manager._terminal_event(interaction=interaction, result=second)
+
+        assert await manager._persist_result(first, interaction=interaction, events=[first_event]) is True
+        assert await manager._persist_result(second, interaction=interaction, events=[second_event]) is False
+        assert journal.results["claim"] == first
+        assert [event.event_name for event in journal.events] == ["hitl.interaction.completed"]
+
+    @pytest.mark.asyncio
+    async def test_late_response_has_no_terminal_effects(self, manager):
+        """A response after another writer's result does not accumulate or publish."""
+        interaction = HumanInteraction(
+            question="Approve?",
+            interaction_type=InteractionType.APPROVAL,
+            target_humans=["first", "second"],
+        )
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        manager._load_interaction = AsyncMock(return_value=interaction)
+        manager.get_result = AsyncMock(return_value=winner)
+        manager._persist_responses = AsyncMock()
+        manager._persist_result = AsyncMock()
+        manager._trigger_rehydration = AsyncMock()
+
+        await manager.receive_response(
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="second",
+                response_type=InteractionType.APPROVAL,
+                value=False,
+            )
+        )
+
+        manager._persist_responses.assert_not_awaited()
+        manager._persist_result.assert_not_awaited()
+        manager._trigger_rehydration.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_existing_result_reconciles_local_waiter(self, manager):
+        """Response and cancellation adopt another worker's stored result."""
+        interaction = HumanInteraction(question="Approve?", target_humans=["first"])
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        response_future = asyncio.get_running_loop().create_future()
+        response_timer = asyncio.create_task(asyncio.sleep(60))
+        manager._pending_futures[interaction.interaction_id] = response_future
+        manager._timeout_tasks[interaction.interaction_id] = response_timer
+        manager._load_interaction = AsyncMock(return_value=interaction)
+        manager.get_result = AsyncMock(return_value=winner)
+        manager._persist_result = AsyncMock()
+
+        await manager.receive_response(
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="first",
+                response_type=InteractionType.FREE_TEXT,
+                value="yes",
+            )
+        )
+
+        assert response_future.result() == winner
+        with pytest.raises(asyncio.CancelledError):
+            await response_timer
+        manager._persist_result.assert_not_awaited()
+
+        cancellation_id = "cancel-reconcile"
+        cancellation_winner = InteractionResult(
+            interaction_id=cancellation_id,
+            status=InteractionStatus.COMPLETED,
+        )
+        cancellation_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[cancellation_id] = cancellation_future
+        manager._load_interaction = AsyncMock(return_value=None)
+        manager.get_result = AsyncMock(return_value=cancellation_winner)
+
+        assert await manager.cancel_pending(cancellation_id) is False
+        assert cancellation_future.result() == cancellation_winner
+        manager._persist_result.assert_not_awaited()
+
+        timeout_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = timeout_future
+        manager._timeout_tasks[interaction.interaction_id] = asyncio.current_task()
+        manager.get_result = AsyncMock(return_value=winner)
+
+        with patch("parrot.human.manager.asyncio.sleep", new=AsyncMock()):
+            await manager._handle_timeout(interaction, "test")
+
+        assert timeout_future.result() == winner
+        manager._persist_result.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cancel_already_completed_or_unknown(self, manager):
+        """Cancellation neither overwrites nor emits for completed or unknown work."""
+        interaction = HumanInteraction(question="Approve?")
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+        )
+        manager._load_interaction = AsyncMock(return_value=interaction)
+        manager.get_result = AsyncMock(return_value=winner)
+        manager._persist_result = AsyncMock()
+        manager._emit = AsyncMock()
+
+        assert await manager.cancel_pending(interaction.interaction_id) is False
+        manager._persist_result.assert_not_awaited()
+        manager._emit.assert_not_awaited()
+
+        manager._load_interaction = AsyncMock(return_value=None)
+        manager.get_result = AsyncMock(return_value=None)
+        assert await manager.cancel_pending("unknown") is False
+        manager._persist_result.assert_not_awaited()
+        manager._emit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_terminal_paths_respect_claim(self, manager):
+        """Response, cancellation, and no-tier paths return the persisted winner."""
+        interaction = HumanInteraction(question="Approve?", target_humans=["first"])
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.CANCELLED,
+        )
+        manager._load_interaction = AsyncMock(return_value=interaction)
+        manager._load_responses = AsyncMock(return_value=[])
+        manager._persist_responses = AsyncMock()
+        manager._persist_result = AsyncMock(return_value=False)
+        manager.get_result = AsyncMock(side_effect=[None, winner])
+        manager._trigger_rehydration = AsyncMock()
+
+        await manager.receive_response(
+            HumanResponse(
+                interaction_id=interaction.interaction_id,
+                respondent="first",
+                response_type=InteractionType.FREE_TEXT,
+                value="yes",
+            )
+        )
+        manager._trigger_rehydration.assert_not_awaited()
+
+        manager.get_result = AsyncMock(side_effect=[None, winner])
+        assert await manager.cancel_pending(interaction.interaction_id) is False
+        manager._trigger_rehydration.assert_not_awaited()
+
+        no_tier = HumanInteraction(
+            interaction_id=interaction.interaction_id,
+            question="No applicable tier",
+        )
+        manager._emit = AsyncMock()
+        manager.get_result = AsyncMock(return_value=winner)
+        assert await manager._terminate_no_applicable_tier(no_tier) == winner
+        manager._emit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_timeout_finish_and_legacy_escalation_respect_claim(self, manager):
+        """Timeout and legacy escalation only resolve the terminal-claim winner."""
+        interaction = HumanInteraction(question="Approve?", target_humans=["first"])
+        manager._persist_result = AsyncMock(return_value=True)
+        manager._emit = AsyncMock()
+        manager._notify_originator = AsyncMock()
+        timeout_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = timeout_future
+
+        await manager._finish_with_timeout(interaction, emit_exhausted=True)
+        await asyncio.sleep(0)
+
+        assert timeout_future.result().timed_out is True
+        manager._emit.assert_awaited_once()
+        manager._notify_originator.assert_awaited_once()
+
+        winner = InteractionResult(
+            interaction_id=interaction.interaction_id,
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        losing_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = losing_future
+        manager._persist_result = AsyncMock(return_value=False)
+        manager.get_result = AsyncMock(return_value=winner)
+        manager._emit.reset_mock()
+        manager._notify_originator.reset_mock()
+
+        await manager._finish_with_timeout(interaction, emit_exhausted=True)
+
+        assert losing_future.result() == winner
+        manager._emit.assert_not_awaited()
+        manager._notify_originator.assert_not_awaited()
+
+        no_target_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[interaction.interaction_id] = no_target_future
+        await manager._escalate(interaction, "test")
+        assert no_target_future.result() == winner
+
+        parent = HumanInteraction(
+            question="Approve?",
+            target_humans=["first"],
+            escalation_targets=["second"],
+        )
+        original_future = asyncio.get_running_loop().create_future()
+        manager._pending_futures[parent.interaction_id] = original_future
+        child_result = InteractionResult(
+            interaction_id="child",
+            status=InteractionStatus.COMPLETED,
+            consolidated_value=True,
+        )
+        manager._persist_result = AsyncMock(return_value=True)
+        manager._update_status = AsyncMock()
+        manager.request_human_input = AsyncMock(return_value=child_result)
+
+        await manager._escalate(parent, "test")
+
+        forwarded_result = manager._persist_result.await_args.args[0]
+        assert forwarded_result.interaction_id == parent.interaction_id
+        assert forwarded_result.escalated is True
+        assert original_future.result() is child_result
 
 
 # ---------------------------------------------------------------------------
@@ -773,9 +1012,31 @@ def mgr_with_redis():
     redis.get = AsyncMock(return_value=None)
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
-    mgr = HumanInteractionManager()
+    redis._store = {}
+    mgr = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))
     mgr._redis = redis
     return mgr
+
+
+def _seed_interaction(mgr, interaction):
+    """Seed the deterministic journal with one server-owned interaction."""
+    mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
+    mgr._redis._store[f"hitl:interaction:{interaction.interaction_id}"] = interaction.model_dump_json()
+
+
+async def _seed_dispatch(mgr, interaction, response):
+    """Record one unambiguous server dispatch for a response test."""
+    interaction.correlation_id = interaction.correlation_id or interaction.interaction_id
+    interaction.channel = interaction.channel or "test"
+    response.delivery_id = f"delivery:{interaction.interaction_id}:{response.respondent}"
+    event = mgr._dispatch_event(
+        event_name="hitl.dispatch.before",
+        interaction=interaction,
+        channel=interaction.channel,
+        recipient=response.respondent,
+        delivery_id=response.delivery_id,
+    )
+    await mgr._event_journal.append(event)
 
 
 class TestActionFailureAdvances:
@@ -797,6 +1058,7 @@ class TestActionFailureAdvances:
             policy_id="p1",
         )
         mgr._policies["p1"] = policy
+        _seed_interaction(mgr, interaction)
 
         # Make tier-1 action fail; tier-2 action succeed
         action_results = [
@@ -813,8 +1075,10 @@ class TestActionFailureAdvances:
         mgr._actions[EscalationActionType.NOTIFY].execute = mock_execute
         # Capture persist_result calls
         persisted = []
-        async def fake_persist_result(result):
+        async def fake_persist_result(result, *, interaction, events):
             persisted.append(result)
+            return True
+
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()
@@ -844,14 +1108,17 @@ class TestActionFailureAdvances:
             policy_id="p1",
         )
         mgr._policies["p1"] = policy
+        _seed_interaction(mgr, interaction)
 
         async def always_fail(interaction_obj, tier_obj):
             return {"message": "fail", "error": True}
 
         mgr._actions[EscalationActionType.NOTIFY].execute = always_fail
         persisted = []
-        async def fake_persist_result(result):
+        async def fake_persist_result(result, *, interaction, events):
             persisted.append(result)
+            return True
+
         mgr._persist_result = fake_persist_result
         mgr._persist_interaction = AsyncMock()
         mgr._update_status = AsyncMock()
@@ -888,8 +1155,9 @@ class TestAdvanceChainPublic:
         mgr._redis.get = AsyncMock(side_effect=[serialised, None])
 
         advanced_to = []
-        async def fake_next_tier(inter, ch, cause="timeout", _depth=0):
+        async def fake_next_tier(inter, ch, cause="timeout", _depth=0, **kwargs):
             advanced_to.append(cause)
+
         mgr._escalate_to_next_tier = fake_next_tier
 
         await mgr.advance_chain(interaction.interaction_id, cause="reject")
@@ -1039,7 +1307,9 @@ class TestRejectDetectorIntegration:
             policy=policy,
             interaction_type=InteractionType.FREE_TEXT,
         )
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
 
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
@@ -1047,10 +1317,12 @@ class TestRejectDetectorIntegration:
             respondent="user1",
             response_type=InteractionType.FREE_TEXT,
         )
+        await _seed_dispatch(mgr, interaction, response)
 
         advanced = []
-        async def fake_advance(iid, cause):
+        async def fake_advance(iid, cause, *, actor_id, response):
             advanced.append(cause)
+
         mgr.advance_chain = fake_advance
 
         await mgr.receive_response(response)
@@ -1070,7 +1342,9 @@ class TestRejectDetectorIntegration:
             policy=policy,
             interaction_type=InteractionType.FREE_TEXT,
         )
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
 
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
@@ -1078,13 +1352,19 @@ class TestRejectDetectorIntegration:
             respondent="user1",
             response_type=InteractionType.FREE_TEXT,
         )
+        await _seed_dispatch(mgr, interaction, response)
 
         mgr.advance_chain = AsyncMock()
         mgr._persist_responses = AsyncMock()
 
         await mgr.receive_response(response)
 
-        mgr.advance_chain.assert_called_once_with(interaction.interaction_id, cause="reject")
+        mgr.advance_chain.assert_called_once_with(
+            interaction.interaction_id,
+            cause="reject",
+            actor_id="user1",
+            response=response,
+        )
         mgr._persist_responses.assert_not_called()
 
     async def test_no_detector_configured_accumulates_normally(self, mgr_with_redis):
@@ -1099,12 +1379,12 @@ class TestRejectDetectorIntegration:
             policy=policy,
             interaction_type=InteractionType.FREE_TEXT,
         )
-        responses_store = []
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
         mgr._load_responses = AsyncMock(return_value=[])
-        mgr._persist_responses = AsyncMock(side_effect=lambda iid, rs: responses_store.extend(rs))
         mgr._evaluate_consensus = MagicMock(return_value=(False, None))
-        mgr._update_status = AsyncMock()
+        _seed_interaction(mgr, interaction)
 
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
@@ -1112,8 +1392,9 @@ class TestRejectDetectorIntegration:
             respondent="user1",
             response_type=InteractionType.FREE_TEXT,
         )
+        await _seed_dispatch(mgr, interaction, response)
         await mgr.receive_response(response)
-        assert len(responses_store) == 1  # response was accumulated
+        assert mgr._event_journal.responses[interaction.interaction_id] == [response]
 
 
 class TestEscalateButtonInterception:
@@ -1132,11 +1413,14 @@ class TestEscalateButtonInterception:
             interaction_type=InteractionType.SINGLE_CHOICE,
             options=[ChoiceOption(key="yes", label="Yes"), ChoiceOption(key="no", label="No")],
         )
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
 
         advanced = []
-        async def fake_advance(iid, cause):
+        async def fake_advance(iid, cause, *, actor_id, response):
             advanced.append(cause)
+
         mgr.advance_chain = fake_advance
 
         response = HumanResponse(
@@ -1145,6 +1429,7 @@ class TestEscalateButtonInterception:
             respondent="user1",
             response_type=InteractionType.SINGLE_CHOICE,
         )
+        await _seed_dispatch(mgr, interaction, response)
         await mgr.receive_response(response)
         assert advanced == ["reject"]
 
@@ -1161,7 +1446,9 @@ class TestEscalateButtonInterception:
             interaction_type=InteractionType.SINGLE_CHOICE,
             options=[ChoiceOption(key="yes", label="Yes")],
         )
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
         mgr.advance_chain = AsyncMock()
         mgr._persist_responses = AsyncMock()
 
@@ -1171,6 +1458,7 @@ class TestEscalateButtonInterception:
             respondent="user1",
             response_type=InteractionType.SINGLE_CHOICE,
         )
+        await _seed_dispatch(mgr, interaction, response)
         await mgr.receive_response(response)
         mgr._persist_responses.assert_not_called()
 
@@ -1184,12 +1472,12 @@ class TestEscalateButtonInterception:
             question="What?",
             interaction_type=InteractionType.FREE_TEXT,
         )
-        responses_store = []
-        mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
+        mgr._redis.get = AsyncMock(
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
+        )
         mgr._load_responses = AsyncMock(return_value=[])
-        mgr._persist_responses = AsyncMock(side_effect=lambda iid, rs: responses_store.extend(rs))
         mgr._evaluate_consensus = MagicMock(return_value=(False, None))
-        mgr._update_status = AsyncMock()
+        _seed_interaction(mgr, interaction)
 
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
@@ -1197,8 +1485,9 @@ class TestEscalateButtonInterception:
             respondent="user1",
             response_type=InteractionType.FREE_TEXT,
         )
+        await _seed_dispatch(mgr, interaction, response)
         await mgr.receive_response(response)
-        assert len(responses_store) == 1  # accumulated normally
+        assert mgr._event_journal.responses[interaction.interaction_id] == [response]
 
     async def test_escalate_on_approval_interaction_with_free_text_type(
         self, mgr_with_redis
@@ -1216,12 +1505,12 @@ class TestEscalateButtonInterception:
             interaction_type=InteractionType.APPROVAL,
         )
         mgr._redis.get = AsyncMock(
-            return_value=interaction.model_dump_json()
+            side_effect=lambda key: interaction.model_dump_json() if key.startswith("hitl:interaction:") else None
         )
 
         advanced = []
 
-        async def fake_advance(iid, cause):
+        async def fake_advance(iid, cause, *, actor_id, response):
             advanced.append(cause)
 
         mgr.advance_chain = fake_advance
@@ -1232,6 +1521,7 @@ class TestEscalateButtonInterception:
             respondent="approver@corp.com",
             response_type=InteractionType.FREE_TEXT,
         )
+        await _seed_dispatch(mgr, interaction, response)
         await mgr.receive_response(response)
         assert advanced == ["reject"], (
             "Escalate sentinel on APPROVAL interaction must reach "

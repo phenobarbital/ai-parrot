@@ -1,0 +1,141 @@
+{
+  "feature": "a2ui-page-finish-catalog",
+  "feature_id": "FEAT-980",
+  "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-06T06:36:48+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_infocard_logo.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_datatable_page_size.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide_page_finish.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c93f8c50fe045519e92e944c1279aeccf8f51a0c07614eb0b03a8fde4be8f44f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6184",
+      "slug": "infocard-logo-schema",
+      "title": "InfoCard logo schema prop, instructions and tests",
+      "feature_id": "FEAT-980",
+      "feature": "a2ui-page-finish-catalog",
+      "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Wave 1, no prerequisite symbol. Owns infocard.py and creates test_infocard_logo.py; parallel feature edits of infocard.py are resolved at merge.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T06:59:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6184-infocard-logo-schema.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6185",
+      "slug": "datatable-page-size-schema",
+      "title": "DataTable pageSize/showCount schema props, instructions and tests",
+      "feature_id": "FEAT-980",
+      "feature": "a2ui-page-finish-catalog",
+      "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Wave 1, no prerequisite symbol. Owns datatable.py and creates test_datatable_page_size.py; shares no file with TASK-6184/6186.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T06:59:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6185-datatable-page-size-schema.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6186",
+      "slug": "guide-page-finish",
+      "title": "Guide entries for logo, pageSize and showCount within GUIDE_MAX_CHARS",
+      "feature_id": "FEAT-980",
+      "feature": "a2ui-page-finish-catalog",
+      "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Wave 1: guide.py is text-only and imports no schema dict, so it does not need TASK-6184/6185. Owns guide.py and creates test_guide_page_finish.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T06:59:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6186-guide-page-finish.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6187",
+      "slug": "page-finish-docs",
+      "title": "Documentation — wiki/outputs/a2ui-system-a-and-interactions.md (page finish props)",
+      "feature_id": "FEAT-980",
+      "feature": "a2ui-page-finish-catalog",
+      "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6184",
+        "TASK-6185",
+        "TASK-6186"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents logo from TASK-6184 (infocard.py), pageSize/showCount from TASK-6185 (datatable.py) and quotes the guide wording from TASK-6186 (guide.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T06:59:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6187-page-finish-docs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6188",
+      "slug": "catalog-1-8-0-export",
+      "title": "parrot-catalog 1.8.0 — version bump, export, lock, artifact assertions",
+      "feature_id": "FEAT-980",
+      "feature": "a2ui-page-finish-catalog",
+      "spec": "sdd/specs/a2ui-page-finish-catalog.spec.md",
+      "status": "blocked-external",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6184",
+        "TASK-6185",
+        "TASK-6186",
+        "TASK-6187"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Exports the schema props of TASK-6184/6185 and the guide of TASK-6186; modifies test_infocard_logo.py (created by TASK-6184), test_datatable_page_size.py (TASK-6185) and the wiki page edited by TASK-6187.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6188-catalog-1-8-0-export.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build"
+    }
+  ]
+}

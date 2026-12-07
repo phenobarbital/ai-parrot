@@ -18,7 +18,7 @@ def test_dream_config_defaults():
     assert cfg.max_groups_per_cycle == 20
     assert cfg.org_promotion_cycles == 3
     assert cfg.similarity_threshold == 0.75
-    assert cfg.distill_model == "gemini-3.1-flash-lite"
+    assert cfg.distill_model == "gemini-3.5-flash-lite"
     assert cfg.startup_jitter_seconds == 60
     assert cfg.failure_backoff_divisor == 4
 

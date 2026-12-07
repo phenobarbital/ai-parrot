@@ -262,7 +262,7 @@ class VideoGenerationPrompt(BaseModel):
     number_of_videos: int = Field(default=1, description="The number of videos to generated per request.")
     model: Optional[str] = Field(
         default=None,
-        description="Video model id; None uses the registry default (e.g. 'gemini-omni-1.1-flash').",
+        description="Video model id; None uses the registry default (e.g. 'gemini-omni-1.2-flash').",
     )
     aspect_ratio: str = Field(default="16:9", description="The desired aspect ratio (e.g., '16:9', '9:16').")
     duration: Optional[int] = Field(None, description="Optional duration in seconds for the video.")
@@ -332,6 +332,41 @@ XAxisMode = Literal["category", "time"]
 #: came out wrong with no error anywhere.
 SeriesMark = Literal["bar", "line", "area"]
 SeriesAxis = Literal["left", "right"]
+
+
+class ToneThresholds(BaseModel):
+    """Tone thresholds shared by KPICard, Chart and the ``threshold`` cell format (FEAT-950 D11).
+
+    ``goodAt``/``warnAt`` are compared against the raw value as sent; their
+    order must suit ``direction`` (checked by the catalog validator, not here).
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    good_at: float = Field(..., alias="goodAt")
+    warn_at: float = Field(..., alias="warnAt")
+    direction: Literal["higher", "lower"]
+
+
+class ChartCenterText(BaseModel):
+    """Centre label of a donut chart (FEAT-950)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    value: Optional[str] = Field(
+        default=None,
+        max_length=16,
+        description="'total' (the sum of the slices) or a short literal.",
+    )
+    caption: Optional[str] = Field(default=None, max_length=32, description="Small caption under the value.")
+
+
+class ChartSeriesStyle(BaseModel):
+    """Per-series line style of a Chart (FEAT-977 D5)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    line: Literal["solid", "dashed", "dotted"] = Field(default="solid", description="Line dash of the series.")
 
 
 class StructuredChartConfig(BaseModel):
@@ -490,6 +525,52 @@ class StructuredChartConfig(BaseModel):
             "when the turn produced more than one DataFrame, so the system knows "
             "which one to use; x and y must be columns of that DataFrame."
         ),
+    )
+    center_text: Optional[ChartCenterText] = Field(
+        default=None,
+        alias="centerText",
+        description="Centre label of a `donut` chart only; ignored by every other type and variant.",
+    )
+    end_labels: Optional[Union[bool, Literal["value", "value-pct"]]] = Field(
+        default=None,
+        alias="endLabels",
+        description="Value labels at the bar ends of a horizontalBar: true, 'value' or 'value-pct'.",
+    )
+    rank: Optional[bool] = Field(default=None, description="Draw the first bar in the accent colour.")
+    thresholds: Optional[ToneThresholds] = Field(
+        default=None,
+        description="Colours bars or gauge bands by tone (goodAt / warnAt / direction).",
+    )
+    variant: Optional[Literal["half", "split", "ranked", "minibars", "dots", "thermometer"]] = Field(
+        default=None,
+        description=(
+            "'half' = half gauge (gauge only), 'split' = segmented bar, 'ranked' = top-N list. "
+            "A chart with a variant emits no point clicks."
+        ),
+    )
+    limit: Optional[int] = Field(default=None, ge=1, description="Top-N for the `ranked` variant.")
+    value_format: Optional[Literal["number", "currency", "percent"]] = Field(
+        default=None,
+        alias="valueFormat",
+        description="Meaning of the y values for axis, tooltip and labels; percent values are ratios (0.05 = 5%).",
+    )
+    notation: Optional[Literal["full", "compact"]] = Field(
+        default=None,
+        description="Default full. compact: >= 1M -> 2 decimals + M, >= 1K -> 1 decimal + K; percent never compacted.",
+    )
+    sign_display: Optional[Literal["auto", "always"]] = Field(
+        default=None,
+        alias="signDisplay",
+        description="Default auto. always: positive values carry '+', for variance charts.",
+    )
+    point_labels: Optional[Union[bool, Literal["last"]]] = Field(
+        default=None, alias="pointLabels", description="Value label on every point (true) or only the last ('last')."
+    )
+    series_styles: Optional[dict[str, ChartSeriesStyle]] = Field(
+        default=None, alias="seriesStyles", description="Per y column style, e.g. {'budget': {'line': 'dashed'}}."
+    )
+    color_by: Optional[Literal["series", "category"]] = Field(
+        default=None, alias="colorBy", description="Default series. category: one palette colour per x category."
     )
 
     @field_validator("data", mode="before")
@@ -752,6 +833,30 @@ class MapLayer(BaseModel):
             "Optional marker/pin color for this layer (CSS color name or hex). "
             "Derived from the user's request; None = frontend default."
         ),
+    )
+    size_field: Optional[str] = Field(
+        default=None, alias="sizeField", description="Numeric column sizing each marker (radius ~ sqrt(value))."
+    )
+    color_field: Optional[str] = Field(
+        default=None,
+        alias="colorField",
+        description="Categorical column colouring each marker; the renderer adds a legend.",
+    )
+    regions: Optional[Literal["us-states", "ca-provinces"]] = Field(
+        default=None, description="Renderer-provided region geometry; rows join by regionField."
+    )
+    region_field: Optional[str] = Field(
+        default=None,
+        alias="regionField",
+        description=(
+            "Column with the region code or name (USPS code / state name; CA postal abbreviation / province name)."
+        ),
+    )
+    value_field: Optional[str] = Field(
+        default=None, alias="valueField", description="Numeric column filling each region on a sequential scale."
+    )
+    color_scale: Optional[Literal["blues", "heat"]] = Field(
+        default=None, alias="colorScale", description="Sequential palette for valueField; renderer default 'blues'."
     )
 
 

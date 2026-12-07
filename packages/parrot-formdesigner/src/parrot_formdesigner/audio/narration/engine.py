@@ -26,6 +26,7 @@ NARRATION_KEYS: frozenset[str] = frozenset(
         "option_item",
         "options_count_only",
         "boolean_prompt",
+        "reject_options",
         "required_mark",
         "confirm_readback",
         "confirm_option",
@@ -103,6 +104,14 @@ def render_author_prompt(prompt: str, *, label: str, hint: str, section: str, n:
     except (ValueError, IndexError, KeyError, AttributeError, TypeError):
         # `{0}`, `{label.x}`, `{label[0]}`, unbalanced braces: return the raw author prompt.
         return prompt
+
+
+_MAX_SPOKEN_LABELS = 6  # a rejection longer than this says the count instead (NAV-10726)
+
+
+def reject_key(field_uid: Any) -> str:
+    """Segment key of a question's spoken options for a rejected answer (NAV-10726)."""
+    return f"q:{field_uid}:reject"
 
 
 class Narrator:
@@ -221,6 +230,34 @@ class Narrator:
                 keys.append(f"q:{uid}:options")
         text = " ".join(segments[k] for k in keys if not k.startswith("pause:"))
         return NarrationPlan(text=text, audio_keys=keys, segments=segments)
+
+    def reject_options(
+        self, q: AudioQuestion, meta: FieldVoiceMeta, cfg: VoiceFormConfig
+    ) -> tuple[str, str] | None:
+        """``(segment key, text)`` a NO_MATCH rejection says after ``sys:no_match`` (NAV-10726), or None.
+
+        A yes/no question reuses its own ``q:<uid>:options`` segment ("Please answer yes or no."),
+        already synthesised with the question. A choice question names its enabled labels, or says
+        how many there are when the author chose ``count_only`` or the list is longer than
+        ``_MAX_SPOKEN_LABELS``; when the question itself already says that count (its
+        ``q:<uid>:options`` segment has the same text), that segment is reused. ``enumerate: never``
+        (and a question with no enabled option) says nothing more.
+        """
+        uid = str(q.field_uid)
+        if q.field_type == FieldType.BOOLEAN.value:
+            return f"q:{uid}:options", self.render("boolean_prompt")
+        if q.field_type not in _SELECT_TYPES or meta.enumerate == "never":
+            return None
+        labels = [str(o.get("label", o.get("value", ""))) for o in (q.options or []) if not o.get("disabled")]
+        labels = [label for label in labels if label.strip()]
+        if not labels:
+            return None
+        if meta.enumerate == "count_only" or len(labels) > _MAX_SPOKEN_LABELS:
+            text = self.render("options_count_only", count=len(labels))
+            if self._options_text(q, cfg, meta) == text:
+                return f"q:{uid}:options", text  # the question already says it: no new segment
+            return reject_key(uid), text
+        return reject_key(uid), self.render("reject_options", labels=", ".join(labels))
 
     def plan_review(self, items: list[ReviewItemData], cfg: VoiceFormConfig) -> NarrationPlan:
         """review_intro + one review_item / review_item_skipped per item (sensitive → "[hidden]")."""

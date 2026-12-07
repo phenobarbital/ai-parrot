@@ -8,7 +8,7 @@ from parrot.experts.models import SPAWN_TOOL_NAME, ExpertManifest, ExpertPolicyE
 from parrot.models.basic import ModelConfig
 
 DEFAULT_TIER_POLICY: Final[dict[ExpertTier, dict[str, Any]]] = {
-    ExpertTier.JUDGMENT: {"provider": "google", "model": "gemini-4-argon", "temperature": 0.2},
+    ExpertTier.JUDGMENT: {"provider": "google", "model": "gemini-4-neon", "temperature": 0.2},
     ExpertTier.BALANCED: {"provider": "google", "model": "gemini-3.8-flash", "temperature": 0.1},
     ExpertTier.TEMPLATED: {"provider": "google", "model": "gemini-3.8-flash", "temperature": 0.0},
 }

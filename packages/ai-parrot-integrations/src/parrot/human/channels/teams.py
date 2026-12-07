@@ -33,9 +33,14 @@ Security:
 
 Late-reply handling:
     If a ``hitl:result:{interaction_id}`` tombstone key exists in Redis, the
-    card submit was received after the interaction expired; the channel sends
-    an in-thread acknowledgment and does NOT invoke the response callback.
+    card submit was received after the interaction expired.  Submissions with
+    delivery provenance still invoke the response callback so the manager can
+    durably record the ignored receipt before an in-thread acknowledgment is
+    sent.  Legacy submissions without delivery provenance retain the existing
+    acknowledgment-only behavior because their originating delivery is
+    ambiguous.
 """
+
 from __future__ import annotations
 
 import logging
@@ -44,7 +49,7 @@ from http import HTTPStatus
 from typing import Any, Optional
 
 from navconfig import config as navconfig
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from aiohttp import web
 from botbuilder.core import CardFactory, MessageFactory, TurnContext
@@ -142,10 +147,34 @@ class TeamsHumanChannel(HumanChannel):
         """
         if self._app is not None:
             route = getattr(self._config, "route", "/api/teams-hitl/messages")
-            self._app.router.add_post(route, self.messages_handler)
+            webhook = self._app.router.add_post(route, self.messages_handler)
             self.logger.info(
                 "TeamsHumanChannel: webhook registered at %s", route
             )
+            self._enable_cors(webhook, route)
+
+    def _enable_cors(self, webhook: Any, route: str) -> None:
+        """Enrol the webhook route in the application's CORS table, when one exists.
+
+        The route is registered after the host application has wired CORS for its own routes, so
+        without this a preflight ``OPTIONS`` on it is answered ``405 Method Not Allowed``.
+
+        Args:
+            webhook: The aiohttp route returned by ``router.add_post``.
+            route: The route path, for logging.
+        """
+        try:
+            from aiohttp_cors import APP_CONFIG_KEY
+        except ImportError:
+            return
+        cors = self._app.get(APP_CONFIG_KEY)
+        if cors is None:
+            return
+        try:
+            cors.add(webhook)
+            self.logger.info("TeamsHumanChannel: CORS enabled for %s", route)
+        except (TypeError, ValueError, RuntimeError) as exc:
+            self.logger.warning("TeamsHumanChannel: could not enable CORS for %s: %s", route, exc)
 
     async def stop(self) -> None:
         """Shut down the channel and release underlying resources.
@@ -181,25 +210,45 @@ class TeamsHumanChannel(HumanChannel):
             request: Incoming aiohttp request.
 
         Returns:
-            An aiohttp ``web.Response``.
+            An aiohttp ``web.Response``: 400 for a body that is not JSON, 401 (one warning line, no
+            traceback) when the adapter rejects the request before the turn starts, and 500 with the
+            traceback when the turn itself fails.
         """
         if "application/json" not in request.content_type:
             return web.Response(status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
 
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            self.logger.warning("Teams HITL webhook: request body is not valid JSON")
+            return web.Response(status=HTTPStatus.BAD_REQUEST)
         activity = Activity().deserialize(body)
         auth_header = request.headers.get("Authorization", "")
 
+        # The adapter authenticates the request before it calls the turn handler, so a failure
+        # raised while the turn has not started is a rejected request, not a processing error.
+        turn_started = False
+
+        async def _on_turn(turn_context: TurnContext) -> None:
+            nonlocal turn_started
+            turn_started = True
+            await self.on_turn(turn_context)
+
         try:
-            response = await self._adapter.process_activity(
-                auth_header, activity, self.on_turn
-            )
+            response = await self._adapter.process_activity(auth_header, activity, _on_turn)
             if response:
                 return web.json_response(
                     data=response.body, status=response.status
                 )
             return web.Response(status=HTTPStatus.OK)
         except Exception as exc:  # noqa: BLE001
+            if not turn_started:
+                self.logger.warning(
+                    "Teams HITL webhook: request rejected before the turn started (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
+                return web.Response(status=HTTPStatus.UNAUTHORIZED)
             self.logger.error(
                 "Error processing Teams HITL activity: %s", exc, exc_info=True
             )
@@ -251,20 +300,15 @@ class TeamsHumanChannel(HumanChannel):
             self.logger.warning("HITL activity missing interaction_id; ignoring.")
             return
 
-        # Check for late-reply tombstone.
+        # Check for a late-reply tombstone.  A tombstone changes only the
+        # acknowledgment text when delivery provenance is present: the manager
+        # must still receive that attributable submission so it can durably
+        # record response.received/response.ignored.
         tombstone_key = f"{_TOMBSTONE_PREFIX}{interaction_id}"
         try:
             tombstone = await self._redis.get(tombstone_key)
         except Exception:  # noqa: BLE001
             tombstone = None
-
-        if tombstone:
-            # Interaction already resolved; send an in-thread ack.
-            await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. "
-                "No se registrará esta respuesta."
-            )
-            return
 
         # Build HumanResponse — respondent from BF-validated activity, never payload.
         respondent = (
@@ -276,15 +320,27 @@ class TeamsHumanChannel(HumanChannel):
 
         parsed_value = self._parse_response_value(value)
         response_type = self._infer_response_type(value, parsed_value)
+        activity_id = getattr(activity, "id", None)
+        response_id = activity_id if isinstance(activity_id, str) and activity_id else None
+        raw_delivery_id = value.get("delivery_id")
+        delivery_id = raw_delivery_id if isinstance(raw_delivery_id, str) and raw_delivery_id else None
+
+        if tombstone and delivery_id is None:
+            await turn_context.send_activity(
+                "Esta solicitud ya ha vencido o fue resuelta. " "No se registrará esta respuesta."
+            )
+            return
 
         try:
             human_response = HumanResponse(
                 interaction_id=interaction_id,
+                response_id=response_id,
+                delivery_id=delivery_id,
                 respondent=respondent,
                 response_type=response_type,
                 value=parsed_value,
                 timestamp=datetime.now(timezone.utc),
-                metadata={"channel": "teams", "teams_value": value},
+                metadata={"channel": "teams"},
             )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
@@ -301,6 +357,14 @@ class TeamsHumanChannel(HumanChannel):
                 "No response callback registered; discarding response for %r.",
                 interaction_id,
             )
+            return
+
+        if tombstone:
+            await turn_context.send_activity(
+                "Esta solicitud ya ha vencido o fue resuelta. " "La respuesta se registró como tardía."
+            )
+        else:
+            await turn_context.send_activity("Respuesta registrada.")
 
     @staticmethod
     def _infer_response_type(
@@ -373,13 +437,9 @@ class TeamsHumanChannel(HumanChannel):
         if "response_text" in value:
             return value["response_text"]
 
-        # Form: return whole payload sans hitl / interaction_id metadata.
-        form_data = {
-            k: v
-            for k, v in value.items()
-            if k not in ("hitl", "interaction_id", "field")
-        }
-        return form_data or value
+        # Form: return only business fields, without transport correlation.
+        form_data = {k: v for k, v in value.items() if k not in ("hitl", "interaction_id", "delivery_id", "field")}
+        return form_data
 
     # ── Outbound ───────────────────────────────────────────────────────────
 
@@ -475,11 +535,26 @@ class TeamsHumanChannel(HumanChannel):
 
         return True
 
+    async def is_recipient_identity(self, recipient: str, respondent: str) -> bool:
+        """Match a recipient email to the AAD object ID of a submission.
+
+        Args:
+            recipient: Email address the card was sent to.
+            respondent: Bot Framework validated AAD object ID.
+
+        Returns:
+            ``True`` when Graph resolves the email to that object ID.
+        """
+        if recipient == respondent:
+            return True
+        resolved = await self._graph_client.get_user_by_email(recipient)
+        return resolved is not None and bool(resolved.aad_object_id) and resolved.aad_object_id == respondent
+
     async def send_notification(
         self,
         recipient: str,
         message: str,
-    ) -> None:
+    ) -> bool:
         """Send a one-way notification to a Teams user (no reply expected).
 
         Uses the same proactive 1:1 bootstrap as :meth:`send_interaction` (D2).
@@ -487,6 +562,9 @@ class TeamsHumanChannel(HumanChannel):
         Args:
             recipient: Recipient email address.
             message: Plain-text notification message.
+
+        Returns:
+            ``True`` when Teams accepted the message, ``False`` otherwise.
         """
         resolved = await self._graph_client.get_user_by_email(recipient)
         if resolved is None:
@@ -494,7 +572,7 @@ class TeamsHumanChannel(HumanChannel):
                 "Could not resolve Teams user for email %r; notification not sent.",
                 recipient,
             )
-            return
+            return False
 
         async def _build_activity(turn_context: TurnContext) -> Optional[str]:
             response = await turn_context.send_activity(message)
@@ -508,10 +586,13 @@ class TeamsHumanChannel(HumanChannel):
             self.logger.error(
                 "Notification delivery failed for %r: %s", recipient, exc
             )
+            return False
         except Exception as exc:  # noqa: BLE001
             self.logger.exception(
                 "Unexpected error sending notification to %r: %s", recipient, exc
             )
+            return False
+        return True
 
     async def cancel_interaction(
         self,
@@ -632,6 +713,26 @@ class _FakeResolvedUser:
 
 # ── TeamsHitlConfig ───────────────────────────────────────────────────────────
 
+_APP_TYPES = {"multitenant": "MultiTenant", "singletenant": "SingleTenant"}
+
+
+def _env(*names: str, default: str = "") -> str:
+    """Return the first non-empty navconfig value among ``names``.
+
+    Args:
+        *names: Variable names, most specific first.
+        default: Value used when none of them is set.
+
+    Returns:
+        The first non-empty value, or ``default``.
+    """
+    for name in names:
+        value = navconfig.get(name, "")
+        if value:
+            return str(value)
+    return default
+
+
 class TeamsHitlConfig(BaseModel):
     """Boot configuration for the shared HITL bot identity.
 
@@ -642,14 +743,21 @@ class TeamsHitlConfig(BaseModel):
     Attributes:
         app_id: Microsoft App ID for the HITL bot (``MSTEAMS_HITL_APP_ID``).
         app_password: Microsoft App Password (``MSTEAMS_HITL_APP_PASSWORD``).
-        tenant_id: AAD tenant ID (``MSTEAMS_TENANT_ID``).
-        graph_client_id: Graph app registration client ID.
-        graph_client_secret: Graph app registration client secret.
-        graph_tenant_id: Tenant ID for the Graph app (may differ from bot tenant).
-        redis_url: Async Redis connection URL.
+        app_type: Bot app type, ``"MultiTenant"`` (default) or ``"SingleTenant"``
+            (``MSTEAMS_HITL_APP_TYPE``, case-insensitive). A single-tenant bot requires ``tenant_id``.
+        tenant_id: AAD tenant ID (``MSTEAMS_HITL_TENANT_ID``, then the shared ``MSTEAMS_TENANT_ID``).
+        graph_client_id: Graph app registration client ID (``MSTEAMS_HITL_GRAPH_CLIENT_ID``, then
+            ``MSTEAMS_GRAPH_CLIENT_ID``).
+        graph_client_secret: Graph app registration client secret (``MSTEAMS_HITL_GRAPH_CLIENT_SECRET``,
+            then ``MSTEAMS_GRAPH_CLIENT_SECRET``).
+        graph_tenant_id: Tenant ID for the Graph app (``MSTEAMS_HITL_GRAPH_TENANT_ID``, then
+            ``MSTEAMS_GRAPH_TENANT_ID``, then ``tenant_id``).
+        redis_url: Async Redis connection URL (``MSTEAMS_HITL_REDIS_URL``, then ``REDIS_URL``).
         route: Webhook route for the HITL bot (default: ``/api/teams-hitl/messages``).
         convref_ttl: ConversationReference cache TTL in seconds (default: 30 days).
-        app_type: Bot app type (``"MultiTenant"`` or ``"SingleTenant"``).
+
+    When no Graph client id and secret are configured at all, the bot's own app registration is used
+    for Graph, so one registration holding ``User.Read.All`` is enough.
 
     Per-agent override (OQ-9 / OQ-9-impl):
         A per-agent HITL identity is exposed via keyed channels on the
@@ -675,23 +783,23 @@ class TeamsHitlConfig(BaseModel):
         description="Microsoft App Password for the HITL bot.",
     )
     tenant_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_TENANT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_TENANT_ID", "MSTEAMS_TENANT_ID"),
         description="AAD tenant ID.",
     )
     graph_client_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_CLIENT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_CLIENT_ID", "MSTEAMS_GRAPH_CLIENT_ID"),
         description="Graph app registration client ID.",
     )
     graph_client_secret: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_CLIENT_SECRET", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_CLIENT_SECRET", "MSTEAMS_GRAPH_CLIENT_SECRET"),
         description="Graph app registration client secret.",
     )
     graph_tenant_id: str = Field(
-        default_factory=lambda: navconfig.get("MSTEAMS_GRAPH_TENANT_ID", ""),
+        default_factory=lambda: _env("MSTEAMS_HITL_GRAPH_TENANT_ID", "MSTEAMS_GRAPH_TENANT_ID"),
         description="Tenant ID for the Graph app registration.",
     )
     redis_url: str = Field(
-        default_factory=lambda: navconfig.get("REDIS_URL", "redis://localhost:6379/0"),
+        default_factory=lambda: _env("MSTEAMS_HITL_REDIS_URL", "REDIS_URL", default="redis://localhost:6379/0"),
         description="Async Redis connection URL.",
     )
     route: str = Field(
@@ -703,9 +811,31 @@ class TeamsHitlConfig(BaseModel):
         description="ConversationReference cache TTL in seconds (default 30 days).",
     )
     app_type: str = Field(
-        default="MultiTenant",
+        default_factory=lambda: _env("MSTEAMS_HITL_APP_TYPE", default="MultiTenant"),
+        validate_default=True,
         description="Bot app type: 'MultiTenant' or 'SingleTenant'.",
     )
+
+    @field_validator("app_type")
+    @classmethod
+    def _normalise_app_type(cls, value: str) -> str:
+        """Accept the app type in any letter case and return its canonical spelling."""
+        canonical = _APP_TYPES.get(str(value).strip().lower())
+        if canonical is None:
+            raise ValueError(f"app_type must be 'MultiTenant' or 'SingleTenant', got {value!r}")
+        return canonical
+
+    @model_validator(mode="after")
+    def _resolve_dependent_fields(self) -> "TeamsHitlConfig":
+        """Require a tenant for single-tenant bots and default the Graph identity to the bot's."""
+        if self.app_type == "SingleTenant" and not self.tenant_id:
+            raise ValueError("A SingleTenant HITL bot needs a tenant id (MSTEAMS_HITL_TENANT_ID).")
+        if not self.graph_client_id and not self.graph_client_secret:
+            self.graph_client_id = self.app_id
+            self.graph_client_secret = self.app_password
+        if not self.graph_tenant_id:
+            self.graph_tenant_id = self.tenant_id
+        return self
 
 
 # ── setup_teams_hitl ──────────────────────────────────────────────────────────
@@ -720,8 +850,10 @@ async def setup_teams_hitl(
 
     Creates the adapter, GraphClient, Redis connection, and
     :class:`TeamsHumanChannel`, registers the webhook route on the
-    aiohttp app, and registers the channel as ``channel_name`` on
-    the ``HumanInteractionManager``.
+    aiohttp app, excludes that route from the navigator-auth middleware
+    (the Bot Framework JWT is validated by the channel itself), and
+    registers the channel as ``channel_name`` on the
+    ``HumanInteractionManager``.
 
     After this call, ``manager.startup()`` will wire the response and
     cancel handlers by calling :meth:`TeamsHumanChannel.register_response_handler`
@@ -784,6 +916,18 @@ async def setup_teams_hitl(
 
     # Register route and start the channel (registers webhook route).
     await channel.start()
+
+    # The Bot Framework signs its requests with its own JWT, which the channel validates. The
+    # navigator-auth middleware would reject that bearer token, so the route is excluded from it.
+    auth = app.get("auth") if app is not None else None
+    if auth is not None:
+        auth.add_exclude_list(config.route)
+        _logger.info("setup_teams_hitl: excluded %s from the auth middleware", config.route)
+    else:
+        _logger.warning(
+            "setup_teams_hitl: no auth handler on the application; %s is not excluded from authentication.",
+            config.route,
+        )
 
     # Register the channel on the manager.
     manager.register_channel(channel_name, channel)

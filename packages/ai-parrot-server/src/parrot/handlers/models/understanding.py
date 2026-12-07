@@ -83,7 +83,7 @@ class UnderstandingRequest(BaseModel):
     )
     model: Optional[str] = Field(
         default=None,
-        description="GoogleModel override (e.g. 'gemini-3.1-flash-lite-preview').",
+        description="GoogleModel override (e.g. 'gemini-3.5-flash-lite').",
     )
     detect_objects: bool = Field(
         default=True,

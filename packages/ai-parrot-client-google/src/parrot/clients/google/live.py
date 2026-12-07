@@ -50,6 +50,7 @@ from google import genai
 from google.genai import types
 from google.oauth2 import service_account
 from navconfig import config
+from parrot.human.journal import HitlAuditUnavailable
 
 from ...memory.render import HistoryMessage
 
@@ -327,6 +328,8 @@ class LiveToolAdapter:
 
             return types.FunctionResponse(name=tool_name, id=tool_id, response=response_data), display_data
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             if self.logger:
                 self.logger.error(f"Tool execution error for {tool_name}: {e}")
@@ -1055,6 +1058,8 @@ class GeminiLiveClient(AbstractClient):
 
                                 try:
                                     func_response, display_data = await adapter.execute_tool(fc, context=tool_context)
+                                except HitlAuditUnavailable:
+                                    raise
                                 except Exception as exc:
                                     # adapter.execute_tool() already catches
                                     # tool-execution errors internally and
@@ -1079,8 +1084,11 @@ class GeminiLiveClient(AbstractClient):
                             # call) behavior is exactly the previous
                             # sequential await-in-a-loop.
                             if parallel_tool_execution and len(function_calls) > 1:
-                                async with asyncio.TaskGroup() as tg:
-                                    tasks = [tg.create_task(_run_one_tool_call(fc)) for fc in function_calls]
+                                try:
+                                    async with asyncio.TaskGroup() as tg:
+                                        tasks = [tg.create_task(_run_one_tool_call(fc)) for fc in function_calls]
+                                except* HitlAuditUnavailable as group:
+                                    raise group.exceptions[0] from group
                                 tool_results = [t.result() for t in tasks]
 
                                 # All tool results must reach the model
@@ -1183,6 +1191,9 @@ class GeminiLiveClient(AbstractClient):
 
         except asyncio.CancelledError:
             self.logger.info(f"Voice session {session_id} cancelled")
+            raise
+        except HitlAuditUnavailable as e:
+            _lc_error = e
             raise
         except Exception as e:
             _lc_error = e
@@ -1491,6 +1502,8 @@ class GeminiLiveClient(AbstractClient):
                             )
                             break
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Text session error: {e}")
             # FEAT-176: lifecycle event — ClientCallFailedEvent

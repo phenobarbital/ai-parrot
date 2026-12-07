@@ -24,7 +24,7 @@ from parrot.registry.registry import AgentRegistry
 
 #: Default LLM used by the deep-research node when the caller does not
 #: override it. Google is the default client per spec §2.
-DEFAULT_DEEP_RESEARCH_LLM = "google:gemini-3-flash"
+DEFAULT_DEEP_RESEARCH_LLM = "google:gemini-3.8-flash"
 
 
 # ---------------------------------------------------------------------------

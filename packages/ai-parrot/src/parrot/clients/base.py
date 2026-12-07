@@ -10,6 +10,7 @@ from typing import (
     Union,
     TypedDict,
     Any,
+    Awaitable,
     Callable,
     FrozenSet,
     Iterable,
@@ -20,6 +21,7 @@ from typing import (
 from parrot._imports import lazy_import
 
 if TYPE_CHECKING:  # pragma: no cover - import-time cost, not behaviour
+    from .models import LLMRetryPolicy
     # Annotation-only. Importing PythonREPLTool for real pulls
     # parrot.security.redaction -> memory.episodic -> vault_utils ->
     # interfaces.documentdb into EVERY module that touches a client. The two
@@ -57,6 +59,7 @@ from ..models.responses import InvokeResult
 from ..models.basic import CompletionUsage
 from ..exceptions import InvokeError, TruncatedResponseError
 from ..tools.abstract import AbstractTool, ToolResult
+from ..tools.context_bound import ContextBoundAttribute
 from ..tools.manager import ToolManager, ToolFormat, ToolDefinition
 
 # FEAT-550: Core Entry Guards
@@ -407,6 +410,8 @@ class AbstractClient(EventEmitterMixin, ABC):
     # value is visible even when __init__ does not create an instance
     # attribute (no explicit `fallback_model=` kwarg was passed).
     _fallback_model: Optional[str] = None
+    # FEAT-968: common retry model handed down by the bot; None = the client keeps its own retries.
+    retry_policy: Optional["LLMRetryPolicy"] = None
 
     # FEAT-181: minimum token count for provider-side prompt caching.
     # Subclasses override this (e.g., AnthropicClient sets 1024, GoogleGenAIClient 4096).
@@ -558,6 +563,11 @@ $backstory
         # instance attribute is created).
         if "fallback_model" in kwargs:
             self._fallback_model = kwargs.pop("fallback_model")
+        if "retry_policy" in kwargs:
+            from .models import LLMRetryPolicy  # lazy: clients/models.py imports this module
+
+            policy = kwargs.pop("retry_policy")
+            self.retry_policy = LLMRetryPolicy.model_validate(policy) if isinstance(policy, dict) else policy
         # Initialize tools if provided
         if use_tools and tools:
             self._tool_manager.default_tools(tools)
@@ -1017,15 +1027,10 @@ $backstory
                 exc_info=True,
             )
 
-    @property
-    def tool_manager(self) -> ToolManager:
-        """Get the tool manager."""
-        return self._tool_manager
-
-    @tool_manager.setter
-    def tool_manager(self, manager: ToolManager) -> None:
-        """Set the tool manager (allows reference swapping at runtime)."""
-        self._tool_manager = manager
+    #: The tool manager, swappable at runtime; a request can bind its own context-locally (``local_attributes``).
+    tool_manager = ContextBoundAttribute("_tool_manager")
+    #: Whether tool calling is on; bound together with ``tool_manager``.
+    enable_tools = ContextBoundAttribute("_enable_tools")
 
     @property
     def client(self) -> Optional[Any]:
@@ -1886,6 +1891,10 @@ $backstory
             tool_result = await self._execute_tool(tool_name, tool_input)
             return {"type": "tool_result", "tool_use_id": tool_id, "content": str(tool_result)}
         except Exception as e:
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": str(e)}
 
     def _prepare_messages(self, prompt: str, files: Optional[List[Union[str, Path]]] = None) -> List[Dict[str, Any]]:
@@ -3023,7 +3032,9 @@ $backstory
     # module to the storage backends. ``AbstractBot.get_conversation_memory()``
     # is the bot-side equivalent and remains.
 
-    async def _wait_with_backoff(self, retry_count: int, config: StreamingRetryConfig) -> None:
+    async def _wait_with_backoff(
+        self, retry_count: int, config: Union[StreamingRetryConfig, "LLMRetryPolicy"]
+    ) -> None:
         """Wait with exponential backoff before retry."""
         delay = min(config.base_delay * (config.backoff_factor ** (retry_count - 1)), config.max_delay)
 
@@ -3032,6 +3043,43 @@ $backstory
             delay *= 0.5 + random.random() * 0.5
 
         await asyncio.sleep(delay)
+
+    async def _retry_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        retry_on: Optional[Callable[[Exception], bool]] = None,
+    ) -> Any:
+        """Run ``call`` under ``self.retry_policy``.
+
+        With no policy: awaits ``call()`` once. With a policy: up to ``max_attempts`` attempts,
+        waiting with ``_wait_with_backoff`` between them. An error is retried only when
+        ``retry_on(error)`` is true (default ``self._is_capacity_error``). Never retries
+        ``asyncio.CancelledError`` or ``BudgetError``. Re-raises the last error unchanged.
+        """
+        from ..core.exceptions import BudgetError
+
+        policy = self.retry_policy
+        if policy is None:
+            return await call()
+        should_retry = retry_on or self._is_capacity_error
+        attempt = 1
+        while True:
+            try:
+                return await call()
+            except (asyncio.CancelledError, BudgetError):
+                raise
+            except Exception as exc:  # noqa: BLE001 — classified below, re-raised unchanged
+                if attempt >= policy.max_attempts or not should_retry(exc):
+                    raise
+                self.logger.warning(
+                    "LLM call failed (attempt %d/%d, %s); retrying with backoff",
+                    attempt,
+                    policy.max_attempts,
+                    type(exc).__name__,
+                )
+                await self._wait_with_backoff(attempt, policy)
+                attempt += 1
 
     def _parse_json_from_text(self, text: str) -> Union[dict, list]:
         """Robustly parse JSON even if the model wraps it in ```json fences."""

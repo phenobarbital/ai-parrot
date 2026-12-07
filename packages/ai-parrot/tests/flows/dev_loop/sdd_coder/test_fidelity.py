@@ -41,6 +41,14 @@ def test_fidelity_allows_declared_sdd_docs_never_protected_state():
     assert not r.ok and r.unexpected == ["sdd/x.json"] and r.sdd_touched == ["sdd/x.json"]
 
 
+def test_fidelity_never_accepts_agent_configuration():
+    """Declaring `.claude/` agent configuration does not let a coder change it (issue:5c75ea61aceb)."""
+    paths = [".claude/agents/sdd-worker.md", ".claude/commands/sdd-brief.md", ".claude/settings.json"]
+    r = check_fidelity(paths, paths)
+    assert not r.ok and r.host_protected == paths and r.unexpected == []
+    assert check_fidelity([".claude/rules/x.md", ".agents/skills/x/SKILL.md"], [".claude/rules/x.md"]).ok
+
+
 _BANNED_CFG = '[lint]\nselect = ["TID251"]\n[lint.flake8-tidy-imports.banned-api]\n"requests".msg = "use aiohttp"\n"httpx".msg = "use aiohttp"\n'
 
 

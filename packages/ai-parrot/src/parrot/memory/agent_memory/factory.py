@@ -118,6 +118,16 @@ def _manager_config(config: AgentMemoryConfig) -> MemoryConfig:
         user_max_records=config.max_user_records,
         user_context_tokens=config.user_context_tokens,
         user_priority=config.user_memory_priority,
+        enable_user_memory_tools=config.enable_user_memory_tools,
+        enable_intentions=config.enable_intentions,
+        intention_context_tokens=config.intention_context_tokens,
+        intention_horizon_hours=config.intention_horizon_hours,
+        intention_grace_hours=config.intention_grace_hours,
+        enable_user_consolidation=config.enable_user_consolidation,
+        user_consolidation=config.user_consolidation,
+        enable_user_schemas=config.enable_user_schemas,
+        schema_context_tokens=config.schema_context_tokens,
+        max_schema_llm_calls_per_day=config.max_schema_llm_calls_per_day,
     )
     # Per-source token knobs become relative weights; the assembler normalizes them across enabled sections.
     # They are assigned after construction because MemoryConfig's legacy sum-to-one check predates them.
@@ -194,6 +204,7 @@ async def create_memory_manager(
     resources: list[_ManagedResource] = []
     episodic_store: EpisodicMemoryStore | None = None
     user_memory_store: UserMemoryStore | None = None
+    user_embedding_provider: SharedEpisodeEmbeddingProvider | None = None
 
     try:
         if config.effective_episodic_memory:
@@ -213,6 +224,10 @@ async def create_memory_manager(
             user_options: dict[str, Any] = {}
             if evidence_tenant_resolver is not None:
                 user_options["evidence_tenant_resolver"] = evidence_tenant_resolver
+            if config.user_embedding is not None:
+                user_embedding_provider = SharedEpisodeEmbeddingProvider.acquire(config.user_embedding)
+                resources.append(_ManagedResource(resource=user_embedding_provider, owned=True))
+                await user_embedding_provider.preload()
             user_memory_store = UserMemoryStore(path, **user_options)
             resources.append(_ManagedResource(resource=user_memory_store, owned=True))
             await user_memory_store.configure()
@@ -226,4 +241,5 @@ async def create_memory_manager(
         user_memory_store=user_memory_store,
         skill_registry=skill_registry if config.include_relevant_skills else None,
         config=_manager_config(config),
+        user_embedding_provider=user_embedding_provider,
     )

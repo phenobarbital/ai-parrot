@@ -72,6 +72,11 @@ jobs:
       - name: Sync all workspace packages
         run: uv sync --all-packages
 
+      - name: Check A2UI catalog version bump (FEAT-950 D25)
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: uv run --no-sync python scripts/a2ui/check_catalog_version.py --base-commit "$BASE_SHA"
+
       - name: Check registry freshness
         run: uv run python scripts/generate_tool_registry.py --check
 
@@ -398,6 +403,12 @@ jobs:
         env:
           ONTOLOGY_PG_DSN: "postgresql://test:test@localhost:5432/ontology_test"
         run: uv run pytest packages/ai-parrot/tests/knowledge/ontology/vocabulary/ -q --tb=short -k "pg or postgres or publisher or conformance or temporal or schema"
+
+      - name: Run graph database PostgreSQL connector contracts
+        env:
+          GRAPH_DATABASE_TEST_PG_DSN: "postgresql://test:test@localhost:5432/ontology_test"
+          GRAPH_DATABASE_REQUIRE_PG: "1"
+        run: uv run pytest packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_navigator.py -q --tb=short
 
   test-wiki-extras:
     needs: select-checks

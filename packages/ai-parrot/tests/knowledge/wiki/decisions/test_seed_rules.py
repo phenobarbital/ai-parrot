@@ -27,7 +27,23 @@ EXPECTED = {
 
 def test_taxonomy_loads() -> None:
     taxonomy = Taxonomy.load(_REPO_ROOT / "sdd/taxonomy/subsystems.yaml")
-    assert len(taxonomy.ids()) == 14
+    assert {
+        "memory",
+        "clients",
+        "bots",
+        "outputs",
+        "tools",
+        "flows",
+        "skills",
+        "knowledge-wiki",
+        "knowledge-graphindex",
+        "server",
+        "integrations",
+        "config",
+        "auth",
+        "sdd-tooling",
+        "dev-loop",
+    } <= taxonomy.ids()
 
 
 def test_all_nine_seeds_present() -> None:

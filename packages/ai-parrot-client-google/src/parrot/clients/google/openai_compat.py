@@ -31,14 +31,15 @@ class GeminiOpenAICompatClient(OpenAIBaseClient):
     credential_env = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
     # the same Gemini catalogue as ``GoogleGenAIClient`` (read by ``LLMFactory.list_models`` / the Studio catalogue)
     models = GoogleModel
+    # the ``LLMFactory`` key registered for this client
+    provider_keys: tuple[str, ...] = ("google-compat",)
     _default_model: str = GoogleModel.GEMINI_FLASH_LATEST.value
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None, **kwargs) -> None:
         resolved_key = api_key or config.get("GEMINI_API_KEY") or config.get("GOOGLE_API_KEY")
         if not resolved_key:
             raise ValueError(
-                "GeminiOpenAICompatClient needs an API key: pass api_key= or set "
-                "GEMINI_API_KEY / GOOGLE_API_KEY"
+                "GeminiOpenAICompatClient needs an API key: pass api_key= or set " "GEMINI_API_KEY / GOOGLE_API_KEY"
             )
         super().__init__(api_key=resolved_key, base_url=base_url or GEMINI_OPENAI_BASE_URL, **kwargs)
         self.api_key = resolved_key  # mantle.py:128 — re-set after super().__init__

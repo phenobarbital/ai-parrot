@@ -71,19 +71,29 @@ class ConversationMongoBackend(ConversationBackend):
             ``"mongodb://user:pw@host:27017/parrot"``.
         database: Database name (default ``"parrot"``).
         default_ttl_days: TTL for new documents in days (default 180).
+        server_selection_timeout_ms: How long an operation waits for a reachable server
+            (default 5000; the driver default is 30000). A value in the DSN wins.
+        connect_timeout_ms: How long one connection attempt may take (default 5000; the
+            driver default is 20000). A value in the DSN wins.
     """
 
     DEFAULT_TTL_DAYS = 180
+    DEFAULT_SERVER_SELECTION_TIMEOUT_MS = 5000
+    DEFAULT_CONNECT_TIMEOUT_MS = 5000
 
     def __init__(
         self,
         dsn: str,
         database: str = "parrot",
         default_ttl_days: int = 180,
+        server_selection_timeout_ms: int = DEFAULT_SERVER_SELECTION_TIMEOUT_MS,
+        connect_timeout_ms: int = DEFAULT_CONNECT_TIMEOUT_MS,
     ) -> None:
         self._dsn = dsn
         self._database = database
         self._default_ttl_days = default_ttl_days
+        self._server_selection_timeout_ms = server_selection_timeout_ms
+        self._connect_timeout_ms = connect_timeout_ms
         self._client = None
         self._db = None
         self._conversations = None
@@ -97,13 +107,31 @@ class ConversationMongoBackend(ConversationBackend):
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def _client_timeouts(self) -> Dict[str, int]:
+        """Driver timeouts to pass as client kwargs (issue:f6f1ae2ad07d).
+
+        Without them an unreachable server (e.g. DocumentDB outside the VPC) holds every operation for the
+        driver's 30 s server selection. A keyword argument overrides the same option in the URI, so an option
+        the DSN already sets is left to the DSN.
+
+        Returns:
+            The ``serverSelectionTimeoutMS`` / ``connectTimeoutMS`` kwargs the DSN does not set itself.
+        """
+        query = self._dsn.partition("?")[2].lower()
+        present = {pair.partition("=")[0] for pair in query.replace(";", "&").split("&")}
+        wanted = {
+            "serverSelectionTimeoutMS": self._server_selection_timeout_ms,
+            "connectTimeoutMS": self._connect_timeout_ms,
+        }
+        return {name: int(value) for name, value in wanted.items() if value and name.lower() not in present}
+
     async def initialize(self) -> None:
         """Connect to MongoDB and create indexes (idempotent)."""
         if self._initialized and self._client is not None:
             return
         import motor.motor_asyncio  # type: ignore[import]
 
-        self._client = motor.motor_asyncio.AsyncIOMotorClient(self._dsn)
+        self._client = motor.motor_asyncio.AsyncIOMotorClient(self._dsn, **self._client_timeouts())
         self._db = self._client[self._database]
         self._conversations = self._db["conversations"]
         self._artifacts = self._db["artifacts"]

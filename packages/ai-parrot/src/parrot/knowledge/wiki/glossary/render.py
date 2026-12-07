@@ -115,6 +115,20 @@ def _replacement_names(bank_entries: Sequence[Mapping[str, Any]]) -> dict[str, s
     return replacements
 
 
+def _deprecation(entry: Mapping[str, Any], replacements: Mapping[str, str]) -> str:
+    """Return the deprecation qualifier for ``entry``, or an empty string when the term is current.
+
+    Every line that shows a term carries it — single, per-sense and one-hop expansion alike — so a
+    deprecated term never reads as current.
+    """
+    if entry.get("status") != "deprecated":
+        return ""
+    replacement_id = entry.get("replaced_by")
+    if isinstance(replacement_id, str) and replacement_id:
+        return f"deprecated, use {replacements.get(replacement_id) or _safe(replacement_id)}"
+    return "deprecated"
+
+
 def _format_single(
     entry: Mapping[str, Any],
     match: Mapping[str, Any],
@@ -129,10 +143,9 @@ def _format_single(
 
     if not expansion and match.get("lane") == "fuzzy":
         qualifiers.append(f'possible match for "{_safe(match.get("surface", ""))}"')
-    if not expansion and entry.get("status") == "deprecated":
-        replacement_id = entry.get("replaced_by")
-        if isinstance(replacement_id, str) and replacement_id:
-            qualifiers.append(f"deprecated, use {replacements.get(replacement_id) or _safe(replacement_id)}")
+    deprecation = _deprecation(entry, replacements)
+    if deprecation:
+        qualifiers.append(deprecation)
     if not qualifiers and not expansion:
         aliases = _aliases_for(entry)
         if aliases:
@@ -159,10 +172,8 @@ def _format_match(
     marker = f' (possible match for "{surface}")' if match.get("lane") == "fuzzy" else ""
     lines = [f"- {title}{marker} — {len(senses)} senses, pick the one that fits:"]
     for index, (name, sense) in enumerate(zip(names, senses, strict=True), start=1):
-        replacement_id = sense.get("replaced_by")
-        deprecated = ""
-        if sense.get("status") == "deprecated" and isinstance(replacement_id, str) and replacement_id:
-            deprecated = f" (deprecated, use {replacements.get(replacement_id) or _safe(replacement_id)})"
+        deprecation = _deprecation(sense, replacements)
+        deprecated = f" ({deprecation})" if deprecation else ""
         label = f"{name}{deprecated}: " if not shared else (f"{deprecated.strip()} " if deprecated else "")
         lines.append(f"  {index}. {label}{_safe(sense.get('definition', ''))}")
     return "\n".join(lines)

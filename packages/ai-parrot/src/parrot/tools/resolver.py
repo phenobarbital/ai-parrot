@@ -7,6 +7,7 @@ Merges, in order: built-in explicit entries, ``parrot_tools.TOOL_REGISTRY`` and 
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import logging
 import threading
 import warnings
@@ -35,35 +36,40 @@ class ToolkitEntry(BaseModel, frozen=True):
         return self.source in ("host", "walk")
 
 
-def _builtin_classes() -> dict[str, type]:
-    """Lazily import the built-in explicit toolkit classes.
+#: Built-in explicit toolkits: slug → canonical ``module.QualName`` of the class (the path the class
+#: reports itself, so class-name aliases and ``registry_paths()`` match what importing it would give).
+_BUILTIN_TOOLKITS: dict[str, str] = {
+    "dataset_manager": "parrot.tools.dataset_manager.tool.DatasetManager",
+    "wiki": "parrot_tools.wiki.toolkit.LLMWikiToolkit",
+    "infographic": "parrot.tools.infographic_toolkit.InfographicToolkit",
+}
 
-    Each class is imported independently: one whose optional distribution is missing (``wiki`` needs
-    ``ai-parrot-tools``) is omitted instead of breaking every other toolkit's tool generation.
+
+def _distribution_present(dotted_path: str) -> bool:
+    """True when the top-level package of ``dotted_path`` can be found, without importing it."""
+    top = dotted_path.split(".", 1)[0]
+    try:
+        return importlib.util.find_spec(top) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _builtin_toolkits() -> dict[str, str]:
+    """Return the built-in explicit toolkits (slug → dotted path) whose distribution is installed.
+
+    Nothing is imported: building the resolver happens on every toolkit's tool generation (the
+    ``effective_access`` host check), and importing ``InfographicToolkit`` there registered the whole
+    A2UI catalog in every process. The classes are imported on first :meth:`ToolkitResolver.resolve`.
+    One whose optional distribution is missing (``wiki`` lives in ``ai-parrot-tools``) is omitted
+    instead of being listed as unresolvable.
     """
-
-    def _wiki() -> type:
-        from parrot.knowledge.wiki import LLMWikiToolkit
-
-        return LLMWikiToolkit
-
-    def _dataset_manager() -> type:
-        from parrot.tools.dataset_manager.tool import DatasetManager
-
-        return DatasetManager
-
-    def _infographic() -> type:
-        from parrot.tools.infographic_toolkit import InfographicToolkit
-
-        return InfographicToolkit
-
-    classes: dict[str, type] = {}
-    for slug, loader in (("dataset_manager", _dataset_manager), ("wiki", _wiki), ("infographic", _infographic)):
-        try:
-            classes[slug] = loader()
-        except ImportError as exc:
-            logger.debug("built-in toolkit %r unavailable (%s: %s)", slug, type(exc).__name__, exc)
-    return classes
+    available: dict[str, str] = {}
+    for slug, dotted in _BUILTIN_TOOLKITS.items():
+        if _distribution_present(dotted):
+            available[slug] = dotted
+        else:
+            logger.debug("built-in toolkit %r unavailable (%s not installed)", slug, dotted.split(".", 1)[0])
+    return available
 
 
 class ToolkitResolver:
@@ -74,7 +80,8 @@ class ToolkitResolver:
         self._lock = threading.RLock()
         self._entries: dict[str, ToolkitEntry] | None = None  # key: slug.lower()
         self._building: dict[str, ToolkitEntry] | None = None  # entries gathered so far by the building thread
-        self._classes: dict[str, type] = {}  # key: slug.lower(); walked / explicit classes
+        self._classes: dict[str, type] = {}  # key: slug.lower(); walked classes + built-ins once resolved
+        self._builtin_paths: dict[str, str] = {}  # key: slug.lower(); built-in dotted paths, imported lazily
         self._aliases: dict[str, str] = {}  # key: class_name.lower() → entry key (non-host entries only)
 
     def entries(self) -> list[ToolkitEntry]:
@@ -110,11 +117,25 @@ class ToolkitResolver:
             return None
         key = found.slug.lower()
         if found.dotted_path is None:
-            return self._classes.get(key)
+            cls = self._classes.get(key)
+            if cls is None and key in self._builtin_paths:
+                cls = self._import_builtin(key)
+            return cls
         try:
             cls = resolve_class(found.dotted_path)
         except (ImportError, AttributeError, ValueError):
             return None
+        return cls
+
+    def _import_builtin(self, key: str) -> type | None:
+        """Import a built-in toolkit class on first use and cache it; ``None`` when it does not import."""
+        dotted = self._builtin_paths[key]
+        try:
+            cls = resolve_class(dotted)
+        except (ImportError, AttributeError, ValueError) as exc:
+            logger.debug("built-in toolkit %r unavailable (%s: %s)", key, type(exc).__name__, exc)
+            return None
+        self._classes[key] = cls
         return cls
 
     def registry_paths(self) -> dict[str, str]:
@@ -123,8 +144,13 @@ class ToolkitResolver:
         for entry in self.entries():
             if entry.is_host:
                 continue
-            cls = self._classes.get(entry.slug.lower())
-            dotted = entry.dotted_path or (f"{cls.__module__}.{cls.__qualname__}" if cls else None)
+            key = entry.slug.lower()
+            cls = self._classes.get(key)
+            dotted = (
+                entry.dotted_path
+                or self._builtin_paths.get(key)
+                or (f"{cls.__module__}.{cls.__qualname__}" if cls else None)
+            )
             if dotted:
                 paths[entry.slug] = dotted
         return paths
@@ -135,6 +161,7 @@ class ToolkitResolver:
             self._entries = None
             self._building = None
             self._classes = {}
+            self._builtin_paths = {}
             self._aliases = {}
 
     def _ensure(self) -> dict[str, ToolkitEntry]:
@@ -155,9 +182,9 @@ class ToolkitResolver:
         """Apply rules 1–4 once."""
         entries: dict[str, ToolkitEntry] = {}
         self._building = entries
-        for slug, cls in _builtin_classes().items():
+        for slug, dotted in _builtin_toolkits().items():
             entries[slug.lower()] = ToolkitEntry(slug=slug, dotted_path=None, source="builtin")
-            self._classes[slug.lower()] = cls
+            self._builtin_paths[slug.lower()] = dotted
         try:
             declared = getattr(importlib.import_module("parrot_tools"), "TOOL_REGISTRY", None)
         except ImportError:
@@ -186,6 +213,8 @@ class ToolkitResolver:
                 continue
             if entry.dotted_path is not None:
                 target = entry.dotted_path
+            elif key in self._builtin_paths:
+                target = self._builtin_paths[key]
             else:
                 cls = self._classes.get(key)
                 target = f"{cls.__module__}.{cls.__qualname__}" if cls else None

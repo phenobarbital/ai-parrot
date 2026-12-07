@@ -11,6 +11,7 @@ from parrot.flows.dev_loop.models import (
     ZaiCodeDispatchProfile,
 )
 from parrot.flows.dev_loop.models.google_coding import GoogleCodingDispatchProfile
+from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDispatchProfile
 from parrot.flows.dev_loop.models.moonshot import MoonshotCodeDispatchProfile
 from parrot.flows.dev_loop.sdd_coder.complexity_models import StrongModelIdentity
 from parrot.flows.dev_loop.sdd_coder.effort import (
@@ -54,6 +55,43 @@ def test_resolve_none_when_unset():
 def test_apply_maps_each_backend(backend, cls, field):
     out = apply_effort_to_profile(cls(), backend, "high", seat_label="a", logger=LOG)
     assert getattr(out, field) == "high"
+
+
+def test_effort_applies_thinking_level():
+    seat = RosterSeat(
+        label="antigravity",
+        backend="google_antigravity",
+        model="gemini-4-carbon",
+        effort="medium",
+    )
+    strong_models = (
+        StrongModelIdentity(
+            canonical_model="antigravity-carbon",
+            backend="google_antigravity",
+            model="gemini-4-carbon",
+            effort="high",
+        ),
+    )
+
+    seat_effort = resolve_seat_effort(seat, "standard", strong_models)
+    strong_effort = resolve_seat_effort(seat, "complex", strong_models)
+    seat_profile = apply_effort_to_profile(
+        GoogleAntigravityDispatchProfile(),
+        "google_antigravity",
+        seat_effort,
+        seat_label=seat.label,
+        logger=LOG,
+    )
+    strong_profile = apply_effort_to_profile(
+        GoogleAntigravityDispatchProfile(),
+        "google_antigravity",
+        strong_effort,
+        seat_label=seat.label,
+        logger=LOG,
+    )
+
+    assert seat_profile.thinking_level == "medium"
+    assert strong_profile.thinking_level == "high"
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ from typing import Any, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from navigator_auth.abac.context import EvalContext
+    from aiohttp import web
     from parrot.core.events.lifecycle import TraceContext
 
 
@@ -49,7 +50,13 @@ class UserSession:
     metadata: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate that roles is a frozenset."""
+        """Validate that roles is a frozenset.
+
+        Raises:
+            TypeError: ``roles`` is a ``str`` or ``bytes`` (it would be split into characters).
+        """
+        if isinstance(self.roles, (str, bytes)):
+            raise TypeError("UserSession.roles must be a collection of role names, not a string (FEAT-975)")
         if not isinstance(self.roles, frozenset):
             # Convert to frozenset if necessary (for convenience)
             object.__setattr__(self, 'roles', frozenset(self.roles))
@@ -209,6 +216,27 @@ def build_principal_context(
     )
 
 
+def permission_userinfo(context: "PermissionContext") -> dict[str, Any]:
+    """The userinfo mapping the PDP evaluates for ``context`` (the mapping ``to_eval_context`` builds).
+
+    Args:
+        context: The AI-Parrot permission context carrying user session data.
+
+    Returns:
+        ``username``, ``user_id``, ``tenant_id``, ``groups``, ``roles`` and ``programs``.
+    """
+    session = context.session
+    metadata = session.metadata or {}
+    return {
+        "username": session.user_id,
+        "user_id": session.user_id,
+        "tenant_id": session.tenant_id,
+        "groups": list(metadata.get("groups", [])),
+        "roles": list(session.roles),
+        "programs": list(metadata.get("programs", [])),
+    }
+
+
 def to_eval_context(context: "PermissionContext") -> "EvalContext":
     """Bridge a PermissionContext to a navigator-auth EvalContext.
 
@@ -228,16 +256,7 @@ def to_eval_context(context: "PermissionContext") -> "EvalContext":
     from navigator_auth.abac.context import EvalContext as _EvalContext
 
     session = context.session
-    metadata = session.metadata or {}
-
-    userinfo: dict[str, Any] = {
-        "username": session.user_id,
-        "user_id": session.user_id,
-        "tenant_id": session.tenant_id,
-        "groups": list(metadata.get("groups", [])),
-        "roles": list(session.roles),
-        "programs": list(metadata.get("programs", [])),
-    }
+    userinfo = permission_userinfo(context)
 
     # Build EvalContext without a real request (Layer 2 context has no request).
     # HACK: EvalContext.__init__ requires an aiohttp.Request which is not
@@ -253,3 +272,52 @@ def to_eval_context(context: "PermissionContext") -> "EvalContext":
     ctx.store["session"] = None
     ctx._columns = list(ctx.store.keys())
     return ctx
+
+
+_COLLECTIONS = (list, tuple, set, frozenset)
+
+
+def identity_eval_context(
+    context: "PermissionContext", request: "Optional[web.Request]"
+) -> "tuple[EvalContext, int, int]":
+    """EvalContext and tenant pair for a host-authorized identity (FEAT-975).
+
+    Args:
+        context: The identity the host authorized.
+        request: The live request, or ``None`` when the caller has none.
+
+    Returns:
+        ``(eval_context, org_id, client_id)``. The pair is the identity's own ``org_id`` /
+        ``client_id`` when it carries one, else the one navigator-auth resolves for ``request``,
+        else ``(1, 1)``. ``0`` is a valid tenant id and is kept.
+
+    Raises:
+        TypeError: ``metadata["groups"]`` / ``["programs"]`` (when present) is not a
+            list/tuple/set/frozenset, they or ``session.roles`` hold a non-``str`` element, or
+            exactly one of ``metadata["org_id"]`` / ``["client_id"]`` is given, or either is
+            not an ``int`` (``bool`` is rejected).
+    """
+    session = context.session
+    metadata = session.metadata or {}
+    for key in ("groups", "programs"):
+        if key in metadata:
+            values = metadata[key]
+            if not isinstance(values, _COLLECTIONS):
+                raise TypeError(f"identity metadata {key!r} must be a list/tuple/set/frozenset of str")
+            if any(not isinstance(item, str) for item in values):
+                raise TypeError(f"identity metadata {key!r} must only hold str elements")
+    if any(not isinstance(role, str) for role in session.roles):
+        raise TypeError("identity roles must only hold str elements")
+    org, client = metadata.get("org_id"), metadata.get("client_id")
+    if (org is None) != (client is None):
+        raise TypeError("identity metadata needs both org_id and client_id, or neither")
+    if any(value is not None and type(value) is not int for value in (org, client)):
+        raise TypeError("identity org_id / client_id must be int")
+    if request is None:
+        ctx = to_eval_context(context)
+        return ctx, 1 if org is None else org, 1 if client is None else client
+    from navigator_auth.abac.context import EvalContext as _EvalContext  # noqa: PLC0415
+
+    ui = permission_userinfo(context)
+    ctx = _EvalContext(request=request, user=ui, userinfo=ui, session=None, org_id=org, client_id=client)
+    return ctx, ctx.org_id, ctx.client_id

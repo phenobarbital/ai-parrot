@@ -1,0 +1,141 @@
+{
+  "feature": "schema-graph-enrichment-fixes",
+  "feature_id": "FEAT-962",
+  "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T02:56:04+00:00",
+  "completed_at": "2026-12-04T11:51:57+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_models.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_enrichment.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_retrieval.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py",
+          "packages/ai-parrot/tests/bots/database/test_graph_agent.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:42b49a517e602b6f89af445ba60df89658783e3dde809b1d89f993f0f11ce27f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6032",
+      "slug": "graph-provenance-fields",
+      "title": "Provenance fields on TableNode and GraphContext",
+      "feature_id": "FEAT-962",
+      "feature": "schema-graph-enrichment-fixes",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: only graph_models.py and test_graph_models.py; every other task consumes its fields.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
+      "completed_at": "2026-12-04T11:09:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6032-graph-provenance-fields.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6033",
+      "slug": "enrichment-provenance-taxonomy",
+      "title": "Enrichment provenance, human preservation, taxonomy refresh and proposed categories",
+      "feature_id": "FEAT-962",
+      "feature": "schema-graph-enrichment-fixes",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6032"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TableNode.description_evidence/category_evidence from TASK-6032 (graph_models.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
+      "completed_at": "2026-12-04T11:25:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6033-enrichment-provenance-taxonomy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6034",
+      "slug": "service-reenrich-annotate",
+      "title": "Service — re-enrich on taxonomy/model/prompt change and host-only annotate_table",
+      "feature_id": "FEAT-962",
+      "feature": "schema-graph-enrichment-fixes",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6033"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads the llm Evidence format (detail=prompt=<_PROMPT_VERSION>, model) and the bumped _PROMPT_VERSION written by TASK-6033 (graph_enrichment.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
+      "completed_at": "2026-12-04T11:37:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6034-service-reenrich-annotate.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6035",
+      "slug": "retrieval-per-table-prose",
+      "title": "Retrieval — per-table prose visibility from description provenance",
+      "feature_id": "FEAT-962",
+      "feature": "schema-graph-enrichment-fixes",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6032"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TableNode.description_evidence/category_evidence from TASK-6032 (graph_models.py); runs alongside TASK-6033 (disjoint files).",
+      "assigned_to": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
+      "completed_at": "2026-12-04T11:24:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6035-retrieval-per-table-prose.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6036",
+      "slug": "retrieval-join-alternatives",
+      "title": "Retrieval — ambiguous join pairs return their authorized alternatives",
+      "feature_id": "FEAT-962",
+      "feature": "schema-graph-enrichment-fixes",
+      "spec": "sdd/specs/schema-graph-enrichment-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6035",
+        "TASK-6034"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Same files as TASK-6035 (graph_retrieval.py, test_graph_retrieval.py) and as TASK-6034 (test_graph_runtime.py); needs GraphContext.alternatives from TASK-6032.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T11:02:16+00:00",
+      "completed_at": "2026-12-04T11:51:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6036-retrieval-join-alternatives.md",
+      "verification": "verified"
+    }
+  ]
+}

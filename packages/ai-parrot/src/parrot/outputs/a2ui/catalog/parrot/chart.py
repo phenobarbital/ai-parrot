@@ -21,6 +21,7 @@ from parrot.models.outputs import StructuredChartConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._interactions import DRILL_SCHEMA, interactions_schema
 from parrot.outputs.a2ui.models import Component
 
 CHART_SCHEMA: dict[str, Any] = derive_schema(
@@ -28,6 +29,12 @@ CHART_SCHEMA: dict[str, Any] = derive_schema(
     binding_fields=("data",),
     required=("type", "x", "y"),
 )
+
+# FEAT-950: reactions are meaningless outside an A2UI surface, so `interactions`
+# is hand-added here (full contract) and never enters StructuredChartConfig (D10).
+CHART_SCHEMA["properties"]["interactions"] = interactions_schema("Chart", enabled_only=False)
+# FEAT-983 D1: `drill` is catalog-only like `interactions`; offered_schema pops it while the gate is closed.
+CHART_SCHEMA["properties"]["drill"] = DRILL_SCHEMA
 
 CHART_INSTRUCTIONS = (
     "Use Chart to visualize numeric series over a categorical/temporal axis. "
@@ -47,7 +54,26 @@ CHART_INSTRUCTIONS = (
     "`title`/`description`, and `dataVariable` (the DataFrame variable name "
     "backing the chart). Bind the row data with "
     '`data: {"path": "/pointer"}` into the data model — never inline large '
-    "arrays. Display-only."
+    "arrays. "
+    "System A props: `centerText` ({value: 'total'|text <= 16, caption <= 32}; donut only, ignored by "
+    "every other type and variant), `endLabels` (horizontalBar: true|'value'|'value-pct'), `rank` "
+    "(first bar in the accent colour), `thresholds` ({goodAt, warnAt, direction}), `variant` "
+    "('half' gauge only | 'split' segmented bar | 'ranked' top-N list) and `limit` (>= 1, with ranked). "
+    "⟦micro-charts|More variants (no clicks): 'minibars' (top `limit` columns, default 3), 'dots' (one ✓/✗ dot "
+    "per x; tone from `thresholds`, else the sign of y[0]), 'thermometer' (one tube per x filled to y[0]; "
+    "ratio with valueFormat 'percent', else y / max). ⟧"
+    "Number display: `valueFormat` (number/currency/percent), `notation` (full|compact: $5.46M, $193.9K) and "
+    "`signDisplay` (auto|always: +$30.8K). "
+    "Styling: `pointLabels` (true = value on every point | 'last'), `seriesStyles` ({y column: {line: "
+    "solid|dashed|dotted}}, e.g. a dashed budget line) and `colorBy` (series|category: one colour per bar). "
+    "⟦cross-filter|`interactions` takes `pointClick` and `blankClick`; they are emitted only by bar, horizontalBar, "
+    "line, area, pie, donut and scatter with no `variant` (never gauge, funnel, waterfall, heatmap, "
+    "treemap, radar, map) and `type` must be a literal. With `stacked` pointClick fires for the clicked "
+    "segment; with `splitSeries` each small chart emits its own; with `seriesTypes` every mark emits; "
+    "`layout` 'half' is a width hint only.⟧"
+    "⟦drill| `drill` {levels (2-4 columns, levels[0] must equal `x`), breadcrumb?, aggregate?}: needs the row-level "
+    "data, one row per leaf, never pre-aggregated by `x`; pointClick drillInto, blankClick back {widget}.⟧"
+    " Display-only."
 )
 
 

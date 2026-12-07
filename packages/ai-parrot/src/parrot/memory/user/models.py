@@ -192,7 +192,7 @@ class UserKnowledgeCommand(BaseModel):
     knowledge_id: str | None = None
     expected_revision: int | None = Field(default=None, ge=0)
     candidate: UserKnowledgeCandidate | None = None
-    operation: Literal["upsert", "correct", "forget"] = "upsert"
+    operation: Literal["upsert", "correct", "forget", "confirm", "reject"] = "upsert"
     evidence_refs: tuple[str, ...] = ()
 
     @field_validator("evidence_refs")
@@ -212,8 +212,8 @@ class UserKnowledgeCommand(BaseModel):
                 raise ValueError(f"{self.operation} needs knowledge_id and expected_revision")
             if self.operation == "correct" and self.candidate is None:
                 raise ValueError("correct needs a candidate")
-            if self.operation == "forget" and self.candidate is not None:
-                raise ValueError("forget takes no candidate")
+            if self.operation in ("forget", "confirm", "reject") and self.candidate is not None:
+                raise ValueError(f"{self.operation} takes no candidate")
         return self
 
 

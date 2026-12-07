@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,6 +148,18 @@ def nodeid_from_testcase(file_attr: str | None, classname: str, name: str, *, ru
     return "::".join((file_attr, *class_segments, name))
 
 
+def _module_skip_nodeid(file_attr: str | None, classname: str, name: str) -> str | None:
+    """Return the module node id of a module-level skip, or ``None`` for any other testcase shape.
+
+    pytest reports ``pytest.skip(allow_module_level=True)`` with an empty ``classname`` and the dotted
+    module path as ``name`` (issue:b4c8d0c4c57b). Only skips are mapped this way: a collection error has
+    the same shape and must stay unmapped, so the verdict keeps failing closed on it.
+    """
+    if classname or not file_attr or not file_attr.endswith(".py") or _outside_rootdir(file_attr):
+        return None
+    return file_attr if name == file_attr[:-3].replace("/", ".") else None
+
+
 def suite_name(invocation: Invocation) -> str:
     """Record key for one invocation: ``<dist>``, ``<dist>[contract]`` or ``<dist>[markers]``."""
     if invocation.runner != "pytest":
@@ -209,6 +221,12 @@ def parse_junit_report(
                 testcase.attrib.get("name", ""),
                 runner=runner,
             )
+            if nodeid is None and runner == "pytest" and testcase_status == "skipped":
+                nodeid = _module_skip_nodeid(
+                    testcase.attrib.get("file"),
+                    testcase.attrib.get("classname", ""),
+                    testcase.attrib.get("name", ""),
+                )
             if nodeid is None:
                 unmapped += 1
                 if runner == "pytest" and _outside_rootdir(testcase.attrib.get("file")):
@@ -271,9 +289,28 @@ def parse_junit(
         duration_s=duration_s,
         timed_out=timed_out,
     )
+    return suite_from_run_report(report, argv=argv, report_path=junit_path)
+
+
+def suite_from_run_report(report: RunReport, *, argv: tuple[str, ...], report_path: Path | None) -> SuiteResult:
+    """Convert a runner adapter's normalized report into the recorded suite shape.
+
+    Non-pytest runners (``parrot-techwiki``, ``parrot-e2e``, ...) report through their own adapter's
+    ``parse_report`` -- stdout, exit code or a runner-specific file -- never through a pytest junit file.
+    An adapter signals missing or unusable evidence with ``no_report``: that becomes ``report_parse_error``
+    when a report file exists and ``no_junit`` otherwise, so a run without evidence is never recorded green.
+
+    Args:
+        report: The adapter's normalized outcome for one invocation.
+        argv: The command line that produced it, recorded verbatim.
+        report_path: The report file the runner was told to write, if any.
+
+    Returns:
+        The suite result to record for the invocation.
+    """
     status = report.status
     if status == "no_report":
-        status = "report_parse_error" if junit_path.exists() else "no_junit"
+        status = "report_parse_error" if report_path is not None and report_path.exists() else "no_junit"
     return SuiteResult(
         report.suite,
         report.tests,
@@ -511,6 +548,20 @@ def _baseline_counts(results: Sequence[SuiteResult]) -> tuple[int | None, int | 
     return counts["new_red"], counts["baseline_red"], counts["unknown"]
 
 
+def _ran_nothing(results: Sequence[SuiteResult], cached: Collection[str]) -> bool:
+    """Return whether gate evidence collected no test and proved no target green from the cache.
+
+    Args:
+        results: The suites the gate reads (final-HEAD re-run, else every per-task suite).
+        cached: The targets the green cache skipped for that same evidence.
+
+    Returns:
+        True when nothing was cached and the suites collected zero tests in total, so the gate
+        must not read as green (issue:dee91130fa06).
+    """
+    return not cached and sum(result.tests for result in results) == 0
+
+
 def render_markdown(
     records: dict[str, TaskTestRecord],
     task_ids: list[str],
@@ -582,6 +633,9 @@ def render_markdown(
         rerun.suites if rerun is not None else tuple(result for record in records.values() for result in record.suites)
     )
     gate_new_red, _, gate_unknown = _baseline_counts(gate_results)
+    gate_cached = (
+        rerun.cached if rerun is not None else tuple(target for record in records.values() for target in record.cached)
+    )
     if rerun is not None and rerun.head_sha != final_head:
         rows.append("Gate: ⚠️ final HEAD re-run is stale")
     elif any(_is_failure(result) and ":" in result.suite for result in gate_results):
@@ -590,6 +644,8 @@ def render_markdown(
         rows.append("Gate: ⚠️ failures not classified")
     elif gate_new_red or gate_unknown:
         rows.append(f"Gate: ❌ {gate_new_red} new red, {gate_unknown} unknown")
+    elif _ran_nothing(gate_results, gate_cached):
+        rows.append("Gate: ⚠️ not run — no tests selected")
     else:
         rows.append("Gate: ✅ no new reds")
     if rerun_skip_reason:

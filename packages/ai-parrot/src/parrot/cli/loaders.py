@@ -63,8 +63,10 @@ async def _iter_sse(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
     """Yield the payload of each Server-Sent Event in ``resp``.
 
     Joins consecutive ``data:`` lines until a blank line terminates the event.
-    ``error:`` lines are yielded prefixed with ``"error:"`` so the caller can
-    raise. Comment lines (``:``) and unknown fields are ignored.
+    Standard server error frames are carried in a ``data:`` payload and are
+    dispatched by the caller. Legacy ``error:`` lines are yielded prefixed with
+    ``"error:"`` so the caller can still raise. Comment lines (``:``) and
+    unknown fields are ignored.
 
     Args:
         resp: An open ``aiohttp.ClientResponse`` with ``text/event-stream`` body.
@@ -327,7 +329,7 @@ class _ServerBotProxy:
 
         Raises:
             AgentLoadError: On HTTP errors, connection failure, or an
-                ``error:`` SSE line from the server.
+                error frame (or legacy ``error:`` line) from the server.
         """
         url = f"{self._server_url}/bots/{quote(self.name, safe='')}/stream/sse"
         payload: Dict[str, Any] = {"prompt": question, "session_id": session_id or ""}
@@ -345,6 +347,9 @@ class _ServerBotProxy:
                         yield frame["content"]
                     elif frame.get("type") == "tool_event":
                         yield _tool_event_from_frame(frame.get("data") or {})
+                    elif frame.get("type") == "error":
+                        data = frame.get("data") or {}
+                        raise AgentLoadError(self.name, message=f"Server stream error: {data.get('message', '')}")
                     elif frame.get("type") == "ai_message":
                         final = _ServerResponse(frame.get("data") or {})
                     else:

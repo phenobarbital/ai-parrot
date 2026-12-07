@@ -7,7 +7,7 @@ from parrot.human.models import (
     HumanInteraction, Severity,
 )
 from parrot.human.manager import HumanInteractionManager
-
+from .conftest import _RecordingHitlJournal
 
 def _make_policy_two_notify_tiers() -> EscalationPolicy:
     """Two NOTIFY tiers; both will be mocked to fail."""
@@ -42,8 +42,9 @@ def _make_manager_with_redis(interaction: HumanInteraction) -> HumanInteractionM
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
 
-    manager = HumanInteractionManager()
+    manager = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))
     manager._redis = redis
+    manager._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
     return manager
 
 
@@ -63,7 +64,7 @@ async def test_advance_chain_on_action_failed_advances_to_next_tier():
 
     advanced_to = []
 
-    async def fake_escalate(inter, channel, cause="timeout", _depth=0):
+    async def fake_escalate(inter, channel, cause="timeout", _depth=0, **kwargs):
         level = inter.current_tier_level
         advanced_to.append((level, cause))
 
@@ -97,7 +98,7 @@ async def test_advance_chain_on_action_failed_chain_exhausted_terminates():
 
     finish_called = []
 
-    async def fake_finish(inter):
+    async def fake_finish(inter, *, emit_exhausted=False, **kwargs):
         finish_called.append(inter.interaction_id)
 
     fut = asyncio.get_event_loop().create_future()
@@ -149,7 +150,7 @@ async def test_advance_chain_skips_off_hours_at_runtime():
 
     entered_tiers = []
 
-    async def tracking_escalate(inter, channel, cause="timeout", _depth=0):
+    async def tracking_escalate(inter, channel, cause="timeout", _depth=0, **kwargs):
         entered_tiers.append((inter.current_tier_level, cause))
         # Resolve immediately so the test doesn't hang
         fut = manager._pending_futures.get(inter.interaction_id)
@@ -171,3 +172,28 @@ async def test_advance_chain_skips_off_hours_at_runtime():
 
     # advance_chain completed without error — the escalation stub was invoked
     assert True  # advance_chain completed without error
+
+
+@pytest.mark.asyncio
+async def test_action_failure_chain_records_durable_boundaries():
+    """Every failed action is journaled before chain exhaustion without a fake timeout."""
+    policy = _make_policy_two_notify_tiers()
+    interaction = HumanInteraction(
+        question="Test?",
+        policy_id=policy.policy_id,
+        policy=policy,
+        severity=Severity.NORMAL,
+    )
+    manager = _make_manager_with_redis(interaction)
+    manager._actions[EscalationActionType.NOTIFY].execute = AsyncMock(return_value={"error": True})
+    future = asyncio.get_running_loop().create_future()
+    manager._pending_futures[interaction.interaction_id] = future
+
+    await manager._escalate_to_next_tier(interaction, "test", cause="action_failed")
+
+    names = [event.event_name for event in manager._event_journal.events]
+    assert names.count("hitl.tier.action_before") == 2
+    assert names.count("hitl.tier.action_failed") == 2
+    assert names[-2:] == ["hitl.chain.exhausted", "hitl.interaction.timed_out"]
+    assert "hitl.tier.timed_out" not in names
+    assert future.done()

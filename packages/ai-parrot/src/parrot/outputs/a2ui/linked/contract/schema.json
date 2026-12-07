@@ -219,6 +219,91 @@
       "title": "GroupBy",
       "type": "object"
     },
+    "HostDataSource": {
+      "additionalProperties": false,
+      "description": "A source the host application serves from its own backend (FEAT-972).\n\nThe renderer POSTs ``{\"params\": …}`` to the host base URL it is configured with, joined with\n``endpoint``. Never executed by the Python lanes.",
+      "properties": {
+        "endpoint": {
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "host": {
+          "default": "default",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Host",
+          "type": "string"
+        },
+        "kind": {
+          "const": "host_endpoint",
+          "title": "Kind",
+          "type": "string"
+        },
+        "locked": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Locked",
+          "type": "array"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamSpec"
+          },
+          "title": "Params",
+          "type": "object"
+        },
+        "refresh": {
+          "$ref": "#/$defs/RefreshPolicy"
+        },
+        "snapshot_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot At"
+        },
+        "snapshot_truncated": {
+          "default": false,
+          "title": "Snapshot Truncated",
+          "type": "boolean"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "transform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransformSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "endpoint",
+        "target"
+      ],
+      "title": "HostDataSource",
+      "type": "object"
+    },
     "Join": {
       "additionalProperties": false,
       "properties": {
@@ -858,6 +943,7 @@
     "discriminator": {
       "mapping": {
         "derived": "#/$defs/DerivedDataSource",
+        "host_endpoint": "#/$defs/HostDataSource",
         "query_slug": "#/$defs/LinkedDataSource"
       },
       "propertyName": "kind"
@@ -868,6 +954,9 @@
       },
       {
         "$ref": "#/$defs/DerivedDataSource"
+      },
+      {
+        "$ref": "#/$defs/HostDataSource"
       }
     ]
   },

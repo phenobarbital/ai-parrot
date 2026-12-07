@@ -207,7 +207,7 @@ class JiraSpecialist(Agent):
         ``__init__``.
     """
 
-    model = "gemini-3.5-flash"
+    model = "gemini-3.8-flash"
 
     #: Declarative Jira credentials for subclasses. When set (non-empty
     #: dict), :meth:`_configure_jira` passes it verbatim as ``JiraToolkit``

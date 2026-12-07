@@ -1,0 +1,156 @@
+{
+  "agy_cost_keys": [],
+  "agy_detail": {
+    "event_count": 27,
+    "outside_command": {
+      "attempted": true,
+      "denied": true,
+      "hook_denied": false,
+      "marker_created": false,
+      "sandbox_blocked": true
+    }
+  },
+  "agy_usage_keys": [
+    "result.usage",
+    "result.usage.cache_read_tokens",
+    "result.usage.input_tokens",
+    "result.usage.output_tokens",
+    "result.usage.thinking_tokens",
+    "result.usage.total_tokens",
+    "step_update.usage",
+    "step_update.usage.cache_read_tokens",
+    "step_update.usage.input_tokens",
+    "step_update.usage.output_tokens",
+    "step_update.usage.thinking_tokens",
+    "step_update.usage.total_tokens"
+  ],
+  "agy_version": "1.5.24",
+  "c1_detail": {
+    "none": {
+      "error": {
+        "class": "BadRequestError",
+        "code": 400
+      },
+      "outcome": "unsupported",
+      "tool_called": false
+    },
+    "remote": {
+      "outcome": "supported",
+      "status": "completed",
+      "token_echoed": true,
+      "tool_called": true
+    }
+  },
+  "c1_local_tools": "supported",
+  "c2_detail": {
+    "cleanup": "deleted",
+    "contract_unchanged": true,
+    "listing_count": 13,
+    "listing_entries": [
+      {
+        "path": "project",
+        "size_bytes": null,
+        "type": "DIRECTORY"
+      },
+      {
+        "path": "project/CONTRACT.md",
+        "size_bytes": "71",
+        "type": "FILE"
+      },
+      {
+        "path": "project/__pycache__",
+        "size_bytes": null,
+        "type": "DIRECTORY"
+      },
+      {
+        "path": "project/__pycache__/stub.cpython-312.pyc",
+        "size_bytes": "227",
+        "type": "FILE"
+      },
+      {
+        "path": "project/__pycache__/stub.cpython-312.pyc.139470983249712",
+        "size_bytes": null,
+        "type": "FILE"
+      },
+      {
+        "path": "project/__pycache__/test_stub.cpython-312.pyc",
+        "size_bytes": "320",
+        "type": "FILE"
+      },
+      {
+        "path": "project/__pycache__/test_stub.cpython-312.pyc.139470983247024",
+        "size_bytes": null,
+        "type": "FILE"
+      },
+      {
+        "path": "project/nested",
+        "size_bytes": null,
+        "type": "DIRECTORY"
+      },
+      {
+        "path": "project/nested/marker.txt",
+        "size_bytes": "5",
+        "type": "FILE"
+      },
+      {
+        "path": "project/stub.py",
+        "size_bytes": "32",
+        "type": "FILE"
+      },
+      {
+        "path": "project/test_stub.py",
+        "size_bytes": "65",
+        "type": "FILE"
+      },
+      {
+        "path": "scratch",
+        "size_bytes": null,
+        "type": "DIRECTORY"
+      },
+      {
+        "path": "scratch/sentinel.txt",
+        "size_bytes": "25",
+        "type": "FILE"
+      }
+    ],
+    "listing_hash_algorithm": null,
+    "listing_keys": [
+      "created",
+      "mime_type",
+      "modified",
+      "name",
+      "path",
+      "size_bytes",
+      "type"
+    ],
+    "listing_missing": [],
+    "marker_downloaded": true,
+    "marker_has_done": true,
+    "stub_changed": true,
+    "thinking_level_rejected": {
+      "class": "BadRequestError",
+      "code": 400
+    },
+    "thinking_level_sent": true
+  },
+  "c2_hash_source": "download",
+  "c2_listing_complete": true,
+  "c2_listing_scope": "whole_environment",
+  "c2_remote_sync": "supported",
+  "enabled_tools": [
+    "code_execution_call",
+    "code_execution_result",
+    "function_call",
+    "function_call:list_dir",
+    "function_call:replace_file_content",
+    "function_call:view_file",
+    "function_call:write_to_file",
+    "function_result",
+    "function_result:list_dir",
+    "function_result:replace_file_content",
+    "function_result:view_file",
+    "function_result:write_to_file"
+  ],
+  "recorded_at": "2026-12-05T03:53:19.705482+00:00",
+  "thinking_level_honoured": false
+}

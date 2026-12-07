@@ -1,10 +1,43 @@
 {
   "pricing": {
-    "last_updated": "2026-05-18",
-    "source": "https://groq.com/pricing/",
+    "last_updated": "2026-12-03",
+    "source": "https://console.groq.com/docs/models",
     "currency": "USD"
   },
   "models": {
+    "openai/gpt-oss-120b": {
+      "input_per_1m": 0.33,
+      "output_per_1m": 0.71,
+      "cached_input_per_1m": 0.17,
+      "valid_from": "2026-12-03"
+    },
+    "openai/gpt-oss-20b": {
+      "input_per_1m": 0.17,
+      "output_per_1m": 0.36,
+      "cached_input_per_1m": 0.085,
+      "valid_from": "2026-12-03"
+    },
+    "openai/gpt-oss-safeguard-20b": {
+      "input_per_1m": 0.17,
+      "output_per_1m": 0.36,
+      "cached_input_per_1m": 0.085,
+      "valid_from": "2026-12-03"
+    },
+    "qwen/qwen3.8-27b": {
+      "input_per_1m": 0.8,
+      "output_per_1m": 4.0,
+      "valid_from": "2026-12-03"
+    },
+    "meta-llama/llama-prompt-guard-2-22m": {
+      "input_per_1m": 0.03,
+      "output_per_1m": 0.03,
+      "valid_from": "2026-12-03"
+    },
+    "meta-llama/llama-prompt-guard-2-86m": {
+      "input_per_1m": 0.04,
+      "output_per_1m": 0.04,
+      "valid_from": "2026-12-03"
+    },
     "llama-3.3-70b-versatile": {
       "input_per_1m": 0.59,
       "output_per_1m": 0.79,
@@ -46,8 +79,8 @@
       "valid_from": "2024-01-19"
     },
     "gemma2-9b-it": {
-      "input_per_1m": 0.20,
-      "output_per_1m": 0.20,
+      "input_per_1m": 0.2,
+      "output_per_1m": 0.2,
       "valid_from": "2024-06-27"
     },
     "gemma-7b-it": {

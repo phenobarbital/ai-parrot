@@ -39,6 +39,23 @@ def test_worktree_env_without_packages_layout_is_unchanged(tmp_path, monkeypatch
     assert "PYTHONPATH" not in select_tests._worktree_env(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"pyproject.toml": '[project]\nname = "flat-pkg"\n', "flat_pkg/__init__.py": ""}, "."),
+        ({"src/spkg/__init__.py": ""}, "src"),
+    ],
+)
+def test_worktree_env_prepends_flat_and_src_roots(tmp_path, monkeypatch, files: dict, expected: str) -> None:
+    """FEAT-916: a flat worktree puts its root first, a src worktree its ``src``; the inherited value stays last."""
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    monkeypatch.setenv("PYTHONPATH", "/inherited")
+    entries = select_tests._worktree_env(tmp_path)["PYTHONPATH"].split(os.pathsep)
+    assert entries == [str(tmp_path if expected == "." else tmp_path / expected), "/inherited"]
+
+
 def test_child_resolves_symbol_from_worktree_not_main_checkout(tmp_path) -> None:
     """issue:f241f38501c9 — the real child-process path imports the worktree's copy.
 

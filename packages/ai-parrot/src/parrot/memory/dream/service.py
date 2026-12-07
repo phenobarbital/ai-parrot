@@ -171,16 +171,30 @@ class BrainService:
         """Run a cycle now for one scope or all known scopes."""
         return await self._scheduler.run_now(tenant_id)
 
+    @staticmethod
+    def _derived_page_ids(episode: EpisodicMemory) -> list[str]:
+        """Return distinct finalized and intended publication IDs for an episode."""
+        metadata = episode.metadata or {}
+        pending = metadata.get("consolidation_pending", [])
+        if not isinstance(pending, list):
+            pending = []
+        return list(
+            dict.fromkeys(
+                page_id
+                for page_id in [metadata.get("consolidated_into"), *pending]
+                if isinstance(page_id, str) and page_id
+            )
+        )
+
     async def forget_derived(self, tenant_id: str, episodes: Sequence[EpisodicMemory]) -> list[str]:
-        """Delete pages named by the episodes' ``consolidated_into`` metadata."""
+        """Delete finalized pages and every page an interrupted publication may have written."""
         page_ids: list[str] = []
         seen: set[str] = set()
         for episode in episodes:
-            page_id = episode.metadata.get("consolidated_into")
-            if not isinstance(page_id, str) or not page_id or page_id in seen:
-                continue
-            seen.add(page_id)
-            page_ids.append(page_id)
+            for page_id in self._derived_page_ids(episode):
+                if page_id not in seen:
+                    seen.add(page_id)
+                    page_ids.append(page_id)
 
         if not page_ids:
             return []
@@ -227,20 +241,20 @@ class BrainService:
             episodes = await self._episodic_store.get_forgotten_derivations(
                 {"agent_id": self.agent_id, "tenant_id": tenant_id}, limit
             )
-            pages: dict[str, list[str]] = {}
-            pageless: list[str] = []
-            for episode in episodes:
-                page_id = (episode.metadata or {}).get("consolidated_into")
-                if isinstance(page_id, str) and page_id:
-                    pages.setdefault(page_id, []).append(episode.episode_id)
-                else:
-                    pageless.append(episode.episode_id)
+            derivations = {episode.episode_id: self._derived_page_ids(episode) for episode in episodes}
+            pageless = [episode_id for episode_id, page_ids in derivations.items() if not page_ids]
             await self._episodic_store.mark_derivation_removed(pageless)
+            pages = list(dict.fromkeys(page_id for page_ids in derivations.values() for page_id in page_ids))
             if not pages:
                 return []
-            handled, _failed = await self._registry.get(tenant_id).remove_pages(list(pages))
+            handled, _failed = await self._registry.get(tenant_id).remove_pages(pages)
+            handled_ids = set(handled)
             await self._episodic_store.mark_derivation_removed(
-                [episode_id for page_id in handled for episode_id in pages[page_id]]
+                [
+                    episode_id
+                    for episode_id, page_ids in derivations.items()
+                    if page_ids and handled_ids.issuperset(page_ids)
+                ]
             )
         except Exception as exc:  # noqa: BLE001 - the scheduler loop must keep running; retried next drain
             self.logger.warning("Forgotten-episode drain failed for tenant %s: %s", tenant_id, exc)

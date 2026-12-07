@@ -1,0 +1,76 @@
+{
+  "feature": "handlers-agent-rate-limit-fixes",
+  "feature_id": "FEAT-959",
+  "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T02:31:51+00:00",
+  "completed_at": "2026-12-04T02:41:54+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/unit/test_agent_rate_limit.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_rate_limit.py",
+          "packages/ai-parrot-server/tests/handlers/test_stream_rate_limit.py",
+          "packages/ai-parrot-server/tests/unit/test_stream_auth.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:fe48b34ef77c5ce75533a536a1f39865cbc223d438dde8baf5ff71ef161159ca"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6023",
+      "slug": "lazy-claim-identity-precedence",
+      "title": "Lazy token-claim resolution and identity precedence for AgentTalk rate limiting",
+      "feature_id": "FEAT-959",
+      "feature": "handlers-agent-rate-limit-fixes",
+      "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; sole owner of agent_rate_limit.py and tests/unit/test_agent_rate_limit.py",
+      "assigned_to": "agent:sdd-fix:0b572177",
+      "started_at": "2026-12-04T02:32:31+00:00",
+      "completed_at": "2026-12-04T02:35:24+00:00",
+      "discovered_from": "issue:505ba5bfc33e",
+      "file": "sdd/tasks/completed/TASK-6023-lazy-claim-identity-precedence.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6024",
+      "slug": "rate-limit-identity-docs",
+      "title": "Documentation — wiki/bots/agent-talk-rate-limiting.md identity precedence",
+      "feature_id": "FEAT-959",
+      "feature": "handlers-agent-rate-limit-fixes",
+      "spec": "sdd/specs/handlers-agent-rate-limit-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies: creates no symbol TASK-6023 needs and shares no file with it; only edits wiki/bots/agent-talk-rate-limiting.md",
+      "assigned_to": "agent:sdd-fix:0b572177",
+      "started_at": "2026-12-04T02:35:50+00:00",
+      "completed_at": "2026-12-04T02:36:14+00:00",
+      "discovered_from": "issue:505ba5bfc33e",
+      "file": "sdd/tasks/completed/TASK-6024-rate-limit-identity-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

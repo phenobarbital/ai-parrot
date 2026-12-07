@@ -17,7 +17,7 @@ def _call(extra=None):
 
 def test_compat_profile_defaults():
     p = GoogleCompatCodeDispatchProfile()
-    assert p.llm == "google-compat:gemini-3.5-flash" and p.reasoning_effort == "none" and p.enable_thinking is False
+    assert p.llm == "google-compat:gemini-3.6-flash" and p.reasoning_effort == "none" and p.enable_thinking is False
     assert GoogleCompatCodeDispatchProfile(model="gemini-3.8-flash").llm == "google-compat:gemini-3.8-flash"
 
 

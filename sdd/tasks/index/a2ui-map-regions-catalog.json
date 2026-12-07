@@ -1,0 +1,149 @@
+{
+  "feature": "a2ui-map-regions-catalog",
+  "feature_id": "FEAT-982",
+  "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-06T06:35:11+00:00",
+  "completed_at": "2026-12-06T16:46:20+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_model_gate.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_conformance.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_prose.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_filterbar_gate.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:443dd9124b0717b1db5de1ceae7af4fca1049f49fd0b579e5d6103920f6bd2ad"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6171",
+      "slug": "map-region-fields-and-gate",
+      "title": "MapLayer region fields + closed map-regions gate (M1 + M3)",
+      "feature_id": "FEAT-982",
+      "feature": "a2ui-map-regions-catalog",
+      "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: adds MapLayer fields (models/outputs.py) and MAP_REGIONS/MAP_REGION_PROPS + the offered_schema strip (_interactions.py); new test file only",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:42:00+00:00",
+      "completed_at": "2026-12-06T06:43:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6171-map-region-fields-and-gate.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6172",
+      "slug": "map-region-conformance",
+      "title": "Map conformance extraction + gate-aware region checks (M2)",
+      "feature_id": "FEAT-982",
+      "feature": "a2ui-map-regions-catalog",
+      "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6171"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6171: reads _interactions.MAP_REGIONS and MAP_REGION_PROPS and validates the new MapLayer fields; edits _conformance.py and creates _conformance_map.py",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:42:00+00:00",
+      "completed_at": "2026-12-06T06:44:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6172-map-region-conformance.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6173",
+      "slug": "map-region-prose-and-example",
+      "title": "Map region instructions, layer summary and fixture example (M4)",
+      "feature_id": "FEAT-982",
+      "feature": "a2ui-map-regions-catalog",
+      "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6171"
+      ],
+      "parallel": false,
+      "parallelism_notes": "depends on TASK-6171: the example validates only with MAP_REGIONS and the MapLayer fields; exclusive because it edits tests/outputs/a2ui/conftest.py (enable_all_features), loaded by every a2ui test",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:42:00+00:00",
+      "completed_at": "2026-12-06T06:46:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6173-map-region-prose-and-example.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6174",
+      "slug": "documentation-map-regions",
+      "title": "Documentation — wiki/outputs/a2ui-system-a-and-interactions.md (Map regions)",
+      "feature_id": "FEAT-982",
+      "feature": "a2ui-map-regions-catalog",
+      "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6172",
+        "TASK-6173"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6172 (_conformance_map._check_map_regions) and TASK-6173 (map._layer_summary_text, map_regions_choropleth example): the page documents those symbols",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:42:00+00:00",
+      "completed_at": "2026-12-06T06:46:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6174-documentation-map-regions.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6175",
+      "slug": "open-map-regions-gate-and-export",
+      "title": "Open the map-regions gate — catalog minor, export, re-vendor (M5 + M6) — BLOCKED-EXTERNAL",
+      "feature_id": "FEAT-982",
+      "feature": "a2ui-map-regions-catalog",
+      "spec": "sdd/specs/a2ui-map-regions-catalog.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6172",
+        "TASK-6173",
+        "TASK-6174"
+      ],
+      "parallel": false,
+      "parallelism_notes": "depends on TASK-6172/6173 (gate opens over the finished conformance and prose) and TASK-6174 (same wiki page); exclusive: regenerates the shared spec/parrot_catalog.json artifact and drives re-vendors",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6175-open-map-regions-gate-and-export.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also requires navigator-svelte FEAT-1091 merged to dev (spec D8)",
+      "verification": "verified"
+    }
+  ]
+}

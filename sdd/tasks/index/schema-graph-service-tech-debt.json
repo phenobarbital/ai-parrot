@@ -1,0 +1,140 @@
+{
+  "feature": "schema-graph-service-tech-debt",
+  "feature_id": "FEAT-961",
+  "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T02:40:10+00:00",
+  "completed_at": "2026-12-04T02:54:41+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_adapters.py",
+          "packages/ai-parrot/tests/knowledge/wiki/schema/test_graph_runtime.py",
+          "packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:abf22ea80f94636af4d7003367b3f5562e03b3cef377912b75f5ee1286b51944"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6026",
+      "slug": "targeted-refresh-declared-keys",
+      "title": "Declared foreign keys survive a targeted refresh",
+      "feature_id": "FEAT-961",
+      "feature": "schema-graph-service-tech-debt",
+      "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "first task: no dependency; owns the relation filters in graph_adapters.py and _merged_relations in graph_service.py",
+      "assigned_to": null,
+      "started_at": "2026-12-04T02:41:04+00:00",
+      "completed_at": "2026-12-04T02:42:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6026-targeted-refresh-declared-keys.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6027",
+      "slug": "refuse-graph-sampling",
+      "title": "Graph builds never sample rows",
+      "feature_id": "FEAT-961",
+      "feature": "schema-graph-service-tech-debt",
+      "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6026"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6026 also modifies graph_service.py and test_graph_runtime.py (file overlap, serialized)",
+      "assigned_to": null,
+      "started_at": "2026-12-04T02:43:00+00:00",
+      "completed_at": "2026-12-04T02:44:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6027-refuse-graph-sampling.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6028",
+      "slug": "comment-aware-hash-and-cancellation",
+      "title": "Comment-aware structural hash and runtime cancellation test",
+      "feature_id": "FEAT-961",
+      "feature": "schema-graph-service-tech-debt",
+      "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6027"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6027 also modifies test_graph_runtime.py; graph_adapters.py/test_graph_adapters.py overlap TASK-6026 (transitive)",
+      "assigned_to": null,
+      "started_at": "2026-12-04T02:44:24+00:00",
+      "completed_at": "2026-12-04T02:46:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6028-comment-aware-hash-and-cancellation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6029",
+      "slug": "postgres-saturation-grants-paging",
+      "title": "PostgreSQL adapter saturation, grant denial and bounded paging",
+      "feature_id": "FEAT-961",
+      "feature": "schema-graph-service-tech-debt",
+      "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6028"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6028 also modifies graph_adapters.py and test_graph_adapters.py (file overlap, serialized)",
+      "assigned_to": null,
+      "started_at": "2026-12-04T02:46:26Z",
+      "completed_at": "2026-12-04T02:52:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6029-postgres-saturation-grants-paging.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6030",
+      "slug": "docs-graph-database-toolkit",
+      "title": "Documentation — wiki/bots/graph-database-toolkit.md",
+      "feature_id": "FEAT-961",
+      "feature": "schema-graph-service-tech-debt",
+      "spec": "sdd/specs/schema-graph-service-tech-debt.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6027",
+        "TASK-6028",
+        "TASK-6029"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents the sampling refusal of TASK-6027, the comment-aware hash of TASK-6028 and the PostgreSQL codes of TASK-6029",
+      "assigned_to": null,
+      "started_at": "2026-12-04T02:53:42Z",
+      "completed_at": "2026-12-04T02:54:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6030-docs-graph-database-toolkit.md",
+      "verification": "verified"
+    }
+  ]
+}

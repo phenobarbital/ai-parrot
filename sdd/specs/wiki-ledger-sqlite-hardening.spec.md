@@ -114,14 +114,18 @@ event automatically. Cancel-before-dispatch must append nothing. Process death i
 handled by durable-log replay, not shielding. No hard timeout may abandon a live append
 while releasing the writer lock; a stalled filesystem can therefore delay cancellation.
 
-**Observability contract.** Emit structured DEBUG records through existing loggers,
-with event='wiki.sqlite.timing', operation, phase, duration_ms, outcome, pid and db_name
+**Observability contract.** Emit structured DEBUG records through the dedicated
+`parrot.knowledge.wiki.timing` logger (amended 2026-12-05, issue:54f11dcd290d; originally "through
+existing loggers"). The records are opt-in: off unless `PARROT_WIKI_SQLITE_TIMING` is truthy when the
+module is first imported or that logger is given an explicit DEBUG level, so a DEBUG root logger (navconfig
+with DEBUG=true) alone no longer emits them. Each message repeats the fields for plain-text handlers. Records carry
+event='wiki.sqlite.timing', operation, phase, duration_ms, outcome, pid and db_name
 (basename only, not full path). Phases: connection_open, connection_setup, begin_wait,
 transaction_body, commit, rollback, log_append, log_fsync, replay, sync_probe.
 Applicable counts include applied_events and fast_path; the existing busy-fallback
 warning adds event='wiki.ledger.stale_read'. Report failed/cancelled timings as such,
 never as successful commits. Log append and fsync timings apply to append_line too.
-Use a monotonic clock; guard DEBUG-only work with the logger level. No SQL text, issue
+Use a monotonic clock; guard DEBUG-only work with the timing logger's level. No SQL text, issue
 body, actor or event payload in timing records, no metric writes to SQLite, no new
 global registry, and no changed return values. Phase timings may overlap; the report
 must not sum inclusive phases as independent costs. Logger failures must not change

@@ -42,6 +42,7 @@ from parrot.knowledge.wiki.ledger.coder_reviews import (
 from parrot.knowledge.wiki.store import estimate_tokens
 from parrot.knowledge.wiki.experience.service import ExperienceService
 from parrot.flows.dev_loop.procs import git_env, run_bounded
+from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
 from parrot.flows.dev_loop.agent_builder import (
     DEFAULT_LLM_TURNS_PER_FILE,
     ENV_LLM_TURNS_PER_FILE,
@@ -182,6 +183,9 @@ class CoderFailure(Exception):
 #: never reports a timeout at the very instant its children were about to settle (issue:3edabb9b953e).
 _GATE_WAIT_MARGIN_S = 5
 
+#: Error text of an attempt cancelled during dispatch (issue:41f79fb1ad56); also the TaskResult diagnostic.
+_CANCELLED_ATTEMPT_ERROR = "CancelledError: attempt cancelled during dispatch"
+
 #: Highest sub-worktree attempt number `_free_attempt` hands out for one task+execution.
 _MAX_ATTEMPT_NUMBER = 20
 
@@ -215,6 +219,14 @@ async def _git(*args: str, cwd: str) -> Tuple[int, str, str]:
     returned, which every caller already treats as a failed git command.
     """
     return await run_bounded(["git", *args], cwd=cwd, timeout_s=GIT_TIMEOUT_S, env=git_env())
+
+
+def _protected_note(paths: List[str]) -> str:
+    """Diagnostic prefix naming the host-applied agent configuration a delivery touched; "" when none."""
+    touched = [p for p in paths if is_protected_agent_config(p)]
+    if not touched:
+        return ""
+    return "protected_host_path: a coder may not change " + ", ".join(touched) + "; apply it from a host session.\n"
 
 
 async def _consolidate_diff_base(feature_branch: str, branch: str, *, cwd: str) -> str:
@@ -395,6 +407,22 @@ class AttemptTelemetryCollector:
             # for a genuinely failed attempt.
             terminal = "failed"
             error_class = self.error_class
+
+        _cost, _source, _coverage = usage.get("total_cost_usd"), None, None
+        if self.telemetry is not None:
+            telemetry_cost = getattr(self.telemetry, "total_cost_usd", None)
+            _source = getattr(self.telemetry, "cost_source", None)
+            _coverage = getattr(self.telemetry, "cost_coverage", None)
+            if telemetry_cost is not None:
+                _cost = telemetry_cost
+            elif _cost is not None:
+                _source, _coverage = "provider", "unknown"
+        elif _cost is not None:
+            _source, _coverage = "provider", "unknown"
+        if _cost is not None:
+            usage["total_cost_usd"] = _cost
+        usage["cost_source"] = _source or "unavailable"
+        usage["cost_coverage"] = _coverage or "unknown"
 
         return AttemptRecord(
             attempt=self.attempt,
@@ -1062,6 +1090,8 @@ class SddCoderEngine:
 
         # Mark as closed and write durable snapshot before releasing ownership
         await pool.close()
+        for branch in [b for b, known in self._branch_attempts.items() if known[1] == execution_id]:
+            self._branch_attempts.pop(branch, None)
         canonical_worktree = pool.worktree_path
 
         # Enrich snapshot with native reservations and outstanding job IDs from engine bookkeeping
@@ -1571,6 +1601,10 @@ class SddCoderEngine:
     def _forget_task_state(self, task_id: str, execution_id: Optional[str]) -> None:
         """Drop the per-attempt bookkeeping a settled task leaves behind (issue:3edabb9b953e).
 
+        An execution-scoped task keeps its `_branch_attempts` entries until `end_execution`:
+        `merge()` and `run_validation(tier='task')` resolve the attempt and its execution
+        from them after the job settled (issue:4056b4453d18).
+
         `_branch_attempts` and `_validation_reds` were only ever written and read, so both grew for
         the whole life of the engine. Called once per task from `_run_task`, after every attempt and
         the same-seat repair have consumed what they need, so this only discards what is already
@@ -1578,6 +1612,8 @@ class SddCoderEngine:
         own red first and a task may settle before any branch is registered.
         """
         self._validation_reds.pop((execution_id or "", task_id), None)
+        if execution_id:
+            return
         stale = [
             branch for branch in self._branch_attempts if branch.endswith(f"--{task_id}") or f"--{task_id}-" in branch
         ]
@@ -1590,6 +1626,29 @@ class SddCoderEngine:
         return ValidationVerdict(
             schema=VERDICT_SCHEMA, status="unavailable", tier="task", runners=(), failures=(), notes=(note,)
         )
+
+    @staticmethod
+    def _gate_diagnostics(verdict: ValidationVerdict) -> str:
+        """Explain a non-passed task-tier verdict: notes, else runner summaries, else the failure count.
+
+        A verdict without failures used to read "0 failure(s)" whenever it also carried no notes
+        (issue:df61dfc19c1e); the per-runner status, exit code and passed count say what actually happened.
+
+        Args:
+            verdict: The non-passed verdict returned by `_task_tier_gate`.
+
+        Returns:
+            The ``TaskResult.diagnostics`` text.
+        """
+        prefix = f"task-tier validation {verdict.status}: "
+        if not verdict.failures and verdict.notes:
+            return prefix + "; ".join(verdict.notes)
+        if not verdict.failures and verdict.runners:
+            return prefix + "; ".join(
+                f"{runner.suite}: {runner.status}, exit {runner.exit_code}, {runner.passed} passed"
+                for runner in verdict.runners
+            )
+        return prefix + f"{len(verdict.failures)} failure(s)"
 
     async def record_native_observation(
         self,
@@ -3079,7 +3138,7 @@ class SddCoderEngine:
         """
         _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
         dirty = self._dirty_paths(status)
-        declared = {p for p in expected if not is_protected_sdd_path(p)}
+        declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}
         # Declared-but-ignored deliverables: a pathspec-limited `ls-files` names exactly
         # the declared paths git would otherwise hide. Missing or tracked declared paths
         # simply produce no entry (verified: rc 0, no stderr).
@@ -3137,7 +3196,8 @@ class SddCoderEngine:
                 branch=branch,
                 worktree_path=path,
                 unexpected_files=leftover,
-                diagnostics=(
+                diagnostics=_protected_note(leftover)
+                + (
                     "undeclared_files_left_uncommitted: the coder produced files the task does not "
                     "declare under '## Files to Create / Modify'; they were left uncommitted:\n" + "\n".join(leftover)
                 ),
@@ -3187,6 +3247,7 @@ class SddCoderEngine:
         branch: str,
         path: str,
         lock_timeout_s: Optional[float] = None,
+        execution_id: Optional[str] = None,
     ) -> TaskResult:
         """extract+commit declared work -> fidelity (committed diff only) -> locked merge.
 
@@ -3247,14 +3308,18 @@ class SddCoderEngine:
                     f"(declared {len(expected)} file(s): {shown}); nothing was merged"
                 ),
             )
-        report = check_fidelity(expected, changed)
+        # `--no-renames`: rename detection would hide the removed side of a moved agent definition.
+        _rc, sides, _err = await _git("diff", "--name-only", "--no-renames", f"{diff_base}..{branch}", cwd=ctx.worktree)
+        moved_away = [p for p in sides.splitlines() if is_protected_agent_config(p) and p not in changed]
+        report = check_fidelity(expected, changed + moved_away)
         if not report.ok:
             return TaskResult(
                 task_id=task.task_id,
                 outcome="fidelity_violation",
                 branch=branch,
                 worktree_path=path,
-                unexpected_files=list(dict.fromkeys(report.unexpected + report.sdd_touched)),
+                unexpected_files=list(dict.fromkeys(report.unexpected + report.sdd_touched + report.host_protected)),
+                diagnostics=_protected_note(report.host_protected),
             )
         # Engine-owned lint pass: ruff --fix + formatter on the task's own files, committed on the
         # attempt branch so the merge carries it. Runs for every entry point (MCP seats, native
@@ -3280,6 +3345,7 @@ class SddCoderEngine:
                 diagnostics="BannedImport: " + "; ".join(violations),
                 lint=lint_report,
             )
+        resolved_execution_id = self._execution_for(branch) or execution_id
         verdict = await self._task_tier_gate(
             ctx,
             task,
@@ -3287,7 +3353,7 @@ class SddCoderEngine:
             branch=branch,
             diff_base=diff_base,
             attempt_uid=self._attempt_uid_for(task.task_id, branch),
-            execution_id=self._execution_for(branch),
+            execution_id=resolved_execution_id,
         )
         if verdict.status != "passed":
             self._record_validation_red(task.task_id, branch, render_for_prompt(verdict))
@@ -3298,11 +3364,7 @@ class SddCoderEngine:
                 worktree_path=path,
                 lint=lint_report,
                 validation=ValidationVerdictModel.from_kernel(verdict),
-                diagnostics=(
-                    f"task-tier validation {verdict.status}: " + "; ".join(verdict.notes)
-                    if not verdict.failures and verdict.notes
-                    else f"task-tier validation {verdict.status}: {len(verdict.failures)} failure(s)"
-                ),
+                diagnostics=self._gate_diagnostics(verdict),
             )
         async with self._acquire_merge_lock(lock_timeout_s):
             try:
@@ -3352,7 +3414,7 @@ class SddCoderEngine:
                 if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,255}", evidence)
             )
         )
-        review_execution_id = self._execution_for(branch)
+        review_execution_id = resolved_execution_id
         if review_execution_id is not None and passed_check_ids:
             if len(self._review_checks) >= 1024:
                 # Bounded: only recent attempts are ever reviewed, so drop the oldest entry.
@@ -3407,7 +3469,13 @@ class SddCoderEngine:
             task_id=task_id, task_file=task_ref.file, title=task_ref.title, seat_label="", native=True
         )
         result = await self._consolidate(
-            ctx, manager, planned, branch=branch, path=path, lock_timeout_s=MERGE_LOCK_TIMEOUT_S
+            ctx,
+            manager,
+            planned,
+            branch=branch,
+            path=path,
+            lock_timeout_s=MERGE_LOCK_TIMEOUT_S,
+            execution_id=execution_id,
         )
         # The orchestrator calls `merge()` only after the native `Agent` returned, so
         # whatever the outcome the sub-worktree is no longer in use and `cleanup()` may
@@ -3671,7 +3739,12 @@ class SddCoderEngine:
         """FEAT-783 M7: the one place an attempt's SDD attribution is built (never inferred from cwd)."""
         backend = (seat.backend or "").lower()
         # RosterSeat.backend spells the Claude SDK seat "claude-code".
-        dispatch_kind = "sdk" if backend in ("claude", "claude-code") else "cli" if backend == "codex" else "in-process"
+        if backend in ("claude", "claude-code", "google_antigravity"):
+            dispatch_kind = "sdk"
+        elif backend in ("codex", "google_coding", "gemini"):
+            dispatch_kind = "cli"
+        else:
+            dispatch_kind = "in-process"
         return UsageAttribution(
             feat_id=ctx.feature_id,
             task_id=task.task_id,
@@ -3995,6 +4068,30 @@ class SddCoderEngine:
                 error = "BannedImport: " + "; ".join(violations)
                 collector.error = error
                 output = None
+        except asyncio.CancelledError:
+            # issue:41f79fb1ad56: CancelledError is a BaseException, so `except Exception` below never sees it.
+            # Record the attempt (usage collected so far included), release its pool reservation and write its
+            # telemetry row -- shielded from the cancellation in progress -- then let the cancellation propagate.
+            collector.error = _CANCELLED_ATTEMPT_ERROR
+            collector.error_class = "CancelledError"
+            self.logger.warning("attempt %d of %s on %s cancelled during dispatch", attempt, task.task_id, seat.label)
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(
+                        self._settle_cancelled_attempt(
+                            ctx,
+                            task,
+                            collector,
+                            assessment=assessment,
+                            attempt=attempt,
+                            attempt_uid=attempt_uid,
+                            job_id=job_id,
+                            pool=pool,
+                        )
+                    )
+            except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
+                self.logger.warning("settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True)
+            raise
         except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
             # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
             # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
@@ -4074,6 +4171,71 @@ class SddCoderEngine:
         if output is not None and not error:
             await self._record_lessons(ctx, task, output, session=attempt_uid, seat=seat.label)
         return record, output, error, manager, branch, path
+
+    async def _settle_cancelled_attempt(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        collector: AttemptTelemetryCollector,
+        *,
+        assessment: Optional[ComplexityAssessment],
+        attempt: int,
+        attempt_uid: str,
+        job_id: str,
+        pool: Optional["ExecutionPool"],
+    ) -> AttemptRecord:
+        """Record a cancelled attempt: pool release, ``AttemptRecord``, telemetry row (issue:41f79fb1ad56).
+
+        Mirrors the success path of `_run_attempt` (record, pool release, sink row) without lessons or the
+        model-mismatch check. Runs under ``asyncio.shield``; a failing step is logged, never raised.
+
+        Args:
+            ctx: The feature context of the attempt.
+            task: The task the attempt dispatched.
+            collector: The attempt's collector, its ``error``/``error_class`` already set.
+            assessment: The complexity assessment the attempt ran under, if any.
+            attempt: The attempt number (for logs).
+            attempt_uid: The attempt's reservation / telemetry id.
+            job_id: The job that owns the attempt.
+            pool: The execution pool holding the attempt's reservation, if any.
+
+        Returns:
+            The cancelled attempt's record, also stored in ``self._latest_attempt[task.task_id]``.
+        """
+        if pool is not None:
+            try:
+                await pool.release(attempt_uid)
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
+
+        # The dispatcher may have delivered "completed" telemetry before the cancel landed (post-dispatch
+        # awaits are inside the same try), and `record()` prefers telemetry -- force the cancelled outcome.
+        record = collector.record().model_copy(
+            update={
+                "error_class": "CancelledError",
+                "terminal": "failed",
+                "development_output": None,
+                "assessment_id": assessment.assessment_id if assessment is not None else "",
+            }
+        )
+        self._latest_attempt[task.task_id] = record
+        if self._sink is not None:
+            try:
+                await self._sink.write_attempt(
+                    build_attempt_row(
+                        record,
+                        feature_id=ctx.feature_id,
+                        job_id=job_id,
+                        task_id=task.task_id,
+                        declared_files=record.declared_files,
+                        spec_rows=await self._spec_rows_for(ctx.feature_id),
+                    )
+                )
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning(
+                    "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
+                )
+        return record
 
     async def _experience_briefing_for(self, ctx: _FeatureCtx, task: PlannedTask) -> str:
         """Return task-scoped known pitfalls, or empty text on disabled/error paths."""
@@ -4863,8 +5025,27 @@ class SddCoderEngine:
             for tid, raw in zip(task_ids, raw_results, strict=True):
                 if isinstance(raw, TaskResult):
                     results.append(raw)
+                elif isinstance(raw, asyncio.CancelledError):
+                    cancelled = self._latest_attempt.get(tid)
+                    if (
+                        cancelled is not None
+                        and cancelled.error_class == "CancelledError"
+                        and cancelled.job_id == job.job_id
+                    ):
+                        results.append(
+                            TaskResult(
+                                task_id=tid,
+                                outcome="failed",
+                                diagnostics=_CANCELLED_ATTEMPT_ERROR,
+                                attempts=[cancelled],
+                            )
+                        )
+                    else:
+                        results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
                 elif isinstance(raw, BaseException):
-                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw)))
+                    results.append(
+                        TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)
+                    )
             snapshot = self._jobs.snapshot(job.job_id)
             await self._journal(ctx.worktree, snapshot.model_copy(update={"tasks": results}))
             # FEAT-584 M8/R8: settle the SAME registered handle with the real

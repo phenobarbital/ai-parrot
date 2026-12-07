@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -76,6 +76,9 @@ class AttemptUsageRow(BaseModel):
     turn_series: List[Tuple[int, Optional[int], Optional[int]]] = Field(default_factory=list)
     execution_id: str = Field("", max_length=64)
     """FEAT-559: the execution this attempt ran under. Empty for historical records."""
+    total_cost_usd: Optional[float] = None
+    cost_source: str = Field("unavailable", max_length=32)
+    cost_coverage: str = Field("unknown", max_length=32)
 
 
 class OutcomeRow(BaseModel):
@@ -221,6 +224,10 @@ def build_attempt_row(
     # Compute calibration_eligible
     calibration_eligible = bool(ledger_accounting_complete and turns_with_unknown_usage == 0)
     provider_input_tokens, provider_output_tokens = _provider_counters(record, attempt_uid, spec_rows)
+    usage = getattr(record, "usage", {}) or {}
+    total_cost_usd = usage.get("total_cost_usd")
+    cost_source = usage.get("cost_source") or ("provider" if total_cost_usd is not None else "unavailable")
+    cost_coverage = usage.get("cost_coverage") or "unknown"
 
     # Build the row
     return AttemptUsageRow(
@@ -255,7 +262,37 @@ def build_attempt_row(
         calibration_eligible=calibration_eligible,
         turn_series=getattr(record, "turn_series", []),
         execution_id=getattr(record, "execution_id", ""),
+        total_cost_usd=total_cost_usd,
+        cost_source=cost_source,
+        cost_coverage=cost_coverage,
     )
+
+
+def measurement_projection(row: AttemptUsageRow) -> Dict[str, Any]:
+    """Map one attempt row onto the report vocabulary (FEAT-966 G4).
+
+    Keys: wall_clock_s, input_tokens, output_tokens, cost_usd, cost_source, cost_coverage, backend,
+    configured_model, resolved_model, turns, outcome. Absent values stay ``None``; nothing becomes ``0``.
+
+    Args:
+        row: The persisted attempt row.
+
+    Returns:
+        A JSON-serialisable dict for the MCP and live reports.
+    """
+    return {
+        "wall_clock_s": row.duration_s,
+        "input_tokens": row.provider_input_tokens,
+        "output_tokens": row.provider_output_tokens,
+        "cost_usd": row.total_cost_usd,
+        "cost_source": row.cost_source,
+        "cost_coverage": row.cost_coverage,
+        "backend": row.backend,
+        "configured_model": row.configured_model,
+        "resolved_model": row.resolved_model,
+        "turns": row.turns,
+        "outcome": row.terminal,
+    }
 
 
 def _provider_counters(

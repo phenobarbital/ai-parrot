@@ -1,585 +1,1189 @@
 ---
-# SDD flow type and base branch (FEAT-145).
-# - type: feature  (default)  → base_branch: dev (or any non-main branch)
-# - type: hotfix              → base_branch MUST be: main
 type: feature
 base_branch: dev
+projects: [ai-parrot-tools]
+tags: [odoo, fieldservice, oca, hitl]
+docs:
+  policy: required
+  pages: [wiki/tools/odoo-fieldservice.md]
+  api_modules: [parrot_tools.odoo.fieldservice]
 ---
 
 # Feature Specification: OdooFieldServiceToolkit
 
-**Feature ID**: FEAT-216
+**Feature ID**: FEAT-936
 **Date**: 2026-06-02
-**Author**: jesuslarag (via Claude)
+**Updated**: 2026-12-02
+**Author**: jesuslarag (initial specification via Claude; revision via Codex; template conformance via Claude)
 **Status**: approved
-**Target version**: 0.x
+**Target version**: 0.x — delivery depends on the deployment contracts in §8
 
-> Source proposal: `sdd/proposals/odoo-fieldservice-toolkit.proposal.md`
-> Research audit: `sdd/state/FEAT-216/`
+> Source proposal: `sdd/proposals/odoo-fieldservice-toolkit.proposal.md`; its research stays in
+> `sdd/state/FEAT-216/` under the historical ID.
+> This revision supersedes the June implementation design, preserving its two resolved owner decisions.
+> Code baseline: `bd41d0354c` on `dev`. No §6 file changed since the previous baseline `6d81ec5509`.
+> Field Service is NOT implemented at this baseline. Odoo and Helpdesk are implemented.
+> Approved with Q1–Q6 open (§8): each blocks only the tasks that depend on it, never the whole feature.
+> This document does not claim live OCA validation.
+>
+> **Renumbered (§8 Q0):** this feature carried FEAT-216 until 2026-12-02, which collided with
+> `sdd/specs/FEAT-216-okf-knowledge-lint-and-bundle.spec.md` (index and 6 tasks done). That spec keeps
+> FEAT-216; this one takes the reserved FEAT-936. The proposal and `sdd/state/FEAT-216/` keep the old ID.
 
 ---
 
 ## 1. Motivation & Business Requirements
 
-> Why does this feature exist? What problem does it solve?
-
 ### Problem Statement
 
-Field-service reps (e.g. vending/kiosk route reps) execute a daily route in
-Odoo built on the OCA `fieldservice` + `fieldservice_stock` stack, where Odoo
-is the system of record. The generic `OdooToolkit` exposes raw CRUD over any
-model, but a rep's agent needs **task-shaped, domain tools** that map to the
-real route workflow: see today's orders in route sequence, load the truck,
-visit kiosks, draft returns, and validate the loading pick / returns under
-manager authorization. Building these on top of generic `search_records` /
-`create_record` calls would push fragile Odoo domain logic into prompts.
+Field-service representatives execute daily routes recorded in an Odoo installation using OCA
+`fieldservice` and `fieldservice_stock`, with deployment-specific route/kiosk customizations.
+Their agent needs workflow-shaped operations: list today's field-service orders (FSOs) in route order,
+inspect a kiosk, consolidate loading quantities, draft and validate returns, and complete an order.
+Odoo remains the system of record; prompts must not invent stock domains, relations, stages or RPCs.
 
-This feature adds an `OdooFieldServiceToolkit` — a thin **enrichment** layer
-of 8 purpose-built `@tool`s over the existing `OdooToolkit`, reusing its
-transport, auth, RPC chokepoint, decorators, and Pydantic model layout.
+The generic `OdooToolkit` now provides CRUD, metadata, access diagnostics, aggregation, attachments,
+transport selection and shell tools. `OdooHelpdeskToolkit` provides an implemented sibling-domain
+pattern for Softhealer helpdesk. Neither implements the OCA route workflow. This feature adds that missing
+workflow by extending the generic toolkit, without rebuilding those capabilities or coupling FSM to
+Softhealer ticket models.
 
 ### Goals
 
-- **G1**: Expose 8 FSM domain tools: `get_today_fsos`, `get_loading_summary`,
-  `get_kiosk`, `create_return_draft`, `validate_loading_pick`,
-  `validate_returns`, `get_return_summary`, `complete_fso`.
-- **G2**: Subclass `OdooToolkit` so the toolkit inherits all transport/auth
-  plumbing and reuses `_execute` for every Odoo RPC call.
-- **G3**: Add typed Pydantic models for `fsm.order` / `fsm.location` and the
-  tools' inputs/result envelopes, following the existing three-module split.
-- **G4**: Gate write/confirm tools with the appropriate HITL level — `rep
-  confirm` via the existing `HumanInteractionManager` (`InteractionType.APPROVAL`),
-  and `manager PIN` via a numeric PIN verified against Odoo.
-- **G5**: Register `fsm.order` / `fsm.location` as known models so
-  `list_models` and permission checks see them.
+- **G1 — Eight domain operations:** `get_today_fsos`, `get_loading_summary`, `get_kiosk`,
+  `create_return_draft`, `validate_loading_pick`, `validate_returns`, `get_return_summary`, `complete_fso`.
+- **G2 — Reuse:** subclass `OdooToolkit`; all Odoo RPCs use inherited `_execute`; reuse `_read_one`,
+  `_get_fields_metadata`, `attach_document` and existing entity/envelope primitives where applicable.
+- **G3 — Typed contracts:** isolated `fieldservice_entities.py`, `fieldservice_inputs.py` and
+  `fieldservice_envelopes.py`, following Helpdesk's domain-specific model split.
+- **G4 — Authorization:** explicit representative approval before draft creation/completion;
+  a real numeric manager PIN checked server-side in Odoo before stock validation. Missing evidence
+  or unavailable approval/PIN infrastructure must not authorize a write.
+- **G5 — Observable outcomes:** report verified state, wizard requirements, partial mutations and
+  attachment failures; never infer completion from a truthy RPC response.
+- **G6 — Discovery and compatibility:** FSM-specific model discovery in the subclass, all inherited
+  tools retained under `odoo_`, no regression to generic Odoo or Helpdesk APIs.
 
 ### Non-Goals (explicitly out of scope)
 
-- No changes to the Odoo transport layer (json2/jsonrpc/xmlrpc) or
-  `_ensure_transport` auth flow.
-- No modification of the inherited generic CRUD / partner / sales / invoice
-  tools — they are inherited as-is and remain exposed (see §8, resolved).
-- No Odoo-side installation or customization of OCA modules — the
-  `fieldservice` / `fieldservice_stock` modules are assumed present on the
-  target instance.
-- No new HITL channel rendering — the existing Telegram ✅/❌ approval UI is
-  reused, not extended.
-- Tool-surface narrowing via `get_tools_filtered` was considered and **rejected**
-  in the proposal (resolved: subclass + expose all). It may be revisited later
-  if the surface proves too broad.
+- Implementing Helpdesk tickets, SLAs, timers, ticket transitions or a ticket-to-FSO bridge.
+- Subclassing `OdooHelpdeskToolkit`, copying its Softhealer RPCs, or extracting a new shared domain base.
+- Reimplementing authentication, transport detection, JSON-2 mappings, CRUD, schema discovery,
+  binary downloads, shell commands or the HITL channel renderer.
+- Editing generic `_DEFAULT_KNOWN_MODELS` to make every Odoo deployment advertise OCA models.
+- Installing/customizing Odoo modules or claiming all Odoo/OCA versions are supported.
+- Narrowing the inherited tool surface or changing its prefix: the owner chose subclass + expose all.
+- Deferred: dedicated `ODOO_FIELDSERVICE_*` settings — add only if a separate connection is requested;
+  use the generic connection contract now, never the `ODOO_HELPDESK_*` configuration.
+- Deferred: arbitrary wizard execution, automatic backorder resolution, route optimization, offline
+  synchronization, generic field-mapping engines and new authorization/grant services.
+- Deferred: live deployment mutation tests until the target/schema and explicit test environment exist.
+
+### What changed since v0.1
+
+| June assumption | Revised contract |
+|---|---|
+| Put FSM types in generic `entities.py` / `inputs.py` / `envelopes.py` | Follow Helpdesk's separate domain files; re-export through `models/__init__.py` |
+| Append FSM models to the base constant | Override `list_models()` in the FSM subclass, following `helpdesk.py:354` |
+| Parent exposes roughly 30 CRUD tools | Inherit the actual current surface, including diagnostics and shell tools; avoid a fixed count |
+| One `odoo` prefix has no deployment consequence | Default-prefix Odoo, Helpdesk and FSM toolkits cannot coexist in one ToolManager |
+| Decorators imply enforced permission/confirmation | Permission metadata needs a configured resolver; confirmation metadata alone may run without approval |
+| Successful validation RPC implies success | Read back picking state; return per-picking outcomes and unhandled wizard metadata |
+| `photo` accepts local path/URL/base64 | Domain input accepts strict base64 or HTTP(S) URL; no local-path reader exists |
+| FSM field names / manager RPC can be guessed later | Explicit implementation blockers with required evidence in §8 |
+| Tests belong in core package | New FSM tests belong to `packages/ai-parrot-tools/tests/odoo/`; retain existing core Odoo tests as regressions |
 
 ---
+
+## Governing Decisions
+
+<!-- decision-audit: input_digest=sha256:1dab38811dda4ade28d5c672f1a3eba66d94e5e8302010964601547d6df83343 evaluation_digest=sha256:b28b14a1d4d0b676f62f274918de536afb3769a490e63b461078597ccb2397f3 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
 
-`OdooFieldServiceToolkit(OdooToolkit)` is a subclass that adds 8 `async`
-methods, each decorated with `@tool_schema(<Input>)` (and `@requires_permission`
-where it writes). Because `AbstractToolkit.get_tools()` discovers tools by
-runtime reflection over `async def` instance methods, the subclass
-**automatically registers its new methods as tools and inherits all parent
-tools** — no manual registration. All Odoo I/O routes through the inherited
-`OdooToolkit._execute(model, method, args, kwargs)` chokepoint, exactly as
-`confirm_sale_order` calls `self._execute("sale.order", "action_confirm", ...)`.
+`OdooFieldServiceToolkit(OdooToolkit)` is a sibling of `OdooHelpdeskToolkit`. It adds eight public
+async domain methods and overrides `list_models()`. `AbstractToolkit._generate_tools()` reflects
+public async methods, applies the inherited `odoo` prefix and excludes private helpers. No custom
+registry, tool factory or second transport is needed.
 
-HITL mapping (resolved in proposal):
-- **`rep confirm`** (`create_return_draft`, `complete_fso`) → request a boolean
-  approval via the process-wide `HumanInteractionManager` using
-  `InteractionType.APPROVAL` before performing the write.
-- **`manager PIN`** (`validate_loading_pick`, `validate_returns`) → the `pin`
-  argument is a real numeric secret verified against Odoo (e.g. an
-  `res.users`/`hr.employee` credential check via an Odoo RPC) before the
-  picking validation proceeds. The PIN must never be logged.
+Preserve the accepted expose-all decision: the same instance also exposes inherited CRUD,
+diagnostics and shell tools. Deploy **one default-prefix Odoo-family toolkit per agent**. Fieldservice
+and Helpdesk are alternative domain specializations, not dependencies on one another.
 
-### Component Diagram
-```
-Rep Agent
-   │  (tool call)
-   ▼
-OdooFieldServiceToolkit(OdooToolkit)
-   ├── get_today_fsos / get_loading_summary / get_kiosk / get_return_summary   (read)
-   ├── create_return_draft / complete_fso        ──► HumanInteractionManager (APPROVAL)
-   └── validate_loading_pick / validate_returns   ──► Odoo PIN check (res.users/hr.employee)
-                 │
-                 ▼
-        OdooToolkit._execute(model, method, args, kwargs)
-                 │
-                 ▼
-        AbstractOdooTransport.execute_kw  (json2 / jsonrpc / xmlrpc)
-                 │
-                 ▼
-              Odoo  (fsm.order, fsm.location, stock.picking, ...)
+```text
+Rep agent -> OdooFieldServiceToolkit -> OdooToolkit._execute -> existing transport -> Odoo/OCA
+               |                           ^
+               |                           |
+               +-- rep approval ----------+  HumanInteractionManager, before domain writes
+               +-- manager PIN -----------+  verified Odoo RPC, before stock validation
+               +-- read-back outcomes         typed FSM envelopes
+
+OdooHelpdeskToolkit -> OdooToolkit             sibling precedent; no FSM-to-Helpdesk calls
 ```
 
 ### Integration Points
 
-| Existing Component | Integration Type | Notes |
+| Existing component | Reuse | Boundary |
 |---|---|---|
-| `OdooToolkit` | extends (subclass) | inherits transport/auth, `_execute`, helpers, all parent tools |
-| `OdooToolkit._execute` | uses | single RPC path for all fsm/stock calls + stage advances |
-| `OdooToolkit.attach_document` | uses | optional `photo` on `create_return_draft` → `ir.attachment` |
-| `AbstractToolkit.get_tools` | uses (reflection) | auto-registers the 8 new tools |
-| `@tool_schema` / `@requires_permission` | uses (decorators) | per-tool schema + permission gating |
-| `HumanInteractionManager` | uses | `rep confirm` via `InteractionType.APPROVAL` |
-| `AbstractOdooTransport.execute_kw` | calls (indirect) | reached through `_execute`; also the PIN-check RPC |
-| `_DEFAULT_KNOWN_MODELS` | extends | append `fsm.order`, `fsm.location` |
+| `OdooToolkit` | Connection, lazy auth, `_execute`, `_read_one`, metadata cache, generic tools | Do not modify its public API or transport lifecycle |
+| `OdooHelpdeskToolkit` | Design precedent: domain files, model catalog, read-back envelopes | Do not inherit its credentials, field mappings or private ticket helpers |
+| `ModelsResult`, `ModelInfo`, `ModelOperations` | Override `list_models()` with FSM + generic entries, each unique | Catalog ACLs are informational, not record-level authorization |
+| `@tool_schema`, `@requires_permission` | Eight input schemas; `odoo.write` metadata for four mutating methods | Decorators annotate; do not enforce permissions on direct Python calls |
+| `HumanInteractionManager` | Existing APPROVAL request + timeout/cancellation result | Trusted recipients, strict approval, no approval by default |
+| `attach_document` | Attach photo to the newly created return picking | URL/base64 only; partial failure must retain the created picking ID |
+| JSON-2 / XML-RPC / JSON-RPC | Existing `_execute` call shape | Transport availability does not prove target OCA compatibility |
+
+### Connection and tool-surface contract
+
+- Retain the base constructor's connection parameters and lazy I/O; accept `transport=` for tests.
+  Generic settings are `ODOO_URL`, `ODOO_DATABASE`, `ODOO_USERNAME`, `ODOO_PASSWORD`,
+  `ODOO_TIMEOUT`, `ODOO_VERIFY_SSL`. Helpdesk's dedicated keys must not leak into FSM configuration.
+- The current base uses `value or ODOO_*` for string settings, including database. An explicit empty
+  database therefore does not override a nonempty generic environment value. Document this inherited
+  behavior; do not promise Helpdesk-style configuration isolation or silently repair the base here.
+- Additional constructor arguments configure only trusted HITL routing (§3 M2). They are not LLM tool
+  arguments, and no secret is embedded in source/configuration examples.
+- `_FIELDSERVICE_KNOWN_MODELS` initially adds `fsm.order` and `fsm.location`; the override probes the
+  same four ACL operations as Helpdesk and returns false operations for an Odoo access error.
+  Missing OCA modules do not break construction or imply readable data. Operational calls must surface
+  missing-schema errors, rather than turn them into empty successful results.
+- Inherit the base `confirming_tools` shell set. Domain rep confirmation is performed explicitly inside
+  the two domain methods (§2 Authorization), avoiding a second confirmation round via metadata.
+
+### Domain semantics and invariants
+
+The eight names and their argument meanings are retained. The concrete Odoo fields/methods are
+**unverified deployment contracts**, not defaults that an implementation may infer from these names.
+
+| Tool | Required behavior | Gate / outcome |
+|---|---|---|
+| `get_today_fsos(rep_id)` | Select the representative's orders for the business day; use verified route order with `id` tie-breaker; fetch all pages | Read; `list[FsmOrder]` |
+| `get_loading_summary(rep_id, date=None)` | Identify the day's loading/outbound pickings through the verified route relation; consolidate stock moves by product and UoM | Read; `list[LoadingSummaryLine]` |
+| `get_kiosk(location_id)` | Return location identity, linked address, coordinates and planogram reference using verified relations | Read; `FsmLocation`; missing record is an error |
+| `create_return_draft(order_id, lines, reason, photo=None)` | Resolve original delivery/move provenance, validate quantities, obtain rep approval, create draft return and optionally attach photo | Rep approval; `FsmReturnDraftResult` |
+| `validate_loading_pick(rep_id, pin)` | Resolve today's loading pickings; validate each only after server-side manager verification | PIN; `FsmValidationResult` |
+| `validate_returns(rep_id, pin)` | Resolve today's eligible draft returns with verified route/provenance, excluding unrelated transfers | PIN; `FsmValidationResult` |
+| `get_return_summary(rep_id, date=None)` | Consolidate remaining draft-return quantities by product and UoM | Read; `list[ReturnSummaryLine]` |
+| `complete_fso(order_id)` | Resolve representative, obtain approval, invoke the verified completion action and verify the terminal postcondition | Rep approval; `FsmStageResult` |
+
+- `rep_id` is an Odoo identifier in the deployment's representative model; it is **not** assumed to be
+  `res.users.id`, `hr.employee.id` or `fsm.person.id`. §8 Q1 must fix that meaning consistently.
+- Date inputs are strict ISO `YYYY-MM-DD`. Compute the business day's half-open interval `[start, end)`
+  in the agreed timezone and convert to Odoo's storage representation. Never use the host's local date
+  implicitly. Validate timezone and DST boundary behavior; timezone source is §8 Q1.
+- Reads distinguish an empty valid route from a missing field, denied access or missing module.
+  Validate required fields with `_get_fields_metadata`; `fields_get` does not prove RPC signatures.
+  Handle nullable relational fields (`False`/`None`/`[id, name]`) before model validation.
+- Use paginated `search_read` calls with stable ordering for complete route/summary results. Aggregate
+  per `(product_id, uom_id)`; never sum incompatible units or guess conversions. Existing generic
+  aggregation may be reused only with verified quantities and normalized version-specific responses.
+- Return lines require positive product IDs and finite positive quantities, nonempty lines and a
+  nonblank reason. Reject duplicates/ambiguous provenance rather than guessing which original move
+  to return. UoM, warehouse/source/destination, lot/serial and remaining-returnable quantity rules
+  must be fixed in §8 Q2. A generic `stock.picking.create` with guessed locations is not sufficient.
+- The supported return-draft path must leave an unvalidated picking. An Odoo wizard that creates a
+  confirmed transfer cannot be relabeled as a draft; resolve the lifecycle in §8 Q2.
+- Re-read mutable order/picking state after approval before writes. A stale selection needs a new
+  approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
+- `photo` is strict base64 or an HTTP(S) URL; reject local paths and arbitrary text before calling
+  the permissive inherited binary helper. Attachment policy remains the existing host policy.
+
+### Authorization, secrets and state transitions
+
+**Rep approval:** keep the original `HumanInteractionManager` APPROVAL decision. The toolkit accepts
+an injected manager for tests/deployment, or resolves `get_default_human_manager()` lazily. It obtains
+target recipients from trusted constructor routing keyed by the verified representative ID, never
+from LLM-supplied recipient fields. Set `TimeoutAction.CANCEL`; proceed only for
+`status == InteractionStatus.COMPLETED`, `consolidated_value is True` and `timed_out is False`.
+Missing routing, no manager/channel, timeout, cancellation, rejection and malformed results cause
+no mutation. The summary binds the approval to the actual order, quantities and intended operation.
+Direct calls to the domain methods must take the same approval path.
+
+`requires_confirmation` alone is not an enforcement mechanism: `ToolManager._confirm_call()` returns
+without approval when no guard is configured. Do not replace the explicit domain gate with that
+metadata or implement a second approval service. Inherited shell confirmations remain unchanged.
+
+**Manager PIN:** preserve the owner's decision of a real numeric PIN checked against Odoo `res.users`.
+Treat the PIN as an opaque numeric string (including leading zeroes), not an integer, password or API
+key. The precise server method, manager identity, company/route scope, attempt throttling and response
+contract are unresolved (§8 Q4). Neither `res.users.check_credentials` nor an employee PIN lookup is a
+verified public RPC. Do not fetch stored PIN values or compare them client-side. A true boolean alone
+is not enough unless the approved server contract also proves manager authority for this operation.
+
+Keep the original `pin` argument for now, but **do not claim a plaintext tool argument is secret-safe**.
+Before exposing these tools, verify redaction/non-persistence through tool-call arguments, tracing,
+conversation history, exception chains and HTTP/RPC diagnostics. `repr=False`/`SecretStr` alone cannot
+prove this. If the existing host cannot meet it, revise the secure-input design in this spec before
+the M3 validation tasks start; do not expand this feature into a framework-wide security rewrite silently. Invalid/unavailable PIN
+verification returns a sanitized non-success outcome without stock mutation.
+
+**Mutation outcomes:** `button_validate` may return a wizard action or produce no state change.
+Read the affected picking after every call, even a wizard response. `ok=True` means every selected
+picking is observed in the agreed terminal state. An empty selection is `no_work`, not a successful
+validation. Preserve IDs and per-picking outcomes for partial batches; stop the batch at the first
+unresolved/error result and mark remaining items `not_attempted`. Do not automatically execute unknown
+wizards/backorders or replay ambiguous writes after a timeout.
+
+Apply the same postcondition principle to `complete_fso`: record before/after stage and whether the
+agreed terminal predicate holds. An already-complete order is a no-op; an RPC response is not proof
+of completion. Do not copy Helpdesk's optional direct-stage fallback into FSM. Any allowed direct
+stage write must first be established as the deployment's explicit completion contract (§8 Q5).
+
+**Scope of guarantees:** these gates protect the eight domain methods. Expose-all generic CRUD and
+shell tools can reach the same records independently; metadata and model listings are not a security
+sandbox. Odoo ACLs/record rules and the configured host permission resolver remain necessary.
 
 ### Data Models
 
-New Pydantic models follow the existing split under
-`parrot_tools/odoo/models/` (`entities.py` / `inputs.py` / `envelopes.py`).
+All types below are **new**, except the cited shared primitives in §6. Domain files use Pydantic v2;
+entities extend `_OdooEntity` (`extra="allow"`), inputs extend `_OdooBaseInput` (`extra="ignore"`).
+Result lists/dicts use `Field(default_factory=...)`. No new types are added to generic model files.
+The Module 1 Interface Skeleton (§3) fixes every type's file and fields. This table records the semantics
+a signature cannot express.
 
-```python
-# models/entities.py  — extend with (subset of fields; extra="allow" preserves rest)
-class FsmOrder(_OdooEntity):
-    name: Optional[str] = None
-    stage_id: Optional[Many2one] = None
-    person_id: Optional[Many2one] = None       # field rep (to confirm vs. rep_id)
-    location_id: Optional[Many2one] = None      # the kiosk (fsm.location)
-    date_start: Optional[str] = None
-    sequence: Optional[int] = None              # ordering — exact field TBD (§8)
+| Type(s) | Semantics |
+|---|---|
+| `FsmOrder` | `rep_id`, `scheduled_start`, `route_sequence` are normalized output keys, **not asserted Odoo field names** (§8 Q1). |
+| `FsmLocation` | Normalize verified source fields; unknown optional values stay `None`, never fabricated zero coordinates (§8 Q3). |
+| The eight `*Input` types | One per tool; field names and types match the §3 tool signatures. |
+| `ReturnLine` | The draft tool rejects products that cannot be unambiguously tied to one allowed source/UoM under §8 Q2. |
+| `LoadingSummaryLine`, `ReturnSummaryLine` | One line per `(product_id, uom_id)`; quantities in different units are never summed. |
+| `FsmReturnDraftResult` | `partial` must include the created picking when the attachment or a later step fails. |
+| `FsmPickingOutcome` | Only sanitized actionable wizard identifiers; no arbitrary action/context dump. |
+| `FsmValidationResult` | `picking_ids` identify the selected batch, including failures; `outcomes` is authoritative per ID. |
+| `FsmStageResult` | `applied` means this invocation changed state; already-complete is `False`. |
 
-class FsmLocation(_OdooEntity):
-    name: Optional[str] = None
-    partner_id: Optional[Many2one] = None       # address source
-    partner_latitude: Optional[float] = None
-    partner_longitude: Optional[float] = None
-    # planogram reference field — exact name TBD (§8)
-
-# models/inputs.py  — one per tool (all subclass _OdooBaseInput, extra="ignore")
-class GetTodayFsosInput(_OdooBaseInput):
-    rep_id: int = Field(..., description="Odoo id of the field rep")
-
-class GetLoadingSummaryInput(_OdooBaseInput):
-    rep_id: int
-    date: Optional[str] = Field(default=None, description="ISO date; defaults to today")
-
-class GetKioskInput(_OdooBaseInput):
-    location_id: int
-
-class ReturnLine(BaseModel):
-    product_id: int
-    quantity: float
-
-class CreateReturnDraftInput(_OdooBaseInput):
-    order_id: int
-    lines: list[ReturnLine]
-    reason: str
-    photo: Optional[str] = Field(default=None, description="path/URL/base64 for ir.attachment")
-
-class ValidateLoadingPickInput(_OdooBaseInput):
-    rep_id: int
-    pin: str = Field(..., description="Manager PIN; verified against Odoo, never logged")
-
-class ValidateReturnsInput(_OdooBaseInput):
-    rep_id: int
-    pin: str
-
-class GetReturnSummaryInput(_OdooBaseInput):
-    rep_id: int
-    date: Optional[str] = None
-
-class CompleteFsoInput(_OdooBaseInput):
-    order_id: int
-
-# models/envelopes.py  — result wrappers
-class LoadingSummaryLine(BaseModel):
-    product_id: int
-    product_name: str
-    total_qty: float
-
-class ReturnSummaryLine(BaseModel):
-    product_id: int
-    product_name: str
-    qty_to_return: float
-
-class ValidationResult(BaseModel):
-    ok: bool
-    picking_ids: list[int] = []
-    message: Optional[str] = None
-
-class FsmStageResult(BaseModel):
-    order_id: int
-    stage_id: Optional[Many2one] = None
-    stage_name: Optional[str] = None
-```
-
-### New Public Interfaces
-
-```python
-# parrot_tools/odoo/fieldservice.py  (new module)
-from parrot_tools.odoo import OdooToolkit
-
-class OdooFieldServiceToolkit(OdooToolkit):
-    """Domain tools over OCA fieldservice + fieldservice_stock."""
-
-    # tool_prefix inherited ("odoo"); new methods auto-register as odoo_<name>.
-
-    @tool_schema(GetTodayFsosInput)
-    async def get_today_fsos(self, rep_id: int) -> list[FsmOrder]: ...
-
-    @tool_schema(GetLoadingSummaryInput)
-    async def get_loading_summary(self, rep_id: int, date: str | None = None) -> list[LoadingSummaryLine]: ...
-
-    @tool_schema(GetKioskInput)
-    async def get_kiosk(self, location_id: int) -> FsmLocation: ...
-
-    @requires_permission("odoo.write")
-    @tool_schema(CreateReturnDraftInput)
-    async def create_return_draft(self, order_id: int, lines: list[ReturnLine],
-                                  reason: str, photo: str | None = None) -> StockPicking: ...  # rep confirm
-
-    @requires_permission("odoo.write")
-    @tool_schema(ValidateLoadingPickInput)
-    async def validate_loading_pick(self, rep_id: int, pin: str) -> ValidationResult: ...  # manager PIN
-
-    @requires_permission("odoo.write")
-    @tool_schema(ValidateReturnsInput)
-    async def validate_returns(self, rep_id: int, pin: str) -> ValidationResult: ...  # manager PIN
-
-    @tool_schema(GetReturnSummaryInput)
-    async def get_return_summary(self, rep_id: int, date: str | None = None) -> list[ReturnSummaryLine]: ...
-
-    @requires_permission("odoo.write")
-    @tool_schema(CompleteFsoInput)
-    async def complete_fso(self, order_id: int) -> FsmStageResult: ...  # rep confirm
-```
+New scalar input constraints must run for direct calls as well as schema-based tool calls. Handle
+`ReturnLine` instances and dictionaries arriving from schema serialization; no attribute-only
+assumption for nested arguments. Mutating methods report expected workflow failures via the envelopes;
+invalid input raises `ValueError`/Pydantic validation errors before mutation. Read-side Odoo failures
+retain the existing Odoo exception taxonomy. Secret-bearing failures must never echo their input.
 
 ---
 
 ## 3. Module Breakdown
 
-> These map directly to Task Artifacts in Phase 2.
+#### Necessity Ladder
+
+Paths abbreviate `odoo/` = `packages/ai-parrot-tools/src/parrot_tools/odoo/` and
+`parrot/` = `packages/ai-parrot/src/parrot/`. Every anchor is also in §6.
+
+| Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
+|---|---|---|---|---|---|
+| M1: FSM models | R7 | `_OdooEntity`, `Many2one`, `StockPicking` — verified: `odoo/models/entities.py:22`, `:19`, `:227`; `_OdooBaseInput` — `odoo/models/inputs.py:19`; `BinaryFieldResult` — `odoo/models/envelopes.py` (re-exported at `odoo/models/__init__.py:17`). Nothing covers FSM types: Does NOT Exist N1 (query: `rg -n 'OdooFieldServiceToolkit\|FsmOrder\|FsmLocation' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G3, AC3 | Three domain model files, 17 types | ~170 |
+| M2: Toolkit, read tools, catalog | R7 | `OdooToolkit` — `odoo/toolkit.py:167` (`_execute` `:278`, `_read_one` `:294`, `_get_fields_metadata` `:307`); catalog-override precedent `OdooHelpdeskToolkit.list_models` — `odoo/helpdesk.py:354`. No FSM toolkit: Does NOT Exist N1 (same query) | G1–G3, G6, AC1–AC6 | One subclass, four reads, catalog override, trusted HITL routing | ~220 |
+| M3: Workflow writes and gates | R7 | `OdooToolkit._execute` — `odoo/toolkit.py:278`; `attach_document` — `odoo/toolkit.py:923`; `HumanInteractionManager.request_human_input` — `parrot/human/manager.py:321`. No FSM write or PIN helper: Does NOT Exist N2 (query: `rg -n '_verify_manager_pin\|def .*fso\|fsm.order\|fsm.location' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G1, G4–G5, AC7–AC12 | Four writes and two private gate helpers in the M2 class | ~260 |
+| M4: Exports | R6 | Existing import blocks and `__all__` lists — §6 Edit Sites MODIFY rows (`odoo/__init__.py:29`, `:31`; `odoo/models/__init__.py:93`, `:128`) | G3, G6, AC1, AC3 | Appended imports and `__all__` entries only | ~35 |
+| M5: Tests | R7 | Fake-transport pattern `_fake_transport` — `packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py:68`. No FSM tests: Does NOT Exist N3 (query: `ls packages/ai-parrot-tools/tests/odoo/`) | AC1–AC14 | Two test files beside the tools distribution | 0 non-test |
+| M6: Documentation | R7 | Existing pages `wiki/tools/odoo-helpdesk.md`, `wiki/tools/odoo_toolkit_capabilities.md`. No FSM page: Does NOT Exist N3 (query: `ls wiki/tools/ \| grep -i odoo`) | AC15 | One usage/limitations page | 0 code |
+
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 5 · deferred 3 · est. new LOC ~685
+
+- This table is binding downstream. A task that needs a public symbol, a file
+  or a dependency that is not here goes back to the spec; it is not added
+  during implementation.
+- "Est. LOC" is new non-test lines, rough. An implementation well above it
+  (around twice) is a review finding to explain, not a failure. Revisit the
+  M2/M3 estimates once §8 Q2/Q4 fix the actual return and authorization paths.
+
+#### Delegation-eligible modules
+
+| Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
+|---|---|---|---|
+| M1: FSM models | no | File layout, type names and fields fixed by the M1 skeleton | Wire mappings and UoM semantics wait for §8 Q1–Q3 |
+| M2: Toolkit, read tools, catalog | no | Base reuse, constructor, catalog override and read signatures fixed by the M2 skeleton | Target version, day selection, routes and kiosk relations wait for §8 Q1, Q3, Q6 |
+| M3: Workflow writes and gates | no | Gates, outcomes and envelopes fixed by §2 and the M3 skeleton | Return lifecycle (Q2), PIN RPC and secret path (Q4), completion action (Q5) are open |
+| M4: Exports | yes | Exact names in the M4 skeleton; appended at the §6 Edit Sites anchors | — (runs after M1–M3) |
+| M5: Tests | no | Test matrix fixed in §4; fixture shape follows `_fake_transport` | RPC fixtures must reflect the resolved Q1–Q5 contracts |
+| M6: Documentation | yes | Page path and contents fixed in §10 | — (runs after the contracts freeze) |
 
 ### Module 1: FSM Pydantic models
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/models/entities.py`,
-  `.../models/inputs.py`, `.../models/envelopes.py`, `.../models/__init__.py`
-- **Responsibility**: Add `FsmOrder`, `FsmLocation` entities; the per-tool
-  input schemas; `LoadingSummaryLine`, `ReturnSummaryLine`, `ValidationResult`,
-  `FsmStageResult` envelopes; export them from `models/__init__.py`.
-- **Depends on**: existing `_OdooEntity`, `_OdooBaseInput`, `Many2one`.
 
-### Module 2: Known-model registration
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py`
-- **Responsibility**: Append `("fsm.order", "Field Service Order")` and
-  `("fsm.location", "Field Service Location")` to `_DEFAULT_KNOWN_MODELS`.
-- **Depends on**: none (single-line additions).
+- **Paths:** `packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_entities.py`,
+  `fieldservice_inputs.py`, `fieldservice_envelopes.py` (all new in that directory).
+- **Responsibility:** implement every type and field below, with descriptions, strict positive
+  IDs/quantities, ISO date checks, numeric-string PIN shape and deterministic defaults.
+- **Depends on:** existing shared primitives only. The deployment-specific wire mappings into these
+  normalized fields wait for §8 Q1–Q3.
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
 
-### Module 3: OdooFieldServiceToolkit (read tools)
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py` (new)
-- **Responsibility**: Subclass `OdooToolkit`; implement the 4 read tools
-  (`get_today_fsos`, `get_loading_summary`, `get_kiosk`, `get_return_summary`)
-  via `self._execute(...)`.
-- **Depends on**: Module 1, Module 2.
+```python
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_entities.py  (new)
+from .entities import Many2one, _OdooEntity  # verified: odoo/models/entities.py:19, :22
 
-### Module 4: OdooFieldServiceToolkit (write + HITL tools)
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py`
-- **Responsibility**: Implement `create_return_draft` (+ optional photo via
-  `attach_document`), `complete_fso` (stage advance) — both behind `rep confirm`
-  APPROVAL; and `validate_loading_pick` / `validate_returns` behind the manager
-  PIN check + `stock.picking.button_validate`.
-- **Depends on**: Module 3.
 
-### Module 5: Manager-PIN verification helper
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py`
-  (private `async def _verify_manager_pin(self, pin: str) -> bool`)
-- **Responsibility**: Verify the PIN against Odoo via an RPC (exact model/method
-  TBD — see §8). Never log the PIN.
-- **Depends on**: Module 4.
+class FsmOrder(_OdooEntity):
+    """Normalized OCA field-service order; keeps unknown wire fields (extra="allow") without guessing mappings."""
 
-### Module 6: Package export
-- **Path**: `packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py`
-- **Responsibility**: Export `OdooFieldServiceToolkit` and add to `__all__`.
-- **Depends on**: Module 3.
+    name: str | None = None
+    stage_id: Many2one = None
+    rep_id: int                           # normalized key, not an asserted Odoo field (§8 Q1)
+    location_id: Many2one = None
+    scheduled_start: str | None = None    # normalized key (§8 Q1)
+    route_sequence: int | None = None     # normalized key (§8 Q1)
 
-### Module 7: Tests
-- **Path**: `packages/ai-parrot/tests/test_odoo_fieldservice_toolkit.py` (new)
-- **Responsibility**: Unit tests with a fake transport (mirroring existing
-  `test_odoo_toolkit.py`), covering each tool, the HITL gates, and the PIN check.
-- **Depends on**: Modules 1–6.
+
+class FsmLocation(_OdooEntity):
+    """Kiosk identity, address, coordinates and planogram from the verified relations (§8 Q3)."""
+
+    name: str | None = None
+    partner_id: Many2one = None
+    address: str | None = None
+    latitude: float | None = None         # None when unknown; never a fabricated 0.0
+    longitude: float | None = None
+    planogram_ref: str | None = None
+
+
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_inputs.py  (new)
+from pydantic import BaseModel, Field
+from .inputs import _OdooBaseInput  # verified: odoo/models/inputs.py:19
+
+
+class ReturnLine(BaseModel):
+    """Positive finite return quantity for a product with unambiguous original-move provenance."""
+
+    product_id: int = Field(..., ge=1)
+    quantity: float = Field(..., gt=0, allow_inf_nan=False)
+
+
+class GetTodayFsosInput(_OdooBaseInput):
+    """Input for get_today_fsos: the representative whose business-day route is listed."""
+
+    rep_id: int = Field(..., ge=1)
+
+
+class GetLoadingSummaryInput(_OdooBaseInput):
+    """Input for get_loading_summary; `date` is strict ISO YYYY-MM-DD, default today in the §8 Q1 timezone."""
+
+    rep_id: int = Field(..., ge=1)
+    date: str | None = None
+
+
+class GetKioskInput(_OdooBaseInput):
+    """Input for get_kiosk."""
+
+    location_id: int = Field(..., ge=1)
+
+
+class CreateReturnDraftInput(_OdooBaseInput):
+    """Validate order, nonempty lines, nonblank reason and URL/base64 photo before any mutation."""
+
+    order_id: int = Field(..., ge=1)
+    lines: list[ReturnLine] = Field(..., min_length=1)   # duplicates rejected
+    reason: str                                          # nonblank after strip
+    photo: str | None = None                             # strict base64 or http(s) URL; local paths rejected
+
+
+class ValidateLoadingPickInput(_OdooBaseInput):
+    """Input for validate_loading_pick; `pin` is a numeric string (leading zeroes kept), never echoed in errors."""
+
+    rep_id: int = Field(..., ge=1)
+    pin: str
+
+
+class ValidateReturnsInput(_OdooBaseInput):
+    """Input for validate_returns; same PIN rules as ValidateLoadingPickInput."""
+
+    rep_id: int = Field(..., ge=1)
+    pin: str
+
+
+class GetReturnSummaryInput(_OdooBaseInput):
+    """Input for get_return_summary; same date rules as GetLoadingSummaryInput."""
+
+    rep_id: int = Field(..., ge=1)
+    date: str | None = None
+
+
+class CompleteFsoInput(_OdooBaseInput):
+    """Input for complete_fso."""
+
+    order_id: int = Field(..., ge=1)
+
+
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_envelopes.py  (new)
+from typing import Literal
+from pydantic import BaseModel, Field
+from .entities import Many2one, StockPicking  # verified: odoo/models/entities.py:19, :227
+from .envelopes import BinaryFieldResult      # verified: defined in odoo/models/envelopes.py, re-exported odoo/models/__init__.py:17
+
+
+class LoadingSummaryLine(BaseModel):
+    """Loaded quantity of one product in one unit of measure."""
+
+    product_id: int
+    product_name: str
+    uom_id: int
+    total_qty: float
+
+
+class ReturnSummaryLine(BaseModel):
+    """Remaining draft-return quantity of one product in one unit of measure."""
+
+    product_id: int
+    product_name: str
+    uom_id: int
+    qty_to_return: float
+
+
+class FsmReturnDraftResult(BaseModel):
+    """Outcome of create_return_draft; `partial` keeps the created picking when a later step fails."""
+
+    status: Literal["created", "denied", "conflict", "partial", "error"]
+    picking: StockPicking | None = None
+    attachment: BinaryFieldResult | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class FsmPickingOutcome(BaseModel):
+    """Read-back outcome of one picking; wizard identifiers only, never a raw action/context dump."""
+
+    picking_id: int
+    status: Literal["validated", "already_done", "wizard_required", "unchanged", "error", "not_attempted"]
+    state: str | None = None
+    wizard_model: str | None = None
+    wizard_id: int | None = None
+    message: str | None = None
+
+
+class FsmValidationResult(BaseModel):
+    """Selected batch plus per-picking outcomes; `ok` only when every picking reached the terminal state."""
+
+    ok: bool
+    status: Literal["validated", "no_work", "denied", "partial", "blocked", "error"]
+    picking_ids: list[int] = Field(default_factory=list)
+    outcomes: list[FsmPickingOutcome] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class FsmStageResult(BaseModel):
+    """Before/after stage of complete_fso; `applied` is True only when this call changed state."""
+
+    order_id: int
+    status: Literal["completed", "already_complete", "denied", "conflict", "blocked", "error"]
+    applied: bool
+    from_stage: Many2one = None
+    stage_id: Many2one = None
+    stage_name: str | None = None
+    method_used: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+```
+
+### Module 2: Toolkit, read tools and model catalog
+
+- **Path:** `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py` (new).
+- **Responsibility:** lazy initialization; trusted rep routing; four reads; private selection and
+  normalization helpers in this file; FSM catalog override. No new transport/config framework.
+- **Depends on:** M1; target/version/field contracts Q1–Q3 and Q6.
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
+
+```python
+# packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py  (new)
+from parrot.human import HumanInteractionManager  # verified: parrot/human/__init__.py:39 (lazy export)
+from parrot.tools.decorators import requires_permission, tool_schema  # verified: parrot/tools/decorators.py:9, :39
+from parrot_tools.odoo.models.envelopes import ModelsResult  # verified: odoo/models/envelopes.py:44
+from .toolkit import OdooToolkit  # verified: odoo/toolkit.py:167
+from .transport import AbstractOdooTransport, Protocol  # verified: odoo/toolkit.py:134-136 imports them the same way
+
+#: FSM catalog entries ("fsm.order", "fsm.location"), same shape as odoo/toolkit.py:144; module-private.
+_FIELDSERVICE_KNOWN_MODELS: tuple[tuple[str, str], ...]
+
+
+class OdooFieldServiceToolkit(OdooToolkit):
+    """OCA route workflow tools with all generic Odoo tools inherited under the 'odoo' prefix."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        database: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        timeout: int | None = None,
+        verify_ssl: bool | None = None,
+        protocol: Protocol = "auto",
+        transport: AbstractOdooTransport | None = None,
+        *,
+        human_manager: HumanInteractionManager | None = None,
+        approval_channel: str = "telegram",
+        approval_targets: dict[int, list[str]] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Reuse base connection settings; copy trusted rep-to-recipient routing; perform no I/O."""
+
+    async def list_models(self) -> ModelsResult:
+        """List FSM and base models with ACL summaries; preserve base catalog and transport behavior."""
+
+    @tool_schema(GetTodayFsosInput)
+    async def get_today_fsos(self, rep_id: int) -> list[FsmOrder]:
+        """Return the complete business-day route in verified sequence; reject invalid/missing schema."""
+
+    @tool_schema(GetLoadingSummaryInput)
+    async def get_loading_summary(self, rep_id: int, date: str | None = None) -> list[LoadingSummaryLine]:
+        """Consolidate all eligible loading moves by product/UoM without mixing incompatible units."""
+
+    @tool_schema(GetKioskInput)
+    async def get_kiosk(self, location_id: int) -> FsmLocation:
+        """Read verified kiosk relations; raise on missing/inaccessible location, preserve optional nulls."""
+
+    @tool_schema(GetReturnSummaryInput)
+    async def get_return_summary(self, rep_id: int, date: str | None = None) -> list[ReturnSummaryLine]:
+        """Summarize only the selected route's pending draft returns by product/UoM."""
+```
+
+### Module 3: Write workflow, approval and manager authorization
+
+- **Path:** same `fieldservice.py`; sequential after M2.
+- **Responsibility:** no mutation without the applicable gate; verified stock/FSO state transitions,
+  partial-failure reporting, sanitization and read-back. Private helpers never become tools.
+- **Depends on:** M1–M2; Q2/Q4/Q5/Q6. The PIN helper's actual RPC must be supplied by Q4, not fabricated.
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
+
+```python
+# packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py  (methods of the M2 class)
+# Decorators verified: parrot/tools/decorators.py:9 (requires_permission), :39 (tool_schema).
+@requires_permission("odoo.write")
+@tool_schema(CreateReturnDraftInput)
+async def create_return_draft(
+    self, order_id: int, lines: list[ReturnLine], reason: str, photo: str | None = None,
+) -> FsmReturnDraftResult:
+    """Require strict rep approval; create a verified draft; retain picking identity after partial failure."""
+
+@requires_permission("odoo.write")
+@tool_schema(ValidateLoadingPickInput)
+async def validate_loading_pick(self, rep_id: int, pin: str) -> FsmValidationResult:
+    """Authorize manager in Odoo, validate selected loading picks, and report read-back/wizard outcomes."""
+
+@requires_permission("odoo.write")
+@tool_schema(ValidateReturnsInput)
+async def validate_returns(self, rep_id: int, pin: str) -> FsmValidationResult:
+    """Authorize manager in Odoo; process only eligible route returns, stopping after unresolved results."""
+
+@requires_permission("odoo.write")
+@tool_schema(CompleteFsoInput)
+async def complete_fso(self, order_id: int) -> FsmStageResult:
+    """Require rep approval and verify completion; no guessed stage or silent fallback write."""
+
+async def _confirm_rep(self, rep_id: int, operation: str, summary: str) -> bool:
+    """Use trusted recipients and the existing APPROVAL manager; missing/rejected/timed-out approval is false."""
+
+async def _verify_manager_pin(self, rep_id: int, pin: str, operation: str) -> bool:
+    """Use only the Q4-verified Odoo RPC; bind authority to scope, sanitize failures, never log/persist PIN."""
+```
+
+### Module 4: Package exports
+
+- **Paths:** `packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py`, `models/__init__.py`.
+- **Responsibility:** export the toolkit and all types in §2; preserve generic and Helpdesk exports.
+- **Depends on:** M1–M3.
+- **Interface Skeleton** *(no behavior; each name is also appended to that file's existing `__all__`)*:
+
+```python
+# packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py  (modifies :29 imports, :31 __all__)
+from .fieldservice import OdooFieldServiceToolkit
+
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/__init__.py  (modifies after :93 import block, :128 __all__)
+from .fieldservice_entities import FsmLocation, FsmOrder
+from .fieldservice_inputs import (
+    CompleteFsoInput, CreateReturnDraftInput, GetKioskInput, GetLoadingSummaryInput,
+    GetReturnSummaryInput, GetTodayFsosInput, ReturnLine, ValidateLoadingPickInput, ValidateReturnsInput,
+)
+from .fieldservice_envelopes import (
+    FsmPickingOutcome, FsmReturnDraftResult, FsmStageResult, FsmValidationResult,
+    LoadingSummaryLine, ReturnSummaryLine,
+)
+```
+
+### Module 5: Contract and workflow tests
+
+- **Paths:** `packages/ai-parrot-tools/tests/odoo/test_fieldservice_models.py`,
+  `packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py` (new).
+- **Responsibility:** deterministic tests in §4; fake transport and fake approval manager; no live Odoo,
+  Redis, Telegram or LLM requirement. Keep fixtures local rather than importing another test module.
+- **Depends on:** M1–M4 and resolved target contracts.
+- **Interface Skeleton:** pytest test cases listed in §4; no product API. Fixture factory shape follows
+  `_fake_transport(uid: int = 2241) -> MagicMock` at the verified Helpdesk test anchor in §6.
+
+### Module 6: Documentation
+
+- **Path:** `wiki/tools/odoo-fieldservice.md` (new).
+- **Responsibility:** §10; distinguish implemented generic capabilities from the new workflow and its
+  deployment prerequisites. Record the supported target only after verification.
+- **Depends on:** M1–M4.
+- **Interface Skeleton:** documentation contract in §10; no Python API or runtime registration.
 
 ---
 
 ## 4. Test Specification
 
 ### Unit Tests
+
 | Test | Module | Description |
 |---|---|---|
-| `test_get_today_fsos_orders_by_sequence` | M3 | returns rep's `fsm.order`s for today in route sequence |
-| `test_get_loading_summary_consolidates_qty` | M3 | sums product qty across today's outbound pickings |
-| `test_get_kiosk_returns_location_details` | M3 | maps `fsm.location` → name/address/coords/planogram |
-| `test_get_return_summary_from_draft_pickings` | M3 | aggregates qty-to-return from draft return pickings |
-| `test_create_return_draft_requires_rep_confirm` | M4 | APPROVAL requested; rejection aborts, no write |
-| `test_create_return_draft_attaches_photo` | M4 | optional `photo` → `ir.attachment` via `attach_document` |
-| `test_complete_fso_advances_stage` | M4 | advances `fsm.order` stage; rep-confirm gated |
-| `test_validate_loading_pick_valid_pin` | M4/M5 | valid PIN → `button_validate` runs, `ok=True` |
-| `test_validate_loading_pick_bad_pin_rejected` | M5 | invalid PIN → no validation, `ok=False`, PIN not logged |
-| `test_validate_returns_validates_all_drafts` | M4 | validates all draft return pickings under manager PIN |
-| `test_fsm_models_registered_in_list_models` | M2 | `fsm.order`/`fsm.location` appear in `list_models` |
-| `test_subclass_inherits_parent_tools` | M3 | `get_tools()` includes parent CRUD tools + 8 FSM tools |
+| `test_fsm_input_validation` | M1/M3 | Invalid IDs, empty/duplicate lines, nonfinite/negative quantities, blank reason, malformed dates/PIN, local-path photo rejected before mutation; PIN absent from validation messages |
+| `test_fsm_wire_normalization` | M1/M2 | False/None/list relations, missing optional address/coords/planogram, extra wire fields preserved; no fabricated required values |
+| `test_fieldservice_surface_and_exports` | M2/M4 | Exactly eight additional domain methods; overridden catalog; inherited tool names remain; helpers/HITL routing not exposed; all new types importable |
+| `test_inherited_confirmation_metadata` | M2 | Base shell confirmation markers survive subclass creation |
+| `test_fieldservice_configuration_and_lifecycle` | M2 | Generic config/explicit args/injected transport, no Helpdesk fallback; lazy construction and inherited empty-database behavior documented/tested |
+| `test_fieldservice_catalog_is_local` | M2 | FSM and base ACL entries unique; denied/missing model reported; generic and Helpdesk catalogs unchanged |
+| `test_route_selection_and_day_bounds` | M2 | Verified rep/date/company domains, timezone/DST, stable route ordering and pagination; no cross-route leakage |
+| `test_summaries_product_uom_and_provenance` | M2 | Complete-page totals, draft/outbound distinction, exclusion of done/cancelled or unrelated transfers, separate units |
+| `test_kiosk_verified_relations` | M2 | Address/coordinate/planogram source mapping; missing record/schema errors differ from optional nulls |
+| `test_rep_approval_fails_closed` | M3 | Missing manager/targets/channel, denial, timeout, cancellation, malformed boolean: no write/attachment/action RPC |
+| `test_rep_approval_binds_payload` | M3 | Trusted recipients, order/lines/reason in prompt, one gate per operation, changed state after approval produces conflict; direct calls also gate |
+| `test_return_draft_provenance_and_partial_failure` | M3 | Correct original moves, quantity/UoM constraints and draft lifecycle; photo failure retains picking; no automatic create replay |
+| `test_manager_pin_scope_and_redaction` | M3 | Leading zeroes, invalid/non-manager/wrong-scope/unavailable verifier: no validation; no PIN in logs, results, errors, traces or persisted history under supported host |
+| `test_validation_readback_wizard_and_partial_batch` | M3 | True RPC/no change, wizard, already done, no work, denial, first failure and not-attempted remainder; `ok` matches actual postconditions |
+| `test_complete_fso_postcondition` | M3 | Confirmed transition, already complete, no-op/wizard, concurrent change; no guessed stage fallback |
+| `test_fieldservice_json2_call_contracts` | M2/M3 | Pass emitted call tuples through real `Json2Transport._build_body`; ACL `operation`, domain reads, create/write, record actions and Q4 named args map correctly |
 
 ### Integration Tests
+
 | Test | Description |
 |---|---|
-| `test_route_happy_path` | load → today's FSOs → kiosk → return draft → EOD validate (fake transport) |
+| `test_route_workflow_fake_services` | Loading summary/validation → orders → kiosk → draft return → return summary/validation → complete; injected services, exact RPC trace and postconditions |
+| `test_fieldservice_tool_dispatch` | Generated ToolkitTool serialization (nested dict/model inputs), configured host permission denial, explicit rep gate, and non-exposure of private helpers |
+| `test_default_prefix_collision` | Register FSM with generic Odoo or Helpdesk in the real ToolManager; existing collision error, no silent overwrite |
+
+These are in-process integration tests, not live Odoo or deterministic E2E-gate scenarios. No `e2e`
+frontmatter/plan is declared for this document. Test names are planned behaviors, not claims that tests
+already exist. M5 creates the two FSM files; existing paths below are regression evidence only.
+
+### Validation Contract
+
+> The two `test_fieldservice_*` files are created by M5; the other operands are existing Odoo/Helpdesk
+> and JSON-2 regression tests. No `real_llm` test is listed.
+
+tests:
+- packages/ai-parrot-tools/tests/odoo/test_fieldservice_models.py
+- packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py
+- packages/ai-parrot/tests/test_odoo_toolkit.py
+- packages/ai-parrot/tests/test_odoo_helpdesk_models.py
+- packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py
+- packages/ai-parrot/tests/test_odoo_helpdesk_normalize.py
+- packages/ai-parrot/tests/test_odoo_json2_transport.py
+- packages/ai-parrot-tools/tests/odoo/test_json2_transport.py
+markers: none
+
+> Use the activated shared environment. In an implementation worktree set
+> `PYTHONPATH=packages/ai-parrot-tools/src:packages/ai-parrot/src`; never `uv sync` there. Store logs in
+> `artifacts/logs/`. Run `black` and `ruff check` on changed Python files.
 
 ### Test Data / Fixtures
-```python
-@pytest.fixture
-def fake_fsm_transport():
-    # Reuse the fake/stub transport pattern from test_odoo_toolkit.py;
-    # canned responses for fsm.order, fsm.location, stock.picking, res.users.
-    ...
 
-@pytest.fixture
-def fs_toolkit(fake_fsm_transport):
-    return OdooFieldServiceToolkit(transport=fake_fsm_transport)
+Local to the two M5 files; never imported from another test module.
+
+```python
+# Shape follows packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py:68 (_fake_transport) and :90.
+def _fake_transport(uid: int = 2241) -> MagicMock:
+    """Transport double whose execute_kw records every (model, method, args, kwargs) call tuple."""
+
+def _make_fieldservice_toolkit(
+    transport: MagicMock | None = None,
+    human_manager: HumanInteractionManager | None = None,
+    approval_targets: dict[int, list[str]] | None = None,
+) -> OdooFieldServiceToolkit:
+    """Toolkit wired to the fake transport and a fake approval manager; no Odoo, Redis, Telegram or LLM."""
 ```
+
+Sanitized wire samples (orders, locations, pickings, moves) are built only from the §8 Q1–Q3 evidence;
+until those exist, fixtures that would assert a deployment field name stay out of the suite.
 
 ---
 
 ## 5. Acceptance Criteria
 
-> This feature is complete when ALL of the following are true:
-
-- [ ] `OdooFieldServiceToolkit(OdooToolkit)` exists in
-      `parrot_tools/odoo/fieldservice.py` and is exported from
-      `parrot_tools/odoo/__init__.py` (`from parrot_tools.odoo import
-      OdooFieldServiceToolkit`).
-- [ ] All 8 tools are present and discoverable via `get_tools()`, prefixed
-      `odoo_` (inherited `tool_prefix`).
-- [ ] `get_tools()` also still returns the inherited parent CRUD/partner/sales
-      tools (subclass + expose-all; resolved decision).
-- [ ] `fsm.order` and `fsm.location` are present in `_DEFAULT_KNOWN_MODELS` and
-      surface in `list_models`.
-- [ ] All Odoo I/O goes through `self._execute(...)`; no direct SDK/transport
-      calls in tool bodies, no blocking I/O.
-- [ ] `create_return_draft` and `complete_fso` request a `rep confirm` APPROVAL
-      via `HumanInteractionManager` and abort cleanly on rejection.
-- [ ] `validate_loading_pick` and `validate_returns` verify the `pin` against
-      Odoo before validating pickings; an invalid PIN returns `ok=False` and
-      performs no write.
-- [ ] The PIN value never appears in logs.
-- [ ] New Pydantic models added per the three-module split and exported from
-      `models/__init__.py`.
-- [ ] All unit tests pass (`pytest packages/ai-parrot/tests/test_odoo_fieldservice_toolkit.py -v`).
-- [ ] No breaking changes to `OdooToolkit` or its existing tools.
+- [ ] **AC1:** `OdooFieldServiceToolkit(OdooToolkit)` is importable from `parrot_tools.odoo`; exactly
+  eight new domain tools plus the overridden catalog and inherited tool surface are discoverable.
+- [ ] **AC2:** All Odoo RPCs use `_execute`; lazy authentication/transport cleanup and the accepted
+  `odoo` prefix remain intact. Co-registration limitation is tested and documented.
+- [ ] **AC3:** All §2 models exist in domain files and exports; validated inputs and relational
+  normalization work for both direct calls and generated tool serialization.
+- [ ] **AC4:** FSM model discovery is subclass-local. No generic/Helpdesk model-catalog or API changes.
+- [ ] **AC5:** Verified representative, business-day, route-order and provenance mappings drive reads;
+  pagination and UoM-aware totals are complete and deterministic.
+- [ ] **AC6:** Kiosk data uses verified relations; missing schema/access errors are not disguised as
+  empty successful results or invented field values.
+- [ ] **AC7:** Draft creation and FSO completion require explicit affirmative rep approval; missing
+  infrastructure, rejection, cancellation, timeout or stale state cannot cause mutation.
+- [ ] **AC8:** Manager verification proves authorized scope in Odoo before validation; the PIN remains
+  a numeric string, never becomes a stored credential or a client-side credential comparison.
+- [ ] **AC9:** Secret-handling evidence covers the supported host's input/history/trace/error paths;
+  the PIN is absent from logs, persisted conversations, returned data and RPC exception text.
+- [ ] **AC10:** Return drafts preserve verified delivery provenance, quantities/UoM and draft state;
+  photo accepts URL/base64 only; partial creation/attachment failure reports the created picking ID.
+- [ ] **AC11:** Stock validation reports per-picking state, wizards, no-work and partial batches;
+  `ok=True` requires observed terminal postconditions for a nonempty selection.
+- [ ] **AC12:** Completion verifies the actual FSO postcondition and reports no-op/conflict/error;
+  there is no silent action-to-stage-write fallback or automatic replay of ambiguous mutations.
+- [ ] **AC13:** All new and existing regression operands in §4 pass; real JSON-2 argument mapping is
+  exercised, without a new transport layer or an unsupported cross-version claim.
+- [ ] **AC14:** Existing generic/Helpdesk exports and inherited shell confirmations remain. No public
+  symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies
+  (the §3 Necessity Ladder holds).
+- [ ] **AC15:** Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
+  and explain setup, connection defaults, trusted rep routing, full inherited exposure, the
+  one-default-prefix-toolkit-per-agent rule and the verified limitations.
+- [ ] **AC16 (contract evidence):** every §8 question a task depends on has a recorded answer with
+  sanitized evidence before that task starts; no Odoo field, RPC, stage or PIN method is chosen by the
+  implementer. Tasks, branch, worktree and state use FEAT-936, never FEAT-216.
 
 ---
 
 ## 6. Codebase Contract
 
-> **CRITICAL — Anti-Hallucination Anchor.** Verified against the repo on
-> 2026-06-02. Implementation agents MUST use these verbatim and MUST NOT
-> reference imports/attributes/methods not listed here without re-verifying.
+Verified on 2026-12-02 against `bd41d0354c` (every anchor re-read; no §6 file changed since
+`6d81ec5509`). Anchors are repository paths;
+re-verify before implementation. This section documents Python contracts, **not** the live OCA schema.
 
 ### Verified Imports
+
+Each line was executed in the shared environment on 2026-12-02 (all resolve). Agents use them verbatim.
+
 ```python
-# verified: packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py:21-27
-from parrot_tools.odoo import OdooToolkit
-
-# verified: packages/ai-parrot/src/parrot/tools/decorators.py:1 (requires_permission), :29 (tool_schema)
-from parrot.tools.decorators import requires_permission, tool_schema
-
-# verified: packages/ai-parrot/src/parrot/tools/toolkit.py:337 (get_tools), :427 (get_tools_filtered)
-from parrot.tools.toolkit import AbstractToolkit
-
-# verified: packages/ai-parrot/src/parrot/human/__init__.py:19,24,26,32
-from parrot.human import (
-    HumanInteractionManager, InteractionType, HumanInteraction, InteractionResult,
+from parrot_tools.odoo import OdooToolkit, OdooHelpdeskToolkit, OdooError, OdooRPCError  # verified: packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py:22, :29
+from parrot_tools.odoo.models.entities import _OdooEntity, Many2one, StockPicking  # verified: packages/ai-parrot-tools/src/parrot_tools/odoo/models/entities.py:22, :19, :227
+from parrot_tools.odoo.models.inputs import _OdooBaseInput  # verified: packages/ai-parrot-tools/src/parrot_tools/odoo/models/inputs.py:19
+from parrot_tools.odoo.models import ModelOperations, ModelInfo, ModelsResult, BinaryFieldResult  # verified: packages/ai-parrot-tools/src/parrot_tools/odoo/models/envelopes.py:27, :36, :44; BinaryFieldResult re-exported at models/__init__.py:17
+from parrot_tools.odoo.transport.base import AbstractOdooTransport  # verified: imported at packages/ai-parrot-tools/src/parrot_tools/odoo/transport/json2.py:29
+from parrot_tools.odoo.transport.detect import Protocol  # verified: packages/ai-parrot-tools/src/parrot_tools/odoo/transport/detect.py:30
+from parrot_tools.odoo.transport.json2 import Json2Transport  # verified: _build_body at packages/ai-parrot-tools/src/parrot_tools/odoo/transport/json2.py:108
+from parrot.tools.decorators import requires_permission, tool_schema  # verified: packages/ai-parrot/src/parrot/tools/decorators.py:9, :39
+from parrot.human import (  # verified: packages/ai-parrot/src/parrot/human/__init__.py:25-39 (lazy export map), :99
+    HumanInteractionManager, HumanInteraction, InteractionType, InteractionStatus, TimeoutAction,
+    get_default_human_manager,
 )
-from parrot.human import get_default_human_manager  # __init__.py:73
-
-# entity/input/envelope bases — verified in models/ (see signatures below)
-from parrot_tools.odoo.models.entities import _OdooEntity, Many2one, StockPicking
-from parrot_tools.odoo.models.inputs import _OdooBaseInput
 ```
 
+Inside `parrot_tools/odoo/`, new modules import the way their neighbours do: relative `from .toolkit import ...`,
+`from .transport import AbstractOdooTransport, Protocol` (as `toolkit.py:134-136`), and
+`from .entities import ...` / `from .inputs import ...` / `from .envelopes import ...` inside `models/`.
+
 ### Existing Class Signatures
+
 ```python
 # packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py
-class OdooToolkit(AbstractToolkit):            # line 159
-    tool_prefix = "odoo"                        # line 178
-    def __init__(self, url=None, database=None, username=None, password=None,
-                 timeout=None, verify_ssl=None, protocol="auto",
-                 transport=None, **kwargs): ...  # line 180
+_DEFAULT_KNOWN_MODELS: tuple[tuple[str, str], ...] = (...)  # line 144 — the base list_models() iterates it (line 368)
 
-    async def _execute(self, model: str, method: str,
-                       args: list[Any] | None = None,
-                       kwargs: dict[str, Any] | None = None) -> Any:  # line 261
-        # -> transport.execute_kw(model, method, args, kwargs)
+class OdooToolkit(AbstractToolkit):  # line 167
+    tool_prefix = "odoo"  # line 186
+    confirming_tools: frozenset = frozenset(...)  # line 189 — shell tools
+    def __init__(self, url: str | None = None, database: str | None = None, username: str | None = None,
+                 password: str | None = None, timeout: int | None = None, verify_ssl: bool | None = None,
+                 protocol: Protocol = "auto", transport: AbstractOdooTransport | None = None,
+                 **kwargs: Any) -> None:  # line 197 — string settings use `value or ODOO_*`
+    async def _execute(self, model: str, method: str, args: list[Any] | None = None,
+                       kwargs: dict[str, Any] | None = None) -> Any:  # line 278
+    async def _read_one(self, model: str, record_id: int, fields: list[str] | None = None) -> dict[str, Any]:  # line 294
+    async def _get_fields_metadata(self, model: str) -> dict[str, Any]:  # line 307
+    @staticmethod
+    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — permissive; not a local-file reader
+    async def list_models(self) -> ModelsResult:  # line 368
+    async def attach_document(self, res_model: str, res_id: int, name: str, source: str,
+                              mimetype: Optional[str] = None,
+                              description: Optional[str] = None) -> BinaryFieldResult:  # line 923
 
-    async def confirm_sale_order(self, sale_order_id: int) -> SaleOrder:  # line 772
-        # pattern: await self._execute("sale.order", "action_confirm", [[sale_order_id]])
+# packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py — sibling precedent, never a base class here
+class OdooHelpdeskToolkit(OdooToolkit):  # line 120
+    confirming_tools: frozenset = OdooToolkit.confirming_tools | frozenset(...)  # line 123 — union precedent
+    def __init__(self, ...) -> None:  # line 211 — dedicated ODOO_HELPDESK_* settings; do not copy
+    async def list_models(self) -> ModelsResult:  # line 354 — catalog-override precedent
+    async def _transition(self, ...):  # line 819 — read-back + `applied` precedent; do not copy its stage fallback
 
-    @requires_permission("odoo.write")
-    @tool_schema(AttachDocumentInput)
-    async def attach_document(self, res_model: str, res_id: int, name: str,
-                              source: str, mimetype: Optional[str] = None,
-                              description: Optional[str] = None) -> BinaryFieldResult:  # line 906
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/envelopes.py
+class ModelOperations(BaseModel):  # line 27
+class ModelInfo(BaseModel):  # line 36
+class ModelsResult(BaseModel):  # line 44
 
-# _DEFAULT_KNOWN_MODELS — line 136 (tuple of (tech_name, label); used at line 354 in list_models)
+# packages/ai-parrot-tools/src/parrot_tools/odoo/models/helpdesk_envelopes.py
+class TicketTransitionResult(BaseModel):  # line 83 — domain-envelope precedent
 
-# packages/ai-parrot-tools/src/parrot_tools/odoo/models/entities.py
-Many2one = Union[tuple[int, str], list[Any], bool, None]   # line 19
-class _OdooEntity(BaseModel):                               # line 22
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
-    id: Optional[int]; display_name: Optional[str]
-class StockPicking(_OdooEntity):                            # line 227
-    name, state, partner_id, picking_type_id, location_id,
-    location_dest_id, scheduled_date, date_done, origin, move_ids
-
-# packages/ai-parrot-tools/src/parrot_tools/odoo/models/inputs.py
-class _OdooBaseInput(BaseModel):                            # line 19
-    model_config = ConfigDict(extra="ignore", protected_namespaces=())
+# packages/ai-parrot-tools/src/parrot_tools/odoo/transport/json2.py
+class Json2Transport:
+    def _build_body(self, method: str, args: list[Any] | None, kwargs: dict[str, Any] | None) -> dict[str, Any]:  # line 108
+    async def execute_kw(self, ...):  # line 228 — named-argument mappings incl. check_access_rights(operation=...),
+                                      # record-id action fallback, signature-error-specific create fallback
 
 # packages/ai-parrot/src/parrot/tools/toolkit.py
-class AbstractToolkit:
-    tool_prefix: Optional[str] = None                       # line 242
-    def get_tools(self, ...) -> list:                        # line 337  (reflection over async def)
-    async def get_tools_filtered(self, ...)                  # line 427
-    # discovery keeps inspect.iscoroutinefunction methods (line 413); applies prefix idempotently (383-385)
+class AbstractToolkit(ServerManagedToolkit, ABC):  # line 225
+    def _generate_tools(self) -> None:  # line 575 — reflects public async methods, applies tool_prefix;
+                                        # permission metadata line 713, confirmation metadata line 724
 
-# packages/ai-parrot/src/parrot/tools/decorators.py
-def requires_permission(*permissions: str)                  # line 1  (sets _required_permissions)
-def tool_schema(schema: Type[BaseModel], description=None)  # line 29 (binds Pydantic input schema)
+# packages/ai-parrot/src/parrot/tools/manager.py
+class ToolManager(MCPToolManagerMixin):  # line 302
+    # line 985 — a name collision from a prefixed toolkit raises ToolNameCollisionError (no silent overwrite)
+    async def _confirm_call(self, tool: Any, tool_name: str, ...):  # line 1787 — returns without approval when no guard is configured
 
 # packages/ai-parrot/src/parrot/human/manager.py
-class HumanInteractionManager:                              # line 51
-    async def request_human_input(self, ...)                # line 283
-    async def request_human_input_async(self, ...)          # line 485
-# packages/ai-parrot/src/parrot/human/models.py
-class InteractionType(str, Enum): ... APPROVAL = "approval" # lines 60, 66
+class HumanInteractionManager:
+    async def request_human_input(self, interaction: HumanInteraction,
+                                  channel: str = "telegram") -> InteractionResult:  # line 321
 
-# packages/ai-parrot-tools/src/parrot_tools/odoo/transport/base.py
-class AbstractOdooTransport(ABC):                           # line 11
-    uid: int | None                                         # line 20
-    async def authenticate(self) -> int                     # line 23
-    async def execute_kw(self, ...)                          # line 36
+# packages/ai-parrot/src/parrot/human/models.py
+class InteractionType(str, Enum):  # line 60 — has APPROVAL
+class InteractionStatus(str, Enum):  # line 71 — has COMPLETED
+class TimeoutAction(str, Enum):  # line 83 — has CANCEL
+class HumanInteraction(BaseModel):  # line 380 — question, target_humans, interaction_type, timeout_action, ...
+class InteractionResult(BaseModel):  # line 541 — status, consolidated_value, timed_out
+
+# packages/ai-parrot/src/parrot/conf.py
+ODOO_URL = config.get("ODOO_URL", fallback=None)  # line 935 — generic block; ODOO_HELPDESK_URL at line 944
+
+# packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py
+def _fake_transport(uid: int = 2241) -> MagicMock:  # line 68
+def _make_helpdesk_toolkit(transport: MagicMock | None = None) -> OdooHelpdeskToolkit:  # line 90
 ```
 
 ### Integration Points
+
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `OdooFieldServiceToolkit` | `OdooToolkit` | subclass | `odoo/toolkit.py:159` |
-| FSM read/write tools | `OdooToolkit._execute` | method call | `odoo/toolkit.py:261` |
-| `create_return_draft(photo=...)` | `OdooToolkit.attach_document` | method call | `odoo/toolkit.py:906` |
-| `validate_*` | `stock.picking` `button_validate` | `self._execute("stock.picking","button_validate",[[ids]])` | pattern per `confirm_sale_order` `odoo/toolkit.py:772` |
-| `complete_fso` | `fsm.order` stage write/advance | `self._execute("fsm.order", ...)` | pattern per `odoo/toolkit.py:772` |
-| rep-confirm tools | `HumanInteractionManager` | `request_human_input` + `InteractionType.APPROVAL` | `human/manager.py:283`, `human/models.py:66` |
-| `_verify_manager_pin` | Odoo `res.users`/`hr.employee` | `self._execute(...)` (exact RPC TBD §8) | n/a (new) |
-| FSM tools | `get_tools()` reflection | auto-register | `tools/toolkit.py:337,413` |
+| `OdooFieldServiceToolkit` | `OdooToolkit` | subclass; inherits connection, lazy auth and every `odoo_` tool | `odoo/toolkit.py:167` |
+| Every FSM read/write | `OdooToolkit._execute()` | method call (§6 RPC shape constraints) | `odoo/toolkit.py:278` |
+| `OdooFieldServiceToolkit.list_models()` | `ModelsResult` / `ModelInfo` / `ModelOperations` | override, Helpdesk precedent | `odoo/helpdesk.py:354` |
+| `create_return_draft` | `OdooToolkit.attach_document()` | method call after the picking exists | `odoo/toolkit.py:923` |
+| `_confirm_rep` | `HumanInteractionManager.request_human_input()` | method call, `InteractionType.APPROVAL`, `TimeoutAction.CANCEL` | `parrot/human/manager.py:321` |
+| `_confirm_rep` (no injected manager) | `get_default_human_manager()` | lazy lookup | `parrot/human/__init__.py:99` |
+| Eight domain methods | `AbstractToolkit._generate_tools()` | reflection under the `odoo` prefix | `parrot/tools/toolkit.py:575` |
+| Package exports | `odoo/__init__.py`, `odoo/models/__init__.py` | appended imports and `__all__` entries | §6 Edit Sites |
+
+### RPC shape constraints
+
+Use `_execute(model, "search_read", [domain], {"fields": fields, "order": order, "limit": limit,
+"offset": offset})`, `_execute(model, "read", [[id]], {"fields": fields})`,
+`_execute(model, "create", [values])` and `_execute(model, "write", [[id], values])` following the
+existing transport contract. Record actions use `[[id]]`; further arguments must have verified names
+in `kwargs`. The generic JSON-2 fallback accepts no positional arguments or one ID collection, not
+arbitrary positional wizard/PIN arguments. ACL checks `[operation]` are now explicitly supported.
+The current create fallback is owned by the transport; do not add another retry in the domain layer.
 
 ### Does NOT Exist (Anti-Hallucination)
-- ~~`parrot_tools.odoo.models.entities.FsmOrder`~~ — does NOT exist; must be created (Module 1).
-- ~~`parrot_tools.odoo.models.entities.FsmLocation`~~ — does NOT exist; must be created.
-- ~~`fsm.order` / `fsm.location` in `_DEFAULT_KNOWN_MODELS`~~ — NOT present; must be added (Module 2).
-- ~~`OdooToolkit.get_today_fsos` / any FSM method~~ — no FSM tools exist today.
-- ~~A numeric-PIN primitive / PIN verification helper anywhere in the repo~~ — does NOT exist; net-new (Module 5).
-- ~~`parrot_tools.odoo.fieldservice`~~ — module does NOT exist yet; this feature creates it.
+
+- **N1:** `OdooFieldServiceToolkit`, `FsmOrder`, `FsmLocation`, `fieldservice.py`, the three FSM model
+  modules. Search: `rg -n 'OdooFieldServiceToolkit|FsmOrder|FsmLocation' packages/ai-parrot-tools/src
+  packages/ai-parrot/src` returned no matches; Odoo package file inventory has no FSM files.
+- **N2:** `_verify_manager_pin` or an existing FSM completion/return implementation. Search:
+  `rg -n '_verify_manager_pin|def .*fso|fsm.order|fsm.location' packages/ai-parrot-tools/src
+  packages/ai-parrot/src` returned no implementation. No verified public Odoo manager-PIN endpoint
+  can be inferred from that absence.
+- **N3:** the two planned FSM test files and `wiki/tools/odoo-fieldservice.md`. Search:
+  `ls packages/ai-parrot-tools/tests/odoo/` lists only `test_json2_transport.py`;
+  `ls wiki/tools/ | grep -i odoo` lists only `odoo-helpdesk.md` and `odoo_toolkit_capabilities.md`.
+- `ODOO_FIELDSERVICE_*` constants are absent; no such import is authorized by this spec.
+- No polymorphic base `known_models` hook: assigning a subclass `_DEFAULT_KNOWN_MODELS` would not
+  affect the base loop. Use an override, as the implemented Helpdesk does.
+- `_resolve_binary_source` is not a local-file reader. `get_tools_filtered` is a permission-context
+  API, not an `exclude=` convenience wrapper. `requires_permission` is metadata, not direct-call enforcement.
+- Do not use legacy root `parrot/` filesystem paths or import concrete tools from `parrot.tools.odoo`.
+
+### Edit Sites (Blueprint Anchors)
+
+Verified against: `bd41d0354c`. CREATE paths were checked absent. Each MODIFY file has two insertion
+points (the import block and the `__all__` list), so it takes one row per anchor; `/sdd-task` re-runs
+`grep -c` on each.
+
+| File | Action | Verbatim anchor line | Verified at | Occurrences |
+|---|---|---|---|---|
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_entities.py` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_inputs.py` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_envelopes.py` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py` | MODIFY (import after) | `from .helpdesk import OdooHelpdeskToolkit` | `__init__.py:29` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/__init__.py` | MODIFY (append to list) | `__all__ = [` | `__init__.py:31` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/models/__init__.py` | MODIFY (import after the block that closes at `:126`) | `from .helpdesk_inputs import (` | `models/__init__.py:93` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/models/__init__.py` | MODIFY (append to list) | `__all__ = [` | `models/__init__.py:128` | 1 |
+| `packages/ai-parrot-tools/tests/odoo/test_fieldservice_models.py` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py` | CREATE | — | — | — |
+| `wiki/tools/odoo-fieldservice.md` | CREATE | — | — | — |
 
 ---
 
 ## 7. Implementation Notes & Constraints
 
 ### Patterns to Follow
-- Tool method shape: `@requires_permission(...)` (writes only) + `@tool_schema(<Input>)`
-  + `async def`, returning a typed envelope; all RPC via `self._execute(...)`.
-- Domain-toolkit subclassing precedent: `SqlToolkit(DatabaseToolkit)` and
-  siblings under `packages/ai-parrot/src/parrot/bots/database/toolkits/`.
-- Pydantic split: entities (`extra="allow"`), inputs (`extra="ignore"`),
-  envelopes — keep new models in the matching module and export from
-  `models/__init__.py`.
-- Lazy I/O: do not call Odoo in `__init__`; the inherited `_pre_execute`
-  authenticates on first tool call.
-- Logging via `self.logger` (inherited). Never log the `pin`.
-- Tests: mirror `packages/ai-parrot/tests/test_odoo_toolkit.py` and inject a
-  fake transport via the `transport=` constructor arg.
+
+- Async I/O through inherited helpers, private workflow helpers in `fieldservice.py`, descriptive
+  Google-style tool docstrings and strict type hints. Use `self.logger` with sanitized messages.
+- Reuse the actual Helpdesk layout and read-back approach, not its private Softhealer operations or
+  configuration. No new normalizer module is needed; small FSM transformations stay private locally.
+- Pydantic validation is necessary at both generated-tool and direct-call boundaries. Never trust
+  an LLM-supplied `rep_id` as proof that the caller owns the route; enforce deployment access rules.
+- Existing confirmation metadata is advisory without configured enforcement. Test the actual gates,
+  not just attributes. Do not double-prompt for the explicit domain approval.
+- Use strict positive input identifiers; output relational normalization must preserve absence.
+  Do not silently drop unsupported mandatory fields to obtain an apparently successful response.
 
 ### Known Risks / Gotchas
-- **Wide tool surface (accepted).** Subclass + expose-all means the rep agent
-  also gets all generic CRUD tools (search/create/update/delete any model).
-  Mitigated by `@requires_permission` + Odoo ACLs; revisit `get_tools_filtered`
-  if needed.
-- **Domain field drift.** Wrong `fsm.order` ordering field or `fsm.location`
-  planogram field fails *silently* as empty results — verify field names against
-  the live instance (see §8).
-- **PIN secret handling.** The PIN crosses the agent boundary; verify
-  server-side only, never persist or log it. Consider redaction in any error
-  surfaces.
-- **`button_validate` side effects.** Picking validation may raise Odoo
-  wizards/backorders; the tool must handle the validation return shape and
-  report a clean `ValidationResult`.
-- **`rep_id` semantics.** `rep_id` likely maps to `fsm.order.person_id`
-  (or a related `res.users`/`hr.employee`) — confirm before building the domain
-  filter (see §8).
+
+- **Full inherited exposure (accepted):** generic writes can bypass FSM-specific workflow gates.
+  This spec does not claim end-to-end authorization isolation for an expose-all agent.
+- **Configuration fallback:** unlike Helpdesk, FSM deliberately retains generic settings. Explicit
+  empty strings can fall back to generic environment values; deployment must verify effective config.
+- **Deployment evidence:** Helpdesk targets Softhealer/Odoo 19; that does not establish an OCA version
+  or Navigator schema. Wrong fields generally cause RPC errors and must not be hidden as empty routes.
+- **Secret lifecycle:** a numeric PIN tool argument can enter history/traces before its method runs.
+  Q4/AC9 are release blockers, not a promise fulfilled by avoiding one logger call.
+- **Stock correctness:** source moves, UoM, serial/lot constraints and partial returns require target
+  evidence. Drafting a stock transfer is not equivalent to reversing a delivery.
+- **Transactions and concurrency:** separate RPCs may commit independently. Re-read state; preserve
+  partial results; no automatic retry after uncertain network failure. Cross-request idempotency is
+  not promised without a verified server operation/unique reference in Q2.
+- **Identity:** this feature was FEAT-216 until 2026-12-02 (§8 Q0). That ID belongs to
+  `okf-knowledge-lint-and-bundle`; never launch workers, resolve tasks or write state by FEAT-216.
 
 ### External Dependencies
+
 | Package | Version | Reason |
 |---|---|---|
-| (none new) | — | Reuses existing `parrot_tools.odoo` + `parrot.human` stack |
+| `pydantic` | `>=2.12.5,<3` — already declared, `packages/ai-parrot/pyproject.toml:54` | v2 models for the FSM domain types; no new package |
 
-> Odoo-side: OCA `fieldservice` + `fieldservice_stock` assumed installed on the
-> target instance (runtime dependency, not a Python package).
+No new Python dependency; the Odoo transport, tool and human primitives are existing workspace packages
+(§6). Two non-package prerequisites: the OCA `fieldservice` / `fieldservice_stock` addons plus local
+customizations on the target deployment (version, schema and RPC contracts pinned in §8; no Odoo
+installation work here), and the server-side PIN contract (§8 Q4), which must already exist or be
+delivered separately. Its absence cannot be filled with an invented RPC in this toolkit.
 
 ---
 
+## Decisions
+
+```yaml
+schema_version: 1
+document_id: odoo-fieldservice-toolkit
+entries:
+  - id: fieldservice-subclasses-odootoolkit-as-helpdesk-sibling
+    statement: The Field Service toolkit subclasses OdooToolkit and exposes its full inherited odoo-prefixed tool surface; it is a sibling of OdooHelpdeskToolkit and uses none of its credentials, field mappings or private helpers.
+    relation: constrains
+    about: [tools]
+    targets: [sym:packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py#OdooToolkit, sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit]
+    contradicts: []
+    supersedes: []
+    rationale: "Owner decision carried from the proposal (subclass + expose all). Helpdesk is Softhealer-specific and configured by ODOO_HELPDESK_*; Field Service targets OCA fieldservice on the generic ODOO_* connection, so neither depends on the other."
+    rejected_alternatives: ["compose OdooToolkit instead of subclassing", "subclass OdooHelpdeskToolkit", "narrow the inherited surface or change the tool prefix (FEAT-616 S3/S4)", "extract a shared Odoo domain base class"]
+```
+
+## Consequences
+
+<!-- decision-audit: input_digest=sha256:1dab38811dda4ade28d5c672f1a3eba66d94e5e8302010964601547d6df83343 evaluation_digest=sha256:b28b14a1d4d0b676f62f274918de536afb3769a490e63b461078597ccb2397f3 rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:odoo-fieldservice-toolkit#fieldservice-subclasses-odootoolkit-as-helpdesk-sibling@1; scope: sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit; message: sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit impacts 34 dependent(s): sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_make_helpdesk_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_transition_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_add_ticket_comment_reports_reopen, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_company_stage_config_is_cached, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_confirming_tools_mark_generated_tools_requires_confirmation, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_sla_policy_values, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_ticket_creates_partner_when_email_unknown, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_ticket_resolves_refs_and_calls_create, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_find_or_create_partner_requires_an_identifier, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_include_history_returns_stage_lines, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_loads_extra_fields_and_lifecycle, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_sla_status_envelope, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_tools_registers_helpdesk_and_inherited_tools, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_explicit_args_win, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_keeps_empty_database_when_generic_database_is_set, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_prefers_apikey_over_password, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_uses_helpdesk_keys_not_generic_odoo_keys, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_internal_note_never_reports_reopened, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_list_models_includes_helpdesk_models, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_list_ticket_alarms_envelope, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_mass_update_tickets_reports_not_applied_when_values_unchanged, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_mass_update_tickets_wizard_calls, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_merge_tickets_wizard_calls, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_only_open_falls_back_to_last_stage, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_only_open_uses_company_close_and_cancel_stages, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_resolve_ref_exact_ilike_ambiguous_missing, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_search_tickets_builds_domain_and_uses_list_fields, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_start_ticket_timer_surfaces_config_error_as_warning, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_take_assign_reassign_call_tuples, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_fallback_search_count, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_odoo17_read_group, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_odoo19_formatted_read_group, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_update_sla_policy_patch, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_update_ticket_rejects_lifecycle_fields; inferred: sym:examples/odoo/helpdesk_live_smoke.py#main
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:odoo-fieldservice-toolkit#fieldservice-subclasses-odootoolkit-as-helpdesk-sibling@1; scope: sym:packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py#OdooToolkit; message: sym:packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py#OdooToolkit impacts 63 dependent(s): sym:agents/odoo_hd.py#OdooHelpdesk.__init__, sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_make_helpdesk_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_explicit_args_win, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_keeps_empty_database_when_generic_database_is_set, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_prefers_apikey_over_password, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_uses_helpdesk_keys_not_generic_odoo_keys, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#_make_toolkit, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_allows_empty_group_by_global_aggregation, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_calls_formatted_read_group_for_odoo_19, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_calls_read_group_for_odoo_16_18, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_having_rejected_before_odoo_19, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_17_still_sends_lazy, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_forwards_having, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_ignores_lazy_flag, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_omits_empty_having, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_rejects_invalid_aggregator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_attach_document_creates_ir_attachment, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_and_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_empty_conditions, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_invalid_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_or_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_single_condition_no_prefix, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_confirm_sale_order_calls_action_confirm, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_invoice_uses_invoice_line_ids_one2many, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_partner_returns_typed_model, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_quotation_builds_one2many_commands, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_record_then_reads_back, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_delete_record, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_delete_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_diagnose_access_when_allowed, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_diagnose_access_when_denied, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_each_tool_has_args_schema, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_fields_cache_prevents_redundant_fields_get, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_fields_get_passes_attributes, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_find_partner_returns_typed_models, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_odoo_profile_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_odoo_profile_skips_modules_when_disabled, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_record_auto_fields_when_fields_omitted, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_record_uses_read, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_tools_exposes_expected_surface, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_health_check_no_network_call, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_import_records_returns_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_inspect_model_relationships_groups_fields_by_type, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_list_models_collects_acl_per_model, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_post_invoice_calls_action_post, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_pre_execute_authenticates_only_once, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_register_payment_creates_wizard_then_runs, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_schema_catalog_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_schema_catalog_with_query, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_employee_returns_typed_entities, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_holidays_date_range, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_holidays_with_employee_filter, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_auto_fields_when_fields_omitted, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_calls_search_read_and_search_count, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_explicit_fields_bypasses_smart_selection, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_server_info_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_set_binary_field_writes_base64_payload, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_partner_contact_info_requires_at_least_one_field, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_record, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_write_tools_have_permissions; inferred: sym:agents/odoo_hd.py#build_odoo_toolkit, sym:examples/odoo/helpdesk_live_smoke.py#main
+
+Diagnostics:
+- none
+
+Coverage:
+- Subsystems: tools
+- Unmapped tags: fieldservice, hitl, oca, odoo
+- Targets resolved: 2/2
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "tools"
+    ],
+    "targets_resolved": 2,
+    "targets_total": 2,
+    "unmapped_tags": [
+      "fieldservice",
+      "hitl",
+      "oca",
+      "odoo"
+    ]
+  },
+  "diagnostics": [],
+  "evaluation_digest": "sha256:b28b14a1d4d0b676f62f274918de536afb3769a490e63b461078597ccb2397f3",
+  "exit_code": 0,
+  "findings": [
+    {
+      "blocking": false,
+      "fingerprint": "sha256:1bbd39ab8b1fa36079efbeb9e52543373f94b52af664abd2f631e56035cf7643",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit impacts 34 dependent(s): sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_make_helpdesk_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_transition_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_add_ticket_comment_reports_reopen, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_company_stage_config_is_cached, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_confirming_tools_mark_generated_tools_requires_confirmation, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_sla_policy_values, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_ticket_creates_partner_when_email_unknown, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_create_ticket_resolves_refs_and_calls_create, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_find_or_create_partner_requires_an_identifier, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_include_history_returns_stage_lines, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_loads_extra_fields_and_lifecycle, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_ticket_sla_status_envelope, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_get_tools_registers_helpdesk_and_inherited_tools, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_explicit_args_win, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_keeps_empty_database_when_generic_database_is_set, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_prefers_apikey_over_password, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_uses_helpdesk_keys_not_generic_odoo_keys, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_internal_note_never_reports_reopened, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_list_models_includes_helpdesk_models, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_list_ticket_alarms_envelope, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_mass_update_tickets_reports_not_applied_when_values_unchanged, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_mass_update_tickets_wizard_calls, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_merge_tickets_wizard_calls, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_only_open_falls_back_to_last_stage, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_only_open_uses_company_close_and_cancel_stages, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_resolve_ref_exact_ilike_ambiguous_missing, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_search_tickets_builds_domain_and_uses_list_fields, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_start_ticket_timer_surfaces_config_error_as_warning, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_take_assign_reassign_call_tuples, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_fallback_search_count, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_odoo17_read_group, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_ticket_stats_odoo19_formatted_read_group, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_update_sla_policy_patch, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_update_ticket_rejects_lifecycle_fields; inferred: sym:examples/odoo/helpdesk_live_smoke.py#main",
+      "participants": [
+        {
+          "decision_id": "adr:spec:odoo-fieldservice-toolkit#fieldservice-subclasses-odootoolkit-as-helpdesk-sibling",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit"
+      ],
+      "waived_by": null
+    },
+    {
+      "blocking": false,
+      "fingerprint": "sha256:d1314ef82ae4c76310eeea4358b1a0f407b567568bbc00cf9a7a6f3b355c3735",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py#OdooToolkit impacts 63 dependent(s): sym:agents/odoo_hd.py#OdooHelpdesk.__init__, sym:packages/ai-parrot-tools/src/parrot_tools/odoo/helpdesk.py#OdooHelpdeskToolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#_make_helpdesk_toolkit, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_explicit_args_win, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_keeps_empty_database_when_generic_database_is_set, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_prefers_apikey_over_password, sym:packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py#test_init_uses_helpdesk_keys_not_generic_odoo_keys, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#_make_toolkit, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_allows_empty_group_by_global_aggregation, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_calls_formatted_read_group_for_odoo_19, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_calls_read_group_for_odoo_16_18, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_having_rejected_before_odoo_19, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_17_still_sends_lazy, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_forwards_having, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_ignores_lazy_flag, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_odoo_19_omits_empty_having, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_aggregate_records_rejects_invalid_aggregator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_attach_document_creates_ir_attachment, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_and_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_empty_conditions, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_invalid_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_or_operator, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_build_domain_single_condition_no_prefix, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_confirm_sale_order_calls_action_confirm, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_invoice_uses_invoice_line_ids_one2many, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_partner_returns_typed_model, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_quotation_builds_one2many_commands, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_record_then_reads_back, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_create_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_delete_record, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_delete_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_diagnose_access_when_allowed, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_diagnose_access_when_denied, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_each_tool_has_args_schema, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_fields_cache_prevents_redundant_fields_get, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_fields_get_passes_attributes, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_find_partner_returns_typed_models, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_odoo_profile_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_odoo_profile_skips_modules_when_disabled, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_record_auto_fields_when_fields_omitted, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_record_uses_read, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_get_tools_exposes_expected_surface, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_health_check_no_network_call, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_import_records_returns_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_inspect_model_relationships_groups_fields_by_type, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_list_models_collects_acl_per_model, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_post_invoice_calls_action_post, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_pre_execute_authenticates_only_once, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_register_payment_creates_wizard_then_runs, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_schema_catalog_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_schema_catalog_with_query, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_employee_returns_typed_entities, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_holidays_date_range, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_holidays_with_employee_filter, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_auto_fields_when_fields_omitted, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_calls_search_read_and_search_count, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_search_records_explicit_fields_bypasses_smart_selection, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_server_info_returns_typed_envelope, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_set_binary_field_writes_base64_payload, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_partner_contact_info_requires_at_least_one_field, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_record, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_update_records_bulk, sym:packages/ai-parrot/tests/test_odoo_toolkit.py#test_write_tools_have_permissions; inferred: sym:agents/odoo_hd.py#build_odoo_toolkit, sym:examples/odoo/helpdesk_live_smoke.py#main",
+      "participants": [
+        {
+          "decision_id": "adr:spec:odoo-fieldservice-toolkit#fieldservice-subclasses-odootoolkit-as-helpdesk-sibling",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot-tools/src/parrot_tools/odoo/toolkit.py#OdooToolkit"
+      ],
+      "waived_by": null
+    }
+  ],
+  "input_digest": "sha256:1dab38811dda4ade28d5c672f1a3eba66d94e5e8302010964601547d6df83343",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:217a906edfa3d7692a9ba40d00a00fba111a12a95186bf398823342c67c7d7ba",
+    "taxonomy_digest": "65548b9a71329b13ab44f4904dff99814e1aac0da4bb2b58171a7201e3a9ba39"
+  },
+  "status": "pass"
+}
+```
+
 ## 8. Open Questions
 
-> Questions that must be resolved before or during implementation.
+### Resolved
 
-### Resolved (carried forward from proposal)
+- [x] **How is the "manager PIN" implemented?** — *Resolved in proposal*: a real numeric PIN
+  verified against Odoo `res.users` (the `pin` arg is a true secret checked via Odoo credentials,
+  e.g. `check_credentials` / a `res.users` PIN field). This preserves the business decision, not a
+  verified public RPC; Q4 must resolve the actual secure contract.
+- [x] **Subclass vs. compose, and tool surface?** — *Resolved in proposal*: subclass `OdooToolkit`
+  and expose all (8 FSM tools + inherited CRUD). Retained; includes the broader current parent surface.
 
-- [x] **How is the "manager PIN" implemented?** — *Resolved in proposal*: a real
-  numeric PIN verified against Odoo `res.users` (the `pin` arg is a true secret
-  checked via Odoo credentials, e.g. `check_credentials` / a `res.users` PIN
-  field). Reflected in §2 (HITL mapping), §3 Module 5, §5 (acceptance), §7
-  (PIN handling).
-- [x] **Subclass vs. compose, and tool surface?** — *Resolved in proposal*:
-  subclass `OdooToolkit` and expose all (8 FSM tools + inherited CRUD).
-  Reflected in §2 Overview, §5 (acceptance), §1 Non-Goals (filtering rejected).
+- [x] **Q0 — Feature identity.** — *Resolved 2026-12-02 (jesuslarag)*: `okf-knowledge-lint-and-bundle`
+  (index and 6 tasks done) keeps FEAT-216; this spec takes the reserved FEAT-936. Neither feature's
+  history is rewritten: the proposal and `sdd/state/FEAT-216/` keep the old ID as historical evidence.
 
-### Unresolved (defer to spec-review / implementation against the live instance)
+### Open — each blocks only the tasks named
 
-- [ ] **`fsm.order` ordering + `rep_id` mapping** — Which field encodes the
-  "Navigator sequence" ordering on `fsm.order`, and does `rep_id` map to
-  `person_id`, `user_id`, or a related `hr.employee`? Also how to find the day's
-  outbound pickings for a rep. *Owner: jesuslarag* — *Blocks*: `get_today_fsos`,
-  `get_loading_summary`.
-- [ ] **`fsm.location` planogram field** — Which field on `fsm.location` holds
-  the "planogram ref" returned by `get_kiosk` (custom field vs. related
-  attachment)? *Owner: jesuslarag* — *Blocks*: `get_kiosk`.
-- [ ] **Exact PIN-verification RPC** — Which Odoo model/method validates the
-  manager PIN (`res.users.check_credentials`, an `hr.employee.pin` lookup, or a
-  custom endpoint)? *Owner: jesuslarag* — *Blocks*: `_verify_manager_pin`.
-- [ ] **Stage to advance on `complete_fso`** — Which `fsm.order` stage/method
-  marks a kiosk "finished" (a specific `stage_id` write vs. an action method)?
-  *Owner: jesuslarag* — *Blocks*: `complete_fso`.
+Approved with these questions open. `/sdd-task` makes every task that depends on one wait for its
+recorded answer (AC16); an implementer never resolves one by choosing plausible Odoo fields, RPCs or
+stages in code.
+
+- [ ] **Q1** — Target Odoo version, OCA addon revisions and relevant local addon path; exact representative
+  model/relation, order scheduled-date field, route sequence, loading/return picking links, company scope
+  and business timezone source; sample sanitized schema/records. — *Owner: jesuslarag / target Odoo
+  maintainer* — Blocks: M1 wire mappings, M2 reads and route selection, the supported-version claim.
+- [ ] **Q2** — Exact return-creation method/wizard and call tuple; original delivery/move provenance, draft
+  lifecycle, UoM/quantity and lot/serial rules, loading-pick cardinality, safe repeated-call behavior;
+  verified `button_validate` outcomes. — *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3
+  `create_return_draft`, `validate_loading_pick`, `validate_returns`; M2 summaries.
+- [ ] **Q3** — Exact location→address/coordinates/planogram mapping; whether planogram is a field or an
+  attachment and what stable reference it exposes. — *Owner: jesuslarag / target Odoo maintainer* —
+  Blocks: M2 `get_kiosk`, M1 `FsmLocation` mapping.
+- [ ] **Q4** — Exact server-side manager-PIN method and named args; manager identity and scope,
+  response/error semantics, rate limit, secure collection/redaction/history path; evidence that supported
+  hosts do not persist/echo the PIN. — *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3
+  `validate_loading_pick`, `validate_returns`, `_verify_manager_pin`; the AC8–AC9 security sign-off.
+- [ ] **Q5** — Exact completion action or approved explicit stage update, target stage/terminal predicate,
+  expected-current-state behavior, and whether outstanding return/stock work blocks completion. —
+  *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3 `complete_fso`.
+- [ ] **Q6** — Trusted mapping from representative IDs to approval recipients/channel, caller-to-route
+  access rules, configured permission resolver and confirmation infrastructure for inherited tools. —
+  *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3 `_confirm_rep` routing fixtures; safe deployment.
+
+The original unresolved ordering/representative, planogram, PIN-RPC and completion questions are
+preserved in Q1/Q3/Q4/Q5, with stock lifecycle and deployment/auth evidence made explicit.
+
+---
+
+## 9. Design Research Cross-Check
+
+> Independent design opinion from the `codex` seat over the **accepted exploration doc** (never over
+> this spec). Model: — · Status: skipped (in-place refresh of an existing spec; the source proposal is
+> `status: review`, not an accepted exploration doc) · Transcript: none.
+> Every row is a suggestion the reviewer made; the disposition is the spec author's call (CONFIRM = folded
+> into the spec, REJECT = reason recorded, ESCALATE = §8 question).
+
+No new review was run for this feature. The rows below are the FEAT-616 (Helpdesk) design-research
+suggestions, `sdd/state/FEAT-616/design_research/suggestions.json`, which concern the same base toolkit.
+Each was rechecked against current code for this revision.
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+| S1 | Make known-model registration polymorphic (architecture) | CONFIRM | Use the actual subclass catalog override; no base hook exists or is added | §2, §3 M2 |
+| S2 | Prevent helpdesk credentials from falling through to generic credentials (risk) | CONFIRM | Fallback hazard documented; FSM keeps the generic config and never reads `ODOO_HELPDESK_*` | §2, §7 |
+| S3 | Do not expose unrestricted inherited CRUD by default (risk) | REJECT | Owner decision: subclass + expose all; bypass consequence documented, gates cover the domain methods | §1, §2, §7 |
+| S4 | Choose a distinct prefix when both toolkits may coexist (architecture) | REJECT | Owner decision keeps `odoo`; one default-prefix Odoo toolkit per agent, collision tested | §2, §4 |
+| S5 | Add an explicit JSON-2 mapping for name resolution (api) | CONFIRM | Mapping already implemented; verify emitted call tuples through `_build_body`, no transport change | §4, §6 |
+| S6 | Treat wizard calls as transport-specific contracts (api) | CONFIRM | Wizard/action args need verified names in `kwargs`; no positional wizard/PIN args | §6 RPC shape |
+| S7 | Do not silently convert action failure into direct stage writes (risk) | CONFIRM | Read-back postconditions; no Helpdesk stage fallback without an approved Q5 contract | §2, §5 AC12 |
+| S8 | Normalize derived output before Pydantic validation (api) | CONFIRM | FSM wire normalization of `False`/`None`/list relations | §2, §4 |
+| S9 | Constrain ticket write payloads (api) | REJECT | Out of scope: no ticket write API in this feature | §1 |
+| S10 | Union HITL rules with inherited confirmation rules (risk) | CONFIRM | Base shell confirmations preserved; domain approval is explicit, not metadata | §2, §4 |
+| S11 | Test stable stats envelopes across Odoo versions (testing) | REJECT | Out of scope: no ticket stats API; FSM summaries have their own tests | §1, §4 |
+
+Summary: **7** confirmed · **4** rejected · **0** escalated.
+
+---
+
+## 10. Documentation
+
+- **Policy**: `required`
+- **Pages** (one bullet per `wiki/<section>/<page>.md`, action: create | update):
+  - `wiki/tools/odoo-fieldservice.md` — create: the eight tools, typed outcomes, generic connection
+    settings, trusted rep approval setup, manager-PIN prerequisites, supported deployment evidence,
+    units/day selection, draft/validation/completion semantics, wizard/partial-failure recovery and
+    URL/base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
+    the boundaries between Odoo, Softhealer Helpdesk and OCA Field Service, the expose-all consequence,
+    the default-prefix collision, permission-enforcement prerequisites and the direct-call gates.
+- **API modules** (informational — docstring completeness expectation):
+  - `parrot_tools.odoo.fieldservice` — public model and tool docstrings explain input validation,
+    failure outcomes and the verified deployment limits.
+
+Existing `wiki/tools/odoo-helpdesk.md` and `wiki/tools/odoo_toolkit_capabilities.md` are references;
+no historical Helpdesk/base spec rewrite is required for this feature.
 
 ---
 
 ## Worktree Strategy
 
-- **Default isolation unit**: `per-spec` — all tasks run sequentially in one
-  worktree. The modules share files (`models/*`, `toolkit.py`, `fieldservice.py`)
-  so parallel edits would conflict.
-- **Sequencing**: Module 1 (models) → Module 2 (registration) → Modules 3–6
-  (toolkit + export) → Module 7 (tests). Modules 3 and 4 both edit
-  `fieldservice.py` and must be sequential.
-- **Cross-feature dependencies**: none required to start. If the manager-PIN
-  gate is later promoted to a FEAT-211 bounded grant, that work depends on
-  FEAT-211 landing — out of scope here.
-- Suggested worktree after task decomposition:
-  ```bash
-  git worktree add -b feat-216-odoo-fieldservice-toolkit \
-    .claude/worktrees/feat-216-odoo-fieldservice-toolkit HEAD
-  ```
-
----
+- **Isolation:** one feature worktree for this spec, `feat-FEAT-936-odoo-fieldservice-toolkit`, created
+  by `parrot sdd worktree ensure` from `origin/dev`; the `sdd-coder` engine gives each task its own
+  sub-worktree inside it.
+- **Module dependency graph:**
+  - M2 → M1: `fieldservice.py` uses the M1 input/entity/envelope types in its tool signatures.
+  - M3 → M2: M3's methods and gate helpers are members of the M2 class.
+  - M4 → M1, M3: the exports import the M1 types and the finished toolkit class.
+  - M5 → M4: the tests import through the package exports.
+  - M6 → M4: the page documents the frozen public API.
+  - M1 has no in-feature dependency. M5 and M6 have no edge between them and can run concurrently.
+- **Shared files:** `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py` (M2, M3) — their tasks
+  are serialized.
+- **Exclusive resources:** none (no lockfile, migration or native build).
+- **Cross-feature dependencies:** none. The generic Odoo, Helpdesk and JSON-2 work is already on `dev` at
+  the baseline; do not schedule its reimplementation. The deployment contracts Q1–Q6 are external
+  prerequisites of the tasks they block (§8), not specs.
 
 ## Revision History
 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-06-02 | jesuslarag (via Claude) | Initial draft from FEAT-216 proposal |
+| 0.2 | 2026-12-02 | jesuslarag (via Codex) | Revisit against implemented Odoo/Helpdesk and current JSON-2/HITL contracts; domain model split, local catalog, verified outcomes, scoped modules/tests/docs, refreshed anchors and explicit readiness blockers; reopen as review |
+| 0.3 | 2026-12-02 | jesuslarag (via Claude) | Conform to the current template: Governing Decisions/Decisions/Consequences, full M1–M4 Interface Skeletons with `verified:` anchors, ladder evidence inline, 4-column delegation table, §6 split into Verified Imports/Signatures/Integration Points, one-anchor Edit Sites rows, parseable Validation Contract + Test Data/Fixtures, `[ ]` open questions with owners, template §9/§10/Worktree Strategy; renumbered FEAT-216 → FEAT-936 (Q0); status approved with Q1–Q6 as per-task blockers |

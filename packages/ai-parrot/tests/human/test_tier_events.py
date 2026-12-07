@@ -25,7 +25,7 @@ from parrot.human.models import (
     EscalationTier,
     HumanInteraction,
 )
-
+from .conftest import _RecordingHitlJournal
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -69,7 +69,10 @@ def mgr_with_events(on_event_fn):
     redis.publish = AsyncMock()
     redis.close = AsyncMock()
 
-    mgr = HumanInteractionManager(on_event=on_event_fn)
+    mgr = HumanInteractionManager(
+        on_event=on_event_fn,
+        event_journal=_RecordingHitlJournal(redis),
+    )
     mgr._redis = redis
     return mgr
 
@@ -78,14 +81,17 @@ def mgr_with_events(on_event_fn):
 
 def _wire_escalate(mgr, interaction, *, action_result=None, action_raises=None):
     """Wire up mgr mocks for _escalate_to_next_tier testing."""
+    mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
     mgr._redis.get = AsyncMock(return_value=interaction.model_dump_json())
     mgr._persist_interaction = AsyncMock()
     mgr._update_status = AsyncMock()
     mgr._trigger_rehydration = AsyncMock()
 
     persisted = []
-    async def fake_persist_result(result):
+    async def fake_persist_result(result, **kwargs):
         persisted.append(result)
+        return True
+
     mgr._persist_result = fake_persist_result
 
     if action_raises:
@@ -125,7 +131,7 @@ class TestEventEmission:
 
     @pytest.mark.asyncio
     async def test_emits_tier_advanced_on_advance_chain(self, mgr_with_events, events_log):
-        """hitl.tier.advanced is emitted when advance_chain is called."""
+        """A manual advance emits its source event before entering tier two."""
         mgr = mgr_with_events
         policy = _make_policy(_notify_tier(1), _notify_tier(2))
         interaction = HumanInteraction(
@@ -139,19 +145,15 @@ class TestEventEmission:
         # Restore the side effect (it was overwritten by _wire_escalate)
         mgr._redis.get = AsyncMock(side_effect=[serialised, None])
 
-        # Stub _escalate_to_next_tier so we only see the advance emission
-        escalated = []
-        async def stub_escalate(inter, ch, cause="timeout", _depth=0):
-            escalated.append(cause)
-        mgr._escalate_to_next_tier = stub_escalate
-
         await mgr.advance_chain(interaction.interaction_id, cause="reject")
 
-        # NOTE: advance_chain no longer emits hitl.tier.advanced itself (Issue 8
-        # fix removed the duplicate emission). The event is emitted inside
-        # _escalate_to_next_tier. Since we stubbed that method, no event is
-        # emitted here — just verify advance_chain called the stub.
-        assert "reject" in escalated, "Expected _escalate_to_next_tier called with cause=reject"
+        advanced = [event for name, event in events_log if name == "hitl.tier.advanced"]
+        assert len(advanced) == 1
+        assert isinstance(advanced[0], HitlTierAdvancedEvent)
+        assert (advanced[0].from_level, advanced[0].to_level, advanced[0].cause) == (1, 2, "reject")
+
+        event_names = [name for name, _ in events_log]
+        assert event_names.index("hitl.tier.advanced") < event_names.index("hitl.tier.entered")
 
     @pytest.mark.asyncio
     async def test_emits_action_executed_after_success(self, mgr_with_events, events_log):
@@ -170,6 +172,15 @@ class TestEventEmission:
         assert executed, "Expected hitl.tier.action_executed"
         assert isinstance(executed[0], HitlTierActionExecutedEvent)
         assert executed[0].tier_level == 1
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_executed",
+        ]
+        assert durable[1].causation_id == durable[0].event_id
+        assert durable[0].details["recipients"] == mgr._event_journal.interactions[
+            durable[0].interaction_id
+        ].policy.tiers[0].target_humans
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_exception(self, mgr_with_events, events_log):
@@ -188,6 +199,12 @@ class TestEventEmission:
         assert failed, "Expected hitl.tier.action_failed"
         assert isinstance(failed[0], HitlTierActionFailedEvent)
         assert "SMTP down" in failed[0].reason
+        durable = [event for event in mgr._event_journal.events if event.event_name.startswith("hitl.tier.action_")]
+        assert [event.event_name for event in durable] == [
+            "hitl.tier.action_before",
+            "hitl.tier.action_failed",
+        ]
+        assert durable[1].details["error"] == "RuntimeError"
 
     @pytest.mark.asyncio
     async def test_emits_action_failed_on_error_true(self, mgr_with_events, events_log):
@@ -233,8 +250,12 @@ class TestEventEmission:
             bad_events.append(name)
             raise RuntimeError("subscriber crashed")
 
-        mgr = HumanInteractionManager(on_event=bad_subscriber)
-        mgr._redis = AsyncMock()
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(
+            on_event=bad_subscriber,
+            event_journal=_RecordingHitlJournal(redis),
+        )
+        mgr._redis = redis
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
@@ -254,14 +275,15 @@ class TestEventEmission:
     @pytest.mark.asyncio
     async def test_no_emission_when_on_event_is_none(self):
         """When on_event is None, emit() is a no-op — no exceptions raised."""
-        mgr = HumanInteractionManager()  # no on_event
+        redis = AsyncMock()
+        mgr = HumanInteractionManager(event_journal=_RecordingHitlJournal(redis))  # no on_event
         assert mgr._on_event is None
 
         policy = _make_policy(_notify_tier(1))
         interaction = HumanInteraction(
             question="?", policy=policy, current_tier_level=0, policy_id="p1"
         )
-        mgr._redis = AsyncMock()
+        mgr._redis = redis
         _wire_escalate(mgr, interaction, action_result={"message": "ok", "status": "sent"})
 
         # Should complete without raising

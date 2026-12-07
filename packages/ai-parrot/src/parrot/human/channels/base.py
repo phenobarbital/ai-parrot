@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Awaitable, Callable, ClassVar
+from typing import TYPE_CHECKING, Awaitable, Callable, ClassVar, Optional
 
 if TYPE_CHECKING:
     from ..models import ChoiceOption, HumanInteraction, HumanResponse
@@ -96,6 +96,21 @@ class HumanChannel(ABC):
 
     # ── Outbound ──────────────────────────────────────────────────────────
 
+    async def is_recipient_identity(self, recipient: str, respondent: str) -> bool:
+        """Whether an authenticated respondent is the dispatched recipient.
+
+        Override when a platform addresses people differently from how it
+        identifies them in a submission.
+
+        Args:
+            recipient: Address the interaction was dispatched to.
+            respondent: Platform-authenticated identity of the submitter.
+
+        Returns:
+            ``True`` only when both denote the same person.
+        """
+        return recipient == respondent
+
     @abstractmethod
     async def send_interaction(
         self,
@@ -120,11 +135,15 @@ class HumanChannel(ABC):
         self,
         recipient: str,
         message: str,
-    ) -> None:
+    ) -> Optional[bool]:
         """Send a one-way notification message to a human.
 
-        Used by escalation actions (e.g. ``NotifyAction``) to inform a
-        human without expecting a response.
+        Used to inform a human without expecting a response.
+
+        Returns:
+            ``False`` when the message was not accepted for delivery;
+            ``True`` or ``None`` otherwise. Implementations that swallow a
+            send failure must return ``False`` so it is not recorded as sent.
         """
         ...
 

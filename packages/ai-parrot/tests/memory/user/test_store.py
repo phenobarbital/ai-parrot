@@ -160,3 +160,89 @@ async def test_missing_identity_denies_query(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="missing_user_identity"):
         await store.upsert(_upsert("event-1", _candidate("metric")), scope=missing_identity)
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_schema3_file_migrates_to_4(tmp_path: Path) -> None:
+    """A schema-3 file gains the v4 schema without losing existing knowledge."""
+    path = tmp_path / "memory.sqlite3"
+    scope = _scope()
+    store = UserMemoryStore(path)
+    receipt = await store.upsert(_upsert("event-1", _candidate("metric")), scope=scope)
+    assert receipt.status == "applied"
+    await store.close()
+
+    async with aiosqlite.connect(path) as database:
+        await database.execute("ALTER TABLE user_knowledge DROP COLUMN embedding")
+        await database.execute("ALTER TABLE user_knowledge DROP COLUMN embedding_model")
+        await database.execute("DROP TABLE user_intentions")
+        await database.execute("DROP TABLE user_schemas")
+        await database.execute("DROP TABLE user_schema_evidence")
+        await database.execute("DROP TABLE memory_gate_receipts")
+        await database.execute("UPDATE user_memory_schema SET version = 3 WHERE component = 'user_knowledge'")
+        await database.commit()
+
+    reopened = UserMemoryStore(path)
+    assert [item.value for item in await reopened.list(scope=scope)] == ["metric"]
+    await reopened.close()
+
+    reopened_again = UserMemoryStore(path)
+    assert [item.value for item in await reopened_again.list(scope=scope)] == ["metric"]
+    await reopened_again.close()
+
+    async with aiosqlite.connect(path) as database:
+        cursor = await database.execute("PRAGMA table_info(user_knowledge)")
+        columns = {str(row[1]) for row in await cursor.fetchall()}
+        await cursor.close()
+        cursor = await database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        tables = {str(row[0]) for row in await cursor.fetchall()}
+        await cursor.close()
+        cursor = await database.execute("SELECT component, version FROM user_memory_schema")
+        versions = await cursor.fetchall()
+        await cursor.close()
+
+    assert {"embedding", "embedding_model"} <= columns
+    assert {"user_intentions", "user_schemas", "user_schema_evidence", "memory_gate_receipts"} <= tables
+    assert versions == [("user_knowledge", 4)]
+
+
+@pytest.mark.asyncio
+async def test_transaction_rolls_back_on_error(tmp_path: Path) -> None:
+    """An exception inside ``transaction()`` leaves no partial write."""
+    path = tmp_path / "memory.sqlite3"
+    store = UserMemoryStore(path)
+    receipt = (
+        "tenant-1",
+        "agent-1",
+        "user-1",
+        "run-1",
+        "gate",
+        "rolled-back",
+        "{}",
+        "2026-12-03T00:00:00+00:00",
+    )
+
+    with pytest.raises(RuntimeError, match="rollback"):
+        async with store.transaction() as database:
+            await database.execute(
+                "INSERT INTO memory_gate_receipts "
+                "(tenant_id, agent_id, user_id, run_id, stage, reason, counts, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                receipt,
+            )
+            raise RuntimeError("rollback")
+
+    async with store.transaction() as database:
+        await database.execute(
+            "INSERT INTO memory_gate_receipts "
+            "(tenant_id, agent_id, user_id, run_id, stage, reason, counts, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (*receipt[:5], "committed", *receipt[6:]),
+        )
+    await store.close()
+
+    async with aiosqlite.connect(path) as database:
+        cursor = await database.execute("SELECT reason FROM memory_gate_receipts ORDER BY run_id")
+        reasons = [str(row[0]) for row in await cursor.fetchall()]
+        await cursor.close()
+    assert reasons == ["committed"]

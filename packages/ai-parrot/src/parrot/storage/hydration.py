@@ -12,6 +12,7 @@ from navconfig.logging import logging
 
 from parrot.memory.abstract import ConversationTurn
 from parrot.memory.hydration import (
+    HydrationInvalidError,
     HydrationNotReadyError,
     HydrationSource,
     HydrationUnavailableError,
@@ -41,6 +42,7 @@ class ChatStorageHydrationSource(HydrationSource):
         Raises:
             ValueError: ``max_turns < 1``.
             HydrationNotReadyError: the chronological index is not ready.
+            HydrationInvalidError: the chronological index is invalid (terminal).
             SessionDeletedError: the session is tombstoned.
             HydrationUnavailableError: the backend failed or a row could not be read.
         """
@@ -82,12 +84,18 @@ class ChatStorageHydrationSource(HydrationSource):
             raise self._translate(exc, agent_name, session_id) from exc
 
     async def _require_ready(self, agent_name: str, user_id: str, session_id: str) -> None:
-        """Raise unless the session's chronological index is ``ready`` (deletion wins over not-ready)."""
+        """Raise unless the session's chronological index is ``ready``.
+
+        Order: ``ready`` returns; a deleted session raises ``ConversationDeletedError``; an ``invalid`` index
+        raises ``HydrationInvalidError`` (terminal); any other state raises ``IndexNotReadyError``.
+        """
         state = await self._backend.get_index_state(user_id, agent_name, session_id)
         if state == "ready":
             return
         if await self._backend.is_deleted(user_id, agent_name, session_id):
             raise ConversationDeletedError(f"session {session_id} is deleted")
+        if state == "invalid":
+            raise HydrationInvalidError(f"chronological index is invalid (agent {agent_name}, session {session_id})")
         raise IndexNotReadyError(f"index for session {session_id} is {state!r}")
 
     def _translate(self, exc: Exception, agent_name: str, session_id: str) -> Exception:

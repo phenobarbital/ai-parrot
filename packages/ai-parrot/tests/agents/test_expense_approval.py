@@ -1,31 +1,15 @@
-"""Unit tests for the HITL ExpenseApprovalAgent and its approval tools.
-
-These tests exercise the wiring in ``agents/expense_approval.py`` without any
-network I/O: the ``HumanInteractionManager`` is mocked and installed as the
-process-wide default.
+"""Tests for the FEAT-940 HITL ExpenseApprovalAgent reference implementation.
 
 Run: ``pytest packages/ai-parrot/tests/agents/test_expense_approval.py -v``
 """
+
 from __future__ import annotations
 
 import importlib.util
+import logging
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-from parrot.core.exceptions import HumanInteractionInterrupt
-from parrot.human import (
-    InteractionStatus,
-    InteractionType,
-    Severity,
-    TimeoutAction,
-    set_default_human_manager,
-)
-from parrot.human.models import (
-    EscalationActionType,
-    InteractionResult,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -60,220 +44,84 @@ def _load_agent_module():
 m = _load_agent_module()
 
 
-@pytest.fixture
-def fake_manager():
-    """A MagicMock manager installed as the default, with a teams channel."""
-    manager = MagicMock()
-    manager.channels = {"teams": MagicMock()}
-    manager._policies = {}
-    manager._actions = {}
-    set_default_human_manager(manager)
-    yield manager
-    set_default_human_manager(None)
+def test_expense_policy_shape():
+    """The reference agent defines stable Teams and email escalation tiers."""
+    policy = m.build_expense_policy()
+    second_policy = m.build_expense_policy()
 
-
-def _wire_tool(tool, *, approver="boss@corp.com", policy_id="pol-1", timeout=60.0):
-    tool.approver_email = approver
-    tool.policy_id = policy_id
-    tool.tier1_timeout = timeout
-    return tool
-
-
-# ---------------------------------------------------------------------------
-# Policy construction
-# ---------------------------------------------------------------------------
-
-
-def test_build_policy_three_tiers_with_second_approver(monkeypatch):
-    monkeypatch.setenv("EXPENSE_TIER3_EMAILS", "finance@corp.com")
-    monkeypatch.delenv("EXPENSE_NOTIFY_PROVIDER", raising=False)
-    agent = m.ExpenseApprovalAgent.__new__(m.ExpenseApprovalAgent)
-    policy = agent._build_policy(
-        "boss_a@corp.com",
-        tier1_timeout=120.0,
-        tier3_timeout=3600.0,
-        second_approver="boss_b@corp.com",
-        tier2_timeout=90.0,
-    )
-
-    assert [t.level for t in policy.tiers] == [1, 2, 3]
+    assert [tier.level for tier in policy.tiers] == [1, 2, 3]
     tier1, tier2, tier3 = policy.tiers
-    assert tier1.action_type == EscalationActionType.INTERACT
+    assert tier1.target_humans == [m.TIER1_APPROVER]
     assert tier1.channel_type == "teams"
-    assert tier1.target_humans == ["boss_a@corp.com"]
-    assert tier1.timeout == 120.0
-
-    assert tier2.action_type == EscalationActionType.INTERACT
+    assert tier1.timeout == 300
+    assert tier2.target_humans == [m.TIER2_APPROVER]
     assert tier2.channel_type == "teams"
-    assert tier2.target_humans == ["boss_b@corp.com"]
-    assert tier2.timeout == 90.0
-
-    assert tier3.action_type == EscalationActionType.NOTIFY
-    assert tier3.action_metadata["kind"] == "notify"
+    assert tier2.timeout == 300
+    assert tier3.action_type.value == "notify"
     assert tier3.action_metadata["provider"] == "email"
-    # Final notification reaches both managers + the extra address.
-    assert tier3.action_metadata["to"] == [
-        "boss_a@corp.com", "boss_b@corp.com", "finance@corp.com",
+    assert tier3.action_metadata["to"] == [m.TIER1_APPROVER, m.TIER2_APPROVER]
+    assert tier3.action_metadata["subject_template"] == "Expense escalation: {question}"
+    assert tier3.action_metadata["user_message"] == m.TIER3_USER_MESSAGE
+    assert m.TIER3_USER_MESSAGE == (
+        "All approval routes have been exhausted and the responsible approvers have been notified."
+    )
+    assert policy.policy_id == second_policy.policy_id == "expense-tiered-approval"
+    assert policy.on_event is m.audit_expense_decision
+
+
+@pytest.mark.asyncio
+async def test_expense_audit_callback_logs(caplog):
+    """Approved and rejected decisions are logged while other lifecycle events are ignored."""
+    event_fields = {
+        "interaction_id": "interaction-1",
+        "tier_level": 2,
+        "tier_name": "Teams Approval (Manager B)",
+        "respondent": "manager@example.com",
+        "question": "Do not log this question",
+    }
+
+    with caplog.at_level(logging.INFO):
+        await m.audit_expense_decision(m.HitlTierEvent(kind="approved", **event_fields))
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.INFO
+    assert "interaction-1" in caplog.records[0].message
+    assert "Teams Approval (Manager B)" in caplog.records[0].message
+    assert "Do not log this question" not in caplog.records[0].message
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        await m.audit_expense_decision(m.HitlTierEvent(kind="rejected", **event_fields))
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        await m.audit_expense_decision(m.HitlTierEvent(kind="entered", **event_fields))
+    assert caplog.records == []
+
+
+def test_expense_agent_model():
+    """The agent exposes the fixed model and the two policy-bound tool contracts."""
+    assert m.ExpenseApprovalAgent.llm == "google"
+    assert m.ExpenseApprovalAgent.model == "gemini-3.6-flash"
+
+    tools = m._build_approval_tools()
+    assert [tool.name for tool in tools] == [
+        "request_quick_approval",
+        "request_approval_with_escalation",
     ]
-    # The requesting employee is copied on the final notification.
-    assert tier3.action_metadata["cc_originator"] is True
+    assert tools[0].wait_strategy == m.WaitStrategy.BLOCK
+    assert tools[1].wait_strategy == m.WaitStrategy.SUSPEND
+    properties = tools[0].args_schema.model_json_schema()["properties"]
+    assert {"amount", "reason", "requestor"}.issubset(properties)
 
-
-def test_build_policy_collapses_to_two_tiers_without_second_approver(monkeypatch):
-    monkeypatch.setenv("EXPENSE_TIER3_EMAILS", "")
-    agent = m.ExpenseApprovalAgent.__new__(m.ExpenseApprovalAgent)
-    policy = agent._build_policy(
-        "boss_a@corp.com", tier1_timeout=120.0, tier3_timeout=3600.0
-    )
-
-    assert [t.level for t in policy.tiers] == [1, 2]
-    assert policy.tiers[0].action_type == EscalationActionType.INTERACT
-    assert policy.tiers[1].action_type == EscalationActionType.NOTIFY
-    assert policy.tiers[1].action_metadata["to"] == ["boss_a@corp.com"]
-
-
-# ---------------------------------------------------------------------------
-# BLOCK tool — request_quick_approval
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_blocks_and_passes_correct_interaction(fake_manager):
-    result = InteractionResult(
-        interaction_id="i1",
-        status=InteractionStatus.COMPLETED,
-        consolidated_value=True,
-    )
-    fake_manager.request_human_input = AsyncMock(return_value=result)
-
-    tool = _wire_tool(m.QuickTeamsApprovalTool())
-    out = await tool._execute(
-        amount=40.0, reason="duplicate charge", requestor="alice@corp.com",
-        currency="USD", severity="normal",
-    )
-
-    fake_manager.request_human_input.assert_awaited_once()
-    args, kwargs = fake_manager.request_human_input.call_args
-    interaction = args[0]
-    assert kwargs["channel"] == "teams"
-    assert interaction.interaction_type == InteractionType.APPROVAL
-    assert interaction.timeout_action == TimeoutAction.ESCALATE
-    assert interaction.policy_id == "pol-1"
-    assert interaction.target_humans == ["boss@corp.com"]
-    assert interaction.severity == Severity.NORMAL
-    assert interaction.source_agent == "expense_approval"
-    assert "approved" in out.lower()
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_wires_originator_and_notify_channel(fake_manager):
-    """The interaction carries originator + notify wiring for user updates."""
-    fake_manager.request_human_input = AsyncMock(
-        return_value=InteractionResult(
-            interaction_id="i1", status=InteractionStatus.COMPLETED,
-            consolidated_value=True,
-        )
-    )
-    tool = _wire_tool(m.QuickTeamsApprovalTool())
-    tool.user_notify_channel = "web"
-    await tool._execute(
-        amount=40.0, reason="x", requestor="alice@corp.com",
-    )
-    interaction = fake_manager.request_human_input.call_args[0][0]
-    assert interaction.originator == "alice@corp.com"
-    assert interaction.notify_channel == "web"
-    assert interaction.notify_recipient == "alice@corp.com"
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_reports_rejection(fake_manager):
-    fake_manager.request_human_input = AsyncMock(
-        return_value=InteractionResult(
-            interaction_id="i2", status=InteractionStatus.COMPLETED,
-            consolidated_value=False,
-        )
-    )
-    tool = _wire_tool(m.QuickTeamsApprovalTool())
-    out = await tool._execute(amount=99.0, reason="x", requestor="bob@corp.com")
-    assert "denied" in out.lower()
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_reports_escalation(fake_manager):
-    fake_manager.request_human_input = AsyncMock(
-        return_value=InteractionResult(
-            interaction_id="i3", status=InteractionStatus.ESCALATED,
-            escalated=True, action_metadata={"message": "Emailed finance@corp.com"},
-        )
-    )
-    tool = _wire_tool(m.QuickTeamsApprovalTool())
-    out = await tool._execute(amount=5000.0, reason="x", requestor="bob@corp.com")
-    assert "escalated" in out.lower()
-    assert "finance@corp.com" in out
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_errors_when_no_teams_channel(fake_manager):
-    fake_manager.channels = {}  # teams not connected
-    tool = _wire_tool(m.QuickTeamsApprovalTool())
-    out = await tool._execute(amount=10.0, reason="x", requestor="z@corp.com")
-    assert "unavailable" in out.lower()
-
-
-@pytest.mark.asyncio
-async def test_quick_tool_errors_when_not_configured(fake_manager):
-    tool = m.QuickTeamsApprovalTool()  # no approver / policy wired
-    out = await tool._execute(amount=10.0, reason="x", requestor="z@corp.com")
-    assert "not" in out.lower() and "config" in out.lower()
-
-
-# ---------------------------------------------------------------------------
-# SUSPEND tool — request_approval_with_escalation
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_escalating_tool_suspends_with_interrupt(fake_manager):
-    fake_manager.request_human_input_async = AsyncMock(return_value="iid-42")
-    tool = _wire_tool(m.EscalatingTeamsApprovalTool())
-
-    with pytest.raises(HumanInteractionInterrupt) as exc:
-        await tool._execute(
-            amount=5000.0, reason="new laptop", requestor="carol@corp.com",
-            severity="high",
-        )
-
-    assert exc.value.interaction_id == "iid-42"
-    assert exc.value.policy_id == "pol-1"
-    fake_manager.request_human_input_async.assert_awaited_once()
-    _, kwargs = fake_manager.request_human_input_async.call_args
-    assert kwargs["channel"] == "teams"
-    assert kwargs["schedule_timeout"] is True
-
-
-@pytest.mark.asyncio
-async def test_escalating_tool_errors_when_manager_missing():
-    set_default_human_manager(None)
-    tool = _wire_tool(m.EscalatingTeamsApprovalTool())
-    out = await tool._execute(amount=1.0, reason="x", requestor="z@corp.com")
-    assert "unavailable" in out.lower()
-
-
-@pytest.mark.asyncio
-async def test_escalating_tool_errors_when_no_teams_channel(fake_manager):
-    fake_manager.channels = {}  # teams not connected
-    tool = _wire_tool(m.EscalatingTeamsApprovalTool())
-    out = await tool._execute(amount=10.0, reason="x", requestor="z@corp.com")
-    assert "unavailable" in out.lower()
-
-
-# ---------------------------------------------------------------------------
-# Tool metadata
-# ---------------------------------------------------------------------------
-
-
-def test_tool_names_and_schema():
-    assert m.QuickTeamsApprovalTool().name == "request_quick_approval"
-    assert m.EscalatingTeamsApprovalTool().name == "request_approval_with_escalation"
-    props = m.QuickTeamsApprovalTool().args_schema.model_json_schema()["properties"]
-    assert {"amount", "reason", "requestor"}.issubset(props)
+    for name in (
+        "_notify_cfg",
+        "_TeamsApprovalToolBase",
+        "QuickTeamsApprovalTool",
+        "EscalatingTeamsApprovalTool",
+        "_tier3_emails",
+        "_build_policy",
+    ):
+        assert not hasattr(m, name)
+    assert "EXPENSE_TIER" not in _AGENT_PATH.read_text()

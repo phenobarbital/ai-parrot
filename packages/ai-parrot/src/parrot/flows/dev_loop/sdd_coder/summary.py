@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from parrot.flows.dev_loop.sdd_coder.models import AttemptRecord, CoderJob
 from parrot.flows.dev_loop.session_state import SeatUsageSummary
@@ -107,6 +107,7 @@ def summarize_job_seats(jobs: Iterable[CoderJob]) -> List[SeatUsageSummary]:
                         "input_tokens": None,
                         "output_tokens": None,
                         "cost_usd": None,
+                        "_costs": [],
                     },
                 )
                 _fold_attempt(acc, attempt, task.task_id)
@@ -116,6 +117,7 @@ def summarize_job_seats(jobs: Iterable[CoderJob]) -> List[SeatUsageSummary]:
     for seat in sorted(seats):
         acc = seats[seat]
         merged = sum(1 for t in acc["tasks"] if latest_outcome.get(t) == "merged" and task_seat.get(t) == seat)
+        cost_source, cost_coverage = _seat_cost_provenance(acc["_costs"])
         out.append(
             SeatUsageSummary(
                 seat=seat,
@@ -131,6 +133,8 @@ def summarize_job_seats(jobs: Iterable[CoderJob]) -> List[SeatUsageSummary]:
                 output_tokens=acc["output_tokens"],
                 cost_usd=acc["cost_usd"],
                 usage_known=acc["input_tokens"] is not None or acc["output_tokens"] is not None,
+                cost_source=cost_source,
+                cost_coverage=cost_coverage,
             )
         )
     return out
@@ -154,12 +158,41 @@ def _fold_attempt(acc: dict, attempt: AttemptRecord, task_id: str) -> None:
     usage = attempt.usage or {}
     acc["input_tokens"] = _add(acc["input_tokens"], _int_or_none(usage.get("input_tokens")))
     acc["output_tokens"] = _add(acc["output_tokens"], _int_or_none(usage.get("output_tokens")))
-    cost = usage.get("total_cost_usd")
+    _fold_cost(acc, usage)
+
+
+def _fold_cost(acc: dict, usage: Mapping[str, Any]) -> None:
+    """Fold one attempt's cost into a seat accumulator per spec §7 'Cost aggregation rules' (FEAT-966)."""
+    raw_cost = usage.get("total_cost_usd")
+    try:
+        cost = float(raw_cost) if raw_cost is not None else None
+    except (TypeError, ValueError):
+        cost = None
+    source = usage.get("cost_source") or ("provider" if cost is not None else "unavailable")
+    coverage = usage.get("cost_coverage") or "unknown"
+    acc["_costs"].append((cost, source, coverage))
     if cost is not None:
-        try:
-            acc["cost_usd"] = (acc["cost_usd"] or 0.0) + float(cost)
-        except (TypeError, ValueError):
-            pass
+        acc["cost_usd"] = (acc["cost_usd"] or 0.0) + cost
+
+
+def _seat_cost_provenance(costs: Sequence[tuple]) -> tuple[str, str]:
+    """Return the cost provenance for one seat from its folded attempts."""
+    if not costs:
+        return "unavailable", "unknown"
+
+    known = [entry for entry in costs if entry[0] is not None]
+    if not known:
+        sources = {entry[1] for entry in costs}
+        return (next(iter(sources)) if len(sources) == 1 else "unavailable"), "unknown"
+
+    sources = {entry[1] for entry in known}
+    source = next(iter(sources)) if len(sources) == 1 else "mixed"
+    coverages = {entry[2] for entry in known}
+    if len(known) != len(costs) or len(coverages) != 1:
+        coverage = "partial"
+    else:
+        coverage = next(iter(coverages))
+    return source, coverage
 
 
 __all__ = ["JOURNAL_DIR", "load_jobs", "summarize_job_seats"]

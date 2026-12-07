@@ -13,9 +13,9 @@ def _make_google_client(**attrs):
 
 class TestGoogleFallbackModel:
     def test_fallback_model_default(self):
-        """_fallback_model defaults to gemini-3.1-flash-lite."""
+        """_fallback_model defaults to gemini-3.5-flash-lite."""
         client = _make_google_client()
-        assert client._fallback_model == 'gemini-3.1-flash-lite'
+        assert client._fallback_model == "gemini-3.5-flash-lite"
 
     def test_high_demand_fallback_model_removed(self):
         """_high_demand_fallback_model no longer exists as a class attribute."""
@@ -91,7 +91,7 @@ class TestGoogleShouldUseFallback:
     def test_returns_false_when_same_as_fallback(self):
         client = _make_google_client()
         error = Exception("503 Service Unavailable")
-        assert client._should_use_fallback("gemini-3.1-flash-lite", error) is False
+        assert client._should_use_fallback("gemini-3.5-flash-lite", error) is False
 
     def test_returns_false_on_auth_error(self):
         client = _make_google_client()
@@ -102,3 +102,53 @@ class TestGoogleShouldUseFallback:
         client = _make_google_client()
         error = Exception("503 Service Unavailable")
         assert client._should_use_fallback("", error) is False
+
+
+def test_google_ask_attempts_from_policy():
+    """Backoff from policy; server retryDelay wins over backoff; no policy keeps the legacy formula."""
+    import inspect
+    from parrot.clients.models import LLMRetryPolicy
+
+    legacy = _make_google_client()
+    assert legacy._retry_delay_from_error(1, "boom") == 2
+    assert legacy._retry_delay_from_error(3, "boom") == 8
+    assert legacy._retry_delay_from_error(10, "boom") == 60
+
+    policy = LLMRetryPolicy(max_attempts=4, base_delay=3, backoff_factor=2, max_delay=10)
+    client = _make_google_client(retry_policy=policy)
+    assert client._retry_delay_from_error(1, "boom") == 3
+    assert client._retry_delay_from_error(2, "boom") == 6
+    assert client._retry_delay_from_error(5, "boom") == 10
+    # retryDelay hint (30s -> 31) still wins over the computed backoff
+    assert client._retry_delay_from_error(1, "RESOURCE_EXHAUSTED retryDelay: '30s'") == 31
+
+
+def _google_with_failing_chat(**kwargs):
+    from unittest.mock import AsyncMock, MagicMock
+
+    client = GoogleGenAIClient(api_key="test-key", **kwargs)
+    client.logger = MagicMock()
+    transport = MagicMock()
+    transport.send_message = AsyncMock(side_effect=RuntimeError("temporary"))
+    sdk_client = MagicMock()
+    sdk_client.aio.chats.create.return_value = transport
+    client.get_client = AsyncMock(return_value=sdk_client)
+    return client, transport
+
+
+@pytest.mark.asyncio
+async def test_google_ask_attempts_bounded_by_policy():
+    """The ask() loop makes exactly ``policy.max_attempts`` sends; without a policy the legacy bound is 2."""
+    from unittest.mock import AsyncMock, patch
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    client, transport = _google_with_failing_chat(retry_policy=LLMRetryPolicy(max_attempts=4, base_delay=0))
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RuntimeError, match="temporary"):
+        await client.ask("q")
+    assert transport.send_message.await_count == 4
+
+    client, transport = _google_with_failing_chat()
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(RuntimeError, match="temporary"):
+        await client.ask("q")
+    assert transport.send_message.await_count == 2

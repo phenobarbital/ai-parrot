@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["model_from_schema", "component_model", "clear_model_cache"]
 
-_CACHE: dict[tuple[Optional[str], str], type[BaseModel]] = {}
+_CACHE: dict[tuple[Any, ...], type[BaseModel]] = {}
 
 _MODEL_CONFIG = ConfigDict(extra="allow", populate_by_name=True, protected_namespaces=())
 
@@ -66,6 +66,7 @@ def _python_type(prop: Mapping[str, Any], *, name: str) -> Any:
       * ``["array","object"]`` -> ``Union[list, dict]``  (KPICard ``series``)
       * ``["boolean","null"]`` -> ``Optional[bool]``     (KPICard ``higherIsBetter``)
       * ``enum``               -> ``Literal[...]``
+      * ``anyOf``              -> ``Union`` of its branches (KPICard ``trend``: enum | path binding)
       * ``object`` / ``array`` -> a nested model built by the same rules
 
     Args:
@@ -83,6 +84,12 @@ def _python_type(prop: Mapping[str, Any], *, name: str) -> Any:
             return Literal[tuple(enum)]  # type: ignore[valid-type]
         except TypeError:  # unhashable enum members (objects/arrays)
             return Any
+    any_of = prop.get("anyOf")
+    if isinstance(any_of, (list, tuple)) and any_of and "type" not in prop:
+        branches = tuple(_python_type(b, name=f"{name}{i}") for i, b in enumerate(any_of))
+        if any(b is Any for b in branches):
+            return Any
+        return branches[0] if len(branches) == 1 else Union[branches]  # type: ignore[valid-type]
     type_ = prop.get("type")
     if type_ is None:
         return Any
@@ -149,7 +156,9 @@ def model_from_schema(schema: Mapping[str, Any], *, name: str) -> type[BaseModel
     return model
 
 
-def component_model(component: str, catalog_id: Optional[str] = None) -> type[BaseModel]:
+def component_model(
+    component: str, catalog_id: Optional[str] = None, *, exclude: tuple[str, ...] = ()
+) -> type[BaseModel]:
     """The model to advertise as ``structured_output`` for ``component``.
 
     Returns ``component_cls.SOURCE_MODEL`` verbatim when the component declares one
@@ -159,6 +168,7 @@ def component_model(component: str, catalog_id: Optional[str] = None) -> type[Ba
     Args:
         component: The registered component name.
         catalog_id: Optional catalog id for an exact lookup.
+        exclude: Property names to drop from the generated model (ignored for SOURCE_MODEL).
 
     Returns:
         The (cached) Pydantic model class.
@@ -168,7 +178,9 @@ def component_model(component: str, catalog_id: Optional[str] = None) -> type[Ba
     """
     from parrot.outputs.a2ui.catalog import get_component  # local: avoids an import cycle
 
-    key = (catalog_id, component)
+    from parrot.outputs.a2ui.catalog.parrot import _interactions  # local: gate read at call time
+
+    key = (catalog_id, component, tuple(sorted(exclude)), _interactions.ENABLED_FEATURES)
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
@@ -177,7 +189,10 @@ def component_model(component: str, catalog_id: Optional[str] = None) -> type[Ba
     if source is not None:
         model = source
     else:
-        model = model_from_schema(registered.definition.schema_, name=f"{_camel(component)}Model")
+        schema = _interactions.offered_schema(component, registered.definition.schema_)
+        for dropped in exclude:
+            schema.get("properties", {}).pop(dropped, None)
+        model = model_from_schema(schema, name=f"{_camel(component)}Model")
         logger.debug("Generated structured_output model for %r (%s)", component, catalog_id)
     _CACHE[key] = model
     return model

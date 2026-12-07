@@ -39,6 +39,7 @@ from ...conf import (
     ANTHROPIC_AWS_WORKSPACE_ID,
     ANTHROPIC_AWS_API_KEY,
     BEDROCK_AWS_REGION,
+    AWS_BEARER_TOKEN_BEDROCK,
 )
 
 if TYPE_CHECKING:
@@ -218,12 +219,21 @@ class AnthropicClient(AbstractClient):
         from .backends import DirectBackend, BedrockBackend, AWSWorkspaceBackend
 
         if backend == "bedrock":
+            # A Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) wins over the AWS keys
+            # read from conf: those are often another service's (S3), and the SDK
+            # refuses a key and AWS credentials together. AWS keys passed as kwargs
+            # are used instead of the key, but the SDK still reads the key from the
+            # process env, so a key exported there plus explicit AWS kwargs is
+            # unsupported (the SDK raises "Cannot specify both").
+            _explicit_aws = bool(aws_access_key or aws_secret_key or aws_session_token)
+            _bedrock_key = (None if _explicit_aws else AWS_BEARER_TOKEN_BEDROCK) or None
             self._backend: "AnthropicBackendProtocol" = BedrockBackend(
                 aws_region=_bedrock_region,
-                aws_access_key=_access_key,
-                aws_secret_key=_secret_key,
-                aws_session_token=_session_token,
+                aws_access_key=None if _bedrock_key else _access_key,
+                aws_secret_key=None if _bedrock_key else _secret_key,
+                aws_session_token=None if _bedrock_key else _session_token,
                 region_prefix=region_prefix,
+                api_key=_bedrock_key,
             )
         elif backend == "aws":
             self._backend = AWSWorkspaceBackend(
@@ -327,6 +337,22 @@ class AnthropicClient(AbstractClient):
             return True
         return super()._is_capacity_error(error)
 
+    def _is_retryable_error(self, error: Exception) -> bool:
+        """Errors the SDK's own ``max_retries`` would have retried (FEAT-968).
+
+        Under a ``retry_policy`` the SDK is switched to ``max_retries=0``, so the policy must cover at least
+        what the SDK retried: connection errors, timeouts, ``InternalServerError`` and status 408/409/5xx,
+        plus the capacity errors (429/503/529). ``BudgetError`` / ``CancelledError`` are excluded by
+        ``_retry_call`` itself.
+        """
+        from anthropic import APIConnectionError, APIStatusError, APITimeoutError, InternalServerError
+
+        if isinstance(error, (APIConnectionError, APITimeoutError, InternalServerError)):
+            return True
+        if isinstance(error, APIStatusError) and (error.status_code in (408, 409) or error.status_code >= 500):
+            return True
+        return self._is_capacity_error(error)
+
     # ── Model-capability guards ─────────────────────────────────────────────
     # API version 2026-10-21 (anthropic SDK 2.x) removed the sampling
     # parameters (``temperature`` / ``top_p`` / ``top_k``): sending any returns
@@ -426,10 +452,14 @@ class AnthropicClient(AbstractClient):
             )
         return payload
 
-    def _messages_resource(self, payload: dict) -> Any:
-        """Select a Messages resource and remove unsupported beta-only keys."""
+    def _messages_resource(self, payload: dict, *, client: Any = None) -> Any:
+        """Select a Messages resource and remove unsupported beta-only keys.
+
+        ``client`` overrides ``self.client`` (used to pass the no-retry SDK view).
+        """
+        sdk = client if client is not None else self.client
         beta_keys = [key for key in BETA_PAYLOAD_KEYS if payload.get(key)]
-        beta = getattr(self.client, "beta", None)
+        beta = getattr(sdk, "beta", None)
         if beta_keys and beta is not None:
             return beta.messages
 
@@ -441,7 +471,7 @@ class AnthropicClient(AbstractClient):
                 "AnthropicClient: dropped beta-only payload keys without a beta SDK namespace: %s",
                 ", ".join(dropped_keys),
             )
-        return self.client.messages
+        return sdk.messages
 
     def _apply_refusal_fallbacks(self, payload: dict) -> dict:
         """Decorate eligible direct requests in place while preserving explicit fallbacks."""
@@ -464,12 +494,22 @@ class AnthropicClient(AbstractClient):
         return payload
 
     async def _sdk_create(self, payload: dict) -> Any:
-        """Sanitize and dispatch a non-streaming Messages request."""
+        """Sanitize and dispatch a non-streaming Messages request.
+
+        Without ``retry_policy`` this is one plain dispatch. With a policy the request goes through the
+        SDK view ``with_options(max_retries=0)`` and ``_retry_call`` so the policy alone bounds the attempts
+        (FEAT-968). The resource is selected once, outside the retried call, so every attempt sends the
+        same body.
+        """
         if self._refusal_fallbacks is not None:
             payload = dict(payload)
         payload = self._apply_refusal_fallbacks(payload)
         payload = self._sanitize_payload_for_model(payload)
-        return await self._messages_resource(payload).create(**payload)
+        if self.retry_policy is None:
+            return await self._messages_resource(payload).create(**payload)
+        view = self.client.with_options(max_retries=0)
+        resource = self._messages_resource(payload, client=view)
+        return await self._retry_call(lambda: resource.create(**payload), retry_on=self._is_retryable_error)
 
     def _sdk_stream(self, payload: dict) -> Any:
         """Sanitize and return the selected SDK streaming context manager."""
@@ -913,6 +953,11 @@ class AnthropicClient(AbstractClient):
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
 
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
+
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = current_session_id.get()
                                 # We MUST append the assistant's tool-use message so it is in the history when resuming
@@ -1093,6 +1138,11 @@ class AnthropicClient(AbstractClient):
                             )
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
+
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
 
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = session_id
@@ -1310,6 +1360,11 @@ class AnthropicClient(AbstractClient):
                                         )
                                     except Exception as e:
                                         from parrot.core.exceptions import HumanInteractionInterrupt
+
+                                        from parrot.human.journal import HitlAuditUnavailable
+
+                                        if isinstance(e, HitlAuditUnavailable):
+                                            raise
 
                                         if isinstance(e, HumanInteractionInterrupt):
                                             e.session_id = current_session_id.get()

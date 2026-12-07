@@ -180,7 +180,8 @@ python -m benchmarks.injection_guardrail_latency.harness \
 
 | Need | Extra | Why there |
 |---|---|---|
-| Run an ONNX guardrail (load a pre-exported graph) | `ai-parrot[security]` | Runtime backend, next to `pytector` — the classifier it accelerates |
+| Run an ONNX guardrail (load a pre-exported graph) | `ai-parrot[security]` | Runtime backend; torch-free |
+| Keep the torch `pytector` fallback engine | `ai-parrot[security-torch]` | Opt-in: `pytector` hard-depends on torch |
 | Export / quantize a graph (`export.py`) | `ai-parrot[dev]` | Build-time only; a production install should not carry the optimum/onnx toolchain to load a graph someone else produced |
 
 ## Notes on methodology

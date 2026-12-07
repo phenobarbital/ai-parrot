@@ -245,8 +245,19 @@ class TestGoldensUntouched:
         # `golden/graph_c4_lowered.json` — same "new component, new golden"
         # precedent as `graph_lowered`. The existing `graph_lowered.json` is
         # byte-identical.
+        # FEAT-967: the filterbar-v2 gate touches the shared conformance/gate/guide modules (the FilterBar
+        # lower() change itself is in filterbar.py, already permitted above; legacy goldens are unchanged).
+        _FEAT_967_FILTERBAR_V2_FILES = (
+            "catalog/_conformance.py",
+            "catalog/parrot/_interactions.py",
+            "catalog/parrot/guide.py",
+            "catalog/parrot/guide_examples.py",
+            "catalog/parrot/spec/parrot_catalog.json",
+            "catalog/parrot/spec/version.lock",
+        )
         assert all(
             "filterbar" in c
+            or c.endswith(_FEAT_967_FILTERBAR_V2_FILES)
             or "htmldocument" in c
             or "mermaiddiagram" in c
             or "viz_core" in c

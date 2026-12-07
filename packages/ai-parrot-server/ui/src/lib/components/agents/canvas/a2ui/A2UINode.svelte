@@ -5,7 +5,7 @@
 	// Timeline) instead of a second rendering stack — only KPICard/InfoCard/
 	// HtmlDocument/the Basic primitives are rendered inline here.
 	import { getContext } from 'svelte';
-	import { resolveProps } from './a2ui-binding';
+	import { isPathOnlyBinding, resolveProps } from './a2ui-binding';
 	import { toChartBlockData } from './a2ui-chart-adapter';
 	import { formatA2UIValue } from './a2ui-format';
 	import { VIZ_CORE_CATALOG_ID, WIRE_INDEX_CONTEXT, type SectionDescriptor, type WireIndex } from './a2ui-types';
@@ -37,6 +37,19 @@
 	let component = $derived(descriptor.component);
 	let properties = $derived(descriptor.properties ?? {});
 	let resolved = $derived(resolveProps(properties, dataModel));
+
+	/**
+	 * FEAT-972: a KPICard's `trend` / `comparisonPeriod` may be bound. Use the resolved value only when it is a string
+	 * AND the ORIGINAL prop was a literal string or exactly `{"path": …}` — a malformed binding (extra keys, a
+	 * non-string path) resolves to nothing instead of rendering whatever it happened to point at.
+	 */
+	function kpiProp(raw: unknown, value: unknown): string | undefined {
+		return typeof value === 'string' && (typeof raw === 'string' || isPathOnlyBinding(raw)) ? value : undefined;
+	}
+	let kpiTrend = $derived.by(() => {
+		const v = kpiProp(properties.trend, resolved.trend);
+		return v === 'up' || v === 'down' || v === 'flat' ? v : undefined;
+	});
 
 	// FEAT-598 (TASK-3795): FilterBar branch. `lane` is a stable proxy set once by `A2UISurface`
 	// (undefined only in a component tree with no A2UISurface ancestor, e.g. a bare unit test) —
@@ -217,9 +230,9 @@
 		label={String(resolved.label ?? '')}
 		value={(formatA2UIValue(resolved.value, resolved.format, resolved.unit) as string | number) ?? ''}
 		icon={resolved.icon as string | undefined}
-		trend={resolved.trend as 'up' | 'down' | 'flat' | undefined}
+		trend={kpiTrend}
 		trend_value={resolved.delta as string | number | undefined}
-		comparison_period={resolved.comparisonPeriod as string | undefined}
+		comparison_period={kpiProp(properties.comparisonPeriod, resolved.comparisonPeriod)}
 		color={resolved.color as string | undefined}
 	/>
 {:else if component === 'Chart'}

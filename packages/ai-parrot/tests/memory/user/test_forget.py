@@ -258,7 +258,7 @@ async def test_schema2_queue_keeps_only_entries_with_a_provable_principal(tmp_pa
                 principal = ForgetPrincipal("tenant-1", "agent-1", user_id)
                 assert await reopened.derivative_forgets(principal) == queues.get(user_id, ())
         assert {row[:5] for row in await _table_rows(path, "user_derivative_forgets")} == expected
-        assert await _table_rows(path, "user_memory_schema") == [("user_knowledge", 3)]
+        assert await _table_rows(path, "user_memory_schema") == [("user_knowledge", 4)]
 
 
 @pytest.mark.asyncio

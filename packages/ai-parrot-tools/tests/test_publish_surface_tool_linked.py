@@ -137,3 +137,43 @@ async def test_bot_lane_does_not_call_service():
     assert result["surface_id"] == "surface-from-bot"
     service.validate_for_persistence.assert_not_awaited()
     service.ensure_snapshot.assert_not_awaited()
+
+
+async def test_tool_recipe_backed_host_source_not_stored():
+    """FEAT-972: a host source on a recipe-backed surface is refused through the tool's fallback; nothing stored."""
+    from parrot.outputs.a2ui.catalog.base import CatalogValidationError
+    from parrot.outputs.a2ui.linked.service import LinkedSurfaceService
+
+    envelope = CreateSurface(
+        surfaceId="host-1",
+        catalogId=DEFAULT_CATALOG_ID,
+        components=[
+            Component(id="root", component="Chart", type="bar", x="day", y=["visits"], data={"path": "/host/rows"})
+        ],
+        dataModel={"host": {"rows": [{"day": "2026-09-01", "visits": 1}]}},
+        metadata=SurfaceMetadata(
+            extensions=Extensions(
+                {
+                    "parrot_data_sources": {
+                        "host": {
+                            "kind": "host_endpoint",
+                            "name": "entity:host",
+                            "endpoint": "/reports/1/host",
+                            "target": "/host/rows",
+                            "snapshot_at": "2026-09-01T00:00:00+00:00",
+                        }
+                    }
+                }
+            )
+        ),
+    ).model_dump(by_alias=True, mode="json")
+    guard = MagicMock()
+    guard.authorize_source = AsyncMock()
+    store = _fake_store()
+    tool = PublishSurfaceTool(surface_store=store, linked_service=LinkedSurfaceService(guard=guard), user_id="o")
+
+    with pytest.raises(CatalogValidationError) as exc_info:
+        await tool._execute(kind="dashboard", title="Host", envelope=envelope, recipe_name="r")
+    assert [i["code"] for i in exc_info.value.issues] == ["HOST_SOURCE_RECIPE_BACKED"]
+    store.save.assert_not_awaited()
+    guard.authorize_source.assert_not_awaited()

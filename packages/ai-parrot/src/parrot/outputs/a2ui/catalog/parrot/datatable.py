@@ -22,6 +22,11 @@ from parrot.models.outputs import StructuredTableConfig
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
 from parrot.outputs.a2ui.catalog.parrot._derive import derive_schema
+from parrot.outputs.a2ui.catalog.parrot._interactions import (
+    DATE_RECIPE_SCHEMA,
+    TONE_THRESHOLDS_SCHEMA,
+    interactions_schema,
+)
 from parrot.outputs.a2ui.models import ChildTemplate, Component
 
 DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
@@ -34,17 +39,173 @@ DATATABLE_SCHEMA: dict[str, Any] = derive_schema(
 # frontend-agnostic STRUCTURED_TABLE renderer contract) intentionally carries
 # no visual-style field, so this is NOT derived via `derive_schema`. Values
 # mirror `parrot.models.infographic.TableStyle`.
+# FEAT-967 (FEAT-1078 R3): column date display/search recipe; offered only with `filterbar-v2` (offered_schema).
+DATATABLE_SCHEMA["$defs"]["TableColumn"]["properties"]["dateFormat"] = DATE_RECIPE_SCHEMA
+
 DATATABLE_SCHEMA["properties"]["style"] = {
     "type": "string",
-    "enum": ["default", "striped", "bordered", "compact", "comparison"],
-    "description": "Visual style variant (FEAT-527).",
+    "enum": ["default", "striped", "bordered", "compact", "comparison", "ledger"],
+    "description": "Visual style variant (FEAT-527); `ledger` = navy-header ledger table.",
 }
+
+# FEAT-980: client-side paging + row count, presentation-only (hand-added like `style`, D3-D5, D7: no default).
+DATATABLE_SCHEMA["properties"]["pageSize"] = {
+    "type": "integer",
+    "minimum": 10,
+    "maximum": 1000,
+    "description": (
+        "Client-side page size for a fully loaded table: shows the first N rows with Show more / Show all; "
+        "the page resets on a filter change. Ignored when `totalRows`/`truncated` is set."
+    ),
+}
+DATATABLE_SCHEMA["properties"]["showCount"] = {
+    "type": "boolean",
+    "default": False,
+    "description": "Always show 'Showing N of M' (N on screen, M after filters). Implied by `pageSize`.",
+}
+
+# FEAT-950: report variants and interactions. SCHEMA keeps the full contract
+# (`groupBy.maxItems` 4); `offered_schema` narrows it lazily (D16).
+DATATABLE_SCHEMA["properties"].update(
+    {
+        "title": {"type": "string", "description": "Table title."},
+        "variant": {
+            "type": "string",
+            "enum": ["grouped", "pivot", "formatted"],
+            "description": "Report variants: grouped (nested subtotals), pivot, formatted (per-column `formats`).",
+        },
+        "groupBy": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 4,
+            "description": "Grouped variant; column names, levels outermost first.",
+        },
+        "measures": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["field", "aggregate"],
+                "additionalProperties": False,
+                "properties": {
+                    "field": {"type": "string"},
+                    "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "ratio"]},
+                    "label": {"type": "string"},
+                    "numerator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed above the line.",
+                    },
+                    "denominator": {
+                        "type": "string",
+                        "description": "ratio only: column or measure field summed below the line.",
+                    },
+                },
+            },
+            "description": "One subtotal column per measure (grouped variant).",
+        },
+        "pivot": {
+            "type": "object",
+            "required": ["rows", "column", "measure"],
+            "additionalProperties": False,
+            "properties": {
+                "rows": {"type": "string", "description": "Column providing the row labels."},
+                "column": {"type": "string", "description": "Column providing the pivot headers."},
+                "measure": {"type": "string", "description": "Column aggregated in each cell."},
+                "aggregate": {"enum": ["sum", "count", "avg", "min", "max"]},
+                "sort": {
+                    "enum": ["total", "key-desc", "key-asc", "source"],
+                    "description": "Row order: total (default, largest first), key-desc/key-asc, or source order.",
+                },
+                "mutedRows": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                    "description": "Row keys drawn muted, e.g. the prior year ['2025'].",
+                },
+            },
+            "description": "Pivot variant definition.",
+        },
+        "formats": {
+            "type": "object",
+            "description": "Map of column name -> cell format.",
+            "additionalProperties": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "kind": {"const": "badge"},
+                            "tones": {"type": "object", "additionalProperties": {"type": "string"}},
+                        },
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "bar"}, "max": {"type": "number"}},
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind", "thresholds"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "threshold"}, "thresholds": TONE_THRESHOLDS_SCHEMA},
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {"kind": {"const": "heat"}},
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "kind": {"const": "indicator"},
+                            "up": {"enum": ["good", "warn", "bad", "neutral"]},
+                            "down": {"enum": ["good", "warn", "bad", "neutral"]},
+                        },
+                        "description": (
+                            "▲ for a positive value, ▼ for a negative one; tone up=good, down=bad by default; "
+                            "leaf rows only."
+                        ),
+                    },
+                ]
+            },
+        },
+        "interactions": interactions_schema("DataTable", enabled_only=False),
+    }
+)
 
 DATATABLE_INSTRUCTIONS = (
     "Use DataTable to present tabular rows. Declare `columns` (each with `name` and "
     'optional `type`/`title`/`format`). Bind rows with `data: {"path": "/pointer"}`. '
-    "Set `totalRows`/`truncated` when the row set is capped. Optional `style` "
-    "(default/striped/bordered/compact/comparison). Display-only."
+    "Set `totalRows`/`truncated` when the row set is capped. "
+    "For a long, fully loaded table set `pageSize` (10-1000; Show more / Show all) and/or `showCount` "
+    "(always show 'Showing N of M'); never with `totalRows`/`truncated`. Optional `style` "
+    "(default/striped/bordered/compact/comparison/`ledger` navy-header ledger table), `title`. "
+    "Report variants: `variant` grouped (with `groupBy` column names outermost first and `measures` "
+    "[{field, aggregate, label?}] for subtotals), pivot (with `pivot` {rows, column, measure, aggregate?}) "
+    "or formatted (with `formats`: column -> {kind: badge|bar|threshold|heat}; threshold takes "
+    "{goodAt, warnAt, direction})."
+    "⟦cross-filter+!overlays| `interactions` takes `rowClick` only; it is emitted by the flat grid "
+    "and by `variant` formatted; ⟧"
+    "⟦cross-filter+overlays| `interactions` takes `rowClick` and `cellClick` (/$event {row, column, value}: the "
+    "clicked cell, e.g. to open a detail overlay for that column); both are emitted by the flat grid and by "
+    "`variant` formatted; ⟧"
+    "⟦cross-filter+!grouped-interactions|grouped and pivot emit nothing, nor does a server-paged or capped table "
+    "(`truncated` or `totalRows` present).⟧"
+    "⟦cross-filter+grouped-interactions|and by `variant` grouped (`/$event/row` holds only the group columns down to "
+    "the clicked level on a group row, the whole row on a leaf row, so `/$event/row/region` works on both); "
+    "pivot emits nothing, nor does a server-paged or capped table (`truncated` or `totalRows` present).⟧"
+    "⟦grouped-interactions| A `formats` column may be {kind: 'indicator', up?, down?} (tone good|warn|bad|neutral; "
+    "defaults up=good, down=bad): ▲ on a positive leaf value, ▼ on a negative one, blank on group and total rows.⟧"
+    "⟦micro-charts| pivot `sort` ('key-desc' puts 2026 above 2025) and `mutedRows` (prior-year row muted); send "
+    "months as ISO dates (2026-01-01) so columns run Jan..Dec.⟧"
+    "⟦filterbar-v2| A column may set `dateFormat` (an M/D/YYYY-style recipe) for how its dates display and are searched.⟧"
+    "⟦ratio-subtotals| A grouped measure may be {field, aggregate: 'ratio', numerator, denominator}: rows show "
+    "their own `field`; subtotals and the total are Σnumerator / Σdenominator (margin %, % worked).⟧"
+    " Display-only."
 )
 
 

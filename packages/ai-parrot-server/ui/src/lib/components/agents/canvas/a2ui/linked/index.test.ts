@@ -1,16 +1,27 @@
 // FEAT-610 (TASK-3844): LinkedLane per-source refresh behaviour.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createLinkedLane } from './index';
-import type { LinkedDataSource, LinkedSources, Row } from './types';
+import { HostEndpointRejected, SourceUnavailable } from './fetch';
+import type { CreateSurface } from '../a2ui-types';
+import { createLinkedLane, staticSourceKeys } from './index';
+import { getDataSources } from './types';
+import type { HostDataSource, LinkedDataSource, LinkedSources, Row } from './types';
 
-const { fetchSourceMock, fetchSourceDataMock } = vi.hoisted(() => ({
+const { fetchSourceMock, fetchSourceDataMock, fetchHostSourceMock } = vi.hoisted(() => ({
   fetchSourceMock: vi.fn(),
   fetchSourceDataMock: vi.fn(),
+  fetchHostSourceMock: vi.fn(),
 }));
 
 vi.mock('./fetch', async importOriginal => {
   const actual = await importOriginal<typeof import('./fetch')>();
-  return { ...actual, fetchSource: fetchSourceMock, fetchSourceData: fetchSourceDataMock };
+  return {
+    ...actual,
+    fetchSource: fetchSourceMock,
+    fetchSourceData: fetchSourceDataMock,
+    fetchHostSource: fetchHostSourceMock,
+  };
 });
 
 afterEach(() => vi.resetAllMocks());
@@ -420,6 +431,278 @@ describe('python-transformed sources (FEAT-636)', () => {
     await withTimeout(vi.waitFor(() => expect(updates.some((u) => u.status === 'ready')).toBe(true)));
     expect(fetchSourceMock).toHaveBeenCalledTimes(1);
     expect(fetchSourceDataMock).not.toHaveBeenCalled();
+    linkedLane.stop();
+  });
+});
+
+describe('host sources (FEAT-972)', () => {
+  type Upd = { key: string; status: string; rows: Row[] | null };
+  const HOSTS = { default: { baseUrl: 'https://host.example/api', headers: () => ({ Authorization: 'Bearer t' }) } };
+
+  function host(overrides: Partial<HostDataSource> = {}): HostDataSource {
+    return {
+      kind: 'host_endpoint',
+      name: 'entity:b',
+      endpoint: '/reports/1/b',
+      target: '/b/rows',
+      refresh: { policy: 'on_mount' },
+      ...overrides,
+    } as HostDataSource;
+  }
+  const view = (from: string, extra: Record<string, unknown> = {}) =>
+    ({ kind: 'derived', from, transform: { ops: [{ op: 'limit', n: 5 }] }, target: `/${from}_v/rows`, ...extra }) as never;
+
+  function make(sources: Record<string, unknown>, hosts: Record<string, never> | null = HOSTS as never) {
+    const updates: Upd[] = [];
+    const linkedLane = createLinkedLane(sources as LinkedSources, {
+      baseUrl: '',
+      headers: () => ({}),
+      transformsBase: '',
+      hosts: hosts ?? undefined,
+      onUpdate: (u) => updates.push({ key: u.key, status: u.status, rows: u.rows }),
+    });
+    return { linkedLane, updates };
+  }
+  const statuses = (updates: Upd[], key: string) => updates.filter((u) => u.key === key).map((u) => u.status);
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it('host source without its host configured stays on snapshot', async () => {
+    for (const [id, hosts] of [
+      [undefined, null],
+      ['constructor', {}],
+      ['__proto__', {}],
+      ['missing', HOSTS],
+      ['default', { default: { baseUrl: 'http://not-local.example/api', headers: () => ({}) } }],
+      ['default', { default: { baseUrl: '/relative', headers: () => ({}) } }],
+    ] as Array<[string | undefined, never]>) {
+      const { linkedLane, updates } = make({ b: host({ host: id } as Partial<HostDataSource>) }, hosts);
+      linkedLane.start();
+      await settle();
+      expect(statuses(updates, 'b')).toEqual(['snapshot']);
+      expect(fetchHostSourceMock).not.toHaveBeenCalled();
+      linkedLane.stop();
+    }
+    // http on localhost is accepted
+    fetchHostSourceMock.mockResolvedValue([]);
+    const { linkedLane } = make({ b: host() }, { default: { baseUrl: 'http://localhost:8080', headers: () => ({}) } } as never);
+    linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('snapshot-only subgraph', async () => {
+    const { linkedLane, updates } = make(
+      {
+        b: host({ host: 'nope' } as Partial<HostDataSource>),
+        c: view('b'),
+        d: view('c'),
+        e: source('e', { transform: { ops: [{ op: 'union', sources: ['b'] }] } } as Partial<LinkedDataSource>),
+      },
+      HOSTS as never,
+    );
+    expect([...staticSourceKeys({ b: host(), c: view('b'), d: view('c'), e: source('e', { transform: { ops: [{ op: 'union', sources: ['b'] }] } } as Partial<LinkedDataSource>), a: source('a') } as never)].sort()).toEqual(['b', 'c', 'd', 'e']);
+    linkedLane.start();
+    await settle();
+    for (const key of ['b', 'c', 'd', 'e']) expect(statuses(updates, key)).toEqual(['snapshot']);
+    await linkedLane.refreshSource('b');
+    await linkedLane.refreshSource('d');
+    await linkedLane.setParam('b', 'region', 'US');
+    await linkedLane.refreshAll();
+    expect(updates.every((u) => u.status === 'snapshot')).toBe(true);
+    expect(fetchHostSourceMock).not.toHaveBeenCalled();
+    expect(fetchSourceMock).not.toHaveBeenCalled();
+    expect(fetchSourceDataMock).not.toHaveBeenCalled();
+  });
+
+  it('snapshot-only cascade from an executable parent', async () => {
+    const sources = {
+      a: source('a', { refresh: { policy: 'on_mount' } } as Partial<LinkedDataSource>),
+      b: host({ host: 'nope' } as Partial<HostDataSource>),
+      d: view('a', { transform: { ops: [{ op: 'union', sources: ['b'] }] } }),
+    };
+    fetchSourceMock.mockResolvedValue([{ k: 1 }]);
+    const ok = make(sources);
+    ok.linkedLane.start();
+    await vi.waitFor(() => expect(statuses(ok.updates, 'a')).toContain('ready'));
+    await ok.linkedLane.refreshAll();
+    await ok.linkedLane.refreshSource('a');
+    expect(statuses(ok.updates, 'd')).toEqual(['snapshot']); // never recomputed, never errored
+    ok.linkedLane.stop();
+
+    fetchSourceMock.mockRejectedValue(new Error('boom'));
+    const bad = make(sources);
+    bad.linkedLane.start();
+    await vi.waitFor(() => expect(statuses(bad.updates, 'a')).toContain('error'));
+    expect(statuses(bad.updates, 'd')).toEqual(['snapshot']);
+    expect(statuses(bad.updates, 'b')).toEqual(['snapshot']);
+    bad.linkedLane.stop();
+  });
+
+  it('host id selects the base URL', async () => {
+    fetchHostSourceMock.mockResolvedValue([]);
+    const hosts = {
+      default: { baseUrl: 'https://default.example', headers: () => ({}) },
+      reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}) },
+    };
+    const { linkedLane } = make(
+      { x: host({ host: 'reportbuilder' } as Partial<HostDataSource>), y: host({ target: '/y/rows' }) },
+      hosts as never,
+    );
+    linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(2));
+    const byEndpoint = fetchHostSourceMock.mock.calls.map(([src, , o]) => [src.host ?? 'default', o.baseUrl]);
+    expect(byEndpoint).toEqual(expect.arrayContaining([['reportbuilder', 'https://rb.example/api'], ['default', 'https://default.example']]));
+    linkedLane.stop();
+  });
+
+  it('host source applies ops and feeds a derived view', async () => {
+    fetchHostSourceMock.mockResolvedValue([
+      { region: 'EU', amount: 1 },
+      { region: 'EU', amount: 2 },
+      { region: 'US', amount: 5 },
+    ]);
+    const { linkedLane, updates } = make({
+      b: host({ transform: { ops: [{ op: 'group_by', by: ['region'], aggregate: { amount: 'sum' } }] } } as Partial<HostDataSource>),
+      c: view('b', { transform: { ops: [{ op: 'limit', n: 1 }] } }),
+    });
+    linkedLane.start();
+    await vi.waitFor(() => expect(statuses(updates, 'c')).toContain('ready'));
+    expect(updates.find((u) => u.key === 'b' && u.status === 'ready')?.rows).toEqual([
+      { region: 'EU', amount: 3 },
+      { region: 'US', amount: 5 },
+    ]);
+    expect(updates.find((u) => u.key === 'c' && u.status === 'ready')?.rows).toEqual([{ region: 'EU', amount: 3 }]);
+    linkedLane.stop();
+  });
+
+  it('host source never calls QuerySource and a slug source never reaches the host', async () => {
+    fetchHostSourceMock.mockResolvedValue([]);
+    fetchSourceMock.mockResolvedValue([]);
+    const { linkedLane, updates } = make({
+      a: source('a', { refresh: { policy: 'on_mount' } } as Partial<LinkedDataSource>),
+      b: host(),
+    });
+    linkedLane.start();
+    await vi.waitFor(() => expect(updates.filter((u) => u.status === 'ready')).toHaveLength(2));
+    expect(fetchSourceMock).toHaveBeenCalledTimes(1);
+    expect(fetchSourceMock.mock.calls[0][0].slug).toBe('a');
+    expect(fetchHostSourceMock).toHaveBeenCalledTimes(1);
+    expect(fetchHostSourceMock.mock.calls[0][0].name).toBe('entity:b');
+    expect(fetchSourceDataMock).not.toHaveBeenCalled();
+    linkedLane.stop();
+  });
+
+  it('host source is scheduled', async () => {
+    fetchHostSourceMock.mockResolvedValue([]);
+    const mount = make({ b: host() });
+    mount.linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
+    mount.linkedLane.stop();
+
+    fetchHostSourceMock.mockClear();
+    const manual = make({ b: host({ refresh: { policy: 'manual' } } as Partial<HostDataSource>) });
+    manual.linkedLane.start();
+    await settle();
+    expect(fetchHostSourceMock).not.toHaveBeenCalled();
+    await manual.linkedLane.refreshSource('b');
+    expect(fetchHostSourceMock.mock.calls[0][2].refresh).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      fetchHostSourceMock.mockClear();
+      const timed = make({ b: host({ refresh: { policy: 'interval', interval_seconds: 30 } } as Partial<HostDataSource>) });
+      timed.linkedLane.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchHostSourceMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchHostSourceMock).toHaveBeenCalledTimes(2);
+      timed.linkedLane.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('setParam re-fetches a host source', async () => {
+    fetchHostSourceMock.mockResolvedValue([]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { linkedLane } = make({
+      b: host({
+        refresh: { policy: 'manual' },
+        params: {
+          region: { type: 'string', editable: true },
+          fixed: { type: 'string', editable: true },
+          frozen: { type: 'string', editable: false },
+        },
+        locked: ['fixed'],
+      } as Partial<HostDataSource>),
+    });
+    linkedLane.start();
+    await linkedLane.setParam('b', 'region', 'US');
+    expect(fetchHostSourceMock).toHaveBeenCalledTimes(1);
+    expect(fetchHostSourceMock.mock.calls[0][1]).toEqual({ region: 'US' });
+    for (const name of ['fixed', 'frozen', 'undeclared']) await linkedLane.setParam('b', name, 'x');
+    expect(fetchHostSourceMock).toHaveBeenCalledTimes(1);
+    expect(linkedLane.getParams()).toEqual({ b: { region: 'US' } });
+    warn.mockRestore();
+  });
+
+  it('refreshSource reaches host dependents', async () => {
+    fetchSourceMock.mockResolvedValue([{ k: 1 }]);
+    fetchHostSourceMock.mockResolvedValue([{ k: 2 }]);
+    const { linkedLane } = make({
+      a: source('a', { refresh: { policy: 'manual' } } as Partial<LinkedDataSource>),
+      b: host({ refresh: { policy: 'manual' }, transform: { ops: [{ op: 'union', sources: ['a'] }] } } as Partial<HostDataSource>),
+    });
+    await linkedLane.refreshSource('a');
+    expect(fetchSourceMock).toHaveBeenCalledTimes(1);
+    expect(fetchHostSourceMock).toHaveBeenCalledTimes(1);
+    expect(fetchHostSourceMock.mock.calls[0][2].refresh).toBe(true);
+  });
+
+  it('a rejected endpoint is status error and a 404 is unavailable; rows are never blanked', async () => {
+    fetchHostSourceMock.mockRejectedValueOnce(new HostEndpointRejected('/a/../b'));
+    const rejected = make({ b: host() });
+    rejected.linkedLane.start();
+    await vi.waitFor(() => expect(statuses(rejected.updates, 'b')).toContain('error'));
+    expect(rejected.updates.filter((u) => u.key === 'b').every((u) => u.rows === null)).toBe(true);
+
+    fetchHostSourceMock.mockRejectedValueOnce(new SourceUnavailable('entity:b'));
+    const missing = make({ b: host() });
+    missing.linkedLane.start();
+    await vi.waitFor(() => expect(statuses(missing.updates, 'b')).toContain('unavailable'));
+    expect(missing.updates.filter((u) => u.key === 'b').every((u) => u.rows === null)).toBe(true);
+  });
+});
+
+describe('shared fixture drives the lane (FEAT-972)', () => {
+  it('host + derived keys reach ready', async () => {
+    const path = resolve(
+      process.cwd(),
+      '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json',
+    );
+    const surface = JSON.parse(readFileSync(path, 'utf8')) as CreateSurface;
+    const sources = getDataSources(surface) as LinkedSources;
+    fetchSourceMock.mockResolvedValue([{ day: 'd', program: 'p', visits: 1 }]);
+    fetchHostSourceMock.mockResolvedValue([
+      { region: 'EU', amount: 1 },
+      { region: 'EU', amount: 2 },
+      { region: 'US', amount: 5 },
+    ]);
+    const updates: Array<{ key: string; status: string; rows: Row[] | null }> = [];
+    const linkedLane = createLinkedLane(sources, {
+      baseUrl: '',
+      headers: () => ({}),
+      transformsBase: '',
+      hosts: { reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}) } },
+      onUpdate: (u) => updates.push({ key: u.key, status: u.status, rows: u.rows }),
+    });
+    linkedLane.start();
+    await vi.waitFor(() => {
+      const ready = updates.filter((u) => u.status === 'ready').map((u) => u.key);
+      expect(ready).toEqual(expect.arrayContaining(['activity', 'sales', 'sales_top']));
+    });
+    expect(updates.find((u) => u.key === 'sales_top' && u.status === 'ready')?.rows).toEqual([
+      { region: 'EU', amount: 3 },
+    ]);
     linkedLane.stop();
   });
 });

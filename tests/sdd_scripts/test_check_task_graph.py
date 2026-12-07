@@ -86,6 +86,32 @@ def test_parse_declared_files_marks_create():
     assert parse_declared_files(md) == {"a/b.py": True, "a/c.py": False}
 
 
+def test_required_docs_validation_command_is_registered(tmp_path: Path) -> None:
+    """sdd-task's mandatory documentation check must pass both validation-contract checks."""
+    index = _with_validation(
+        tmp_path,
+        ["parrot sdd techwiki check --spec sdd/specs/demo.spec.md --root ."],
+        required=True,
+        files={"wiki/demo.md": "CREATE"},
+    )
+    spec = tmp_path / "sdd/specs/demo.spec.md"
+    spec.parent.mkdir()
+    spec.write_text("---\ndocs:\n  policy: required\n  pages: [wiki/demo.md]\n---\n")
+    header = json.loads(index.read_text())
+    header.update(_test_contract_header(["tests/test_demo.py"]))
+    index.write_text(json.dumps(header))
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_demo.py").write_text("def test_demo():\n    assert True\n")
+
+    assert _codes(check_graph(index, tmp_path)) == []
+
+
+def test_docs_validation_without_spec_is_rejected(tmp_path: Path) -> None:
+    """Recognition of the command must not exempt it from bounded validation."""
+    index = _with_validation(tmp_path, ["parrot sdd techwiki check --root ."], required=True)
+    assert "broad-validation-command" in _codes(check_graph(index, tmp_path))
+
+
 def test_module_of_is_src_layout_aware():
     assert module_of("packages/ai-parrot/src/parrot/a/b.py") == "parrot.a.b"
     assert module_of("querysource/tenants.py") == "querysource.tenants"

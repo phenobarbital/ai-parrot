@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+
+from .layout import PythonLayout
 
 
 def pytest_targets(files: Sequence[str], worktree_path: str) -> list[str]:
@@ -86,21 +88,34 @@ def pytest_target_for(path: str, worktree_path: str) -> str | None:
     return tests_root
 
 
-def pytest_file_targets(files: Sequence[str], worktree_path: str) -> list[str]:
-    """Map changed files to existing test files only, sorted and de-duplicated."""
-    return sorted({target for path in files if (target := pytest_file_target_for(path, worktree_path))})
+def pytest_file_targets(files: Sequence[str], worktree_path: str, layout: PythonLayout | None = None) -> list[str]:
+    """Map changed files to existing test files only, sorted and de-duplicated.
+
+    Args:
+        files: Changed file paths, repo-relative.
+        worktree_path: Root the paths are relative to.
+        layout: The tree's Python layout; detected once from ``worktree_path`` when omitted.
+
+    Returns:
+        Existing repo-relative test files.
+    """
+    layout = layout if layout is not None else PythonLayout.detect(Path(worktree_path))
+    return sorted({target for path in files if (target := pytest_file_target_for(path, worktree_path, layout))})
 
 
-def pytest_file_target_for(path: str, worktree_path: str) -> str | None:
+def pytest_file_target_for(path: str, worktree_path: str, layout: PythonLayout | None = None) -> str | None:
     """Resolve one changed path to an existing test module, never a directory.
 
     A changed test module maps to itself. A source module maps to the first
     existing ``test_<name>.py`` at the corresponding package-test depth,
-    walking towards the distribution's tests root.
+    walking towards the distribution's tests root: ``packages/<dist>/tests``
+    for ``packages/<dist>/src/…``, the repository-root ``tests/`` for a src or
+    flat layout (FEAT-916).
 
     Args:
         path: A repo-relative changed file path.
         worktree_path: Root the path is relative to.
+        layout: The tree's Python layout; detected from ``worktree_path`` when omitted.
 
     Returns:
         An existing repo-relative test file, or ``None`` when no file maps.
@@ -115,17 +130,15 @@ def pytest_file_target_for(path: str, worktree_path: str) -> str | None:
 
     if parts[0] == "tests":
         return "/".join(parts)
-    if len(parts) < 4 or parts[0] != "packages":
-        return None
-
-    tests_root = ("packages", parts[1], "tests")
-    rest = parts[2:]
-    if rest[0] == "tests":
+    if len(parts) >= 4 and parts[0] == "packages" and parts[2] == "tests":
         return "/".join(parts)
-    if rest[0] != "src" or len(rest) < 3:
-        return None
 
-    source_parts = rest[1:]
+    layout = layout if layout is not None else PythonLayout.detect(Path(worktree_path))
+    split = layout._split(path)
+    if split is None or len(split[1]) < 2:
+        return None
+    distribution, source_parts = split
+    tests_root = PurePosixPath(layout.tests_root(distribution)).parts
     test_name = f"test_{PurePosixPath(source_parts[-1]).stem}.py"
     subdirs = source_parts[1:-1]
     for depth in range(len(subdirs), -1, -1):

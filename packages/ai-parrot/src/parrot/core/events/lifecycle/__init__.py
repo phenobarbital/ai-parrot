@@ -53,7 +53,7 @@ from parrot.core.events.lifecycle.events import (
 # depends on ai-parrot's typed events, so it stays local.
 from navigator_eventbus.lifecycle.subscribers.logging import LoggingSubscriber
 from parrot.core.events.lifecycle.subscribers.opentelemetry import OpenTelemetrySubscriber
-from navigator_eventbus.lifecycle.subscribers.webhook import WebhookSubscriber
+from parrot.core.events.lifecycle.subscribers.webhook import WebhookSubscriber  # FEAT-971: redacts invoke content
 
 __all__ = [
     # Trace

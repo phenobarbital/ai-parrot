@@ -19,9 +19,9 @@ from .... import conf
 
 logger = logging.getLogger(__name__)
 
-#: The three ``parrot.clients`` entry points of ``ai-parrot-client-google``.
-#: verified: packages/ai-parrot-client-google/pyproject.toml:36-38
-GOOGLE_PROVIDER_KEYS: frozenset[str] = frozenset({"google", "gemini-live", "google-compat"})
+#: The ``parrot.clients`` provider keys served by ``ai-parrot-client-google``.
+#: See ``[project.entry-points."parrot.clients"]`` in that package's pyproject.toml.
+GOOGLE_PROVIDER_KEYS: frozenset[str] = frozenset({"google", "gemini", "gemini-live", "google-compat"})
 
 #: ``llm_kwargs`` keys that mean "this agent brought its own credential".
 _CREDENTIAL_KWARGS: tuple[str, ...] = ("api_key", "credentials_file", "credentials")

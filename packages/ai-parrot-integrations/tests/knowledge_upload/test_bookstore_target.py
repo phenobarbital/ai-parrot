@@ -84,7 +84,7 @@ async def test_available_without_adapter(tmp_path: Path, monkeypatch: pytest.Mon
     available, reason = await BookstoreTarget(BookstoreTargetConfig(library_dir=str(tmp_path))).available()
 
     assert not available
-    assert reason == "no LLM for google:gemini-3.1-flash-lite"
+    assert reason == "no LLM for google:gemini-3.5-flash-lite"
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,217 @@
+{
+  "feature": "amazon-ergo-code-seat",
+  "feature_id": "FEAT-964",
+  "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T12:16:20Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/models/test_bedrock_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_nova_dispatcher.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_nova_clamping.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py",
+          "tests/sdd_scripts/test_price_coverage.py",
+          "tests/benchmarks/test_coder_seat_compare.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:dec081ada81b4057d89bd77ba6aac63415a1b7d64afa9c384d604dae8d4835e4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6047",
+      "slug": "ergo-amazon-model-tables",
+      "title": "Ergo rows in the Amazon model tables",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; touches only clients/amazon/models.py and tests/models/test_bedrock_models.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6047-ergo-amazon-model-tables.md"
+    },
+    {
+      "id": "TASK-6048",
+      "slug": "nova-ergo-runtime-route",
+      "title": "Per-model endpoint and Ergo-safe arguments in the nova backend",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; owns dev_loop/models/nova.py, dev_loop/dispatchers/nova.py and their two test files",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6048-nova-ergo-runtime-route.md"
+    },
+    {
+      "id": "TASK-6049",
+      "slug": "coder-compare-task-and-scoring",
+      "title": "Comparison harness — task materialization and deterministic scoring",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; creates benchmarks/coder_seat_compare/{__init__,models,task,score}.py and tests/benchmarks/test_coder_seat_compare.py; reads (never edits) clients/amazon/models.py and test_bedrock_models.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6049-coder-compare-task-and-scoring.md"
+    },
+    {
+      "id": "TASK-6050",
+      "slug": "ergo-live-tests",
+      "title": "Live Ergo tests (Converse + bedrock-runtime tool round)",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6047",
+        "TASK-6048"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6047: the Converse case uses the public id ergo-1.0 added to PUBLIC_TO_BEDROCK (clients/amazon/models.py); TASK-6048: the runtime tool round calls NovaCodeDispatcher._create_mantle_client/_completion_args, which route Ergo to bedrock-runtime and drop temperature (dispatchers/nova.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6050-ergo-live-tests.md"
+    },
+    {
+      "id": "TASK-6051",
+      "slug": "coder-compare-arms-judge-cli",
+      "title": "Comparison harness — arms, blind judge, report and CLI",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6049",
+        "TASK-6048"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6049: imports ArmRun/Score/Verdict/CompareReport (benchmarks/coder_seat_compare/models.py), materialize/_TASK_TEXT (task.py), score_candidate (score.py), and appends to tests/benchmarks/test_coder_seat_compare.py which TASK-6049 creates; TASK-6048: run_ergo_arm dispatches global.amazon.ergo-1.0 through NovaCodeDispatcher, which reaches bedrock-runtime only via _resolve_base_url (dispatchers/nova.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6051-coder-compare-arms-judge-cli.md"
+    },
+    {
+      "id": "TASK-6052",
+      "slug": "ergo-live-benchmark-run",
+      "title": "Live run — Ergo tests and the 4-way comparison (host only)",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6047",
+        "TASK-6050",
+        "TASK-6051"
+      ],
+      "parallel": false,
+      "parallelism_notes": "exclusive: spends money on real Bedrock/OpenAI/Gemini/Anthropic calls and needs host credentials plus codex/agy/claude on PATH — never alongside another task, never in a sandbox. Needs the Ergo rows from TASK-6047 (clients/amazon/models.py), the live tests from TASK-6050 (test_bedrock_live_matrix.py) and the CLI from TASK-6051 (benchmarks/coder_seat_compare/__main__.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6052-ergo-live-benchmark-run.md"
+    },
+    {
+      "id": "TASK-6053",
+      "slug": "ergo-seat-roster",
+      "title": "Ergo seat, price and catalog entry (gated)",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6052"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6052: gated on the ergo deterministic_pass value in benchmarks/coder_seat_compare/results/results.json, which TASK-6052 creates",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6053-ergo-seat-roster.md"
+    },
+    {
+      "id": "TASK-6054",
+      "slug": "documentation-nova-ergo",
+      "title": "Documentation — nova-backend.md, sdd-coder-orchestrator.md",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6048",
+        "TASK-6053"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6048: documents RUNTIME_OPENAI_MODELS/FIXED_TEMPERATURE_MODELS/MODEL_MIN_OUTPUT_TOKENS and NovaCodeDispatcher._resolve_base_url (dev_loop/models/nova.py, dispatchers/nova.py); TASK-6053: both modify wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md, and the pointer sentence depends on whether TASK-6053 shipped the seat",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6054-documentation-nova-ergo.md"
+    },
+    {
+      "id": "TASK-6102",
+      "slug": "coder-scoring-containment",
+      "title": "Contain candidate scoring with Bubblewrap",
+      "feature_id": "FEAT-964",
+      "feature": "amazon-ergo-code-seat",
+      "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6051"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6051 creates the CLI and writes the shared harness tests; its TASK-6049 dependency creates score.py and task.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6102-coder-scoring-containment.md"
+    }
+  ]
+}

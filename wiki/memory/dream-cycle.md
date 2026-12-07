@@ -70,6 +70,23 @@ The watermark advances only to the `created_at` of the newest **consolidated**
 episode (never `datetime.now()`), so anything deferred by the per-cycle group
 cap is picked up on the next run.
 
+### Deterministic clustering (FEAT 942)
+
+This amends the cluster step of the scoped model of FEAT 889. `DreamConfig.deterministic_clustering` defaults to
+`False`, which keeps the greedy single pass over centroids; its result depends on the order of the episodes.
+
+With `True`, embedding clustering uses the connected components of the pairs whose cosine reaches
+`similarity_threshold`, so the grouping does not depend on order. Linking is transitive: two dissimilar episodes can
+share a group through a third. The cycle report then carries one `cluster` / `clustered` receipt in `gate_receipts`
+with the counts `items` and `clusters`. The fallback grouping by `(category, related_tools)` is unchanged, and no
+other step changes. Brain receipts live only in the report. See [Consolidation Gate](./consolidation-gate.md).
+
+```python
+from parrot.memory.dream.models import DreamConfig
+
+config = DreamConfig(deterministic_clustering=True)
+```
+
 ## Scheduling — one lease-guarded loop per agent
 
 `DreamScheduler` runs exactly one dream cycle loop per agent across all processes.

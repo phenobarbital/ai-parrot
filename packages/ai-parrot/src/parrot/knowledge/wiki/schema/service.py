@@ -97,6 +97,7 @@ class SchemaPlaneService:
         toolkit: Any = None,
     ) -> SyncReport:
         """Introspect an origin and persist its resulting schema slice."""
+        await self._store.assert_legacy_write_allowed(origin)
         cfg = self.config.sources[origin]
         dsn = (dsn_resolver or _env_dsn)(cfg.dsn_env)
         records, failed = await introspect(cfg, dsn, tables=tables, toolkit=toolkit)
@@ -140,9 +141,7 @@ class SchemaPlaneService:
         if not changed_only or report.removed:
             await self._store.replace_schema_slice(origin, pages, columns, edges)
         elif write_records:
-            await self._store.upsert_pages(pages)
-            await self._store.upsert_columns(columns)
-            await self._store.add_edges(edges)
+            await self._store._upsert_schema_slice(origin, pages, columns, edges)
         return report
 
     async def ingest_ddl(
@@ -166,6 +165,7 @@ class SchemaPlaneService:
         Returns:
             A report of created, updated, unchanged, and parse-error records.
         """
+        await self._store.assert_legacy_write_allowed(origin)
         from parrot.knowledge.wiki.schema.producers.ddl import fold_ddl
 
         base = root or self.shared_root or Path.cwd()
@@ -380,6 +380,7 @@ class SchemaPlaneService:
 
     async def put_table(self, origin: str, dialect: str, metadata: TableMetadata) -> None:
         """Write one metadata entry through the schema plane."""
+        await self._store.assert_legacy_write_allowed(origin)
         record = TableRecord(
             origin=origin,
             dialect=dialect,
@@ -388,9 +389,7 @@ class SchemaPlaneService:
             introspected_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         page, columns, edges = render_page(record)
-        await self._store.upsert_pages([page])
-        await self._store.upsert_columns(columns)
-        await self._store.add_edges(edges)
+        await self._store._upsert_schema_slice(origin, [page], columns, edges)
 
     async def list_tables(self, origin: str, schema: Optional[str] = None) -> list[str]:
         """List stored tables for one origin, optionally narrowed to a schema."""

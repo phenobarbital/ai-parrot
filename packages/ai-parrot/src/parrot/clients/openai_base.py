@@ -35,6 +35,7 @@ from tenacity import (
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
+    wait_random,
 )
 
 from ..exceptions import InvokeError
@@ -268,6 +269,22 @@ class OpenAIBaseClient(AbstractClient):
                 )
         return adapted
 
+    def _retry_strategy(self) -> tuple[Any, Any]:
+        """Return tenacity ``(stop, wait)``.
+
+        No policy: ``(stop_after_attempt(3), wait_exponential(multiplier=1, min=2, max=10))`` — today's values.
+        With a policy: ``stop_after_attempt(max_attempts)`` and
+        ``wait_exponential(multiplier=base_delay, exp_base=backoff_factor, max=max_delay)``,
+        plus ``wait_random(0, base_delay)`` when ``jitter``.
+        """
+        policy = self.retry_policy
+        if policy is None:
+            return stop_after_attempt(3), wait_exponential(multiplier=1, min=2, max=10)
+        wait = wait_exponential(multiplier=policy.base_delay, exp_base=policy.backoff_factor, max=policy.max_delay)
+        if policy.jitter:
+            wait = wait + wait_random(0, policy.base_delay)
+        return stop_after_attempt(policy.max_attempts), wait
+
     async def _chat_completion(
         self, model: str, messages: Any, use_tools: bool = False, stream: bool = False, **kwargs
     ) -> Any:
@@ -311,16 +328,18 @@ class OpenAIBaseClient(AbstractClient):
 
         from openai import APIConnectionError, APIError, RateLimitError
 
+        stop, wait = self._retry_strategy()
         retry_policy = AsyncRetrying(
             retry=retry_if_exception_type((APIConnectionError, RateLimitError, APIError)),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
-            stop=stop_after_attempt(3),
+            wait=wait,
+            stop=stop,
             reraise=True,
         )
+        sdk = self.client if self.retry_policy is None else self.client.with_options(max_retries=0)
         if use_tools:
-            method = self.client.chat.completions.create
+            method = sdk.chat.completions.create
         else:
-            method = getattr(self.client.chat.completions, "parse", self.client.chat.completions.create)
+            method = getattr(sdk.chat.completions, "parse", sdk.chat.completions.create)
         if stream:
             kwargs["stream"] = True
         async for attempt in retry_policy:
@@ -421,10 +440,11 @@ class OpenAIBaseClient(AbstractClient):
         if stream:
             kwargs["stream"] = True
             kwargs.setdefault("stream_options", {"include_usage": True})
-        stop_strategy = stop_after_attempt(1) if ctx.get("single_attempt") else stop_after_attempt(3)
+        stop, wait = self._retry_strategy()
+        stop_strategy = stop_after_attempt(1) if ctx.get("single_attempt") else stop
         retry_policy = AsyncRetrying(
             retry=retry_if_exception_type((APIConnectionError, RateLimitError, APIError)),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
+            wait=wait,
             stop=stop_strategy,
             reraise=True,
         )
@@ -678,6 +698,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = session_id
@@ -1495,6 +1519,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()

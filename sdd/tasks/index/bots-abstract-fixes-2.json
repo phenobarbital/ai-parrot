@@ -1,0 +1,120 @@
+{
+  "feature": "bots-abstract-fixes-2",
+  "feature_id": "FEAT-957",
+  "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T01:20:00+00:00",
+  "completed_at": "2026-12-04T01:01:15+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/storage/test_chat_storage_hydration_source.py",
+          "packages/ai-parrot/tests/unit/bots/test_load_or_hydrate_history.py",
+          "packages/ai-parrot/tests/unit/bots/test_finalize_persist_turn.py",
+          "packages/ai-parrot/tests/unit/memory/test_hydration_core.py",
+          "packages/ai-parrot/tests/docs/test_durable_memory_docs.py",
+          "packages/ai-parrot/tests/integration/test_durable_conversation_memory.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:022040d34f06782f5d24025d217ebe555a87115b6f768bffdd587bef1da446ff"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6009",
+      "slug": "hydration-invalid-error",
+      "title": "HydrationInvalidError — a terminal outcome for an invalid chronological index",
+      "feature_id": "FEAT-957",
+      "feature": "bots-abstract-fixes-2",
+      "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates HydrationInvalidError in parrot/memory/hydration.py and raises it in parrot/storage/hydration.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6009-hydration-invalid-error.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6010",
+      "slug": "bot-invalid-index-terminal",
+      "title": "AbstractBot — mark an invalid index once and stop retrying the hydration",
+      "feature_id": "FEAT-957",
+      "feature": "bots-abstract-fixes-2",
+      "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6009"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports HydrationInvalidError created by TASK-6009 (parrot/memory/hydration.py) into parrot/bots/abstract.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6010-bot-invalid-index-terminal.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6011",
+      "slug": "visible-wrapper-block",
+      "title": "_propagate_output_verdict — record a wrapper BLOCK and keep the wrapper run's FLAG reports",
+      "feature_id": "FEAT-957",
+      "feature": "bots-abstract-fixes-2",
+      "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6010"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialized after TASK-6010: both modify packages/ai-parrot/src/parrot/bots/abstract.py (no symbol dependency).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-04T00:56:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6011-visible-wrapper-block.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6012",
+      "slug": "docs-hydration-invalid-outcome",
+      "title": "Documentation — wiki/memory/durable-conversation-memory.md",
+      "feature_id": "FEAT-957",
+      "feature": "bots-abstract-fixes-2",
+      "spec": "sdd/specs/bots-abstract-fixes-2.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6009"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents HydrationInvalidError, the only symbol the page names, created by TASK-6009.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-04T00:56:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6012-docs-hydration-invalid-outcome.md",
+      "verification": "verified"
+    }
+  ]
+}

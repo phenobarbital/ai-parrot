@@ -1,0 +1,33 @@
+{
+  "feature_id": "FEAT-938",
+  "source": "sdd/proposals/graph-databasetoolkit.brainstorm.md",
+  "accepted_by": "User message: $sdd-spec graph-databasetoolkit aceptando A",
+  "host": "Codex native reviewer",
+  "reviewer": "/root/graph_design_review",
+  "model": "inherited; no override",
+  "status": "completed",
+  "neutral_input": "Accepted brainstorm and code anchors only. brief.md is a retained extraction of that input; no spec draft supplied.",
+  "suggestions_schema": "sdd/templates/design_research.schema.json",
+  "validated_suggestions": 8,
+  "validated_paths": [
+    "packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py",
+    "packages/ai-parrot-semantic/src/parrot/semantic/governance/masking.py",
+    "packages/ai-parrot-semantic/src/parrot/semantic/governance/pipeline.py",
+    "packages/ai-parrot/src/parrot/bots/database/agent.py",
+    "packages/ai-parrot/src/parrot/bots/database/toolkits/bigquery.py",
+    "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+    "packages/ai-parrot/src/parrot/knowledge/graphindex/communities.py",
+    "packages/ai-parrot/src/parrot/knowledge/wiki/schema/ids.py",
+    "packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py",
+    "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+    "packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py",
+    "packages/ai-parrot/src/parrot/tools/toolkit.py",
+    "packages/ai-parrot/tests/integration/knowledge/wiki/test_schema_plane_e2e.py",
+    "sdd/proposals/graph-databasetoolkit.brainstorm.md"
+  ],
+  "dispositions": {
+    "CONFIRM": 8,
+    "REJECT": 0,
+    "ESCALATE": 0
+  }
+}

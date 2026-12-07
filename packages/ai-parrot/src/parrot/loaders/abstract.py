@@ -981,7 +981,7 @@ class AbstractLoader(ABC):
             summary = await asyncio.to_thread(
                 summarizer.summarize_text,
                 text=text,
-                model="gemini-2.5-flash-lite",
+                model="gemini-3.5-flash-lite",
                 temperature=0.1,
             )
             return summary.output
@@ -1009,7 +1009,7 @@ class AbstractLoader(ABC):
             else:
                 # Use Google Gemini for Summarization:
                 self._summary_model = LLMFactory.create(
-                    llm="google:gemini-2.5-flash-lite",
+                    llm="google:gemini-3.5-flash-lite",
                     model_kwargs={
                         "temperature": 0.1,
                     },
@@ -1044,7 +1044,7 @@ class AbstractLoader(ABC):
                     text=text,
                     source_lang=source_lang,
                     target_lang=target_lang,
-                    model="gemini-2.5-flash-lite",
+                    model="gemini-3.5-flash-lite",
                     temperature=0.1,
                     max_tokens=1000,
                 )
@@ -1100,7 +1100,7 @@ class AbstractLoader(ABC):
 
             if not self._use_translation_pipeline:
                 # Use LLM for translation
-                translation_model = self.get_default_llm(model="gemini-2.5-flash-lite")
+                translation_model = self.get_default_llm(model="gemini-3.5-flash-lite")
                 self._translation_models[cache_key] = translation_model
 
         return self._translation_models[cache_key]

@@ -1,0 +1,263 @@
+{
+  "feature": "a2ui-linked-host-source",
+  "feature_id": "FEAT-972",
+  "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T04:57:17+00:00",
+  "completed_at": "2026-12-05T05:29:35+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_linked_models.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_linked_schema.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_contract_envelopes.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_validate_linked.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_validate_filterbar_params.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_service.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_executor.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_components_card_kpicard_timeline_form.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_baking_v1.py",
+          "packages/ai-parrot/tests/bots/test_publish_surface_mixin_linked.py",
+          "packages/ai-parrot-tools/tests/test_publish_surface_tool_linked.py",
+          "packages/ai-parrot-server/tests/handlers/test_ui_surfaces_linked_handler.py",
+          "packages/ai-parrot-server/tests/handlers/test_ui_surfaces_source_data.py",
+          "packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_runtime.py",
+          "packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_types.py",
+          "packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_refresh.py",
+          "packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_surface.py",
+          "packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_host_types.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c902e7fd04ed0aabf694307d71d13e5b82afba549b0122ed08ea00a07f58983c"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6127",
+      "slug": "host-data-source-model-and-schema",
+      "title": "HostDataSource model, union member, regenerated schema + shared endpoint case list",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Root task. Regenerates the generated contract files (contract/schema.json, ui/schemas/LinkedSources.json, ui/src/lib/types/generated/LinkedSources.d.ts via pnpm generate, which rewrites the whole generated/ directory) — exclusive writer of those files, so parallel=false. Creates fixtures/host_endpoints.json consumed by TASK-6131.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:04:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6127-host-data-source-model-and-schema.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6128",
+      "slug": "host-source-envelope-validation",
+      "title": "Envelope validation for host sources (conditions skip, manifest kept, editable rule)",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6127"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes HostDataSource (TASK-6127). Sole editor of catalog/__init__.py. Shares test_validate_linked.py with TASK-6133 (serialized after it). Can run alongside TASK-6129/TASK-6131 (disjoint files).",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:05:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6128-host-source-envelope-validation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6129",
+      "slug": "python-lanes-keep-host-sources-static",
+      "title": "Python lanes keep host sources static (static_source_keys, service filters, recipe_backed keyword)",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6127"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes HostDataSource (TASK-6127). Edits catalog/base.py (after line 96) — TASK-6135 edits line 56 of the same file and is serialized after this task (spec Worktree Strategy). Shares test_service.py with TASK-6130.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:07:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6129-python-lanes-keep-host-sources-static.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6130",
+      "slug": "recipe-backed-host-refusal-callers",
+      "title": "Every persistence path passes recipe_backed= + fence test + pin/source-data integration rows",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6129"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validate_for_persistence(recipe_backed=) and the static filters from TASK-6129; also edits test_service.py after it. Touches three caller files no other task edits.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:10:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6130-recipe-backed-host-refusal-callers.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6131",
+      "slug": "renderer-host-guards-and-fetch",
+      "title": "Renderer guards and fetchHostSource (endpoint allow-list, origin checks before headers)",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6127"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes the generated HostDataSource type and fixtures/host_endpoints.json (TASK-6127). Sole editor of linked/types.ts and linked/fetch.ts.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:11:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6131-renderer-host-guards-and-fetch.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6132",
+      "slug": "renderer-lane-host-sources",
+      "title": "Renderer lane: host sources as first-class fetched sources + snapshot-only subgraph",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6131"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes fetchHostSource / isHostEndpoint (TASK-6131). Sole editor of linked/index.ts; shares index.test.ts with TASK-6133 (serialized after this task).",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:13:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6132-renderer-lane-host-sources.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6133",
+      "slug": "host-endpoint-contract-fixture",
+      "title": "Contract fixture linked_host_endpoint.json + Python/TS consumers + type-level suite",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6128",
+        "TASK-6132"
+      ],
+      "parallel": true,
+      "parallelism_notes": "The fixture is auto-globbed by test_contract_envelopes.py, which needs host validation (TASK-6128); the lane test needs the host lane (TASK-6132); also edits test_validate_linked.py (TASK-6128) and index.test.ts (TASK-6132).",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:14:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6133-host-endpoint-contract-fixture.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6134",
+      "slug": "a2ui-surface-hosts-wiring",
+      "title": "A2UISurface: trusted hosts prop, static-key merge filter, static-source notice",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6132",
+        "TASK-6133"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes HostConfig / staticSourceKeys / LinkedLaneOptions.hosts (TASK-6132); its tests load the M5 fixture (TASK-6133). Sole editor of A2UISurface.svelte; runs under the same vitest wrapper as TASK-6135's A2UINode.test.ts but no file overlap.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:16:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6134-a2ui-surface-hosts-wiring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6135",
+      "slug": "kpicard-bindable-trend-comparison",
+      "title": "KPICard bindable trend/comparisonPeriod + catalog version bump + regenerated artifact",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6129"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Independent of the linked code; depends on TASK-6129 only because both edit catalog/base.py (line 56 vs after 96). Exclusive writer of parrot_catalog.json + version.lock (export CLI). Version bump is relative: next minor of base.py at implementation time (1.2.0 -> 1.3.0 today; TASK-5979 may bump first).",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:28:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6135-kpicard-bindable-trend-comparison.md",
+      "verification": "partial"
+    },
+    {
+      "id": "TASK-6136",
+      "slug": "host-source-documentation",
+      "title": "Documentation: host_endpoint kind (linked surfaces wiki + renderer guide) and bindable KPICard props",
+      "feature_id": "FEAT-972",
+      "feature": "a2ui-linked-host-source",
+      "spec": "sdd/specs/a2ui-linked-host-source.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6130",
+        "TASK-6134",
+        "TASK-6135"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Docs-only, last wave: documents merged behaviour of every code task (TASK-6130, TASK-6134, TASK-6135 cover the rest transitively). Sole editor of the two wiki pages.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:46+00:00",
+      "completed_at": "2026-12-05T05:29:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6136-host-source-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

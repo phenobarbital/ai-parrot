@@ -17,7 +17,7 @@ from parrot_formdesigner.core.types import FieldType
 from parrot_formdesigner.core.voice import VoiceFormConfig
 from parrot_formdesigner.services.validators import FormValidator
 
-from .test_audio_ws_v2_integration import _TENANT, _Env, connect, jsons, say, start, sync, until, _WAV
+from .audio_ws_harness import _TENANT, _Env, connect, jsons, say, start, sync, until, _WAV
 
 
 class RefineLLM:

@@ -8,6 +8,7 @@
 import type { CreateSurface } from '../a2ui-types';
 import type {
   DerivedDataSource,
+  HostDataSource,
   LinkedDataSource,
   LinkedSources,
   Ops,
@@ -21,6 +22,7 @@ import type {
 
 export type {
   DerivedDataSource,
+  HostDataSource,
   LinkedDataSource,
   LinkedSources,
   ParamSpec,
@@ -54,6 +56,21 @@ export function isQuerySlug(src: LinkedSource): src is LinkedDataSource {
 /** Narrow a source to a derived view (computed from a sibling's frame; never fetched). */
 export function isDerived(src: LinkedSource): src is DerivedDataSource {
   return src.kind === 'derived';
+}
+
+/** Narrow a source to a host-served one (FEAT-972). */
+export function isHostEndpoint(src: LinkedSource): src is HostDataSource {
+  return src.kind === 'host_endpoint';
+}
+
+const HOST_ENDPOINT_RE = /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$/;
+
+/**
+ * TS twin of HostDataSource's endpoint validator — same accept/reject cases (FEAT-972 G3). The descriptor may
+ * never have passed Python validation, so the lane re-checks it.
+ */
+export function isSafeHostEndpoint(endpoint: unknown): endpoint is string {
+  return typeof endpoint === 'string' && HOST_ENDPOINT_RE.test(endpoint);
 }
 
 /**

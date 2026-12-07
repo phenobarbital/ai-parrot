@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from parrot.flows.dev_loop.test_scope import report
-from parrot.flows.dev_loop.test_scope.datatypes import Invocation
+from parrot.flows.dev_loop.test_scope.datatypes import Invocation, RunReport
 
 XUNIT1 = """<testsuites><testsuite tests="2" failures="1" errors="0" skipped="0">
 <testcase file="packages/a/tests/test_x.py" classname="packages.a.tests.test_x.TestC" name="test_ok"/>
@@ -194,6 +194,53 @@ def test_parse_junit_missing_file(tmp_path):
     result = report.parse_junit(tmp_path / "missing.xml", suite="a", argv=("pytest",), exit_code=1, duration_s=1.0)
     assert result.status == "no_junit"
     assert result.tests == 0
+
+
+def _run_report(status: str, *, exit_code: int = 0, passed: int = 1, errors: int = 0) -> RunReport:
+    return RunReport(
+        runner="parrot-techwiki",
+        suite="parrot-techwiki:sdd/specs/x.spec.md",
+        tests=1,
+        passed=passed,
+        failed=0,
+        errors=errors,
+        skipped=0,
+        duration_s=0.5,
+        exit_code=exit_code,
+        status=status,
+        nodes=(("parrot-techwiki:sdd/specs/x.spec.md::techwiki", "passed" if passed else "error"),),
+    )
+
+
+def test_suite_from_run_report_keeps_a_passing_non_pytest_runner_green(tmp_path):
+    """issue:3e39a719b3b2: an exit-code runner writes no junit file, and that alone is not a failure."""
+    argv = ("parrot", "sdd", "techwiki", "check", "--json")
+    result = report.suite_from_run_report(_run_report("ok"), argv=argv, report_path=tmp_path / "never-written.xml")
+    assert (result.status, result.tests, result.passed, result.exit_code, result.argv) == ("ok", 1, 1, 0, argv)
+    assert not report._is_failure(result)
+
+
+def test_suite_from_run_report_maps_missing_evidence_by_file_presence(tmp_path):
+    missing = report.suite_from_run_report(_run_report("no_report", passed=0, errors=1), argv=(), report_path=None)
+    assert missing.status == "no_junit"
+    present = tmp_path / "report.xml"
+    present.write_text("not xml", encoding="utf-8")
+    unparsable = report.suite_from_run_report(_run_report("no_report", passed=0, errors=1), argv=(), report_path=present)
+    assert unparsable.status == "report_parse_error"
+
+
+def test_render_gate_is_green_for_a_passing_non_pytest_runner(tmp_path):
+    """The FEAT-938 closeout shape: green pytest suites plus a passing docs check render a green gate."""
+    techwiki = report.suite_from_run_report(
+        _run_report("ok"), argv=("parrot",), report_path=tmp_path / "never-written.xml"
+    )
+    rerun = report.TaskTestRecord(
+        "FEAT-695", report.RERUN_RECORD, "final", "dev", "feature", "test", "now", 1, (_result("core"), techwiki)
+    )
+    output = report.render_markdown({}, [], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert "Gate: ✅ no new reds" in output
+    assert "non-pytest runner failed" not in output
+    assert "parrot-techwiki:sdd/specs/x.spec.md ❌" not in output
 
 
 def test_parse_junit_malformed_and_timed_out(tmp_path):
@@ -514,3 +561,73 @@ def test_render_cached_count_is_a_union_across_tasks():
         records, ["TASK-1", "TASK-2"], final_head="final", rerun=None, rerun_skip_reason=None
     )
     assert "cached (skipped, unchanged since green): 2 target(s)" in output
+
+
+NOT_RUN = "Gate: ⚠️ not run — no tests selected"
+
+
+def test_gate_without_evidence_is_not_run():
+    """No recorded suite must not read as a green gate (issue:dee91130fa06)."""
+    for skip_reason in (None, "no tasks"):
+        output = report.render_markdown({}, [], final_head="final", rerun=None, rerun_skip_reason=skip_reason)
+        assert NOT_RUN in output
+        assert "Gate: ✅" not in output
+
+
+def test_gate_zero_collected_suites_are_not_run():
+    """A suite recorded ok with zero collected tests (pytest exit 5 no-op) is not a green gate."""
+    records = {"TASK-1": _record("TASK-1", _result(tests=0, passed=0))}
+    output = report.render_markdown(records, ["TASK-1"], final_head="final", rerun=None, rerun_skip_reason=None)
+    assert NOT_RUN in output
+    assert "Gate: ✅" not in output
+
+
+def test_gate_fresh_rerun_with_zero_tests_is_not_run():
+    """The gate reads the fresh final-HEAD re-run, so per-task tests cannot make an empty re-run green."""
+    records = {"TASK-1": _record("TASK-1", _result())}
+    rerun = _record(report.RERUN_RECORD, _result(tests=0, passed=0))
+    output = report.render_markdown(records, ["TASK-1"], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert NOT_RUN in output
+    assert "Gate: ✅" not in output
+
+
+def test_gate_cached_only_evidence_stays_green():
+    """Targets the green cache proved unchanged since green keep the gate green without a test run."""
+    record = report.TaskTestRecord(
+        "FEAT-695", "TASK-1", "final", "dev", "task", "test", "now", 1, (), cached=("tests/test_one.py",)
+    )
+    output = report.render_markdown(
+        {"TASK-1": record}, ["TASK-1"], final_head="final", rerun=None, rerun_skip_reason=None
+    )
+    assert "cached (skipped, unchanged since green): 1 target(s)" in output
+    assert "Gate: ✅ no new reds" in output
+    assert NOT_RUN not in output
+
+
+def test_gate_stale_rerun_outranks_not_run():
+    """A stale re-run keeps its own warning even when it collected no test."""
+    rerun = _record(report.RERUN_RECORD, _result(tests=0, passed=0), head="old")
+    output = report.render_markdown({}, [], final_head="final", rerun=rerun, rerun_skip_reason=None)
+    assert "Gate: ⚠️ final HEAD re-run is stale" in output
+    assert NOT_RUN not in output
+
+
+def test_module_level_skip_is_mapped_to_its_module(tmp_path) -> None:
+    """A module-level skip is attributable; a collection error of the same shape is not."""
+    from parrot.flows.dev_loop.test_scope.report import parse_junit_report
+
+    junit = tmp_path / "junit.xml"
+    junit.write_text(
+        '<testsuites><testsuite tests="2" errors="1" failures="0" skipped="1">'
+        '<testcase classname="" name="tests.test_skipped" file="tests/test_skipped.py">'
+        '<skipped message="collection skipped">x</skipped></testcase>'
+        '<testcase classname="" name="tests.test_broken" file="tests/test_broken.py">'
+        '<error message="collection failure">x</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+
+    report = parse_junit_report(junit, runner="pytest", suite="s", exit_code=1, duration_s=0.1)
+
+    assert report.nodes == (("tests/test_skipped.py", "skipped"),)
+    assert report.unmapped == 1

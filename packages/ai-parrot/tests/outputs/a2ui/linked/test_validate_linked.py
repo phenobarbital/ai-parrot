@@ -117,3 +117,74 @@ def test_envelope_without_descriptor_unchanged() -> None:
     envelope = _envelope({}, data_model={"activity": {"rows": []}})
     envelope.metadata = None
     validate_envelope(envelope, origin=ProducerOrigin.TOOL)
+
+
+# --- FEAT-972: host_endpoint sources ------------------------------------------------------------------------
+def _host(**changes) -> dict:
+    """Return a JSON host_endpoint descriptor bound to /activity/rows."""
+    payload = {
+        "kind": "host_endpoint",
+        "host": "reportbuilder",
+        "name": "entity:activity",
+        "endpoint": "/reports/42/sources/activity/data",
+        "params": {"region": {"type": "string", "default": "EU", "editable": True, "required": False}},
+        "locked": [],
+        "target": "/activity/rows",
+        "refresh": {"policy": "on_mount"},
+    }
+    payload.update(changes)
+    return payload
+
+
+def test_host_source_target_root_checked() -> None:
+    """A host source whose target root is not bound by any component is DATA_SOURCE_INVALID."""
+    with pytest.raises(CatalogValidationError) as exc_info:
+        validate_envelope(_envelope({"activity": _host(target="/unbound/rows")}), origin=ProducerOrigin.TOOL)
+    assert "DATA_SOURCE_INVALID" in _codes(exc_info.value)
+
+
+def test_host_source_skips_conditions_check_only() -> None:
+    """A valid host source (no request/conditions) raises no issue at all."""
+    validate_envelope(_envelope({"activity": _host()}), origin=ProducerOrigin.TOOL)
+
+
+def test_host_source_ref_checked_against_manifest(monkeypatch) -> None:
+    """A host source's transform.ref is still checked against the manifest (only conditions are skipped)."""
+    from parrot.outputs.a2ui.linked import manifest
+
+    monkeypatch.setattr(manifest, "load_manifest", lambda: None)
+    sources = {"activity": _host(transform={"ref": {"name": "group_by_day@1.0.0", "integrity": "sha384-hash"}})}
+    with pytest.raises(CatalogValidationError) as exc_info:
+        validate_envelope(_envelope(sources), origin=ProducerOrigin.TOOL)
+    assert "TRANSFORM_REF_UNKNOWN" in _codes(exc_info.value)
+
+
+def test_derived_from_host_with_ref_rejected() -> None:
+    """A derived view over a host parent that carries a renderer-side ref is rejected."""
+    sources = {
+        "activity": _host(transform={"ref": {"name": "group_by_day@1.0.0", "integrity": "sha384-hash"}}),
+        "view": {
+            "kind": "derived",
+            "from": "activity",
+            "transform": {"ops": [{"op": "limit", "n": 1}]},
+            "target": "/view/rows",
+        },
+    }
+    with pytest.raises(CatalogValidationError) as exc_info:
+        validate_envelope(_envelope(sources, {"view": {"rows": []}}), origin=ProducerOrigin.TOOL)
+    assert any(
+        issue["code"] == "DATA_SOURCE_INVALID" and "renderer-side transform ref" in issue["message"]
+        for issue in exc_info.value.issues
+    )
+
+
+def test_envelope_with_host_source_validates() -> None:
+    """The shared mixed slug/host/derived fixture is a valid TOOL-origin envelope (FEAT-972 AC5/AC15)."""
+    import json
+    from pathlib import Path
+
+    from parrot.outputs.a2ui import linked as linked_pkg
+
+    path = Path(linked_pkg.__file__).parent / "contract" / "fixtures" / "envelopes" / "linked_host_endpoint.json"
+    envelope = CreateSurface.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    validate_envelope(envelope, origin=ProducerOrigin.TOOL)

@@ -66,6 +66,33 @@ The `AgentMemoryConfig` class controls all memory capabilities with the followin
 | `suppress_trivial_tools` | `bool` | `True` | Unsupported compatibility setting; non-default values warn and have no effect |
 | `flush_on_startup` | `bool` | `False` | Unsupported compatibility setting; non-default values warn and have no effect |
 
+### User memory overlay keys (FEAT 942)
+
+Every capability is off by default.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `enable_user_memory_tools` | `bool` | `False` | Register the list pending, confirm and reject tools |
+| `enable_intentions` | `bool` | `False` | Enable [prospective intentions](prospective-intentions.md), their tools and context section |
+| `intention_context_tokens` | `int` | `200` | Fixed token cap of `pending_intentions` (ge=0) |
+| `intention_horizon_hours` | `int` | `24` | Upcoming intentions due within this window are delivered (ge=0) |
+| `intention_grace_hours` | `int` | `72` | Hours after `due_at` before expiry into a fact (ge=1) |
+| `enable_user_consolidation` | `bool` | `False` | Run the [consolidation gate](consolidation-gate.md) after extraction applied a record |
+| `user_consolidation` | `GateConfig` | `GateConfig()` | Gate thresholds |
+| `user_embedding` | `EpisodicEmbeddingConfig | None` | `None` | Opt in vectors used by the gate only, never for recall |
+| `enable_user_schemas` | `bool` | `False` | Reserved for Phase 3 (not shipped) |
+| `schema_context_tokens` | `int` | `200` | Fixed token cap of the `user_schemas` section, Phase 3 (ge=0) |
+| `max_schema_llm_calls_per_day` | `int` | `20` | Per tenant induction call budget, Phase 3 (ge=0) |
+
+Dependency rules, checked at construction:
+
+- `enable_user_memory_tools`, `enable_intentions`, `enable_user_consolidation` and `enable_user_schemas` each require
+  `enable_user_memory`.
+- `enable_user_schemas` and `user_embedding` require `enable_user_consolidation`.
+
+The `pending_intentions` and `user_schemas` sections have fixed caps and are packed before the weighted sections, so
+what they use is no longer available to the others.
+
 ### Configuration limitations and skill wiring
 
 `enable_reflection`, `suppress_trivial_tools`, and `flush_on_startup` remain accepted for configuration compatibility.

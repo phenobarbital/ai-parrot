@@ -184,6 +184,7 @@ class WebHumanChannel(HumanChannel):
         payload: Dict[str, Any] = {
             "type": "hitl:question",
             "interaction_id": interaction.interaction_id,
+            "delivery_id": interaction.delivery_id,
             "interaction_type": interaction.interaction_type.value,
             "question": interaction.question,
             "context": interaction.context,

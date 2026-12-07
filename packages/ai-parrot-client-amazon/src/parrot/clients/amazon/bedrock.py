@@ -453,6 +453,32 @@ class BedrockConverseBase(AbstractClient):
             return True
         return super()._is_capacity_error(error)
 
+    def _is_retryable_error(self, error: Exception) -> bool:
+        """Errors botocore's own retry mode would have retried (FEAT-968).
+
+        Under a ``retry_policy`` Bedrock uses the no-retry client, so the policy must cover at least what
+        botocore retried: connection errors, connect/read timeouts, dropped connections and 5xx
+        ``ClientError``s, plus the capacity errors. ``BudgetError`` / ``CancelledError`` are excluded by
+        ``_retry_call`` itself.
+        """
+        from botocore.exceptions import (
+            ConnectionClosedError,
+            ConnectTimeoutError,
+            EndpointConnectionError,
+            ReadTimeoutError,
+        )
+
+        if isinstance(error, (EndpointConnectionError, ConnectTimeoutError, ReadTimeoutError, ConnectionClosedError)):
+            return True
+        response = getattr(error, "response", None)
+        if isinstance(response, dict):
+            status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+            if isinstance(status, int) and status >= 500:
+                return True
+            if (response.get("Error") or {}).get("Code") == "InternalServerException":
+                return True
+        return self._is_capacity_error(error)
+
     # ------------------------------------------------------------------
     # Thin SDK wrappers (pattern: AnthropicClient._sdk_create/_sdk_stream)
     # ------------------------------------------------------------------
@@ -680,9 +706,18 @@ class BedrockConverseBase(AbstractClient):
         await super().close()
 
     async def _sdk_create(self, payload: dict, handle: Optional[_AttemptHandle] = None) -> Dict[str, Any]:
-        """Dispatch a non-streaming ``converse()`` call (on the budgeted client when a handle is given)."""
-        client = handle.client if handle is not None else self.client
-        return await client.converse(**payload)
+        """Dispatch a non-streaming ``converse()`` call.
+
+        ``handle`` given (budgeted attempt): unchanged. No handle and ``self.retry_policy`` set: the call
+        runs inside ``self._retry_call`` on the per-loop no-retry client (``_get_budgeted_client``).
+        No handle and no policy: unchanged (shared adaptive-retry client).
+        """
+        if handle is not None:
+            return await handle.client.converse(**payload)
+        if self.retry_policy is None:
+            return await self.client.converse(**payload)
+        client = await self._get_budgeted_client()
+        return await self._retry_call(lambda: client.converse(**payload), retry_on=self._is_retryable_error)
 
     async def _sdk_stream(
         self, payload: dict, handle: Optional[_AttemptHandle] = None
@@ -1368,6 +1403,11 @@ class BedrockConverseBase(AbstractClient):
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
 
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
+
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()
                             e.messages = bedrock_messages + [{"role": "assistant", "content": content_blocks}]
@@ -1781,6 +1821,11 @@ class BedrockConverseBase(AbstractClient):
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
 
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
+
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()
                             e.messages = bedrock_messages
@@ -2068,6 +2113,11 @@ class BedrockConverseBase(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = session_id

@@ -25,6 +25,7 @@ from parrot.conf import (
     BIGQUERY_PROJECT_ID,
 )
 from parrot.utils.naming import slugify_name, deduplicate_name
+from .client_input import llm_override_allowed
 from .models import BotModel, ChatbotUsage, PromptLibrary, UserPrompts, ChatbotFeedback, FeedbackType
 from parrot.tools.resolver import get_toolkit_resolver
 from ..registry.registry import BotConfig
@@ -641,14 +642,25 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
         # 1. Check database
         db_agent = await self._get_db_agent(name)
         if db_agent:
-            return self.json_response(self._bot_model_to_dict(db_agent))
+            data = self._bot_model_to_dict(db_agent)
+            data["can_override_llm"] = await llm_override_allowed(self.request, db_agent)
+            return self.json_response(data)
 
         # 2. Check registry
         registry = self._registry
         if registry:
             meta = registry.get_metadata(name)
             if meta:
-                return self.json_response(self._registry_agent_to_dict(name, meta))
+                data = self._registry_agent_to_dict(name, meta)
+                # Read the live instance: a registry class may opt in without YAML config.
+                bot = None
+                try:
+                    if self._manager is not None:
+                        bot = await self._manager.get_bot(name)
+                except Exception:  # noqa: BLE001 - unavailable bots do not grant an opt-in
+                    self.logger.debug("Cannot load chat capability for %s", name, exc_info=True)
+                data["can_override_llm"] = await llm_override_allowed(self.request, bot)
+                return self.json_response(data)
 
         return self.error(response={"message": f"Agent '{name}' not found"}, status=404)
 
@@ -775,6 +787,8 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
 
     async def _put_database(self, payload: dict):
         """Create agent in database and register into BotManager."""
+        if "allow_custom_llm" in payload and type(payload["allow_custom_llm"]) is not bool:
+            return self.error(response={"message": "allow_custom_llm must be a boolean"}, status=400)
         if blocked := STUDIO_ONLY_FIELDS.intersection(payload or {}):
             return self.error(
                 response={
@@ -939,7 +953,7 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             # Remote (a2a / squawk) entries have no factory and are never instantiated
             # locally: register the protocol endpoint only; BotManager cannot host them.
             try:
-                registry.register_remote(config)
+                registry.register_remote(config).file_path = file_path
             except Exception as exc:
                 self.logger.warning(f"YAML written but remote registration failed: {exc}")
                 return self.error(
@@ -1036,6 +1050,8 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
 
     async def _post_database(self, agent: BotModel, payload: dict):
         """Update a database-backed agent."""
+        if "allow_custom_llm" in payload and type(payload["allow_custom_llm"]) is not bool:
+            return self.error(response={"message": "allow_custom_llm must be a boolean"}, status=400)
         if blocked := STUDIO_ONLY_FIELDS.intersection(payload or {}):
             return self.error(
                 response={
@@ -1089,7 +1105,12 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             return self.error(response={"message": f"Failed to update agent: {exc}"}, status=400)
 
     async def _post_registry(self, name: str, payload: dict):
-        """Update a registry-backed agent via YAML overwrite."""
+        """Update a registry-backed agent via YAML overwrite.
+
+        Remote kinds (a2a / squawk) are re-registered with ``AgentRegistry.register_remote``
+        (no factory, no BotManager instance) and keep the YAML path as ``file_path``; a failed
+        remote registration answers 500 with that path instead of a silent success.
+        """
         registry = self._registry
         meta = registry.get_metadata(name)
 
@@ -1114,6 +1135,39 @@ class ChatbotHandler(_PBACHandlerMixin, AbstractModel):
             file_path = registry.create_agent_definition(config, category=category)
         except Exception as exc:
             return self.error(response={"message": f"Failed to update YAML: {exc}"}, status=500)
+
+        from ..registry.registry import AgentKind
+
+        if config.kind != AgentKind.LOCAL:
+            # Remote (a2a / squawk) entries have no factory and are never instantiated locally:
+            # re-register the protocol endpoint (replaces the old entry and its Roost mirror).
+            try:
+                registry.register_remote(config).file_path = file_path
+            except Exception as exc:
+                self.logger.warning(f"YAML updated but remote re-registration failed: {exc}")
+                return self.error(
+                    response={
+                        "message": f"Agent definition updated but remote registration failed: {exc}",
+                        "file_path": str(file_path),
+                    },
+                    status=500,
+                )
+            manager = self._manager
+            if manager:
+                # A local→remote switch must stop serving the previously hosted local bot.
+                try:
+                    manager.remove_bot(name)
+                except (KeyError, Exception):
+                    pass
+            return self.json_response(
+                {
+                    "message": f"Remote agent '{name}' updated in registry",
+                    "name": name,
+                    "kind": config.kind.value,
+                    "file_path": str(file_path),
+                    "source": "registry",
+                }
+            )
 
         # Update runtime registry
         try:

@@ -233,6 +233,11 @@ if isinstance(DOCKER_FILE_LOCATION, str):
 # on_cleanup. A timeout is logged as a warning and does not block others.
 BOT_CLEANUP_TIMEOUT = config.getint("BOT_CLEANUP_TIMEOUT", fallback=20)
 
+# AgentTalk scoped agent instances (FEAT-969): one instance per (tenant, agent, user, session).
+AGENT_TALK_SCOPED_AGENTS = config.getboolean("AGENT_TALK_SCOPED_AGENTS", fallback=True)
+AGENT_TALK_SCOPED_IDLE_TTL = config.getint("AGENT_TALK_SCOPED_IDLE_TTL", fallback=1800)
+AGENT_TALK_SCOPED_MAX_PER_USER = config.getint("AGENT_TALK_SCOPED_MAX_PER_USER", fallback=8)
+
 # MCP Server defaults
 MCP_SERVER_TRANSPORT = config.get("MCP_SERVER_TRANSPORT", fallback="http")
 MCP_SERVER_HOST = config.get("MCP_SERVER_HOST", fallback="127.0.0.1")
@@ -437,7 +442,7 @@ SERPAPI_API_KEY = config.get("SERPAPI_API_KEY")
 
 # Groq API Key:
 GROQ_API_KEY = config.get("GROQ_API_KEY")
-DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="qwen/qwen3-32b")
+DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="openai/gpt-oss-120b")
 
 # Ethical Principle:
 ETHICAL_PRINCIPLE = config.get(
@@ -508,6 +513,9 @@ ANTHROPIC_AWS_WORKSPACE_ID = config.get("ANTHROPIC_AWS_WORKSPACE_ID", fallback=N
 # not valid against it. AsyncAnthropicAWS takes it as ``api_key``.
 ANTHROPIC_AWS_API_KEY = config.get("ANTHROPIC_AWS_API_KEY", fallback=None)
 BEDROCK_AWS_REGION = config.get("BEDROCK_AWS_REGION", fallback=None)
+#: Bedrock API key (bearer token). When set, the Anthropic ``bedrock`` backend authenticates with it instead of
+#: AWS access keys, so S3-style AWS_KEY/AWS_SECRET in the same env do not collide with it.
+AWS_BEARER_TOKEN_BEDROCK = config.get("AWS_BEARER_TOKEN_BEDROCK", fallback=None)
 # Bedrock API key (bearer token, prefix "ABSK...") for NovaClient/
 # BedrockConverseBase — a dedicated, scoped alternative to the generic
 # AWS_ACCESS_KEY/AWS_SECRET_KEY IAM keypair (see BedrockConverseBase.__init__).

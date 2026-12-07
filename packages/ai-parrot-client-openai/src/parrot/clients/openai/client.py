@@ -1392,6 +1392,11 @@ class OpenAIClient(OpenAIBaseClient):
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
 
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
+
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = current_session_id.get()
                                 e.messages = list(messages)

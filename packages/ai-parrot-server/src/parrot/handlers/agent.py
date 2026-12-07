@@ -8,7 +8,8 @@ with support for multiple output modes and MCP server integration.
 from __future__ import annotations
 import contextlib
 import json
-from typing import Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
+import re
+from typing import AsyncIterator, Awaitable, Callable, Dict, Any, List, Optional, Tuple, Union, TYPE_CHECKING
 import tempfile
 import os
 import time
@@ -17,7 +18,7 @@ import uuid
 import asyncio
 from aiohttp import web
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 from rich.panel import Panel
 from navconfig.logging import logging
@@ -39,12 +40,18 @@ from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
 from ..bots.search import WebSearchAgent
 from ..models.responses import AIMessage, AgentResponse
+from ..models.datasets import DatasetContextRequest
 from ..outputs import OutputMode, OutputFormatter
 from ..mcp.integration import MCPServerConfig
+from ..tools.context_bound import local_attributes, tool_manager_targets
 from ..tools.manager import ToolManager, get_toolkit_owner
-from .user_objects import UserObjectsHandler
+from ..tools.dataset_manager.config import CONTEXT_NAME_PATTERN
+from .client_input import restrict_llm_override, sanitize_search_params
+from .dataset_policy import POLICY_ERROR_MESSAGE, DatasetPolicyError, filter_datasets_for_request
+from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
-from .scope import resolve_request_tenant
+from .scope import resolve_request_tenant, get_scope_resolver
+from .agent_rate_limit import enforce_agent_talk_rate_limit
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
 from .toolkit_persistence import ToolkitConfigService
@@ -55,18 +62,33 @@ from parrot.auth.pending import collect_auth_requirements
 from parrot.auth.retry_safety import current_turn_tracker, track_turn
 from parrot.security.vault_utils import retrieve_vault_credential
 from parrot.tools.spec import agent_tooling_ref, hydrate_params
+from parrot.human.ingress import HitlMessageContext, hitl_message_scope
+from parrot.human.journal import HitlAuditUnavailable
 
 # Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
 from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
 
 # Backend-independent session identity resolution (see module docstring).
 from parrot.auth.session_identity import resolve_user_id
+from parrot.auth.context import UserContext
 
 # FEAT-204: HumanInteractionInterrupt lives in core.exceptions (no parrot.human dependency)
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.exceptions import find_public_error
+from parrot.core.events.lifecycle import (
+    AfterToolCallEvent,
+    BeforeToolCallEvent,
+    ToolCallFailedEvent,
+    get_global_registry,
+)
+from parrot.core.events.lifecycle.turn_scope import in_turn_scope, turn_scope as lifecycle_turn_scope
+from .stream import _tool_event_frame
+from .connection_events import KEEPALIVE_SECONDS
 
 if TYPE_CHECKING:
     from ..manager import BotManager
+    from ..manager.scoped import ScopedBotEntry
+    from parrot.auth.permission import PermissionContext
 
 # FEAT-146: Web HITL ContextVar helpers
 from .web_hitl import set_current_web_session, reset_current_web_session
@@ -115,6 +137,7 @@ class PausedEnvelope(BaseModel):
     default_response: Any = None
     deadline: Optional[str] = None
     source_agent: Optional[str] = None
+    delivery_id: str | None = None
 
 
 def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
@@ -123,6 +146,227 @@ def _suggestions_payload(message: Any) -> Optional[list[dict[str, Any]]]:
     if not chips:
         return None
     return [c.model_dump(mode="json") if hasattr(c, "model_dump") else dict(c) for c in chips]
+
+
+def _sse_frame(event: str, data: Any) -> bytes:
+    """Return one Server-Sent Events frame as UTF-8 bytes.
+
+    ``data`` is serialized with ``json_encoder``, which emits a single line, so a newline inside a
+    text chunk can never split the frame (FEAT-952).
+    """
+    return f"event: {event}\ndata: {json_encoder(data)}\n\n".encode("utf-8")
+
+
+def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
+    """Return ``(payload, omitted_reason)`` for the final stream envelope (FEAT-970).
+
+    ``(None, None)`` when ``message.data`` is None. A DataFrame becomes a list of records and a
+    Pydantic model its ``model_dump(mode="json")``; any other value is returned as is. The payload
+    is trial-encoded with ``json_encoder``; when that raises, returns
+    ``(None, "not_serializable")``. Never raises.
+    """
+    data = getattr(message, "data", None)
+    if data is None:
+        return None, None
+    try:
+        if isinstance(data, pd.DataFrame):
+            payload: Any = data.to_dict(orient="records")
+        elif isinstance(data, BaseModel):
+            payload = data.model_dump(mode="json")
+        else:
+            payload = data
+        json_encoder(payload)
+    except Exception:  # noqa: BLE001 - a bad data value must never break a streamed turn
+        return None, "not_serializable"
+    return payload, None
+
+
+def _public_error(exc: BaseException) -> Optional[dict[str, Any]]:
+    """Return ``{"error", "code", "details"}`` for the ``PublicAgentError`` that
+    ``parrot.exceptions.find_public_error`` finds in ``exc`` (precedence included); None when there
+    is none. ``details`` that ``json_encoder`` cannot serialize become ``{}`` and a warning is logged.
+    Never raises."""
+    found = find_public_error(exc)
+    if found is None:
+        return None
+    details: Any = found.details
+    try:
+        json_encoder(details)
+    except Exception:  # noqa: BLE001 - bad details must never break error delivery
+        logging.getLogger(__name__).warning(
+            "Public error %r has details that cannot be serialized; sending {}", found.code
+        )
+        details = {}
+    return {"error": found.message, "code": found.code, "details": details}
+
+
+_SSE_PUMP_STOP_TIMEOUT = 5.0
+
+
+@contextlib.asynccontextmanager
+async def _sse_tool_events(
+    stream_resp: web.StreamResponse,
+    turn_id: str,
+    *,
+    transport: asyncio.Transport | None = None,
+    detach: asyncio.Event | None = None,
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """Stream the turn's tool lifecycle events as ``tool_event`` SSE frames, in real time.
+
+    On enter: subscribes ``BeforeToolCallEvent`` / ``AfterToolCallEvent`` / ``ToolCallFailedEvent`` on
+    ``get_global_registry()``, sets a lifecycle ``turn_scope`` for the body, and starts one background
+    task that writes ``_sse_frame("tool_event", _tool_event_frame(event, turn_id=turn_id, seq=n)["data"])``
+    for each event (``seq`` starts at 1 and increases by 1 per frame). When no event arrives for
+    ``KEEPALIVE_SECONDS`` the task writes the comment ``b": keep-alive\\n\\n"`` instead.
+
+    The scope is keyed by a server-minted id, never by ``turn_id``: that value comes from the client, so two
+    requests sharing it would otherwise receive each other's tool names and arguments. A call's end event
+    can be dispatched before its start event (the start is scheduled, the end is awaited), so it is held
+    until the start has been published.
+
+    Yields ``flush``: an awaitable callable that lets pending dispatch tasks run (three
+    ``asyncio.sleep(0)`` turns), waits until every queued event has been written, and stops the task.
+    After ``flush()`` returns no further ``tool_event`` frame or keep-alive is written.
+
+    Normal and error exits stop the task with a sentinel, allowing its active write to finish.
+    On timeout or cancellation the transport is aborted before the pump is cancelled.
+    When the body fails, its exception propagates even if the final flush fails; if the client cancels during
+    that flush, the body's exception is logged here because it can no longer reach the caller.
+    Every exit removes the three subscriptions. A failed frame write is logged and ends the task; it never raises into the stream loop.
+
+    When ``detach`` is set (FEAT-973: the client left), the writer task writes nothing more (no
+    ``tool_event``, no keep-alive) and ends at its next wake-up, ``_publish`` drops events instead of
+    queueing them, and ``flush`` writes nothing; the subscriptions stay until the context exits.
+    """
+    logger = logging.getLogger(__name__)
+    registry = get_global_registry()
+    queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
+    seq = 0
+    started: set[str] = set()
+    early: Dict[str, Any] = {}  # call id -> end event dispatched ahead of its start
+
+    def _publish(event: Any) -> None:
+        nonlocal seq
+        if detach is not None and detach.is_set():
+            return
+        seq += 1
+        # The shared wire formatter replaces failed-tool exception text before
+        # the event reaches any AgentTalk SSE response.
+        queue.put_nowait(_tool_event_frame(event, turn_id=turn_id, seq=seq)["data"])
+
+    async def _enqueue(event: Any) -> None:
+        call_id = event.trace_context.span_id
+        if isinstance(event, BeforeToolCallEvent):
+            started.add(call_id)
+            _publish(event)
+            if call_id in early:
+                _publish(early.pop(call_id))
+        elif call_id in started:
+            _publish(event)
+        else:
+            early[call_id] = event
+
+    async def _pump() -> None:
+        while True:
+            queued = False
+            try:
+                async with asyncio.timeout(KEEPALIVE_SECONDS):
+                    data = await queue.get()
+                queued = True
+                if data is None:
+                    queue.task_done()
+                    return
+                frame = _sse_frame("tool_event", data)
+            except TimeoutError:
+                frame = b": keep-alive\n\n"
+            if detach is not None and detach.is_set():
+                # FEAT-973 M4: the client left — write nothing more (no tool_event, no keep-alive).
+                if queued:
+                    queue.task_done()
+                return
+            try:
+                await stream_resp.write(frame)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - response failure ends this writer
+                logging.getLogger(__name__).warning("SSE tool_event write failed for turn %s: %s", turn_id, exc)
+                return
+            finally:
+                if queued:
+                    queue.task_done()
+
+    scope_id = uuid.uuid4().hex
+    predicate = in_turn_scope(scope_id)
+    sub_ids = [
+        registry.subscribe(BeforeToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(AfterToolCallEvent, _enqueue, where=predicate),
+        registry.subscribe(ToolCallFailedEvent, _enqueue, where=predicate),
+    ]
+    pump = asyncio.create_task(_pump())
+
+    stopping = False
+
+    def abort() -> None:
+        """Retire the connection before cancelling a potentially shared drain waiter."""
+        stream_resp.force_close()
+        if transport is not None:
+            # close() would wait for the write buffer to drain, which a stalled peer never allows.
+            transport.abort()
+        pump.cancel()
+
+    async def _abort_and_reap() -> None:
+        """Abort the connection and the writer task, then wait for the task without raising its outcome."""
+        abort()
+        await asyncio.gather(pump, return_exceptions=True)
+
+    async def stop() -> None:
+        """Let the current write and queued frames finish, with bounded cleanup."""
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            queue.put_nowait(None)
+        try:
+            done, _ = await asyncio.wait({pump}, timeout=_SSE_PUMP_STOP_TIMEOUT)
+        except asyncio.CancelledError:
+            await _abort_and_reap()
+            raise
+        if not done:
+            await _abort_and_reap()
+            raise TimeoutError("SSE tool-event writer did not finish before shutdown")
+        await pump
+
+    async def flush() -> None:
+        """Flush queued lifecycle events and stop their writer task."""
+        for _ in range(3):
+            await asyncio.sleep(0)
+        while early:
+            _publish(early.pop(next(iter(early))))
+        await stop()
+
+    try:
+        with lifecycle_turn_scope(scope_id):
+            yield flush
+        if not pump.done():
+            await flush()
+    except asyncio.CancelledError:
+        await _abort_and_reap()
+        raise
+    except BaseException as body_error:
+        try:
+            if not pump.done():
+                # Provider failures can precede scheduled lifecycle dispatch.
+                # Keep subscriptions alive until those events reach the writer.
+                await flush()
+        except asyncio.CancelledError:
+            logger.error("Stream failed for turn %s before client cancellation", turn_id, exc_info=body_error)
+            await _abort_and_reap()
+            raise
+        except Exception:  # noqa: BLE001 - a secondary failure must not replace the body's exception
+            logger.warning("SSE tool-event flush failed after a stream error for turn %s", turn_id, exc_info=True)
+        raise
+    finally:
+        for sid in sub_ids:
+            registry.unsubscribe(sid)
 
 
 def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequiredPayload]:
@@ -364,80 +608,19 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         strip_brain_admin_tools()
 
-    async def _filter_datasets_for_user(self, dataset_manager: Any) -> None:
-        """Filter datasets in-place using PBAC policies for the current user.
-
-        Uses ``ResourceType.DATASET`` (requires navigator-auth >= 0.19.0).
-        Falls back gracefully if PBAC or DATASET type is not available.
+    async def _filter_datasets_for_user(self, dataset_manager: Any) -> list[str]:
+        """Remove from a session catalog the datasets PBAC denies to the current user.
 
         Args:
-            dataset_manager: DatasetManager instance to filter in-place.
+            dataset_manager: Session DatasetManager, filtered in place.
+
+        Returns:
+            The names removed.
+
+        Raises:
+            DatasetPolicyError: The configured policy could not be evaluated (fail closed).
         """
-        guardian = self.request.app.get("security")
-        if guardian is None:
-            return  # PBAC not configured
-
-        if not _PBAC_DECORATORS_AVAILABLE:
-            return
-
-        # ResourceType.DATASET requires navigator-auth >= 0.19.0
-        try:
-            dataset_resource_type = ResourceType.__members__.get("DATASET")
-        except Exception:
-            dataset_resource_type = None
-
-        if dataset_resource_type is None:
-            self.logger.debug("PBAC: ResourceType.DATASET not available — skipping dataset filtering.")
-            return
-
-        dataset_names = list(dataset_manager.list_dataframes().keys())
-        if not dataset_names:
-            return
-
-        try:
-            if hasattr(guardian, "filter_resources"):
-                filtered = await guardian.filter_resources(
-                    resources=dataset_names,
-                    request=self.request,
-                    resource_type=dataset_resource_type,
-                    action="dataset:query",
-                )
-            else:
-                pdp = self.request.app.get("abac")
-                if pdp is None:
-                    return
-                evaluator = getattr(pdp, "_evaluator", None)
-                if evaluator is None:
-                    return
-                from navigator_auth.abac.policies.environment import Environment
-
-                eval_ctx = await self._build_eval_context()
-                if eval_ctx is None:
-                    return
-                filtered = evaluator.filter_resources(
-                    ctx=eval_ctx,
-                    resource_type=dataset_resource_type,
-                    resource_names=dataset_names,
-                    action="dataset:query",
-                    env=Environment(),
-                )
-            if filtered.denied:
-                self.logger.info(
-                    "PBAC filtered %d datasets for user",
-                    len(filtered.denied),
-                )
-                self.logger.debug("PBAC denied datasets: %s", filtered.denied)
-                for ds_name in filtered.denied:
-                    try:
-                        await dataset_manager.remove_dataset(ds_name)
-                    except Exception as remove_exc:
-                        self.logger.warning(
-                            "PBAC: Failed to remove dataset '%s': %s",
-                            ds_name,
-                            remove_exc,
-                        )
-        except Exception as exc:
-            self.logger.error("PBAC dataset filtering failed (fail-open): %s", exc)
+        return await filter_datasets_for_request(dataset_manager, self.request, self.logger)
 
     async def _filter_mcp_servers_for_user(self, mcp_server_configs: list) -> list:
         """Filter MCP server configs using PBAC policies for the current user.
@@ -505,6 +688,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("PBAC MCP server filtering failed (fail-open): %s", exc)
             return mcp_server_configs
 
+    async def _session_identity(self) -> Optional["PermissionContext"]:
+        """Identity ``agent.session()`` evaluates instead of the HTTP session (FEAT-975).
+
+        Default ``None`` (the HTTP session decides, as before). A host subclass that has already
+        authorized the caller (e.g. ReportBuilder's DesignTalk) overrides it. Never derive it from
+        the request body, query string or headers.
+        """
+        return None
+
     async def _build_eval_context(self) -> Any:
         """Build an EvalContext from the current request session.
 
@@ -550,6 +742,64 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return "text"
         else:
             return "json"
+
+    def _resolve_stream_format(self, stream_format: Any) -> str:
+        """Return the stream framing for this request: ``"chunked"`` or ``"sse"``.
+
+        ``stream_format`` is the value popped from the request body. A string is compared
+        case-insensitively: ``"sse"`` → ``"sse"``, ``"chunked"`` → ``"chunked"``. ``None`` falls back to
+        the ``Accept`` header: a ``text/event-stream`` media range with ``q`` above 0 → ``"sse"``,
+        otherwise ``"chunked"``. The body value wins over the header.
+
+        Raises:
+            ValueError: ``stream_format`` is neither ``None`` nor one of the two names (request input —
+                the caller answers HTTP 400). The message never repeats the client value.
+        """
+        if stream_format is None:
+
+            def split_unquoted(text: str, separator: str) -> list[str]:
+                """Split ``text`` on ``separator`` outside double-quoted strings (RFC 9110 §5.6.4)."""
+                parts: list[str] = []
+                current: list[str] = []
+                quoted = escaped = False
+                for char in text:
+                    if escaped:
+                        escaped = False
+                    elif quoted and char == "\\":
+                        escaped = True
+                    elif char == '"':
+                        quoted = not quoted
+                    elif char == separator and not quoted:
+                        parts.append("".join(current))
+                        current = []
+                        continue
+                    current.append(char)
+                parts.append("".join(current))
+                return parts
+
+            accept = self.request.headers.get("Accept", "") or ""
+            for media_range in split_unquoted(accept, ","):
+                media_type, *params = (part.strip() for part in split_unquoted(media_range, ";"))
+                if media_type.lower() != "text/event-stream":
+                    continue
+                quality = 1.0
+                for param in params:
+                    name, _, value = param.partition("=")
+                    if name.strip().lower() == "q":
+                        try:
+                            quality = float(value.strip())
+                        except ValueError:
+                            quality = 0.0
+                if quality > 0:  # NaN compares False, so it never selects SSE either
+                    return "sse"
+            return "chunked"
+
+        if isinstance(stream_format, str):
+            normalized = stream_format.strip().lower()
+            if normalized in {"chunked", "sse"}:
+                return normalized
+
+        raise ValueError("Invalid stream_format: expected 'chunked' or 'sse'")
 
     def _get_output_mode(self, request: web.Request) -> OutputMode:
         """
@@ -835,6 +1085,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "configure_llm",
             "configure_store",
             "default_tools",
+            "session",
         }
         if not method_name:
             return None
@@ -856,6 +1107,24 @@ class AgentTalk(SafeUploadMixin, BaseView):
         DatasetManager per call, so concurrent requests never see each other's catalog.
         """
         session_tool.register_dataframes(dm.get_active_dataframes(), alias_map=dm._get_alias_map())
+
+    def _public_error_response(self, exc: BaseException) -> Optional[web.Response]:
+        """Return ``self.json_response({"message", "code", "details"}, status=<found>.status)`` for the
+        public error ``_public_error`` finds in ``exc`` (same precedence and ``details`` fallback), and
+        log one WARNING without a traceback; None when there is none. Never raises. Never uses
+        ``self.error`` (navigator maps 409/422/503 to a raised 400)."""
+        try:
+            payload = _public_error(exc)
+            found = find_public_error(exc)
+            if payload is None or found is None:
+                return None
+            self.logger.warning("AgentTalk: public error %s (%s)", payload["code"], type(exc).__name__)
+            return self.json_response(
+                {"message": payload["error"], "code": payload["code"], "details": payload["details"]},
+                status=found.status,
+            )
+        except Exception:  # noqa: BLE001 - contract: never raises
+            return None
 
     async def _execute_agent_method(
         self,
@@ -908,6 +1177,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         final_kwargs = method_params | remaining_kwargs
+        # Server-only kwargs (FEAT-975): body keys AND multipart attachment fields are stripped here.
+        for server_only in ("authorized_identity", "persist_turn"):
+            if server_only in final_kwargs:
+                final_kwargs.pop(server_only)
+                self.logger.warning("Ignoring client-supplied '%s' for method %s (FEAT-975)", server_only, method_name)
         try:
             if use_background:
                 self._background_ready.set_result(
@@ -925,6 +1199,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 }
             )
         except Exception as exc:  # pylint: disable=broad-except
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.error(
                 f"Error calling method {method_name}: {exc}",
                 exc_info=True,
@@ -976,6 +1253,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except Exception as e:
             self.logger.error("Error notifying WebSocket channel: %s", e)
 
+    async def _caller_is_superuser(self) -> bool:
+        """Tell whether the request scope marks the caller as a superuser.
+
+        Uses the host-installed ``ScopeResolver`` (or the session default). Fails
+        closed: any resolver error other than an HTTP denial means "not a superuser".
+
+        Returns:
+            ``True`` only when the resolved scope has ``is_superuser`` set to ``True``.
+
+        Raises:
+            web.HTTPException: Re-raised unchanged when the resolver denies the request.
+        """
+        try:
+            scope = await get_scope_resolver(self.request.app).resolve(self.request)
+        except web.HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed, never grant the override
+            self.logger.debug("Unable to resolve request scope: %s", exc)
+            return False
+        return getattr(scope, "is_superuser", False) is True
+
     async def _get_user_session(self, data: dict) -> tuple[Union[str, None], Union[str, None]]:
         """
         Extract user_id and session_id from data or request context.
@@ -985,8 +1283,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         2. Generate new UUID (for new conversations)
         Note: We intentionally do NOT use browser session as it causes history mixing
 
-        Priority for user_id:
-        1. Explicit 'user_id' in request body / query string
+        Priority for user_id (FEAT-954):
+        1. ``request["user_id"]``, a server-side hook for host middleware.
         2. The authenticated identity, resolved backend-independently by
            ``parrot.auth.session_identity.resolve_user_id`` — ``request.user``
            (``Identity.id``) first, then the session's configured
@@ -995,6 +1293,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
            guarantee: each backend has its own ``userid_attribute`` (``id``
            on Azure, ``upn`` on ADFS, ``login`` on GitHub, ...), and nothing
            in navigator-auth ever sets ``request["user_id"]``.
+
+        A ``user_id`` in the request body / query string is always removed from
+        ``data``. One that differs from the identity above is honoured only for
+        a superuser (see ``_caller_is_superuser``); otherwise it is ignored and
+        a warning is logged, so a caller cannot act as another user.
 
         The returned ``user_id`` is always a ``str`` (or ``None``):
         ``Identity.id`` is typed ``Any`` and is an ``int`` primary key for
@@ -1008,13 +1311,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """
         # ``request["user_id"]`` is not set by navigator-auth; it is kept as a
         # hook for host apps whose own middleware populates it.
-        user_id = data.pop("user_id", None) or self.request.get("user_id", None)
+        requested_user_id = data.pop("user_id", None)
         session_id = data.pop("session_id", None)
         request_session = None
         with contextlib.suppress(AttributeError):
             request_session = self.request.session or await get_session(self.request)
-        if not user_id:
-            user_id = resolve_user_id(self.request, request_session)
+        user_id = self.request.get("user_id", None) or resolve_user_id(self.request, request_session)
+        if requested_user_id not in (None, "") and str(requested_user_id) != str(user_id):
+            # A client-chosen identity is an impersonation request: superusers only.
+            if await self._caller_is_superuser():
+                user_id = requested_user_id
+            else:
+                self.logger.warning("Ignoring client-supplied user_id for agent request")
         # Generate new session_id if not provided by client (never use browser session)
         if not session_id:
             session_id = uuid.uuid4().hex
@@ -1080,6 +1388,278 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Error retrieving agent %s: %s", agent_name, exc)
             return self.error(f"Error retrieving agent: {exc}", status=500), False
         return agent, False
+
+    def _validate_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Union[web.Response, DatasetContextRequest]:
+        """Validate the dataset-context keys of a PATCH body without changing any state.
+
+        Args:
+            agent: Agent targeted by the request.
+            data: PATCH body, mutated to remove dataset-context keys.
+            request_session: Request-scoped session storage.
+
+        Returns:
+            The validated request, or an HTTP error response.
+        """
+        raw = {key: data.pop(key) for key in ("dataset_context", "query_slugs") if key in data}
+        # A body that also configures tools may carry the keys the tool branch reads (session_id, ...).
+        has_tool_keys = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
+        unknown = [] if has_tool_keys else sorted(str(key) for key in data)
+        if unknown:
+            return self.json_response(
+                {"error": "Invalid dataset context request", "detail": f"Unknown keys: {', '.join(unknown)}"},
+                status=400,
+            )
+        try:
+            request_body = DatasetContextRequest(**raw)
+        except ValidationError as exc:
+            errors = exc.errors(include_url=False, include_input=False, include_context=False)
+            return self.json_response({"error": "Invalid dataset context request", "detail": errors}, status=400)
+
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return self.error(
+                f"Agent '{agent.name}' has no DatasetManager; dataset contexts need a PandasAgent.", status=400
+            )
+        if request_session is None:
+            return self.error("A user session is required to configure a dataset context.", status=400)
+
+        requested = request_body.dataset_context
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+        if requested is not None and requested not in declared:
+            return self.error(f"Agent '{agent.name}' declares no dataset context '{requested}'.", status=404)
+        return request_body
+
+    def _refuse_dataset_request(self, agent: AbstractBot, exc: Exception) -> web.Response:
+        """Return the 503 answer for a dataset policy that could not be applied."""
+        self.logger.error("Refusing dataset request for agent '%s': %s", agent.name, exc)
+        return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
+
+    async def _setup_dataset_context(
+        self, agent: AbstractBot, request_body: DatasetContextRequest, request_session: Any
+    ) -> Union[web.Response, Dict[str, Any]]:
+        """Activate a dataset context and add query slugs from a validated PATCH body.
+
+        Args:
+            agent: Agent whose session dataset manager will be configured.
+            request_body: Request validated by :meth:`_validate_dataset_context`.
+            request_session: Request-scoped session storage.
+
+        Returns:
+            A context summary or an HTTP error response.
+        """
+        handler = self.user_objects_handler
+        previous = handler.get_active_dataset_context(request_session, agent.name)
+        if request_body.clears_context:
+            context = None
+        elif request_body.dataset_context is not None:
+            context = request_body.dataset_context
+        else:
+            declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+            context = previous if previous in declared else None
+
+        try:
+            dataset_manager = await handler.configure_dataset_manager(
+                request_session, agent, agent_name=agent.name, context=context
+            )
+            # Before any change: a policy that cannot be evaluated must leave the session as it was.
+            await self._filter_datasets_for_user(dataset_manager)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+        except DatasetPolicyError as exc:
+            return self._refuse_dataset_request(agent, exc)
+
+        pointer = previous
+        if request_body.clears_context or request_body.dataset_context is not None or context != previous:
+            pointer = context
+            handler.set_active_dataset_context(request_session, agent.name, pointer)
+        added, skipped = handler.add_query_slugs(
+            dataset_manager,
+            request_body.query_slugs,
+            request_session=request_session,
+            agent_name=agent.name,
+            context=context,
+        )
+        try:
+            denied = set(await self._filter_datasets_for_user(dataset_manager)) if added else set()
+        except DatasetPolicyError as exc:
+            for name in added:
+                dataset_manager.remove(name)
+                handler.forget_query_slug(request_session, agent.name, context, name)
+            if pointer != previous:
+                handler.set_active_dataset_context(request_session, agent.name, previous)
+            return self._refuse_dataset_request(agent, exc)
+        skipped += [name for name in added if name in denied]
+        added = [name for name in added if name not in denied]
+        self.logger.info(
+            "Dataset context '%s' active for agent '%s' (%d added slugs).", context, agent.name, len(added)
+        )
+        return {
+            "agent": agent.name,
+            "dataset_context": context,
+            "datasets": list(dataset_manager._datasets),
+            "added_query_slugs": added,
+            "skipped_query_slugs": skipped,
+            "message": "Dataset context saved to session.",
+        }
+
+    async def _resolve_dataset_context(
+        self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
+    ) -> Optional[str]:
+        """Pop and resolve a POST dataset context against the agent's declarations.
+
+        Args:
+            agent: Agent receiving the turn.
+            data: POST body, mutated to remove ``dataset_context``.
+            request_session: Request-scoped session storage.
+
+        Raises:
+            ValueError: The explicit context has an invalid name.
+            UnknownDatasetContextError: The explicit context is not declared by the agent.
+
+        Returns:
+            The effective context name, or ``None`` for the default catalog.
+        """
+        requested = data.pop("dataset_context", None)
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return None
+
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None) or {}
+        if requested is not None:
+            if not isinstance(requested, str) or re.fullmatch(CONTEXT_NAME_PATTERN, requested) is None:
+                raise ValueError("Invalid dataset context.")
+            if requested not in declared:
+                raise UnknownDatasetContextError(f"Agent '{agent.name}' declares no dataset context '{requested}'.")
+            return requested
+
+        if not declared:
+            return None
+
+        active = self.user_objects_handler.get_active_dataset_context(request_session, agent.name)
+        if active is not None and active not in declared:
+            self.user_objects_handler.set_active_dataset_context(request_session, agent.name, None)
+            self.logger.info("Cleared stale dataset context '%s' for agent '%s'.", active, agent.name)
+            return None
+        return active
+
+    async def _suspended_dataset_context(
+        self, agent: AbstractBot, hitl_response: Any, fallback: Optional[str]
+    ) -> Optional[str]:
+        """Return the dataset context of the suspended turn a resume answers.
+
+        Args:
+            agent: Agent receiving the resume.
+            hitl_response: The ``hitl_response`` body; its ``turn_id`` is the interaction id.
+            fallback: Context to use when no suspended state of this agent is found.
+
+        Returns:
+            The recorded context, or ``None`` for the default catalog.
+        """
+        declared = getattr(getattr(agent, "_dataset_manager", None), "contexts", None)
+        interaction_id = hitl_response.get("turn_id") if isinstance(hitl_response, dict) else None
+        if not isinstance(declared, dict) or not declared or not interaction_id:
+            return fallback
+        try:
+            from parrot.human import get_default_human_manager  # noqa: PLC0415
+            from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
+
+            manager = get_default_human_manager()
+            if manager is None:
+                return fallback
+            suspended = await SuspendedExecutionStore(await manager._get_redis()).load(str(interaction_id))
+        except Exception as exc:  # noqa: BLE001 - the resume itself reports an unreachable store.
+            self.logger.warning("Could not read the dataset context of interaction %s: %s", interaction_id, exc)
+            return fallback
+        if suspended is None or suspended.bot_name != agent.name:
+            return fallback
+        return suspended.dataset_context if suspended.dataset_context in declared else None
+
+    async def _bind_session_datasets(
+        self,
+        agent: AbstractBot,
+        request_session: Any,
+        dataset_context: Optional[str],
+        turn_scope: contextlib.ExitStack,
+        *,
+        evict_tables: bool = True,
+    ) -> None:
+        """Bind this request's session datasets and REPL to a PandasAgent until ``turn_scope`` closes.
+
+        Does nothing for other agents. The caller holds the agent's HTTP request lock.
+
+        Args:
+            agent: Agent receiving the turn.
+            request_session: Request-scoped session storage.
+            dataset_context: Effective dataset context, or ``None`` for the default catalog.
+            turn_scope: Exit stack that unbinds the catalog and restores the REPL tool.
+            evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
+        """
+        # Import PandasAgent here to avoid circular imports
+        from ..bots.data import PandasAgent
+
+        if not isinstance(agent, PandasAgent):
+            return
+        user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
+            request_session, agent, agent_name=agent.name, context=dataset_context
+        )
+        if user_dataset_manager:
+            # PBAC dataset filtering — remove denied datasets before agent receives them
+            await self._filter_datasets_for_user(user_dataset_manager)
+            # Bind the session DatasetManager to this request only. Attaching it to the shared agent
+            # let a concurrent request read it, or restore the agent's own over it mid-turn.
+            turn_scope.enter_context(agent.session_dataset_manager_scope(user_dataset_manager))
+            # Its callbacks still target the previous turn's discarded REPL clone; silence them for the
+            # eviction below. This request's callbacks are wired once its clone exists.
+            user_dataset_manager.set_on_change(_ignore_dataset_change)
+            # Evict table source DataFrames from the previous turn.
+            # Table sources hold query-specific data (columns/filters vary
+            # per SQL) so the LLM must call fetch_dataset again with a
+            # fresh SQL appropriate to the new question.
+            evicted = user_dataset_manager.evict_table_sources() if evict_tables else 0
+            self.logger.debug(
+                "Bound session DatasetManager to this request on agent '%s' "
+                "(%d datasets, evicted %d stale table sources).",
+                agent.name,
+                len(user_dataset_manager.list_dataframes()),
+                evicted,
+            )
+
+        # Create session-isolated PythonPandasTool so concurrent requests
+        # don't share/overwrite each other's DataFrames in locals/globals.
+        session_pandas_tool = None
+        original_pandas_tool = agent._get_python_pandas_tool()
+        if original_pandas_tool:
+            dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
+            session_pandas_tool = original_pandas_tool.create_session_clone(
+                dataset_manager=dm,
+            )
+            # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
+            turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
+            if not getattr(agent, "_dataset_router_enabled", False):
+                # Router-enabled agents (FEAT-931) hand the clone to the model per request. Other agents
+                # have the shared tool registered, so serve its calls from the clone in this context.
+                turn_scope.enter_context(original_pandas_tool.redirect_to(session_pandas_tool))
+            # Point the sync callback and repl_locals at the session tool
+            if dm:
+                dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
+                dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
+            self.logger.debug(
+                "Created session-isolated PythonPandasTool for agent '%s'.",
+                agent.name,
+            )
+        if user_dataset_manager:
+            # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
+            # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
+            if session_pandas_tool is not None:
+                self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
+            else:
+                # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
+                user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
+                user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
 
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
@@ -1410,7 +1990,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """Inner implementation of _handle_hitl_resume (ContextVar already set)."""
         # Lazy imports — keep module-level free of parrot.human dependency.
         from parrot.human import get_default_human_manager as _gm  # noqa: PLC0415
-        from parrot.human.models import HumanResponse, InteractionType  # noqa: PLC0415
+        from parrot.human.models import HumanResponse, InteractionStatus, InteractionType  # noqa: PLC0415
         from parrot.human.suspended_store import SuspendedExecutionStore  # noqa: PLC0415
 
         # ── 1. Parse hitl_response body ──────────────────────────────────
@@ -1504,13 +2084,43 @@ class AgentTalk(SafeUploadMixin, BaseView):
             respondent=respondent,
             response_type=response_type,
             value=value,
+            response_id=hitl_response.get("response_id"),
+            delivery_id=hitl_response.get("delivery_id"),
         )
-        await hitl_manager.receive_response(human_response)
+        try:
+            await hitl_manager.receive_response(human_response)
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         self.logger.info(
             "AgentTalk resume: recorded response for interaction %s by %s",
             interaction_id,
             respondent,
         )
+
+        # A recorded submission is not necessarily a winning answer. Partial,
+        # ignored, and escalating responses must leave the suspended tool loop
+        # available for the eventual terminal result.
+        result = await hitl_manager.get_result(interaction_id)
+        if result is None:
+            return web.json_response(
+                {"status": "pending", "interaction_id": interaction_id},
+                status=202,
+            )
+        # Another outcome (a timeout, or a concurrent responder) may have won
+        # between the tombstone check above and this submission.
+        lost = result.status != InteractionStatus.COMPLETED or (
+            (bool(result.responses) or result.escalated)
+            and all(item.response_id != human_response.response_id for item in result.responses)
+        )
+        if lost:
+            return web.json_response(
+                {"status": "already_answered", "interaction_id": interaction_id},
+                status=200,
+            )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
         redis_client = await hitl_manager._get_redis()
@@ -1540,26 +2150,73 @@ class AgentTalk(SafeUploadMixin, BaseView):
             suspended.tool_call_id,
         )
 
-        # Delete the suspended-state blob BEFORE calling agent.resume().
-        # If resume raises, the tombstone prevents a duplicate resume attempt —
-        # which is the correct conservative behaviour (one-shot guarantee).
-        await sus_store.delete(interaction_id)
-
         try:
-            async with agent.session(
-                session_id=suspended.session_id,
-                user_id=suspended.user_id or user_id,
-            ) as bot:
-                ai_message = await bot.resume(
-                    session_id=suspended.session_id,
-                    user_input=str(value) if value is not None else "",
-                    state=resume_state,
+            resume_context: HitlMessageContext | None = None
+            resume_journal = None
+            if (
+                interaction_alive.correlation_id is not None
+                and interaction_alive.source_message_id is not None
+                and interaction_alive.source_message_received_at is not None
+                and interaction_alive.source_agent is not None
+            ):
+                resume_context = HitlMessageContext(
+                    correlation_id=interaction_alive.correlation_id,
+                    source_message_id=interaction_alive.source_message_id,
+                    received_at=interaction_alive.source_message_received_at,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
                 )
+                resume_journal = await hitl_manager.get_event_journal()
+
+            # Terminal ownership and trusted context are established before
+            # consuming the one-shot suspended state.
+            await sus_store.delete(interaction_id)
+
+            if resume_context is None:
+                async with agent.session(
+                    session_id=suspended.session_id,
+                    user_id=suspended.user_id or user_id,
+                ) as bot:
+                    ai_message = await bot.resume(
+                        session_id=suspended.session_id,
+                        user_input=str(value) if value is not None else "",
+                        state=resume_state,
+                    )
+            else:
+                async with hitl_message_scope(
+                    resume_journal,
+                    question=interaction_alive.question,
+                    source_agent=interaction_alive.source_agent,
+                    user_id=interaction_alive.originator,
+                    session_id=interaction_alive.session_id,
+                    channel=interaction_alive.channel,
+                    resume_context=resume_context,
+                ):
+                    async with agent.session(
+                        session_id=suspended.session_id,
+                        user_id=suspended.user_id or user_id,
+                    ) as bot:
+                        ai_message = await bot.resume(
+                            session_id=suspended.session_id,
+                            user_input=str(value) if value is not None else "",
+                            state=resume_state,
+                        )
         except HumanInteractionInterrupt:
             # A second ask_human during resume → let the TASK-1382 catch handle it
-            # by re-raising (the caller AgentTalk.post except block will catch it).
+            # by re-raising (the suspend handler of AgentTalk._post_with_agent catches it).
             raise
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
         except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is not None:
+                return public
             self.logger.exception(
                 "AgentTalk resume: agent.resume failed for session %s: %s",
                 suspended.session_id,
@@ -1625,6 +2282,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
         - When ``stream=true``: HTTP chunked ``text/plain`` response.  Text
           chunks arrive progressively; the final chunk (after a ``\\n\\x00``
           separator) is a JSON object with the AIMessage metadata envelope.
+        - ``stream_format`` (``"chunked"`` default | ``"sse"``, case-insensitive) or
+          ``Accept: text/event-stream`` selects Server-Sent Events (``X-Parrot-Stream: sse``) with the events
+          chunk, tool_event, message, auth_required, suggestions, done / error; the body field wins; any other
+          value → HTTP 400.
         """
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
@@ -1638,12 +2299,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if pbac_denied is not None:
             return pbac_denied
 
+        await enforce_agent_talk_rate_limit(self.request)
+
         try:
             attachments, data = await self.handle_upload()
         except web.HTTPUnsupportedMediaType:
             # if no file is provided, then is a JSON request:
             data = await self.request.json()
             attachments = {}
+
+        # Vector-search arguments are client input on every path below.
+        if isinstance(data, dict):
+            sanitize_search_params(data)
 
         # Method for extract session and user information:
         user_id, user_session = await self._get_user_session(data)
@@ -1663,33 +2330,59 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent_name = self._get_agent_name(data) or "<unknown>"
             return self.error(f"Agent '{agent_name}' not found.", status=404)
         agent: AbstractBot = agent_or_response
-        continuation = self._run_agent_request(
-            agent,
-            data=data,
-            attachments=attachments,
-            qs=qs,
-            method_name=method_name,
-            user_id=user_id,
-            user_session=user_session,
-            request_session=request_session,
-            is_user_bot=is_user_bot,
-        )
-        if method_name and data.get("background", False):
-            # The acknowledgement is published only after method validation.
-            # The task owns the complete session/lock lifetime after responding.
-            self._background_ready = asyncio.get_running_loop().create_future()
-            task = asyncio.create_task(continuation)
-            _BACKGROUND_AGENT_REQUESTS.add(task)
-            task.add_done_callback(self._finish_background_request)
-            try:
-                return await asyncio.shield(self._background_ready)
-            except asyncio.CancelledError:
-                # The continuation still owns its lock/session. If its caller
-                # disconnected before acknowledgement, nobody will await a
-                # later setup failure: explicitly observe that future.
-                self._background_ready.add_done_callback(self._observe_abandoned_background_request)
-                raise
-        return await continuation
+
+        async def continue_request() -> web.Response:
+            """Run the parsed request while preserving its ingress context."""
+
+            continuation = self._run_agent_request(
+                agent,
+                data=data,
+                attachments=attachments,
+                qs=qs,
+                method_name=method_name,
+                user_id=user_id,
+                user_session=user_session,
+                request_session=request_session,
+                is_user_bot=is_user_bot,
+            )
+            if method_name and data.get("background", False):
+                # The acknowledgement is published only after method validation.
+                # The task owns the complete session/lock lifetime after responding.
+                self._background_ready = asyncio.get_running_loop().create_future()
+                task = asyncio.create_task(continuation)
+                _BACKGROUND_AGENT_REQUESTS.add(task)
+                task.add_done_callback(self._finish_background_request)
+                try:
+                    return await asyncio.shield(self._background_ready)
+                except asyncio.CancelledError:
+                    # The continuation still owns its lock/session. If its caller
+                    # disconnected before acknowledgement, nobody will await a
+                    # later setup failure: explicitly observe that future.
+                    self._background_ready.add_done_callback(self._observe_abandoned_background_request)
+                    raise
+            return await continuation
+
+        question = data.get("query")
+        journal = getattr(agent, "_hitl_journal", None)
+        if data.get("hitl_response") is not None or journal is None or not isinstance(question, str):
+            return await continue_request()
+
+        try:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=agent.name,
+                user_id=resolve_user_id(self.request, request_session),
+                session_id=user_session,
+                channel="web",
+            ):
+                return await continue_request()
+        except HitlAuditUnavailable:
+            self.logger.exception("AgentTalk ingress audit failed before request execution")
+            return web.json_response(
+                {"status": "error", "message": "HITL audit unavailable"},
+                status=503,
+            )
 
     def _observe_abandoned_background_request(self, future: asyncio.Future[web.Response]) -> None:
         """Retrieve setup errors after the HTTP acknowledgement waiter leaves."""
@@ -1721,31 +2414,79 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Background agent request returned HTTP %s", response.status)
 
     async def _run_agent_request(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
-        """Serialize HTTP users of a bot and restore exact tool/client bindings."""
+        """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
+
+        Leases the instance of ``(tenant, agent, user, session)`` from the ``BotManager``, runs the request
+        against it under that instance's own lock and releases the lease in ``finally`` — so streaming,
+        background tasks, cancellation and HITL pauses all release. Falls back to the shared ``agent`` when no
+        scoped instance applies (user bot, opt-out, anonymous caller, no manager). A per-user cap answers 429
+        and a failed scoped build 503; neither falls back to the shared bot.
+        """
+        from ..manager.manager import ScopedBotBuildError
+        from ..manager.scoped import ScopedBotLimitError
+
+        try:
+            entry = await self._lease_scoped_agent(
+                agent,
+                user_id=kwargs.get("user_id"),
+                user_session=kwargs.get("user_session"),
+                is_user_bot=bool(kwargs.get("is_user_bot")),
+            )
+        except ScopedBotLimitError as exc:
+            return web.json_response(
+                {"error": "Too many active conversations for this agent. Retry later."},
+                status=429,
+                headers={"Retry-After": str(exc.retry_after), "Cache-Control": "no-store"},
+            )
+        except ScopedBotBuildError:
+            self.logger.exception("Scoped instance of agent '%s' could not be built", agent.name)
+            return web.json_response(
+                {"error": "The agent is temporarily unavailable."},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        target = entry.bot if entry is not None else agent
+        try:
+            return await self._run_locked(target, **kwargs)
+        finally:
+            if entry is not None:
+                await self.request.app.get("bot_manager").release_scoped_bot(entry)
+
+    async def _run_locked(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+        """Serialize HTTP users of a bot instance and restore exact tool/client bindings."""
         lock = getattr(agent, "_http_request_lock", None)
         if lock is None:
             # No await between lookup and assignment: all handlers for this bot
             # use the same lock, including requests using the default manager.
             lock = agent._http_request_lock = asyncio.Lock()
         async with lock:
-            original_manager = agent.tool_manager
-            original_enabled = agent.enable_tools
-            client = getattr(agent, "_llm", None)
-            missing = object()
-            client_manager = getattr(client, "tool_manager", missing)
-            client_enabled = getattr(client, "enable_tools", missing)
-            try:
-                return await self._post_with_agent(agent, **kwargs)
-            finally:
-                agent.tool_manager = original_manager
-                agent.enable_tools = original_enabled
-                if client is not None:
-                    for name, value in (("tool_manager", client_manager), ("enable_tools", client_enabled)):
-                        if value is missing:
-                            with contextlib.suppress(AttributeError):
-                                delattr(client, name)
-                        else:
-                            setattr(client, name, value)
+            # The request may swap the user's tool manager in; callers outside it keep the shared one.
+            # Every client that runs the agent's tools is bound, a model-switching secondary included.
+            with local_attributes(*tool_manager_targets(agent)):
+                try:
+                    return await self._post_with_agent(agent, **kwargs)
+                except DatasetPolicyError as exc:
+                    self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
+                    return self.json_response({"error": POLICY_ERROR_MESSAGE}, status=503)
+
+    async def _lease_scoped_agent(
+        self, agent: AbstractBot, *, user_id: Optional[str], user_session: Optional[str], is_user_bot: bool
+    ) -> "ScopedBotEntry | None":
+        """Build the HTTP ``UserContext`` (channel ``"http"``, server-resolved tenant) and lease the scope.
+
+        Returns None for a user bot or when no BotManager is installed. The tenant comes only from
+        ``resolve_request_tenant(app, request)``; a denying resolver's ``HTTPException`` propagates.
+        """
+        if is_user_bot:
+            return None
+        manager = self.request.app.get("bot_manager")
+        if manager is None:
+            return None
+        tenant = await resolve_request_tenant(self.request.app, self.request)
+        user_context = UserContext(
+            channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant
+        )
+        return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
         self,
@@ -1767,6 +2508,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
+        if "persist_turn" in data:
+            data.pop("persist_turn")
+            self.logger.warning("Ignoring client-supplied 'persist_turn' for agent %s (FEAT-975)", agent_name)
+        explicit_context = data.get("dataset_context") is not None
+        try:
+            dataset_context = await self._resolve_dataset_context(agent, data, request_session)
+        except UnknownDatasetContextError as exc:
+            return self.error(str(exc), status=404)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
         tenant = await resolve_request_tenant(app, self.request)
 
         # Load user's tool_manager from session (configured via PATCH).
@@ -1806,8 +2557,17 @@ class AgentTalk(SafeUploadMixin, BaseView):
         query = data.pop("query", None)
         # task background:
         use_background = data.pop("background", False)
-        # Chunked HTTP streaming (no SSE/WS/NDJSON):
+        # HTTP streaming: chunked text/plain (default) or Server-Sent Events (FEAT-952):
         use_stream = data.pop("stream", False)
+        # FEAT-952: framing selector, popped unconditionally so it never reaches the bot; a client "sse" key would
+        # collide with the explicit sse= keyword passed to _handle_stream_response next to **data.
+        # Validate before JSON-only and HITL branches too: invalid selectors are always HTTP 400.
+        stream_format = data.pop("stream_format", None)
+        data.pop("sse", None)
+        try:
+            stream_framing = self._resolve_stream_format(stream_format)
+        except ValueError as exc:
+            return self.error(str(exc), status=400)
 
         # Determine output mode
         # output_mode = self._get_output_mode(self.request)
@@ -1849,17 +2609,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # FEAT-204: HITL resume branch — detect hitl_response tag in the body.
         # Shape: {"hitl_response": {"turn_id": "<interaction_id>", "value": ...,
         #                           "response_type": "<optional>"}}
-        # Handled BEFORE bot.ask() so the resume can run to a success reply
-        # on the same request that carries the human's answer.
+        # Handled BEFORE bot.ask() (in the turn's try block below) so the resume can
+        # run to a success reply on the same request that carries the human's answer.
         hitl_response = data.pop("hitl_response", None)
-        if hitl_response is not None:
-            return await self._handle_hitl_resume(
-                hitl_response=hitl_response,
-                agent=agent,
-                session_id=session_id,
-                user_id=user_id,
-                request_session=request_session,
-            )
+        if hitl_response is not None and not explicit_context:
+            # FEAT-949: the resumed tool loop reads the same session catalog a normal turn would.
+            dataset_context = await self._suspended_dataset_context(agent, hitl_response, dataset_context)
 
         # FEAT-197: Infographic mode is not compatible with streaming — the
         # final envelope must carry the signed URL atomically.
@@ -1872,10 +2627,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         format_kwargs = data.pop("format_kwargs", {})
         response = None
 
-        # Extract Custom LLM
-        if llm := data.pop("llm", None):
-            # TODO: check if is a supported LLM and configure it for the agent
-            pass
+        # Custom LLM: honoured only for a superuser or an agent that opts in (FEAT-956).
+        await restrict_llm_override(self.request, agent, data)
+        llm = data.pop("llm", None)
 
         # Extract ws_channel_id for notification
         ws_channel_id = data.pop("ws_channel_id", None)
@@ -1889,9 +2643,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
         _ws_originals = {}
         original_tool_manager = agent.tool_manager
         original_enable_tools = agent.enable_tools
-        user_dataset_manager = None
-        original_pandas_tool = None
-        session_pandas_tool = None
         upload_errors = None
         turn_auth = None
         turn_scope = contextlib.ExitStack()
@@ -1928,73 +2679,32 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     user_tool_manager.tool_count(),
                 )
 
-            # Configure session-scoped DatasetManager for PandasAgent
-            # Import PandasAgent here to avoid circular imports
-            from ..bots.data import PandasAgent
-
-            if isinstance(agent, PandasAgent):
-                user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-                    request_session, agent, agent_name=agent.name
+            if hitl_response is not None:
+                # The resumed tool loop runs with the user's tools, as the suspended turn did. A second
+                # ask_human during it is suspended by the HumanInteractionInterrupt handler below, with
+                # this resume's dataset context.
+                await self._bind_session_datasets(
+                    agent, request_session, dataset_context, turn_scope, evict_tables=False
                 )
-                if user_dataset_manager:
-                    # PBAC dataset filtering — remove denied datasets before agent receives them
-                    await self._filter_datasets_for_user(user_dataset_manager)
-                    # Bind the session DatasetManager to this request only. Attaching it to the shared agent
-                    # let a concurrent request read it, or restore the agent's own over it mid-turn.
-                    turn_scope.enter_context(agent.session_dataset_manager_scope(user_dataset_manager))
-                    # Its callbacks still target the previous turn's discarded REPL clone; silence them for the
-                    # eviction below. This request's callbacks are wired once its clone exists.
-                    user_dataset_manager.set_on_change(_ignore_dataset_change)
-                    # Evict table source DataFrames from the previous turn.
-                    # Table sources hold query-specific data (columns/filters vary
-                    # per SQL) so the LLM must call fetch_dataset again with a
-                    # fresh SQL appropriate to the new question.
-                    evicted = user_dataset_manager.evict_table_sources()
-                    self.logger.debug(
-                        "Bound session DatasetManager to this request on agent '%s' "
-                        "(%d datasets, evicted %d stale table sources).",
-                        agent.name,
-                        len(user_dataset_manager.list_dataframes()),
-                        evicted,
-                    )
+                return await self._handle_hitl_resume(
+                    hitl_response=hitl_response,
+                    agent=agent,
+                    session_id=session_id,
+                    user_id=user_id,
+                    request_session=request_session,
+                )
 
-            # Create session-isolated PythonPandasTool so concurrent requests
-            # don't share/overwrite each other's DataFrames in locals/globals.
-            if isinstance(agent, PandasAgent):
-                original_pandas_tool = agent._get_python_pandas_tool()
-                if original_pandas_tool:
-                    dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
-                    session_pandas_tool = original_pandas_tool.create_session_clone(
-                        dataset_manager=dm,
-                    )
-                    if getattr(agent, "_dataset_router_enabled", False):
-                        # FEAT-931: router-enabled agents keep data tools out of the persistent registry.
-                        # The clone is bound to this request only and restored when turn_scope closes.
-                        turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
-                    else:
-                        # Swap in the ToolManager
-                        agent.tool_manager._tools[session_pandas_tool.name] = session_pandas_tool
-                    # Point the sync callback and repl_locals at the session tool
-                    if dm:
-                        dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
-                        dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
-                    self.logger.debug(
-                        "Created session-isolated PythonPandasTool for agent '%s'.",
-                        agent.name,
-                    )
-                if user_dataset_manager:
-                    # Load this session's frames into the request's REPL clone. dataframes, df_metadata, Prophet and
-                    # the prompt catalog already read the bound session DatasetManager; the shared agent is untouched.
-                    if session_pandas_tool is not None:
-                        self._sync_session_pandas(session_pandas_tool, user_dataset_manager)
-                    else:
-                        # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
-                        user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
-                        user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
+            await self._bind_session_datasets(agent, request_session, dataset_context, turn_scope)
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
-            async with agent.session(request=self.request, app=app, user_id=user_id, session_id=user_session) as bot:
+            async with agent.session(
+                request=self.request,
+                app=app,
+                user_id=user_id,
+                session_id=user_session,
+                authorized_identity=await self._session_identity(),
+            ) as bot:
                 if method_name:
                     return await self._execute_agent_method(
                         bot=bot,
@@ -2029,6 +2739,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         client_message_id=client_message_id,
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
+                        sse=(stream_framing == "sse"),
                         tenant=tenant,
                         **data,
                     )
@@ -2110,6 +2821,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             form_schema = None
             default_response = None
             deadline = None
+            delivery_id = None
             try:
                 # Lazy imports to avoid module-level dependency on parrot.human
                 # (which would prevent agent.py from loading in environments
@@ -2129,6 +2841,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         agent_name=_agent_name,
                         tool_call_id=exc.tool_call_id or "",
                         messages=exc.messages or [],
+                        dataset_context=dataset_context,
+                        bot_name=agent.name if agent else None,
                     )
                     # 2. Rehydrate the HumanInteraction for type/options/schema.
                     interaction_obj = await hitl_manager._load_interaction(interaction_id)
@@ -2156,6 +2870,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         interaction_id,
                         ttl,
                     )
+                    # The root interaction carries no attempt ID: read the dispatch mapping.
+                    delivery_id = await hitl_manager.delivery_id_for(interaction_id)
                 else:
                     self.logger.warning(
                         "AgentTalk: no HITL manager or interaction_id — " "PausedEnvelope will have minimal data"
@@ -2191,16 +2907,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 default_response=default_response,
                 deadline=deadline,
                 source_agent=_agent_name or None,
+                delivery_id=delivery_id,
             )
             return web.json_response(paused.model_dump(), status=200)
+        except Exception as exc:
+            public = self._public_error_response(exc)
+            if public is None:
+                raise
+            return public
         finally:
-            # Restore session-isolated PythonPandasTool
-            if original_pandas_tool and session_pandas_tool and not getattr(agent, "_dataset_router_enabled", False):
-                agent.tool_manager._tools[original_pandas_tool.name] = original_pandas_tool
-                self.logger.debug(
-                    "Restored agent '%s' original PythonPandasTool.",
-                    agent.name,
-                )
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
                 agent.tool_manager = original_tool_manager
@@ -2265,12 +2980,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
     async def patch(self):
         """
-        PATCH /api/v1/agents/chat/{agent_id} — PBAC-guarded via agent:configure.
+        PATCH /api/v1/agents/chat/{agent_id} — configure dataset contexts and tools.
 
-        Configures the agent's tool manager and/or refreshes agent data.
-        Access is checked against PBAC policies for the ``agent:configure``
-        action.  If PBAC is not configured, access is allowed (backward
-        compatible).
+        A body containing only dataset-context keys uses the ``agent:chat``
+        PBAC action. Tool configuration, mixed, and refresh requests use
+        ``agent:configure``. If PBAC is not configured, access is allowed.
 
         Tool configuration request body::
 
@@ -2291,17 +3005,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         the key ``{agent_id}_tool_manager`` and will be used by subsequent
         POST requests for this agent.
 
-        If no tool/MCP configuration keys are present, falls through to
-        the existing ``refresh_data`` logic.
+        Dataset-context keys are ``dataset_context`` and ``query_slugs``. If
+        no recognized configuration keys are present, the existing
+        ``refresh_data`` logic runs.
         """
         agent_name = self.request.match_info.get("agent_id", None)
         if not agent_name:
             return self.error("Missing Agent Name.", status=400)
 
-        # PBAC agent access guard — agent:configure action
+        try:
+            data = await self.request.json()
+        except Exception:
+            data = {}
+        # A non-object body carries no configuration keys; it is left as sent for the refresh branch.
+        keys = data if isinstance(data, dict) else {}
+        has_tool_config = any(key in keys for key in ("tools", "mcp_servers", "tool_config"))
+        has_dataset_context = any(key in keys for key in ("dataset_context", "query_slugs"))
+
+        # PBAC agent access guard — chat for dataset-only requests, configure otherwise
         pbac_denied = await self._check_pbac_agent_access(
             agent_id=agent_name,
-            action="agent:configure",
+            action="agent:chat" if has_dataset_context and not has_tool_config else "agent:configure",
         )
         if pbac_denied is not None:
             return pbac_denied
@@ -2311,11 +3035,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return self.json_response({"error": "BotManager is not installed."}, status=500)
 
         try:
-            data = await self.request.json()
-        except Exception:
-            data = {}
-
-        try:
             agent: AbstractBot = await manager.get_bot(agent_name)
             if not agent:
                 return self.error(f"Agent '{agent_name}' not found.", status=404)
@@ -2323,8 +3042,23 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.error("Error retrieving agent %s: %s", agent_name, e)
             return self.error(f"Error retrieving agent: {e}", status=500)
 
+        # --- Dataset context branch (FEAT-949) ---
+        dataset_request: Optional[DatasetContextRequest] = None
+        if has_dataset_context:
+            request_session = None
+            with contextlib.suppress(AttributeError):
+                request_session = self.request.session or await get_session(self.request)
+            validated = self._validate_dataset_context(agent, data, request_session)
+            if isinstance(validated, web.Response):
+                return validated
+            dataset_request = validated
+            if not has_tool_config:
+                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                if isinstance(dataset_result, web.Response):
+                    return dataset_result
+                return self.json_response(dataset_result, status=200)
+
         # --- Tool / MCP configuration branch ---
-        has_tool_config = any(key in data for key in ("tools", "mcp_servers", "tool_config"))
         if has_tool_config:
             request_session = None
             with contextlib.suppress(AttributeError):
@@ -2344,6 +3078,12 @@ class AgentTalk(SafeUploadMixin, BaseView):
             if tool_manager and isinstance(tool_manager, ToolManager):
                 summary["tool_count"] = tool_manager.tool_count()
                 summary["tools"] = list(tool_manager.list_tools())
+            if dataset_request is not None:
+                # Committed only after the tool branch succeeded, so a failed PATCH leaves no dataset state.
+                dataset_result = await self._setup_dataset_context(agent, dataset_request, request_session)
+                if isinstance(dataset_result, web.Response):
+                    return dataset_result
+                summary.update({key: value for key, value in dataset_result.items() if key not in ("agent", "message")})
 
             return self.json_response(summary, status=200)
 
@@ -2809,8 +3549,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             reported_tool_calls=reported_tool_calls,
         )
 
-    async def _write_auth_required_trailer(self, stream_resp: web.StreamResponse, ai_message: AIMessage) -> None:
-        """Write the collected auth payload after a streaming response envelope."""
+    async def _write_auth_required_trailer(
+        self, stream_resp: web.StreamResponse, ai_message: AIMessage, *, sse: bool = False
+    ) -> None:
+        """Write the collected auth payload after a streaming response envelope.
+
+        ``sse=False`` writes the unchanged NUL-prefixed JSON trailer; ``sse=True`` writes the same
+        trailer dictionary in an ``auth_required`` SSE frame. Both modes are best-effort.
+        """
         auth = self._turn_auth_requirement(ai_message)
         if auth is None:
             return
@@ -2821,7 +3567,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             "retry_safe": bool(retry_safe),
         }
         try:
-            await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+            frame = _sse_frame("auth_required", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+            await stream_resp.write(frame)
             await stream_resp.drain()
         except asyncio.CancelledError:
             raise
@@ -2829,12 +3576,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
             self.logger.warning("Auth-required trailer skipped: %s", exc)
 
     async def _write_suggestions_trailer(
-        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage
+        self, stream_resp: web.StreamResponse, bot: Any, ai_message: AIMessage, *, sse: bool = False
     ) -> None:
         """FEAT-752 rev 0.3: await the deferred chip task and write ``\\n\\x00{"suggestions", "turn_id"}``.
 
         Writes nothing when there is no task, it times out/fails, or the list is empty. Never raises
         (client cancellation excepted: that propagates so the caller can cancel the task).
+        ``sse=True`` writes the same trailer dictionary in a ``suggestions`` SSE frame.
         """
         task = getattr(ai_message, "_suggestions_task", None)
         if task is None:
@@ -2850,7 +3598,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if payload is None:
             return
         trailer = {"suggestions": payload, "turn_id": str(getattr(ai_message, "turn_id", "") or "")}
-        await stream_resp.write(b"\n\x00" + json_encoder(trailer).encode("utf-8"))
+        frame = _sse_frame("suggestions", trailer) if sse else b"\n\x00" + json_encoder(trailer).encode("utf-8")
+        await stream_resp.write(frame)
         await stream_resp.drain()
 
     async def _handle_stream_response(
@@ -2871,14 +3620,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
         avatar_bifurcate: bool = False,
         suggestions_trailer: bool = False,
         tenant: Optional[str] = None,
+        sse: bool = False,
         **kwargs,
     ) -> web.StreamResponse:
-        """Stream bot response via HTTP chunked transfer encoding.
+        """Stream the bot response as chunked ``text/plain`` or Server-Sent Events.
 
-        Text chunks are written as-is.  The final yielded element from
-        ``bot.ask_stream`` is an ``AIMessage``; its JSON representation is
-        appended after an ``\\n\\x00`` separator so the client can split
-        text from metadata deterministically.
+        ``sse=False`` preserves the ``chunked-aimessage`` headers, bytes and order. ``sse=True``
+        writes ``text/event-stream`` frames in this order: ``chunk``* → ``message`` → optional
+        ``auth_required`` → optional ``suggestions`` → ``done``. A failure writes one generic
+        ``error`` frame with the turn ID and no ``done``; exception text is logged only. In SSE mode
+        the handler passes ``client_message_id or str(uuid.uuid4())`` to ``ask_stream`` as the turn ID.
 
         When ``avatar_bifurcate=True`` and a FULL mode avatar session is active
         for ``session_id``, structured outputs (``is_structured``, ``data``,
@@ -2899,6 +3650,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if suggestions_trailer:
             # FEAT-752 rev 0.3: opt-in framing — the literal above stays the public default.
             stream_headers["X-Parrot-Stream"] = "chunked-aimessage+suggestions"
+        if sse:
+            # FEAT-952: opt-in SSE framing — the chunked literal above stays the public default.
+            stream_headers.pop("Transfer-Encoding", None)
+            stream_headers["Content-Type"] = "text/event-stream"
+            stream_headers["X-Parrot-Stream"] = "sse"
         stream_resp = web.StreamResponse(status=200, reason="OK", headers=stream_headers)
         await stream_resp.prepare(self.request)
         start_time = time.perf_counter()
@@ -2908,33 +3664,73 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # ordinary chat. feed() is non-blocking — synthesis happens in a
         # background task so the text stream is never stalled by TTS.
         avatar_speaker = await self._maybe_start_avatar_speaker(session_id)
+        # FEAT-952: the SSE error frame and tool-event scope require a handler-owned turn ID.
+        stream_turn_id = (client_message_id or str(uuid.uuid4())) if sse else client_message_id
+        # FEAT-973 M4: set when a chunk write fails with a connection error on an opted-in agent.
+        client_gone = False
+        detach = asyncio.Event() if sse else None
         try:
-            async for chunk in bot.ask_stream(
-                question=query,
-                session_id=session_id,
-                user_id=user_id,
-                search_type=search_type,
-                return_sources=return_sources,
-                use_vector_context=use_vector_context,
-                use_conversation_history=use_conversation_history,
-                output_mode=output_mode,
-                turn_id=client_message_id,
-                llm=llm,
-                tenant=tenant,
-                defer_suggestions=suggestions_trailer,
-                **kwargs,
-            ):
-                if isinstance(chunk, AIMessage):
-                    ai_message = chunk
-                else:
-                    await stream_resp.write(chunk.encode("utf-8"))
-                    await stream_resp.drain()
-                    if avatar_speaker is not None:
-                        avatar_speaker.feed(chunk)
+            async with (
+                _sse_tool_events(
+                    stream_resp, stream_turn_id, transport=getattr(self.request, "transport", None), detach=detach
+                )
+                if sse
+                else contextlib.nullcontext()
+            ) as flush_tool_events:
+                async for chunk in bot.ask_stream(
+                    question=query,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    return_sources=return_sources,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    output_mode=output_mode,
+                    turn_id=stream_turn_id,
+                    llm=llm,
+                    tenant=tenant,
+                    defer_suggestions=suggestions_trailer,
+                    **kwargs,
+                ):
+                    if isinstance(chunk, AIMessage):
+                        ai_message = chunk
+                    else:
+                        if client_gone:
+                            continue
+                        try:
+                            if sse:
+                                await stream_resp.write(_sse_frame("chunk", {"text": chunk}))
+                            else:
+                                await stream_resp.write(chunk.encode("utf-8"))
+                            await stream_resp.drain()
+                        except ConnectionError:
+                            if not getattr(bot, "finish_turn_on_disconnect", False):
+                                raise
+                            client_gone = True
+                            if detach is not None:
+                                detach.set()
+                            self.logger.info(
+                                "AgentTalk client left agent '%s' turn %s; finishing the turn without writing",
+                                agent_name,
+                                stream_turn_id,
+                            )
+                            continue
+                        if avatar_speaker is not None:
+                            avatar_speaker.feed(chunk)
+                if flush_tool_events is not None:
+                    # FEAT-952: every tool_event precedes the message frame (AC11).
+                    await flush_tool_events()
+
+            if client_gone:
+                # Nobody is left to receive the chips: cancel the deferred task and reap it.
+                self._cancel_suggestions_task(ai_message)
+                _suggestions_task = getattr(ai_message, "_suggestions_task", None)
+                if _suggestions_task is not None:
+                    await asyncio.gather(_suggestions_task, return_exceptions=True)
 
             response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
-            if ai_message is not None:
+            if ai_message is not None and not client_gone:
                 envelope = {
                     "input": ai_message.input,
                     "output": ai_message.response or str(ai_message.output),
@@ -2974,18 +3770,33 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # {"version": "v1.0", "createSurface": {...}}) or a list of sobres;
                 # this handler is envelope-agnostic and forwards it verbatim — v1.0-ness
                 # is guaranteed upstream by parrot.outputs.a2ui.emission.finalize_a2ui_response.
+                # FEAT-970: carry AIMessage.data in the final envelope (both framings).
+                _data_payload, _data_omitted = _stream_data_payload(ai_message)
+                if _data_payload is not None:
+                    envelope["data"] = _data_payload
+                if _data_omitted is not None:
+                    envelope["data_omitted"] = _data_omitted
+                    self.logger.warning(
+                        "AgentTalk stream: data of type %s for agent %s turn %s is not serializable; omitted",
+                        type(getattr(ai_message, "data", None)).__name__,
+                        agent_name,
+                        getattr(ai_message, "turn_id", None),
+                    )
                 a2ui_envelope = getattr(ai_message, "a2ui_envelope", None)
                 if a2ui_envelope is not None:
                     envelope["a2ui_envelope"] = a2ui_envelope
                 _suggestions = _suggestions_payload(ai_message)
                 if _suggestions is not None and not suggestions_trailer:
                     envelope["suggestions"] = _suggestions
-                separator = b"\n\x00"
-                await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
+                if sse:
+                    await stream_resp.write(_sse_frame("message", envelope))
+                else:
+                    separator = b"\n\x00"
+                    await stream_resp.write(separator + json_encoder(envelope).encode("utf-8"))
                 await stream_resp.drain()
-                await self._write_auth_required_trailer(stream_resp, ai_message)
+                await self._write_auth_required_trailer(stream_resp, ai_message, sse=sse)
                 if suggestions_trailer:
-                    await self._write_suggestions_trailer(stream_resp, bot, ai_message)
+                    await self._write_suggestions_trailer(stream_resp, bot, ai_message, sse=sse)
 
             # FEAT-249 Mode B: publish structured outputs via the Redis transport
             # when avatar_bifurcate is enabled and a FULL session is active.
@@ -3002,22 +3813,51 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # per-sentence consumer + the avatar "connected" gate, which is
             # what previously wedged the request). Hand off and clear the local
             # ref so the finally-block below does not also close it.
-            if avatar_speaker is not None:
+            if avatar_speaker is not None and not client_gone:
                 self._detach_avatar_finish(avatar_speaker, agent_name, session_id)
                 avatar_speaker = None
+
+            if sse and not client_gone:
+                await stream_resp.write(_sse_frame("done", {}))
+                await stream_resp.drain()
 
         except asyncio.CancelledError:
             self.logger.info("Stream cancelled by client for agent '%s'.", agent_name)
             self._cancel_suggestions_task(ai_message)
         except Exception as e:
             self._cancel_suggestions_task(ai_message)
-            error_payload = json_encoder({"error": str(e)})
-            await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
-            self.logger.error("Error in stream response for agent '%s': %s", agent_name, e)
+            public = _public_error(e)
+            if public is not None:
+                self.logger.warning(
+                    "Public error in stream for agent '%s': %s (%s)", agent_name, public["code"], type(e).__name__
+                )
+            else:
+                self.logger.error("Error in stream response for agent '%s': %s", agent_name, e, exc_info=True)
+            try:
+                if client_gone:
+                    pass
+                elif sse:
+                    frame = (
+                        {**public, "turn_id": stream_turn_id}
+                        if public is not None
+                        else {"error": "Internal streaming error", "turn_id": stream_turn_id}
+                    )
+                    await stream_resp.write(_sse_frame("error", frame))
+                else:
+                    error_payload = json_encoder(
+                        public if public is not None else {"error": "Internal streaming error"}
+                    )
+                    await stream_resp.write(f"\n\x00{error_payload}".encode("utf-8"))
+            except Exception:
+                self.logger.warning("Unable to deliver stream error for agent '%s'", agent_name, exc_info=True)
         finally:
             if avatar_speaker is not None:
                 await avatar_speaker.aclose()
-            await stream_resp.write_eof()
+            if not client_gone:
+                try:
+                    await stream_resp.write_eof()
+                except Exception:
+                    self.logger.warning("Unable to finish stream response for agent '%s'", agent_name, exc_info=True)
         return stream_resp
 
     def _format_response(

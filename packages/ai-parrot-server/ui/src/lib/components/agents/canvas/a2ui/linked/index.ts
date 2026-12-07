@@ -16,11 +16,11 @@
  */
 import { deriveConditions } from './conditions';
 import { applyTransform, TransformError } from './dsl';
-import { fetchSource, fetchSourceData, SourceUnavailable } from './fetch';
+import { fetchHostSource, fetchSource, fetchSourceData, SourceUnavailable } from './fetch';
 import { RefreshScheduler } from './scheduler';
 import { loadRef } from './ref';
-import { isDerived, isQuerySlug } from './types';
-import type { LinkedDataSource, LinkedSource, LinkedSources, Row } from './types';
+import { isDerived, isHostEndpoint, isQuerySlug } from './types';
+import type { HostDataSource, LinkedDataSource, LinkedSource, LinkedSources, Row } from './types';
 
 export const LINKED_LANE_CONTEXT = Symbol('a2ui-linked-lane');
 
@@ -48,6 +48,9 @@ export interface SourceUpdate {
   snapshotAt: string | null;
 }
 
+/** Where one host serves its sources from (FEAT-972): an absolute base URL and the credentials to attach. */
+export type HostConfig = { baseUrl: string; headers: () => HeadersInit };
+
 export interface LinkedLaneOptions {
   baseUrl: string;
   headers: () => HeadersInit;
@@ -55,6 +58,9 @@ export interface LinkedLaneOptions {
   onUpdate: (update: SourceUpdate) => void;
   /** FEAT-636: where python-transformed sources fetch from. Absent/no surfaceId ⇒ those sources stay snapshot-only. */
   surface?: { baseUrl: string; surfaceId?: string; shareToken?: string; headers: () => HeadersInit };
+  /** FEAT-972: where host-served sources fetch from, by host id. Own keys only; a baseUrl that is not
+   *  absolute https (or http on localhost) is dropped. A source whose id is not here stays snapshot-only. */
+  hosts?: Record<string, HostConfig>;
 }
 
 export interface LinkedLane {
@@ -148,6 +154,51 @@ export function executionOrder(
   return { order, failed };
 }
 
+/** Fixed point: `seed` plus every key that (transitively) depends on a member — the shared closure rule. */
+function closeOverDependents(seed: Set<string>, sources: LinkedSources, deps: Record<string, string[]>): Set<string> {
+  const closed = new Set(seed);
+  let changed = closed.size > 0;
+  while (changed) {
+    changed = false;
+    for (const key of Object.keys(sources)) {
+      if (!closed.has(key) && deps[key].some((ref) => closed.has(ref))) {
+        closed.add(key);
+        changed = true;
+      }
+    }
+  }
+  return closed;
+}
+
+/** TS twin of `static_source_keys`: every host source plus its transitive dependents (via `dependenciesOf`). */
+export function staticSourceKeys(sources: LinkedSources): Set<string> {
+  const deps: Record<string, string[]> = {};
+  const seed = new Set<string>();
+  for (const key of Object.keys(sources)) {
+    deps[key] = dependenciesOf(sources[key]);
+    if (isHostEndpoint(sources[key])) seed.add(key);
+  }
+  return closeOverDependents(seed, sources, deps);
+}
+
+/** Keep only usable host configs: own keys, an absolute https base URL (http only on localhost), a headers function. */
+function normalizeHosts(hosts: Record<string, HostConfig> | undefined): Map<string, HostConfig> {
+  const out = new Map<string, HostConfig>();
+  if (!hosts || typeof hosts !== 'object') return out;
+  for (const id of Object.keys(hosts)) {
+    const cfg = hosts[id];
+    if (!cfg || typeof cfg.baseUrl !== 'string' || typeof cfg.headers !== 'function') continue;
+    try {
+      const url = new URL(cfg.baseUrl);
+      const ok = url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost');
+      if (ok) out.set(id, cfg);
+    } catch {
+      /* not an absolute URL: dropped */
+    }
+  }
+  return out;
+}
+
 /** Overrides to send with a server-side refresh, `{<sourceKey>: {name: value}}` — never the stored placeholders. */
 export function currentParams(lane: LinkedLane): Record<string, Record<string, unknown>> {
   return lane.getParams();
@@ -157,6 +208,16 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
   const deps: Record<string, string[]> = {};
   for (const key of Object.keys(sources)) deps[key] = dependenciesOf(sources[key]);
   const { order: topological, failed } = executionOrder(sources, deps);
+  // FEAT-972: host sources whose host is not configured, and everything depending on them, stay on their snapshot.
+  const hostConfigs = normalizeHosts(opts.hosts);
+  const hostFor = (src: HostDataSource): HostConfig | undefined =>
+    hostConfigs.get(typeof src.host === 'string' ? src.host : 'default');
+  const unconfigured = new Set<string>();
+  for (const key of Object.keys(sources)) {
+    const src = sources[key];
+    if (isHostEndpoint(src) && !hostFor(src)) unconfigured.add(key);
+  }
+  const snapshotOnly = closeOverDependents(unconfigured, sources, deps);
 
   /**
    * Every derived key that (transitively, through derived keys only) depends on `key` — via `from`, `join.with`
@@ -169,7 +230,7 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
     while (changed) {
       changed = false;
       for (const d of Object.keys(sources)) {
-        if (affected.has(d) || failed.has(d) || !isDerived(sources[d])) continue;
+        if (affected.has(d) || failed.has(d) || snapshotOnly.has(d) || !isDerived(sources[d])) continue;
         if (deps[d].some((ref) => ref === key || affected.has(ref))) {
           affected.add(d);
           changed = true;
@@ -252,6 +313,11 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
       opts.onUpdate({ key, rows: null, status: 'error', snapshotAt: lastSnapshotAt[key] });
       return false;
     }
+    if (snapshotOnly.has(key)) {
+      // No host configured (or it depends on such a source): keep the snapshot, no request, no frame, no error.
+      opts.onUpdate({ key, rows: null, status: 'snapshot', snapshotAt: lastSnapshotAt[key] ?? null });
+      return false;
+    }
     resolving.add(key);
     opts.onUpdate({ key, rows: null, status: 'loading', snapshotAt: null });
     try {
@@ -289,6 +355,22 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
             rows = transformFn ? transformFn(rawRows) : rawRows;
           }
         }
+      } else if (isHostEndpoint(src)) {
+        // Host-served (FEAT-972): fetched by the renderer from the configured host, never through QuerySource
+        // nor the parrot-server data endpoint. Only overrides accepted by setParam are sent.
+        const host = hostFor(src) as HostConfig; // snapshotOnly.has(key) is false ⇒ configured
+        const rawRows = await fetchHostSource(src, { ...(overrides[key] ?? {}) }, {
+          baseUrl: host.baseUrl,
+          headers: host.headers,
+          refresh: forceRefresh || undefined,
+        });
+        rows = rawRows;
+        if (src.transform?.ops) {
+          rows = applyTransform(rawRows, src.transform, frames);
+        } else if (src.transform?.ref) {
+          const transformFn = await loadRef(src.transform.ref, { transformsBase: opts.transformsBase });
+          rows = transformFn ? transformFn(rawRows) : rawRows;
+        }
       } else {
         // Derived: the parent's FULL frame (never its ≤500-row snapshot) through the DSL; a parent that failed
         // to produce a frame leaves this view on its last snapshot with an 'error' status (Python: data_stage).
@@ -318,7 +400,7 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
   }
 
   function refreshSource(key: string): Promise<void> {
-    if (!(key in sources) || failed.has(key)) return Promise.resolve();
+    if (!(key in sources) || failed.has(key) || snapshotOnly.has(key)) return Promise.resolve();
     const src = sources[key];
     if (isDerived(src)) return refreshSource(src.from); // a derived view refreshes through its parent
     if (refreshing[key]) return refreshing[key];
@@ -340,7 +422,12 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
         }
       }
       for (const dependent of topological) {
-        if (dependent !== key && affected.has(dependent) && isQuerySlug(sources[dependent])) {
+        if (
+          dependent !== key &&
+          affected.has(dependent) &&
+          !isDerived(sources[dependent]) &&
+          !snapshotOnly.has(dependent)
+        ) {
           lastFailed.delete(dependent);
           await runSource(dependent, true);
         }
@@ -361,7 +448,11 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
           continue;
         }
         const src = sources[key];
-        if (!isQuerySlug(src)) continue; // derived: computed by the parent's cascade, never scheduled
+        if (snapshotOnly.has(key)) {
+          opts.onUpdate({ key, rows: null, status: 'snapshot', snapshotAt: lastSnapshotAt[key] ?? null });
+          continue;
+        }
+        if (isDerived(src)) continue; // derived: computed by the parent's cascade, never scheduled
         const scheduler = new RefreshScheduler(src.refresh ?? {}, () => runSource(key, false));
         schedulers[key] = scheduler;
         scheduler.start();
@@ -373,7 +464,11 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
     async setParam(source, name, value) {
       const src = sources[source];
       if (!src || failed.has(source)) return;
-      if (!isQuerySlug(src)) {
+      if (snapshotOnly.has(source)) {
+        console.warn(`a2ui linked lane: ignoring param '${name}' for snapshot-only source '${source}'`);
+        return;
+      }
+      if (isDerived(src)) {
         // Same rule as service.refresh / executor: a derived view takes no params.
         console.warn(`a2ui linked lane: ignoring param '${name}' for derived source '${source}'`);
         return;
@@ -381,6 +476,10 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
       if ((src.locked ?? []).includes(name) || !Object.prototype.hasOwnProperty.call(src.params ?? {}, name)) {
         // Same rule as executor._conditions_for (executor.py:153-177): locked or undeclared → ignored, no fetch.
         console.warn(`a2ui linked lane: ignoring param '${name}' for source '${source}' (locked or undeclared)`);
+        return;
+      }
+      if (isHostEndpoint(src) && src.params?.[name]?.editable === false) {
+        console.warn(`a2ui linked lane: ignoring param '${name}' for host source '${source}' (not editable)`);
         return;
       }
       overrides[source] = { ...(overrides[source] ?? {}), [name]: value };
@@ -395,12 +494,12 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
       // Every query-slug source is fetched exactly once (dependencies first, no cascade yet), then every derived
       // view is recomputed once in topological order — one fetch per source per pass.
       for (const key of topological) {
-        if (isDerived(sources[key]) || failed.has(key)) continue;
+        if (isDerived(sources[key]) || failed.has(key) || snapshotOnly.has(key)) continue;
         lastFailed.delete(key);
         await framePhase(key, true, new Set());
       }
       for (const key of topological) {
-        if (!isDerived(sources[key]) || failed.has(key)) continue;
+        if (!isDerived(sources[key]) || failed.has(key) || snapshotOnly.has(key)) continue;
         const parent = (sources[key] as { from: string }).from;
         if (frames[parent] === undefined) {
           opts.onUpdate({ key, rows: null, status: 'error', snapshotAt: lastSnapshotAt[key] });

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from parrot.knowledge.wiki.actor import current_actor, scoped_actor
 from parrot.knowledge.wiki.ledger.events import IssueKind, IssueSeverity, IssueStatus
+from parrot.knowledge.wiki.ledger.listing import render_issue_listing
 from parrot.knowledge.wiki.operations import OperationResult
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 class LedgerOpenInput(BaseModel):
     title: str = Field(..., description="One-line issue title")
     body: str = Field(..., description="What is wrong, where (file + symbol), why it matters, suggested fix")
-    kind: IssueKind = Field(default="bug", description="Issue kind: bug|tech_debt|feature_gap|vulnerability")
+    kind: IssueKind = Field(default="bug", description="Issue kind: bug|tech_debt|feature_gap|vulnerability|lint")
     severity: IssueSeverity = Field(default="minor", description="Issue severity: critical|major|minor|low")
     discovered_from: str = Field(
         ..., min_length=1, description="Source: spec:<FEAT-ID>, task:<TASK-ID> or review:<TASK-ID>"
@@ -39,7 +40,7 @@ class LedgerOpenInput(BaseModel):
 
 class LedgerReadyInput(BaseModel):
     kind: IssueKind | None = Field(
-        default=None, description="Filter by issue kind: bug|tech_debt|feature_gap|vulnerability"
+        default=None, description="Filter by issue kind: bug|tech_debt|feature_gap|vulnerability|lint"
     )
 
 
@@ -149,13 +150,22 @@ async def op_ledger_context(service: LedgerService, params: LedgerContextInput, 
 
 
 async def op_ledger_list(service: LedgerService, params: LedgerListInput, **context: Any) -> OperationResult:
-    """ledger_list — list issues by status/kind/severity/about prefix → data={"issues": [...]}."""
+    """Return enriched ledger issues as consistent human text and structured data.
+
+    Args:
+        service: Ledger service used to retrieve the filtered issue rows.
+        params: Validated list filters matching the CLI options.
+        **context: Transport context accepted for operation compatibility.
+
+    Returns:
+        Rendered issue text alongside the structured ``{"issues": ...}`` payload.
+    """
     try:
         statuses = get_args(IssueStatus) if params.all_statuses else (params.statuses or ("open", "claimed"))
         issues = await service.list_issues(
             statuses, kind=params.kind, severity=params.severity, about_prefix=params.about_prefix
         )
-        return OperationResult(data={"issues": issues})
+        return OperationResult(text=render_issue_listing(issues), data={"issues": issues})
     except Exception as exc:
         return _failed(exc)
 

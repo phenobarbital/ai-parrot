@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from parrot.outputs.a2ui.catalog import get_component
+from parrot.outputs.a2ui.catalog import get_component, instructions_text
 from parrot.outputs.a2ui.inline.prompt import (
     INLINE_AUTHORING_NOTES,
     INLINE_COMPONENTS,
@@ -29,7 +29,7 @@ class TestPrompt:
     def test_contains_instructions_and_rules(self, name):
         out = build_component_prompt(name)
         assert f"INLINE A2UI {name} OUTPUT MODE" in out
-        assert get_component(name).definition.instructions in out
+        assert instructions_text(get_component(name).definition) in out
         assert "RULES:" in out
 
     @pytest.mark.parametrize("name", sorted(INLINE_COMPONENTS))

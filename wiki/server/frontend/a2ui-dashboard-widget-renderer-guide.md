@@ -491,7 +491,7 @@ Parrot without a per-component `catalogId`; `Graph` always carries the viz-core 
 |---|---|---|---|---|
 | `Chart` | `data: {path}` → rows; `x`, `y[]`, `type` (14 types) | **yes** (binding root key) | `WidgetFrame` | ECharts via `adapters/chart.ts`; `layout: "half"` → half width |
 | `DataTable` | `data: {path}` → rows; `columns[{name,type,title,format}]` | **yes** | `WidgetFrame` | shadcn data-table or `@revolist/svelte-datagrid`; server paging is a **widget-private** concern (`querylimit` + `_offset` on its own source, never on a shared one) |
-| `KPICard` | `value`, `delta` (scalar or `{path}`), `trend`, `unit`, `comparisonPeriod` | **yes** (typically `/<key>/rows/0/<col>`) | `WidgetFrame` compact (no body chrome) | `Card` + `tabular-nums`; `parrot_trend` → icon |
+| `KPICard` | `value`, `delta` (scalar or `{path}`), `trend` (`up`/`down`/`flat` or `{path}`), `unit`, `comparisonPeriod` (string or `{path}`) | **yes** (typically `/<key>/rows/0/<col>`) | `WidgetFrame` compact (no body chrome) | `Card` + `tabular-nums`; `parrot_trend` → icon |
 | `Map` | `layers[i].data: {path}` (geojson or rows) | **yes** per layer | `WidgetFrame` | Leaflet; viewport/query props |
 | `InfoCard` | `image` (URL or `{path}`) | binding only for the image | plain `Card` | `Card` + `Badge` |
 | `Timeline` | `events[]` inline | no | plain `Card` | list |
@@ -579,6 +579,40 @@ store surface_id on the message; metadata.a2ui_surface_id may already carry it (
 
 ---
 
+## 8b. Host-served sources (`host_endpoint`)
+
+A source with `kind: "host_endpoint"` is fetched by the renderer from the **host application**, not from
+QuerySource and not through parrot-server. What a renderer must implement (reference implementation:
+`ui/src/lib/components/agents/canvas/a2ui/linked/`):
+
+- **`hosts` map, from the embedding application only.** `Record<hostId, {baseUrl, headers: () => HeadersInit}>`
+  (`A2UISurface` prop `hosts`, forwarded to `createLinkedLane`). Never read it from the envelope or from global
+  config. Look a source's `host` (default `default`) up as an **own key** only (`constructor` / `__proto__` must not
+  resolve); ignore a `baseUrl` that is not absolute `https:` (or `http:` on `localhost`).
+- **Check before any credential is obtained.** In this order, and before `headers()` is called: the `endpoint`
+  passes the allow-list (`isSafeHostEndpoint`, the TS twin of the Python rule); the URL is built with the URL parser
+  (`new URL(basePath + endpoint, base.origin)`, never string concatenation); its origin equals the base origin and
+  its pathname equals exactly `basePath + endpoint`. Any failure reports `error`, keeps the rows, sends nothing.
+- **Request.** `POST` with `redirect: 'error'`, body `{"params": {…}}` plus `"refresh": true` only on a manual
+  refresh; `params` carries only the overrides accepted by `setParam` (declared, unlocked, `editable !== false`).
+  Do not read a response whose `res.url` has another origin.
+- **Response.** 200 `{"rows": […]}`; 204 → no rows; 404 → `unavailable` ("never denied"); anything else → `error`
+  with the previous rows kept. Then apply `transform.ops` / `transform.ref` exactly as for a slug source; a
+  `derived` view may use a host source as its parent.
+- **Snapshot-only subgraph.** A host source whose host is not configured, and every source depending on it
+  (transitively, through `from`, `join.with`, `union.sources`), is never scheduled, fetched or computed: it reports
+  `snapshot` with its descriptor's `snapshot_at` and keeps its rows. Executable cascades skip it too (no recompute,
+  no `error`). There is no fallback to QuerySource or to `/sources/{key}/data` — the server answers 404 for static keys.
+- **Server refresh never overwrites static keys.** When merging a `/refresh` response over the visible data model,
+  skip every key of `staticSourceKeys(sources)`: the server returns their stored snapshot untouched. A static source
+  on snapshot shows "live data is not available in this view", not "save the surface" (saving never enables a host).
+
+Worked example: `ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json`
+(a slug source, a host source and a view derived from it); the endpoint accept/reject list lives in
+`contract/fixtures/host_endpoints.json`.
+
+---
+
 ## 9. Not in scope, and what it would take
 
 **Cross-surface dashboards (a widget surface that references another surface's dataset).** Not implemented and
@@ -594,6 +628,8 @@ shared dashboard's data (e.g. a widget embedded in a different page), the minima
 
 This is a backend spec (FEAT) first, not a frontend task. Do not emulate it client-side by fetching two surfaces
 and gluing them: snapshots, share tokens and refresh identity would drift.
+
+**Bindable `Chart.y`.** Deferred (FEAT-972 non-goal): a chart's `y` series list cannot be bound to a data-model path yet; a producer that needs the series to follow the data must rebuild the envelope.
 
 **Other explicit non-goals**: URL/localStorage persistence of filter state; `transform.ref` modules without a CSP
 plan on the host page (SRI authenticates bytes, not behaviour); deployment `@variables` on the wire.

@@ -10,11 +10,11 @@ Provides comprehensive vector storage with graph support, including:
 - Hybrid search (vector + text)
 - Graph-enhanced retrieval
 """
+
 from __future__ import annotations
-from typing import Any, Dict, List, Optional, Union, Callable, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Union, Callable
+import re
 import uuid
-import asyncio
-from collections.abc import Callable as CallableType
 
 from navconfig.logging import logging
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
@@ -22,7 +22,42 @@ from parrot._imports import lazy_import  # noqa: F401 — python-arango-async is
 
 from .abstract import AbstractStore
 from .models import Document, SearchResult, DistanceStrategy
-from ..conf import EMBEDDING_DEFAULT_MODEL
+
+_ATTRIBUTE_PATH_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def _safe_attribute_path(key: Any) -> str:
+    """Return ``key`` when it is a plain AQL attribute path.
+
+    Filter keys are written into the query text (AQL cannot bind an attribute
+    path in a ``doc.<path>`` access), so only identifiers joined by dots are
+    accepted.
+
+    Args:
+        key: Candidate attribute path, e.g. ``category`` or ``source.kind``.
+
+    Returns:
+        The same key, unchanged.
+
+    Raises:
+        ValueError: If ``key`` is not a string or is not a plain attribute path.
+    """
+    if not isinstance(key, str) or not _ATTRIBUTE_PATH_RE.fullmatch(key):
+        raise ValueError(f"Invalid filter key: {repr(key)[:80]}")
+    return key
+
+
+def _aql_string(value: Any) -> str:
+    """Render ``value`` as an escaped, single-quoted AQL string literal.
+
+    Args:
+        value: Filter value; non-strings are converted with ``str()``.
+
+    Returns:
+        The literal, with backslashes and single quotes escaped.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{text}'"
 
 
 class ArangoDBStore(AbstractStore):
@@ -60,7 +95,7 @@ class ArangoDBStore(AbstractStore):
         edge_collection: str = "relationships",
         auto_create_view: bool = True,
         view_analyzer: str = "text_en",
-        **kwargs
+        **kwargs,
     ):
         """
         Initialize ArangoDB Vector Store.
@@ -87,11 +122,7 @@ class ArangoDBStore(AbstractStore):
             view_analyzer: Text analyzer for views
         """
         # Initialize parent class
-        super().__init__(
-            embedding_model=embedding_model,
-            embedding=embedding,
-            **kwargs
-        )
+        super().__init__(embedding_model=embedding_model, embedding=embedding, **kwargs)
 
         # Store configuration
         self.database = database
@@ -109,7 +140,7 @@ class ArangoDBStore(AbstractStore):
             "protocol": protocol,
             "username": username,
             "password": password,
-            "database": database
+            "database": database,
         }
 
         # Graph and search configuration
@@ -146,9 +177,7 @@ class ArangoDBStore(AbstractStore):
                     if self.auto_create_view:
                         await self._ensure_search_view()
 
-                self.logger.info(
-                    f"Connected to ArangoDB: {self.database}/{self.collection_name}"
-                )
+                self.logger.info(f"Connected to ArangoDB: {self.database}/{self.collection_name}")
 
             return (self._connection, None)
 
@@ -224,12 +253,7 @@ class ArangoDBStore(AbstractStore):
 
     # Collection Management
 
-    async def create_collection(
-        self,
-        collection: str,
-        edge: bool = False,
-        **kwargs
-    ) -> bool:
+    async def create_collection(self, collection: str, edge: bool = False, **kwargs) -> bool:
         """
         Create a collection (document or edge).
 
@@ -247,9 +271,7 @@ class ArangoDBStore(AbstractStore):
                 return True
 
             await self._db.create_collection(collection, edge=edge, **kwargs)
-            self.logger.info(
-                f"Created collection: {collection} (edge={edge})"
-            )
+            self.logger.info(f"Created collection: {collection} (edge={edge})")
             return True
 
         except Exception as e:
@@ -293,7 +315,7 @@ class ArangoDBStore(AbstractStore):
         graph_name: str,
         vertex_collections: List[str],
         edge_collection: str = None,
-        orphan_collections: List[str] = None
+        orphan_collections: List[str] = None,
     ) -> bool:
         """
         Create a named graph.
@@ -318,17 +340,17 @@ class ArangoDBStore(AbstractStore):
                 await self.create_collection(vcol, edge=False)
 
             # Define edge definitions
-            edge_definitions = [{
-                'edge_collection': edge_col,
-                'from_vertex_collections': vertex_collections,
-                'to_vertex_collections': vertex_collections
-            }]
+            edge_definitions = [
+                {
+                    "edge_collection": edge_col,
+                    "from_vertex_collections": vertex_collections,
+                    "to_vertex_collections": vertex_collections,
+                }
+            ]
 
             # Create graph
             await self._db.create_graph(
-                graph_name,
-                edge_definitions=edge_definitions,
-                orphan_collections=orphan_collections or []
+                graph_name, edge_definitions=edge_definitions, orphan_collections=orphan_collections or []
             )
 
             self.logger.info(f"Created graph: {graph_name}")
@@ -338,11 +360,7 @@ class ArangoDBStore(AbstractStore):
             self.logger.error(f"Error creating graph {graph_name}: {e}")
             raise
 
-    async def drop_graph(
-        self,
-        graph_name: str,
-        drop_collections: bool = False
-    ) -> bool:
+    async def drop_graph(self, graph_name: str, drop_collections: bool = False) -> bool:
         """
         Drop a graph.
 
@@ -373,21 +391,14 @@ class ArangoDBStore(AbstractStore):
             # Create view with both text and vector search capabilities
             links = {
                 self.collection_name: {
-                    'fields': {
-                        self.text_column: {
-                            'analyzers': [self.view_analyzer]
-                        },
-                        self.embedding_column: {
-                            'analyzers': ['identity']
-                        }
+                    "fields": {
+                        self.text_column: {"analyzers": [self.view_analyzer]},
+                        self.embedding_column: {"analyzers": ["identity"]},
                     }
                 }
             }
 
-            await self._db.create_arangosearch_view(
-                view_name=self.default_view,
-                links=links
-            )
+            await self._db.create_arangosearch_view(view_name=self.default_view, links=links)
 
             self.logger.info(f"Created ArangoSearch view: {self.default_view}")
 
@@ -402,7 +413,7 @@ class ArangoDBStore(AbstractStore):
         text_fields: List[str] = None,
         vector_field: str = None,
         analyzer: str = None,
-        **kwargs
+        **kwargs,
     ) -> bool:
         """
         Create an ArangoSearch view.
@@ -429,19 +440,15 @@ class ArangoDBStore(AbstractStore):
 
                 # Add text fields
                 for field in text_fields:
-                    fields[field] = {'analyzers': [analyzer]}
+                    fields[field] = {"analyzers": [analyzer]}
 
                 # Add vector field
                 if vector_field:
-                    fields[vector_field] = {'analyzers': ['identity']}
+                    fields[vector_field] = {"analyzers": ["identity"]}
 
-                links[collection] = {'fields': fields}
+                links[collection] = {"fields": fields}
 
-            await self._db.create_arangosearch_view(
-                view_name=view_name,
-                links=links,
-                **kwargs
-            )
+            await self._db.create_arangosearch_view(view_name=view_name, links=links, **kwargs)
 
             self.logger.info(f"Created view: {view_name}")
             return True
@@ -469,7 +476,7 @@ class ArangoDBStore(AbstractStore):
         upsert: bool = True,
         upsert_key: Optional[str] = None,
         upsert_metadata_keys: Optional[List[str]] = None,
-        **kwargs
+        **kwargs,
     ) -> Dict[str, Any]:
         """
         Add a single document with upsert support.
@@ -503,32 +510,21 @@ class ArangoDBStore(AbstractStore):
             if upsert:
                 # Find existing document
                 existing_doc = await self._find_existing_document(
-                    doc_dict,
-                    collection,
-                    upsert_key,
-                    upsert_metadata_keys
+                    doc_dict, collection, upsert_key, upsert_metadata_keys
                 )
 
                 if existing_doc:
                     # Update existing
-                    doc_dict['_key'] = existing_doc['_key']
-                    result = await self._db.update_document(
-                        collection,
-                        doc_dict,
-                        return_new=True
-                    )
+                    doc_dict["_key"] = existing_doc["_key"]
+                    result = await self._db.update_document(collection, doc_dict, return_new=True)
                     self.logger.debug(f"Updated document: {doc_dict['_key']}")
                     return result
 
             # Insert new document
-            if '_key' not in doc_dict:
-                doc_dict['_key'] = str(uuid.uuid4())
+            if "_key" not in doc_dict:
+                doc_dict["_key"] = str(uuid.uuid4())
 
-            result = await self._db.insert_document(
-                collection,
-                doc_dict,
-                return_new=True
-            )
+            result = await self._db.insert_document(collection, doc_dict, return_new=True)
             self.logger.debug(f"Inserted document: {doc_dict['_key']}")
             return result
 
@@ -542,7 +538,7 @@ class ArangoDBStore(AbstractStore):
         collection: str = None,
         upsert: bool = True,
         batch_size: int = 100,
-        **kwargs
+        **kwargs,
     ) -> int:
         """
         Add multiple documents.
@@ -569,12 +565,12 @@ class ArangoDBStore(AbstractStore):
             docs_only = [d for d in documents if isinstance(d, Document)]
             if docs_only:
                 per_doc_texts = self._apply_contextual_augmentation(docs_only)
-                for doc, atext in zip(docs_only, per_doc_texts):
+                for doc, atext in zip(docs_only, per_doc_texts, strict=False):
                     augmented_texts[id(doc)] = atext
 
         # Process in batches
         for i in range(0, len(documents), batch_size):
-            batch = documents[i:i + batch_size]
+            batch = documents[i : i + batch_size]
 
             for doc in batch:
                 try:
@@ -582,9 +578,7 @@ class ArangoDBStore(AbstractStore):
                         # Pre-embed using augmented text; pass a dict with the
                         # embedding pre-populated to short-circuit auto-embed.
                         doc_dict = self._document_to_dict(doc)
-                        doc_dict[self.embedding_column] = await self._generate_embedding(
-                            augmented_texts[id(doc)]
-                        )
+                        doc_dict[self.embedding_column] = await self._generate_embedding(augmented_texts[id(doc)])
                         await self.add_document(
                             doc_dict,
                             collection=collection,
@@ -605,12 +599,7 @@ class ArangoDBStore(AbstractStore):
         self.logger.info(f"Added {count} documents to {collection}")
         return count
 
-    async def save_documents(
-        self,
-        documents: List[Union[Document, dict]],
-        collection: str = None,
-        **kwargs
-    ) -> int:
+    async def save_documents(self, documents: List[Union[Document, dict]], collection: str = None, **kwargs) -> int:
         """
         Save documents with upsert (alias for add_documents with upsert=True).
 
@@ -622,19 +611,92 @@ class ArangoDBStore(AbstractStore):
         Returns:
             Number of documents saved
         """
-        return await self.add_documents(
-            documents,
-            collection=collection,
-            upsert=True,
-            **kwargs
-        )
+        return await self.add_documents(documents, collection=collection, upsert=True, **kwargs)
 
-    async def delete_documents_by_filter(
+    async def delete_documents(
         self,
-        filter_dict: Dict[str, Any],
-        collection: str = None,
-        **kwargs
+        documents: Optional[List[Document]] = None,
+        pk: str = "source_type",
+        values: Optional[Union[str, List[str]]] = None,
+        table: Optional[str] = None,
+        schema: Optional[str] = None,
+        collection: Optional[str] = None,
+        **kwargs,
     ) -> int:
+        """
+        Delete documents whose metadata field ``pk`` matches one of the given values.
+
+        Connects first when the store has no connection yet. Deleting values that match
+        nothing returns ``0``.
+
+        Args:
+            documents: Documents whose ``metadata[pk]`` values select what to delete; empty
+                values are skipped. Ignored when ``values`` is given.
+            pk: Metadata key to match. A dotted path such as ``source.kind`` addresses a nested
+                attribute, as in this store's metadata filters.
+            values: Value or values to match; takes precedence over ``documents``.
+            table: Collection name, used when ``collection`` is not given.
+            schema: Accepted for interface compatibility; ArangoDB has no schemas.
+            collection: Collection name; defaults to ``self.collection_name``.
+            **kwargs: Additional arguments (unused).
+
+        Returns:
+            Number of documents deleted.
+
+        Raises:
+            ValueError: If ``pk`` is not a plain attribute path, or neither ``documents``
+                nor ``values`` is provided.
+            RuntimeError: If ArangoDB reports an error for the delete query.
+        """
+        path = _safe_attribute_path(pk)
+        collection = collection or table or self.collection_name
+
+        delete_values: List[Any] = []
+        if values is not None:
+            delete_values = [values] if isinstance(values, str) else list(values)
+        elif documents:
+            for doc in documents:
+                # A dotted ``pk`` addresses a nested attribute, as it does in the AQL filter below.
+                value: Any = getattr(doc, "metadata", None) or {}
+                for part in path.split("."):
+                    value = value.get(part) if isinstance(value, dict) else None
+                # Empty values are skipped, as in the Postgres and Milvus stores.
+                if value and value not in delete_values:
+                    delete_values.append(value)
+        else:
+            raise ValueError("Either 'documents' or 'values' must be provided")
+
+        if not delete_values:
+            self.logger.warning(f"No values found for field '{pk}' to delete")
+            return 0
+
+        if self._db is None:
+            await self.connection()
+
+        query = f"""
+        FOR doc IN {collection}
+            FILTER doc.{self.metadata_column}.{path} IN @values
+            REMOVE doc IN {collection}
+            RETURN OLD
+        """
+
+        try:
+            results, error = await self._db.query(query, bind_vars={"values": delete_values})
+            if error:
+                # asyncdb reports an empty cursor (nothing matched) as a "No Data Found" error.
+                if not results and "No Data Found" in str(error):
+                    return 0
+                raise RuntimeError(error)
+
+            count = len(results) if results else 0
+            self.logger.info(f"Deleted {count} documents with {pk} in {delete_values!r} from {collection}")
+            return count
+
+        except Exception as e:
+            self.logger.error(f"Error deleting documents: {e}")
+            raise
+
+    async def delete_documents_by_filter(self, filter_dict: Dict[str, Any], collection: str = None, **kwargs) -> int:
         """
         Delete documents matching filter conditions.
 
@@ -652,9 +714,9 @@ class ArangoDBStore(AbstractStore):
         filter_conditions = []
         bind_vars = {}
 
-        for key, value in filter_dict.items():
-            var_name = f"filter_{key}"
-            filter_conditions.append(f"doc.{key} == @{var_name}")
+        for index, (key, value) in enumerate(filter_dict.items()):
+            var_name = f"filter_{index}"
+            filter_conditions.append(f"doc.{_safe_attribute_path(key)} == @{var_name}")
             bind_vars[var_name] = value
 
         filter_clause = " AND ".join(filter_conditions)
@@ -692,7 +754,7 @@ class ArangoDBStore(AbstractStore):
         search_strategy: str = "auto",
         metadata_filters: Union[dict, None] = None,
         include_graph_context: bool = False,
-        **kwargs
+        **kwargs,
     ) -> List[SearchResult]:
         """
         Perform vector similarity search.
@@ -711,7 +773,7 @@ class ArangoDBStore(AbstractStore):
             List of SearchResult objects
         """
         collection = collection or self.collection_name
-        view_name = kwargs.get('view_name', self.default_view)
+        view_name = kwargs.get("view_name", self.default_view)
 
         # Generate query embedding
         query_embedding = await self._generate_embedding(query)
@@ -727,23 +789,18 @@ class ArangoDBStore(AbstractStore):
                 vector_field=self.embedding_column,
                 top_k=limit,
                 filter_conditions=filter_conditions,
-                include_similarity=True
+                include_similarity=True,
             )
 
             # Filter by threshold
-            filtered = [
-                r for r in results
-                if r.get('similarity', 0) >= similarity_threshold
-            ]
+            filtered = [r for r in results if r.get("similarity", 0) >= similarity_threshold]
 
             # Convert to SearchResult objects
             search_results = self._to_search_results(filtered)
 
             # Add graph context if requested
             if include_graph_context and self.default_graph:
-                search_results = await self._enrich_with_graph_context(
-                    search_results
-                )
+                search_results = await self._enrich_with_graph_context(search_results)
 
             return search_results
 
@@ -760,7 +817,7 @@ class ArangoDBStore(AbstractStore):
         min_score: float = 0.0,
         analyzer: str = None,
         metadata_filters: dict = None,
-        **kwargs
+        **kwargs,
     ) -> List[SearchResult]:
         """
         Perform full-text search using BM25.
@@ -778,7 +835,7 @@ class ArangoDBStore(AbstractStore):
         Returns:
             List of SearchResult objects
         """
-        view_name = kwargs.get('view_name', self.default_view)
+        view_name = kwargs.get("view_name", self.default_view)
         text_fields = text_fields or [self.text_column]
         analyzer = analyzer or self.view_analyzer
 
@@ -789,10 +846,10 @@ class ArangoDBStore(AbstractStore):
                 fields=text_fields,
                 analyzer=analyzer,
                 top_k=limit,
-                min_score=min_score
+                min_score=min_score,
             )
 
-            return self._to_search_results(results, score_field='score')
+            return self._to_search_results(results, score_field="score")
 
         except Exception as e:
             self.logger.error(f"Full-text search error: {e}")
@@ -808,7 +865,7 @@ class ArangoDBStore(AbstractStore):
         text_fields: List[str] = None,
         analyzer: str = None,
         metadata_filters: dict = None,
-        **kwargs
+        **kwargs,
     ) -> List[SearchResult]:
         """
         Perform hybrid search combining vector and text.
@@ -828,7 +885,7 @@ class ArangoDBStore(AbstractStore):
             List of SearchResult objects
         """
         collection = collection or self.collection_name
-        view_name = kwargs.get('view_name', self.default_view)
+        view_name = kwargs.get("view_name", self.default_view)
         text_fields = text_fields or [self.text_column]
         analyzer = analyzer or self.view_analyzer
 
@@ -846,22 +903,17 @@ class ArangoDBStore(AbstractStore):
                 text_weight=text_weight,
                 vector_weight=vector_weight,
                 analyzer=analyzer,
-                top_k=limit
+                top_k=limit,
             )
 
-            return self._to_search_results(results, score_field='combined_score')
+            return self._to_search_results(results, score_field="combined_score")
 
         except Exception as e:
             self.logger.error(f"Hybrid search error: {e}")
             raise
 
     async def document_search(
-        self,
-        query: str,
-        search_type: str = "similarity",
-        collection: str = None,
-        limit: int = 10,
-        **kwargs
+        self, query: str, search_type: str = "similarity", collection: str = None, limit: int = 10, **kwargs
     ) -> List[SearchResult]:
         """
         Unified document search interface.
@@ -877,28 +929,19 @@ class ArangoDBStore(AbstractStore):
             List of SearchResult objects
         """
         if search_type == "similarity":
-            return await self.similarity_search(
-                query, collection=collection, limit=limit, **kwargs
-            )
+            return await self.similarity_search(query, collection=collection, limit=limit, **kwargs)
         elif search_type == "fulltext":
-            return await self.fulltext_search(
-                query, collection=collection, limit=limit, **kwargs
-            )
+            return await self.fulltext_search(query, collection=collection, limit=limit, **kwargs)
         elif search_type == "hybrid":
-            return await self.hybrid_search(
-                query, collection=collection, limit=limit, **kwargs
-            )
+            return await self.hybrid_search(query, collection=collection, limit=limit, **kwargs)
         else:
             raise ValueError(f"Unknown search type: {search_type}")
 
     # Required AbstractStore methods
 
     async def from_documents(
-        self,
-        documents: List[Any],
-        collection: Union[str, None] = None,
-        **kwargs
-    ) -> 'ArangoDBStore':
+        self, documents: List[Any], collection: Union[str, None] = None, **kwargs
+    ) -> "ArangoDBStore":
         """
         Create vector store from documents.
 
@@ -924,13 +967,10 @@ class ArangoDBStore(AbstractStore):
 
     def _document_to_dict(self, document: Document) -> dict:
         """Convert Document object to dictionary."""
-        doc_dict = {
-            self.text_column: document.page_content,
-            self.metadata_column: document.metadata or {}
-        }
+        doc_dict = {self.text_column: document.page_content, self.metadata_column: document.metadata or {}}
 
         # Add any existing embedding
-        if hasattr(document, 'embedding') and document.embedding:
+        if hasattr(document, "embedding") and document.embedding:
             doc_dict[self.embedding_column] = document.embedding
 
         return doc_dict
@@ -944,22 +984,18 @@ class ArangoDBStore(AbstractStore):
         return await self._embed_.embed_query(text)
 
     async def _find_existing_document(
-        self,
-        doc_dict: dict,
-        collection: str,
-        upsert_key: Optional[str],
-        upsert_metadata_keys: Optional[List[str]]
+        self, doc_dict: dict, collection: str, upsert_key: Optional[str], upsert_metadata_keys: Optional[List[str]]
     ) -> Optional[dict]:
         """Find existing document for upsert operation."""
         # Check by explicit key
         if upsert_key and upsert_key in doc_dict:
             query = f"""
             FOR doc IN {collection}
-                FILTER doc.{upsert_key} == @key_value
+                FILTER doc.{_safe_attribute_path(upsert_key)} == @key_value
                 LIMIT 1
                 RETURN doc
             """
-            bind_vars = {'key_value': doc_dict[upsert_key]}
+            bind_vars = {"key_value": doc_dict[upsert_key]}
 
             result = await self._db.fetch_one(query, bind_vars=bind_vars)
             if result:
@@ -971,10 +1007,10 @@ class ArangoDBStore(AbstractStore):
             conditions = []
             bind_vars = {}
 
-            for key in upsert_metadata_keys:
+            for index, key in enumerate(upsert_metadata_keys):
                 if key in metadata:
-                    var_name = f"meta_{key}"
-                    conditions.append(f"doc.{self.metadata_column}.{key} == @{var_name}")
+                    var_name = f"meta_{index}"
+                    conditions.append(f"doc.{self.metadata_column}.{_safe_attribute_path(key)} == @{var_name}")
                     bind_vars[var_name] = metadata[key]
 
             if conditions:
@@ -992,86 +1028,67 @@ class ArangoDBStore(AbstractStore):
 
         return None
 
-    def _build_filter_conditions(
-        self,
-        metadata_filters: Optional[dict]
-    ) -> Optional[List[str]]:
+    def _build_filter_conditions(self, metadata_filters: Optional[dict]) -> Optional[List[str]]:
         """Build AQL filter conditions from metadata filters."""
         if not metadata_filters:
             return None
 
         conditions = []
         for key, value in metadata_filters.items():
+            path = f"doc.{self.metadata_column}.{_safe_attribute_path(key)}"
             if isinstance(value, (list, tuple)):
                 # IN condition
-                values_str = ", ".join([f"'{v}'" for v in value])
-                conditions.append(f"doc.{self.metadata_column}.{key} IN [{values_str}]")
+                values_str = ", ".join(_aql_string(v) for v in value)
+                conditions.append(f"{path} IN [{values_str}]")
             else:
                 # Equality condition
-                conditions.append(f"doc.{self.metadata_column}.{key} == '{value}'")
+                conditions.append(f"{path} == {_aql_string(value)}")
 
         return conditions
 
-    def _to_search_results(
-        self,
-        results: List[dict],
-        score_field: str = 'similarity'
-    ) -> List[SearchResult]:
+    def _to_search_results(self, results: List[dict], score_field: str = "similarity") -> List[SearchResult]:
         """Convert ArangoDB results to SearchResult objects."""
         search_results = []
 
         for result in results:
             # Extract document
-            doc = result.get('document', result)
+            doc = result.get("document", result)
 
             # Extract score
             score = result.get(score_field, 0.0)
 
             # Create Document object
-            document = Document(
-                page_content=doc.get(self.text_column, ""),
-                metadata=doc.get(self.metadata_column, {})
-            )
+            document = Document(page_content=doc.get(self.text_column, ""), metadata=doc.get(self.metadata_column, {}))
 
             # Create SearchResult
             search_result = SearchResult(
                 document=document,
                 score=score,
-                metadata={
-                    '_id': doc.get('_id'),
-                    '_key': doc.get('_key'),
-                    **doc.get(self.metadata_column, {})
-                }
+                metadata={"_id": doc.get("_id"), "_key": doc.get("_key"), **doc.get(self.metadata_column, {})},
             )
 
             search_results.append(search_result)
 
         return search_results
 
-    async def _enrich_with_graph_context(
-        self,
-        search_results: List[SearchResult]
-    ) -> List[SearchResult]:
+    async def _enrich_with_graph_context(self, search_results: List[SearchResult]) -> List[SearchResult]:
         """Enrich results with graph context."""
         if not self.default_graph:
             return search_results
 
         enriched = []
         for result in search_results:
-            doc_id = result.metadata.get('_id')
+            doc_id = result.metadata.get("_id")
 
             if doc_id:
                 try:
                     # Get related nodes
                     neighbors = await self._db.find_related_nodes(
-                        node_id=doc_id,
-                        max_depth=1,
-                        limit=5,
-                        graph_name=self.default_graph
+                        node_id=doc_id, max_depth=1, limit=5, graph_name=self.default_graph
                     )
 
                     # Add to metadata
-                    result.metadata['graph_context'] = neighbors
+                    result.metadata["graph_context"] = neighbors
                 except Exception as e:
                     self.logger.debug(f"Could not get graph context: {e}")
 
@@ -1079,12 +1096,7 @@ class ArangoDBStore(AbstractStore):
 
         return enriched
 
-    async def prepare_embedding_table(
-        self,
-        collection: str = None,
-        recreate: bool = False,
-        **kwargs
-    ) -> bool:
+    async def prepare_embedding_table(self, collection: str = None, recreate: bool = False, **kwargs) -> bool:
         """
         Prepare collection for vector storage.
 

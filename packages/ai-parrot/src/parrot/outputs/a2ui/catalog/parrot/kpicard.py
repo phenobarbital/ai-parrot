@@ -10,7 +10,20 @@ from typing import Any
 
 from parrot.outputs.a2ui.catalog import register_component
 from parrot.outputs.a2ui.catalog.base import BasicNode, BasicTree
+from parrot.outputs.a2ui.catalog.parrot._interactions import (
+    LENGTH_CAPS,
+    TONE_THRESHOLDS_SCHEMA,
+    interactions_schema,
+)
 from parrot.outputs.a2ui.models import Component
+
+# FEAT-972: ``trend`` / ``comparisonPeriod`` may be bound to a data-model path (exactly ``{"path": <string>}``).
+_PATH_BINDING: dict[str, Any] = {
+    "type": "object",
+    "required": ["path"],
+    "additionalProperties": False,
+    "properties": {"path": {"type": "string"}},
+}
 
 KPICARD_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -19,12 +32,18 @@ KPICARD_SCHEMA: dict[str, Any] = {
         "value": {"description": "Primary metric value (number, string, or binding)."},
         "unit": {"type": "string"},
         "delta": {"description": "Change vs. a baseline (number, string, or binding)."},
-        "trend": {"type": "string", "enum": ["up", "down", "flat"]},
+        "trend": {
+            "anyOf": [{"type": "string", "enum": ["up", "down", "flat"]}, _PATH_BINDING],
+            "description": "Direction the value moved: 'up' | 'down' | 'flat', or a binding to one.",
+        },
         "icon": {"type": "string", "description": "Optional icon glyph/name (FEAT-527)."},
         "color": {"type": "string", "description": "Optional accent CSS colour (FEAT-527)."},
         "comparisonPeriod": {
-            "type": "string",
-            "description": "Optional label for the baseline period the delta compares against (FEAT-527).",
+            "anyOf": [{"type": "string"}, _PATH_BINDING],
+            "description": (
+                "Optional label for the baseline period the delta compares against (FEAT-527), "
+                "or a binding to one."
+            ),
         },
         "higherIsBetter": {
             "type": ["boolean", "null"],
@@ -80,7 +99,7 @@ KPICARD_SCHEMA: dict[str, Any] = {
             "enum": ["report", "1w", "1m", "3m", "ty", "1y"],
             "description": (
                 "Optional preset the card opens on, as a literal (not a "
-                "binding, like `trend`). Defaults to 'report'."
+                "binding). Defaults to 'report'."
             ),
         },
         "seriesNote": {
@@ -92,6 +111,67 @@ KPICARD_SCHEMA: dict[str, Any] = {
                 "window's edges."
             ),
         },
+        # FEAT-950 System A props. SCHEMA holds the full contract; the offered
+        # (phase-gated) view is computed lazily by `offered_schema` (D16).
+        "sub": {
+            "type": "string",
+            "maxLength": LENGTH_CAPS["KPICard.sub"],
+            "description": "Secondary line under the label, e.g. '14 still open'.",
+        },
+        "tone": {
+            "type": "string",
+            "enum": ["good", "warn", "bad", "hl", "neutral"],
+            "description": (
+                "Explicit tile tone; wins over `thresholds`. Colours the tile and value; `higherIsBetter` "
+                "still colours the delta only. `hl` = highlight in the accent colour, no good/bad meaning."
+            ),
+        },
+        "thresholds": {
+            **TONE_THRESHOLDS_SCHEMA,
+            "description": (
+                "Tone derived from the numeric `value` (a number or a binding to one): good at/beyond `goodAt`, "
+                "warn at/beyond `warnAt`, else bad. direction 'higher' for rates, 'lower' for cost or defects."
+            ),
+        },
+        "tag": {
+            "type": "string",
+            "maxLength": LENGTH_CAPS["KPICard.tag"],
+            "description": "Small pill after the label (Proposed, Proxy, Needs data).",
+        },
+        "target": {"type": "number", "description": "Progress toward a target."},
+        "aggregate": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["source", "column", "fn"],
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Id of a DataTable/Chart on this surface, or a data-model path starting with '/'.",
+                },
+                "column": {"type": "string", "description": "Column of the source rows."},
+                "fn": {"enum": ["sum", "count", "avg", "min", "max", "countDistinct"]},
+            },
+            "description": (
+                "Recompute the figure from the rows of `source` (a DataTable/Chart id on this surface, or a "
+                "/path to a row array) when interaction filters narrow them; `value` is the initial and "
+                "fallback figure. Use it for any KPI that must follow a cross-filter on a report page or "
+                "static canvas; a linked A2uiCanvas ignores it (the lane recomputes)."
+            ),
+        },
+        "notation": {
+            "type": "string",
+            "enum": ["full", "compact"],
+            "description": (
+                "Default full. compact: >= 1M -> 2 decimals + M ($5.46M), >= 1K -> 1 decimal + K ($193.9K); "
+                "percent never compacted."
+            ),
+        },
+        "signDisplay": {
+            "type": "string",
+            "enum": ["auto", "always"],
+            "description": "Default auto. always: positives carry '+' (+$110.6K), for variances.",
+        },
+        "interactions": interactions_schema("KPICard", enabled_only=False),
     },
     "required": ["label", "value"],
 }
@@ -99,15 +179,26 @@ KPICARD_SCHEMA: dict[str, Any] = {
 KPICARD_INSTRUCTIONS = (
     "Use KPICard to highlight a single headline metric. Provide `label` and `value`; "
     "optionally `unit`, `delta`, `trend` (up/down/flat), `icon`, `color`, "
-    "`comparisonPeriod` (e.g. 'vs Q2'), `higherIsBetter` (false when up is bad "
+    "`comparisonPeriod` (e.g. 'vs Q2'; `trend` and `comparisonPeriod` may also be a "
+    "`{\"path\": \"/...\"}` binding so they follow the data), `higherIsBetter` (false when up is bad "
     "news, e.g. missed visits; null when the metric has no good direction at "
     "all, e.g. hours worked, and must not be judged) "
     "and `format` (percent/currency/number — "
     "send a ratio as 0.683 with format='percent', never as the string '68.3%'). "
+    "Number display: `notation` (full|compact: $5.46M / $193.9K) and `signDisplay` (auto|always: +$110.6K for "
+    "variances). "
     "For an interactive card, optionally add `periods` (preset -> {value, previous, "
     "delta, deltaAbs, trend, label, from, to}), `series` ([{date, value}] daily), "
     "`defaultPeriod` and `seriesNote`: every figure must be computed by you, the "
     "renderer only selects one. "
+    "Optional System A props: `sub` (secondary line, <= 80 chars), `tone` (good/warn/bad/hl/neutral; wins "
+    "over `thresholds`), `thresholds` ({goodAt, warnAt, direction}: 'higher' for rates, 'lower' for "
+    "cost/defects; `value` must be numeric), `tag` (pill, <= 24 chars)"
+    "⟦!cross-filter| and `target` (number).⟧"
+    "⟦cross-filter|, `target` (number) and `aggregate` "
+    "({source, column, fn}: recompute the figure from rows of a DataTable/Chart so the KPI follows a "
+    "cross-filter on report pages; `value` stays the fallback). `interactions` takes `kpiClick` only; "
+    "`/$event` carries {metric, value, period} (period is null without a period selector).⟧ "
     "Display-only."
 )
 
@@ -194,7 +285,18 @@ class KPICardComponent:
                 },
             ),
         ]
-        delta, trend = props.get("delta"), props.get("trend")
+        if props.get("sub") is not None:
+            children.insert(
+                1,
+                BasicNode(
+                    component="Text",
+                    text=_as_text(props["sub"]),
+                    metadata={"extensions": {"parrot_role": "sub"}},
+                ),
+            )
+        delta = props.get("delta")
+        # A binding that reached lower() unbaked is never stringified: only a literal string trend is used.
+        trend = props.get("trend") if isinstance(props.get("trend"), str) else None
         if delta is not None or trend is not None:
             # Text.text is REQUIRED on the Basic Catalog primitive (unlike
             # this component's own optional `delta`) — fall back to `trend`
@@ -228,8 +330,11 @@ class KPICardComponent:
             card_extensions["parrot_icon"] = props["icon"]
         if props.get("color") is not None:
             card_extensions["parrot_color"] = props["color"]
-        if props.get("comparisonPeriod") is not None:
+        if isinstance(props.get("comparisonPeriod"), str):
             card_extensions["parrot_comparison_period"] = props["comparisonPeriod"]
+
+        if props.get("tone") is not None:
+            card_extensions["parrot_tone"] = props["tone"]
 
         return BasicNode(
             id=component.id,

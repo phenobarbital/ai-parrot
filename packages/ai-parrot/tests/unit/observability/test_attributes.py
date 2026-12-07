@@ -84,6 +84,8 @@ def test_resolve_gen_ai_system_dispatched_coding_agents() -> None:
     """
     assert resolve_gen_ai_system("claude-code") == "anthropic"
     assert resolve_gen_ai_system("openai-codex") == "openai"
+    # Antigravity CLI seat (google_coding backend) emits client_name="agy".
+    assert resolve_gen_ai_system("agy") == "gemini"
 
 
 def test_resolve_gen_ai_system_bedrock_routes() -> None:
@@ -130,10 +132,14 @@ def test_every_emitted_client_name_literal_is_mapped() -> None:
     """
     import re
 
-    root = Path(__file__).resolve().parents[4]
+    # tests/unit/observability/test_attributes.py -> parents[5] is the repo root
+    # (parents[4] is ``packages/``, under which the glob below matched nothing).
+    root = Path(__file__).resolve().parents[5]
     pattern = re.compile(r'client_name=["\']([A-Za-z0-9._-]+)["\']')
     literals: set[str] = set()
-    for path in root.glob("packages/*/src/parrot/**/*.py"):
+    sources = list(root.glob("packages/*/src/parrot/**/*.py"))
+    assert sources, f"no source files found under {root}/packages/*/src/parrot"
+    for path in sources:
         literals.update(pattern.findall(path.read_text(encoding="utf-8")))
     unmapped = sorted(n for n in literals if n not in PROVIDER_TO_GEN_AI_SYSTEM)
     assert not unmapped, f"emitted client_name literals missing from PROVIDER_TO_GEN_AI_SYSTEM: {unmapped}"

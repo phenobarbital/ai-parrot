@@ -18,6 +18,7 @@ EXPECTED_KEYS = {
     "option_item",
     "options_count_only",
     "boolean_prompt",
+    "reject_options",
     "required_mark",
     "confirm_readback",
     "confirm_option",

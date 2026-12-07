@@ -136,6 +136,7 @@ from parrot.knowledge.wiki.ledger.outbox import (
 from parrot.knowledge.wiki.ledger.integration import IntegrationError, LedgerIntegrator
 from parrot.knowledge.wiki.ledger.fix_planner import FixPlan, Lane, plan_fix_batch
 from parrot.knowledge.wiki.ledger.events import IssueKind, IssueSeverity, IssueStatus
+from parrot.knowledge.wiki.ledger.listing import render_issue_listing
 from parrot.knowledge.wiki.schema.models import SchemaSourceConfig
 
 _cli_logger = logging.getLogger("wikitoolkit.cli")
@@ -3365,7 +3366,7 @@ def ledger() -> None:
 
 
 @ledger.command("open")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default="bug")
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default="bug")
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default="minor")
 @click.option("--discovered-from", required=True, help="Source: spec:<FEAT-ID>, task:<TASK-ID>, review:<TASK-ID>")
 @click.option("--about", multiple=True, help="Symbol/file IDs affected by this issue.")
@@ -3416,7 +3417,7 @@ def ledger_open(
 
 
 @ledger.command("ready")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @remote_cli.remote_aware(proxied=True, tool="ledger_ready")
 def ledger_ready(kind: str | None) -> None:
     """List unclaimed, open issues."""
@@ -3444,7 +3445,7 @@ def ledger_ready(kind: str | None) -> None:
     type=click.Choice(["open", "claimed", "closed", "superseded", "all"]),
     help="Repeatable; default open+claimed.",
 )
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default=None)
 @click.option("--about", "about_prefix", default=None, help="Keep issues whose about starts with this prefix.")
 @click.option("--json", "as_json", is_flag=True, help="Emit raw JSON.")
@@ -3452,7 +3453,7 @@ def ledger_ready(kind: str | None) -> None:
 def ledger_list(
     statuses: tuple[str, ...], kind: str | None, severity: str | None, about_prefix: str | None, as_json: bool
 ) -> None:
-    """List ledger issues by status, kind, severity or about prefix."""
+    """List ledger issues with full issue, group, and feature identifiers."""
     want_all = "all" in statuses
     explicit = [status for status in statuses if status != "all"]
     remote = click.get_current_context().obj.get("remote")
@@ -3486,13 +3487,7 @@ def ledger_list(
     if as_json:
         click.echo(json.dumps({"issues": issues}, indent=2, default=str))
         return
-    for issue in issues:
-        claimed = f" — claimed by {issue['claimed_by']}" if issue["status"] == "claimed" else ""
-        click.echo(
-            f"{issue['issue_id']} [{issue['severity']}] {issue['status']} {issue['title']} ({issue['kind']}){claimed}"
-        )
-    if not issues:
-        click.echo("No matching issues.")
+    click.echo(render_issue_listing(issues))
 
 
 @ledger.command("show")
@@ -3638,7 +3633,7 @@ def ledger_close(issue_id: str, reason: str, actor: str, resolved_by: str | None
 
 
 @ledger.command("plan-fix")
-@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability"]), default=None)
+@click.option("--kind", type=click.Choice(["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]), default=None)
 @click.option("--severity", type=click.Choice(["critical", "major", "minor", "low"]), default=None)
 @click.option("--lane", type=click.Choice(["fast", "sdd"]), default=None, help="Force the lane for every group.")
 @click.option("--json", "as_json", is_flag=True, help="Emit the FixPlan as JSON (stdout only).")

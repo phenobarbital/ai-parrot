@@ -34,6 +34,8 @@ from ..rerankers.factory import create_reranker
 from ..stores.parents.factory import create_parent_searcher
 from ..exceptions import ConfigError, ParrotError
 from ..bots.abstract import AbstractBot
+from ..auth.context import UserContext
+from .scoped import BotScope, ScopedBotCache, ScopedBotEntry
 from ..bots.basic import BasicBot
 from ..bots.chatbot import Chatbot
 from ..bots.agent import BasicAgent
@@ -95,6 +97,7 @@ from ..handlers.prompt import PromptTunerHandler
 from ..handlers.stream import StreamHandler
 from ..handlers.knowledge import AgentKnowledgeHandler
 from ..registry import agent_registry, AgentRegistry, BotConfigStorage
+from ..registry.registry import AgentKind
 
 # Crew:
 from ..bots.flows.crew import AgentCrew
@@ -112,6 +115,9 @@ from ..handlers.flows.checkpoints import FlowCheckpointHandler
 from parrot.bots.flows.core.checkpoint.recovery import get_recovery_service
 from ..openapi.config import setup_swagger
 from ..conf import (
+    AGENT_TALK_SCOPED_AGENTS,
+    AGENT_TALK_SCOPED_IDLE_TTL,
+    AGENT_TALK_SCOPED_MAX_PER_USER,
     BOT_CLEANUP_TIMEOUT,
     CREW_DEFINITION_MIGRATION,
     CREW_DEFINITION_STORAGE,
@@ -240,6 +246,18 @@ async def cleanup_bot_instance(bot: "AbstractBot", *, label: str) -> bool:
     return True
 
 
+class ScopedBotBuildError(Exception):
+    """A scoped instance could not be built for a rebuildable agent."""
+
+
+class _ScopedUnbuildable(Exception):
+    """Internal sentinel: the agent has no scoped construction path; waiters fall back to the shared bot."""
+
+
+class _ScopedBuildCancelled(Exception):
+    """Internal sentinel: the building request was cancelled; waiters retry the build instead of failing."""
+
+
 class BotManager:
     """BotManager.
 
@@ -286,6 +304,9 @@ class BotManager:
         self._bot_expiration: Dict[str, float] = {}  # Track expiration timestamps for temporary bots
         self._cleanup_task: Optional[asyncio.Task] = None  # Background cleanup task
         self._cleaned_up: set[str] = set()  # Idempotency guard for _safe_cleanup
+        # FEAT-969: per-(tenant, agent, user, session) AgentTalk instances; never stored in _bots / _cleaned_up.
+        self._scoped = self._new_scoped_cache()
+        self._scoped_unbuildable_warned: set[str] = set()
         # Studio runtime (FEAT-621): installed by ``install_studio_runtime`` when the storage backend is ``database``.
         # Its instances live in its own cache, never in ``_bots``/``_botdef``.
         self.studio: "StudioAgentRuntime | None" = None
@@ -607,6 +628,7 @@ class BotManager:
             # top_k/top_p. AbstractBot resolves them from there.
             use_llm=bot_model.llm,
             model_config=bot_model.model_config,
+            allow_custom_llm=getattr(bot_model, "allow_custom_llm", False) is True,
             # Bot personality
             role=bot_model.role,
             goal=bot_model.goal,
@@ -738,6 +760,7 @@ class BotManager:
                 try:
                     bot_instance = await self._build_database_bot(bot_model, app)
                     self.add_bot(bot_instance)
+                    self._database_origin.add(bot_instance.name)
                     self.logger.info(
                         f"Successfully loaded bot '{bot_model.name}' "
                         f"with {len(bot_model.tools) if bot_model.tools else 0} tools"
@@ -1033,6 +1056,7 @@ class BotManager:
     def remove_bot(self, name: str) -> None:
         """Remove a Bot by name."""
         del self._bots[name]
+        self._database_origin.discard(name)
         # Clean up expiration tracking if it exists (but keep class definition)
         self._bot_expiration.pop(name, None)
 
@@ -1087,6 +1111,7 @@ class BotManager:
         self._bots[name] = new_instance
         self._attach_durable_memory(new_instance)
         self._botdef[name] = type(new_instance)
+        await self._cleanup_scoped_entries(self._scoped.retire_agent(name))
 
         closed = False
         if old_instance is not None:
@@ -1218,12 +1243,15 @@ class BotManager:
             )
 
         db = self.app["database"]
-        async with await db.acquire() as conn:
-            BotModel.Meta.connection = conn
-            try:
-                bot_model = await BotModel.get(name=name)
-            except NoDataFound as exc:
-                raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
+        # ``BotModel.Meta.connection`` is class-level state: serialize the set-and-read so concurrent
+        # per-request scoped builds cannot read through each other's connection.
+        async with self._bot_model_lock:
+            async with await db.acquire() as conn:
+                BotModel.Meta.connection = conn
+                try:
+                    bot_model = await BotModel.get(name=name)
+                except NoDataFound as exc:
+                    raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
 
         try:
             return await self._build_database_bot(bot_model, self.app)
@@ -1268,6 +1296,184 @@ class BotManager:
         await bot.configure(self.app)
         self._attach_durable_memory(bot)
         return bot
+
+    @staticmethod
+    def _new_scoped_cache() -> ScopedBotCache:
+        return ScopedBotCache(idle_ttl=AGENT_TALK_SCOPED_IDLE_TTL, max_per_user=AGENT_TALK_SCOPED_MAX_PER_USER)
+
+    @property
+    def _scoped(self) -> ScopedBotCache:
+        """Scoped-instance cache (FEAT-969); created on first use for managers built without ``__init__``."""
+        cache = self.__dict__.get("_scoped_cache")
+        if cache is None:
+            cache = self.__dict__["_scoped_cache"] = self._new_scoped_cache()
+        return cache
+
+    @_scoped.setter
+    def _scoped(self, cache: ScopedBotCache) -> None:
+        self.__dict__["_scoped_cache"] = cache
+
+    @property
+    def _bot_model_lock(self) -> asyncio.Lock:
+        """Serializes the class-level ``BotModel.Meta.connection`` assignment (created lazily)."""
+        lock = self.__dict__.get("_bot_model_lock_obj")
+        if lock is None:
+            lock = self.__dict__["_bot_model_lock_obj"] = asyncio.Lock()
+        return lock
+
+    @property
+    def _database_origin(self) -> set[str]:
+        """Names of agents loaded from the database (they alone can be rebuilt from a ``BotModel`` row)."""
+        return self.__dict__.setdefault("_database_origin_names", set())
+
+    def _scoped_buildable(self, base: AbstractBot) -> bool:
+        """Whether ``base`` has a scoped construction path; decided BEFORE any cache reservation."""
+        if type(base).clone_for_user is not AbstractBot.clone_for_user:
+            return True
+        meta = self.registry.get_metadata(base.name)
+        if meta is not None:
+            return meta.kind == AgentKind.LOCAL
+        return base.name in self._database_origin
+
+    async def _cleanup_scoped_entries(self, entries: list[ScopedBotEntry]) -> None:
+        """Clean every entry of a batch the cache already detached, even if the caller is cancelled.
+
+        The cache marks entries cleaned before this runs, so a cancellation partway through would lose the
+        rest; the shielded task finishes the whole batch.
+        """
+        if not entries:
+            return
+        batch = asyncio.ensure_future(
+            asyncio.gather(*(cleanup_bot_instance(e.bot, label=f"{e.scope.agent}[scoped]") for e in entries))
+        )
+        await asyncio.shield(batch)
+
+    def _apply_dataplane_guard(self, bot: AbstractBot) -> None:
+        """Give ``bot`` the app-level FEAT-598 data-plane guard; a bot's own guard is never overwritten."""
+        guard = self.app.get("dataplane_guard") if self.app is not None else None
+        if guard is not None and getattr(bot, "_dataplane_guard", None) is None:
+            bot._dataplane_guard = guard  # noqa: SLF001
+
+    async def lease_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> ScopedBotEntry | None:
+        """Lease the scoped instance of ``base`` for ``(tenant, base.name, user_id, session_id)`` (FEAT-969).
+
+        Returns the cached entry with one more lease, building it on first use (single-flight per scope:
+        concurrent first requests await one build). The caller MUST call :meth:`release_scoped_bot` in a
+        ``finally``. Returns ``None`` — meaning "use the shared ``base``" — when scoping is disabled by
+        setting or by the agent class (``scoped_instances = False``), when ``user_context.user_id`` is empty
+        (anonymous) or when the agent has no scoped construction path.
+
+        Raises:
+            ScopedBotLimitError: the user is at the per-user cap and every instance is in use (HTTP 429).
+            ScopedBotBuildError: the build of a rebuildable agent failed (HTTP 503); never falls back to ``base``.
+        """
+        if not AGENT_TALK_SCOPED_AGENTS or not getattr(base, "scoped_instances", True) or not user_context.user_id:
+            return None
+        scope = BotScope(base.name, user_context.tenant, user_context.user_id, user_context.session_id)
+        entry = self._scoped.lease(scope)
+        if entry is not None:
+            return entry
+        pending = self._scoped.pending(scope)
+        if pending is not None:
+            try:
+                await asyncio.shield(pending)
+            except _ScopedUnbuildable:
+                return None
+            except _ScopedBuildCancelled:
+                return await self.lease_scoped_bot(base, user_context)  # the builder was cancelled: build anew
+            # The installer holds a lease for itself; this waiter needs its own (or retries if reclaimed).
+            return self._scoped.lease(scope) or await self.lease_scoped_bot(base, user_context)
+        if not self._scoped_buildable(base):
+            # Decided before ``reserve``: a shared-path agent must never hit the cap nor evict an unrelated instance.
+            self._warn_unbuildable(base)
+            return None
+        _, evicted = self._scoped.reserve(scope)  # may raise ScopedBotLimitError -> propagates (429)
+        try:
+            await self._cleanup_scoped_entries(evicted)
+            bot = await self._build_scoped_bot(base, user_context)
+        except BaseException as exc:
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            self._scoped.fail(scope, _ScopedBuildCancelled() if cancelled else exc)
+            raise
+        if bot is None:
+            self._scoped.fail(scope, _ScopedUnbuildable())
+            return None
+        return self._scoped.install(scope, bot)
+
+    async def release_scoped_bot(self, entry: ScopedBotEntry) -> None:
+        """Release one lease; clean the instance when it was retired and this was its last lease. Never raises."""
+        try:
+            if self._scoped.release(entry):
+                # Shielded: the cache already marked the entry cleaned, so a cancelled caller (CancelledError is
+                # not an ``Exception``) must not abandon the cleanup.
+                await asyncio.shield(cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]"))
+        except Exception:  # noqa: BLE001 — release must never raise into a finally block
+            self.logger.exception("BotManager: releasing scoped instance of '%s' failed", entry.scope.agent)
+
+    async def _build_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """Build and prepare one scoped instance of ``base`` for ``user_context``.
+
+        Construction (first match, see :meth:`_construct_scoped_bot`): a ``clone_for_user`` override, then a
+        fresh registry instance, then the database row. The new instance is configured, tagged with the
+        tenant, wired to durable memory and given ``post_login``. It is never stored in ``_bots``.
+
+        Returns:
+            The prepared instance, or ``None`` when ``base`` has no scoped construction path.
+
+        Raises:
+            ScopedBotBuildError: construction or preparation failed (a half-built instance is cleaned).
+        """
+        bot = await self._construct_scoped_bot(base, user_context)
+        if bot is None:
+            return None
+        try:
+            if bot.name != base.name:
+                raise ScopedBotBuildError(f"scoped instance of '{base.name}' is named '{bot.name}'")
+            # Always against the app: a ``fresh`` registry build of an ``at_startup=False`` agent was already
+            # configured WITHOUT one; ``configure(app)`` is a no-op for the same app and a genuine
+            # reconfiguration for no-app -> app (it binds the server param source).
+            await bot.configure(self.app)
+            self._apply_dataplane_guard(bot)
+            if user_context.tenant is not None:
+                bot._tenant_id = user_context.tenant  # noqa: SLF001 - read via getattr by tenant-aware mixins
+            self._attach_durable_memory(bot)
+            try:
+                await bot.post_login(user_context)
+            except NotImplementedError:
+                pass
+        except ScopedBotBuildError:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise
+        except Exception as exc:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise ScopedBotBuildError(f"scoped build of '{base.name}' failed") from exc
+        except BaseException:  # cancellation: do not leak the half-built instance
+            await asyncio.shield(cleanup_bot_instance(bot, label=f"{base.name}[scoped]"))
+            raise
+        return bot
+
+    async def _construct_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """First-match construction: clone_for_user override -> registry fresh -> database row -> None."""
+        try:
+            if type(base).clone_for_user is not AbstractBot.clone_for_user:
+                return await base.clone_for_user(user_context)
+            meta = self.registry.get_metadata(base.name)
+            if meta is not None and meta.kind == AgentKind.LOCAL:
+                return await meta.get_instance(fresh=True)
+            if meta is None and base.name in self._database_origin:
+                return await self._rebuild_database_agent(base.name)
+        except Exception as exc:
+            raise ScopedBotBuildError(f"scoped construction of '{base.name}' failed") from exc
+        self._warn_unbuildable(base)
+        return None
+
+    def _warn_unbuildable(self, base: AbstractBot) -> None:
+        """Log once per agent that it is served through the shared instance."""
+        if base.name not in self._scoped_unbuildable_warned:
+            self._scoped_unbuildable_warned.add(base.name)
+            self.logger.warning(
+                "BotManager: agent '%s' has no scoped construction path; serving the shared instance", base.name
+            )
 
     async def get_user_bot(
         self,
@@ -1865,6 +2071,8 @@ class BotManager:
         and isolates failures so one misbehaving bot cannot block the rest.
         Logs a summary line at INFO level when done.
         """
+        scoped = self._scoped.all_entries()
+        await self._cleanup_scoped_entries(scoped)
         if not self._bots:
             self.logger.debug("BotManager: no bots to clean up")
             return
@@ -2023,6 +2231,54 @@ class BotManager:
         self.logger.info("VoiceChatHandler registered at /ws/voice (Mode D).")
         if broadcast_service is not None:
             self._register_voice_broadcast_routes(app, broadcast_service)
+        return True
+
+    def _register_speech_routes(self, router, app: web.Application) -> bool:
+        """Mount the FEAT-941 narration and transcription routes.
+
+        ``POST /api/v1/agents/speak/{agent_id}`` (``AgentSpeak``), ``GET /ws/transcribe/{agent_id}``
+        (``TranscribeWSHandler``) and ``GET /ws/speak/{agent_id}`` (``SpeakWSHandler``), under the same lazy-import
+        guard as ``_register_transcribe_route``. Hosts must exclude ``/ws/transcribe/*`` and ``/ws/speak/*`` from the
+        auth middleware (the sockets authenticate themselves).
+
+        Args:
+            router: The aiohttp ``UrlDispatcher`` for the HTTP view.
+            app: The aiohttp Application (WebSocket routes and the cleanup hook).
+
+        Returns:
+            ``True`` if the routes were registered, ``False`` if skipped.
+        """
+        try:
+            from ..handlers.agent_speak import AgentSpeak
+            from ..handlers.speak_ws import SpeakWSHandler
+            from ..handlers.transcribe_ws import TranscribeWSHandler
+        except ImportError as exc:
+            self.logger.warning(
+                "Speech routes disabled (%s); install 'ai-parrot-integrations[voice]' to enable "
+                "/api/v1/agents/speak/{agent_id}, /ws/transcribe/{agent_id} and /ws/speak/{agent_id}.",
+                exc,
+            )
+            return False
+        router.add_view("/api/v1/agents/speak/{agent_id}", AgentSpeak)
+        app.router.add_get("/ws/transcribe/{agent_id}", TranscribeWSHandler().handle)
+        app.router.add_get("/ws/speak/{agent_id}", SpeakWSHandler().handle)
+        try:
+            from parrot.voice.tts.synthesizer import close_shared_synthesizers
+        except ImportError as exc:
+            # The handlers import the voice stack lazily, so a missing distribution first shows here. A missing
+            # provider extra is only detected when a request needs it.
+            self.logger.warning(
+                "Voice stack unavailable (%s); speech routes will answer 'unavailable' until "
+                "'ai-parrot-integrations[voice]' is installed.",
+                exc,
+            )
+        else:
+
+            async def _close_speech_synthesizers(_app: web.Application) -> None:
+                await close_shared_synthesizers()
+
+            app.on_cleanup.append(_close_speech_synthesizers)
+        self.logger.info("Speech routes registered: /api/v1/agents/speak, /ws/transcribe, /ws/speak (FEAT-941).")
         return True
 
     def _build_broadcast_service(self, app: web.Application):
@@ -2667,6 +2923,9 @@ class BotManager:
         # Mode D: Gemini Live + LITE avatar WebSocket (FEAT-245/FEAT-249). Mounted
         # under the optional-integration guard; missing [voice] logs a warning.
         self._register_voice_chat_routes(self.app)
+        # FEAT-941: text-to-speech narration (HTTP + WS) and WS transcription. Same optional guard;
+        # a missing [voice] extra logs a warning and skips the routes.
+        self._register_speech_routes(router, self.app)
         # Avatar session routes (FEAT-242 Phase A) — start/stop the LiveAvatar
         # session. Registered under the optional-integration guard like voice:
         # a missing ai-parrot-integrations[liveavatar] extra logs a warning and
@@ -2863,6 +3122,8 @@ Available documentation UIs:
                         f"Tracked expirations: {len(self._bot_expiration)}"
                     )
 
+                await self._cleanup_scoped_entries(self._scoped.reclaimable())
+
                 # Sweep expired ephemeral bots (FEAT-149).
                 # FIX-8: removed outer bare except — the lazy _ephemeral_registry
                 # property never raises, so it is safe to call unconditionally.
@@ -2956,9 +3217,7 @@ Available documentation UIs:
             except Exception:  # noqa: BLE001 - Slack operations fail closed without the adapter
                 self.logger.exception("Connection authorizer not configured; Slack operations will fail closed")
 
-    def _register_descriptor_oauth2_providers(
-        self, app: web.Application, *, credential_store: Any = None
-    ) -> None:
+    def _register_descriptor_oauth2_providers(self, app: web.Application, *, credential_store: Any = None) -> None:
         """Register configured descriptor providers while the app is mutable.
 
         Args:
@@ -3116,7 +3375,8 @@ Available documentation UIs:
                 seen: set = set()
                 candidates = [app.get("jira_oauth_manager")]
                 candidates.extend(
-                    value for key, value in list(app.items())
+                    value
+                    for key, value in list(app.items())
                     if isinstance(key, str) and key.startswith("oauth2_manager_")
                 )
                 for candidate in candidates:
@@ -3163,8 +3423,7 @@ Available documentation UIs:
         if guard is None:
             return
         for bot in self._bots.values():
-            if getattr(bot, "_dataplane_guard", None) is None:
-                bot._dataplane_guard = guard  # noqa: SLF001
+            self._apply_dataplane_guard(bot)
 
     def setup_registry_only(
         self,
@@ -3226,7 +3485,9 @@ Available documentation UIs:
             chat_storage=chat_storage,
             handle=handle,
             hydration_source=ChatStorageHydrationSource(cold) if cold is not None else None,
-            sequence_allocator=RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator(),
+            sequence_allocator=(
+                RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator()
+            ),
         )
 
     async def _start_turn_persistence(
@@ -3291,11 +3552,14 @@ Available documentation UIs:
     def _bots_named(self, agent_id: str) -> List["AbstractBot"]:
         """Live durable bots named ``agent_id`` that own a conversation memory (resolved at call time)."""
         return [
-            bot for bot in list(self._durable_bots)
+            bot
+            for bot in list(self._durable_bots)
             if getattr(bot, "conversation_memory", None) is not None and getattr(bot, "name", None) == agent_id
         ]
 
-    async def _clean_each_bot(self, agent_id: str, what: str, clean: Callable[["AbstractBot"], Awaitable[None]]) -> None:
+    async def _clean_each_bot(
+        self, agent_id: str, what: str, clean: Callable[["AbstractBot"], Awaitable[None]]
+    ) -> None:
         """Run ``clean`` on every matching bot; one failing bot never stops the rest.
 
         Raises:
@@ -3320,6 +3584,7 @@ Available documentation UIs:
         Resolves the bots at call time (shared bots, cached per-user bots, temporary bots) through a weak set,
         so an evicted bot is neither kept alive nor awaited. Each bot is isolated (see ``_clean_each_bot``).
         """
+
         async def clean(bot: "AbstractBot") -> None:
             await bot.conversation_memory.delete_history(user_id, session_id, chatbot_id=bot.memory_key_id)
 
@@ -3333,6 +3598,7 @@ Available documentation UIs:
         The removal is the memory's own atomic ``remove_turn`` (compare-and-swap on Redis), so a turn the bot
         appends concurrently is never overwritten.
         """
+
         async def clean(bot: "AbstractBot") -> None:
             await bot.conversation_memory.remove_turn(user_id, session_id, turn_id, chatbot_id=bot.memory_key_id)
 

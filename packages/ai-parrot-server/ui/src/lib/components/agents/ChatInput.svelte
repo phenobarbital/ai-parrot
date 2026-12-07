@@ -200,10 +200,11 @@
   const supportedModels = [
     { value: "", label: "Default Model" },
     // Google
+    { value: "google:gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+    { value: "google:gemini-4-neon", label: "Gemini 4 Neon" },
+    { value: "google:gemini-4-carbon", label: "Gemini 4 Carbon" },
     { value: "google:gemini-3.8-flash", label: "Gemini 3.8 Flash" },
-    { value: "google:gemini-4-argon", label: "Gemini 4 Argon" },
-    { value: "google:gemini-3-flash-preview", label: "Gemini 3 Flash" },
-    { value: "google:gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
+    { value: "google:gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
     // OpenAI
     { value: "openai:gpt-4.1", label: "GPT 4.1" },
     { value: "openai:gpt-4.1-mini", label: "GPT 4.1 Mini" },
@@ -221,11 +222,8 @@
     { value: "anthropic:claude-opus-4-6", label: "Claude Opus 4.6" },
     { value: "anthropic:claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
     // Groq
-    { value: "groq:llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
-    {
-      value: "groq:meta-llama/llama-4-scout-17b-16e-instruct",
-      label: "Llama 4 Scout (Groq)",
-    },
+    { value: "groq:openai/gpt-oss-120b", label: "GPT OSS 120B (Groq)" },
+    { value: "groq:qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)" },
     // xAI
     { value: "xai:grok-4", label: "Grok 4" },
   ];

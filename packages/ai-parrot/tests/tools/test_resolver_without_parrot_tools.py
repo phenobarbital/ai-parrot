@@ -34,9 +34,9 @@ def _run(code: str, cwd: Path, stdin: str | None = None) -> subprocess.Completed
     )
 
 
-def test_builtin_classes_skip_wiki_without_parrot_tools(tmp_path: Path) -> None:
+def test_builtin_toolkits_skip_wiki_without_parrot_tools(tmp_path: Path) -> None:
     proc = _run(
-        "from parrot.tools.resolver import _builtin_classes\nprint(sorted(_builtin_classes()))",
+        "from parrot.tools.resolver import _builtin_toolkits\nprint(sorted(_builtin_toolkits()))",
         tmp_path,
     )
     assert proc.returncode == 0, proc.stderr
@@ -100,6 +100,7 @@ def test_wiki_still_builtin_when_parrot_tools_present() -> None:
 
     pytest.importorskip("parrot_tools")
     from parrot.knowledge.wiki import LLMWikiToolkit
-    from parrot.tools.resolver import _builtin_classes
+    from parrot.tools.resolver import ToolkitResolver, _builtin_toolkits
 
-    assert _builtin_classes()["wiki"] is LLMWikiToolkit
+    assert _builtin_toolkits()["wiki"] == "parrot_tools.wiki.toolkit.LLMWikiToolkit"
+    assert ToolkitResolver().resolve("wiki") is LLMWikiToolkit

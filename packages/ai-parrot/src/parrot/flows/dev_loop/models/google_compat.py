@@ -15,8 +15,8 @@ class GoogleCompatCodeDispatchProfile(LLMCodeDispatchProfile):
     is silently ignored by Google's layer — use ``reasoning_effort`` instead.
     """
 
-    model: str = Field(default="gemini-3.5-flash", description="Gemini model id served by the compat endpoint.")
-    llm: str = "google-compat:gemini-3.5-flash"
+    model: str = Field(default="gemini-3.6-flash", description="Gemini model id served by the compat endpoint.")
+    llm: str = "google-compat:gemini-3.6-flash"
     reasoning_effort: Literal["none", "low", "medium", "high"] = Field(
         default="none",
         description="Forwarded as the OpenAI `reasoning_effort` kwarg; 'none' disables thinking.",

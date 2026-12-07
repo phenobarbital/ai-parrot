@@ -644,6 +644,11 @@ class GrokClient(AbstractClient):
                 except Exception as exc:
                     from parrot.core.exceptions import HumanInteractionInterrupt
 
+                    from parrot.human.journal import HitlAuditUnavailable
+
+                    if isinstance(exc, HitlAuditUnavailable):
+                        raise
+
                     if isinstance(exc, HumanInteractionInterrupt):
                         exc.session_id = session_id
                         exc.messages = messages.copy()

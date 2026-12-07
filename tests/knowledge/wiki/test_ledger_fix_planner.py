@@ -14,6 +14,7 @@ from parrot.knowledge.wiki.ledger.fix_planner import (
     FixIssue,
     FixPlan,
     ParentFeature,
+    decide_execution,
     decide_lane,
     files_for,
     group_issues,
@@ -156,6 +157,52 @@ class TestDecideLane:
             decide_lane(group, override="fast")
 
 
+class TestDecideExecution:
+    def test_lint_only_fast_group_is_inline(self):
+        group = _group(_issue("issue:a", "a.py", kind="lint"))
+        group.lane, group.lane_reason = decide_lane(group)
+        assert decide_execution(group) == ("inline", "fast-lane group of lint issues only")
+
+    def test_mixed_lint_tech_debt_group_is_delegated(self):
+        group = _group(
+            _issue("issue:a", "a.py", kind="lint"),
+            _issue("issue:b", "a.py", kind="tech_debt"),
+        )
+        group.lane, group.lane_reason = decide_lane(group)
+        assert group.lane == "fast"
+        assert decide_execution(group) == ("delegated", "fast-lane group holds a non-lint issue")
+
+    def test_major_lint_group_is_sdd_delegated(self):
+        group = _group(_issue("issue:a", "a.py", severity="major", kind="lint"))
+        group.lane, group.lane_reason = decide_lane(group)
+        assert decide_execution(group) == ("delegated", "sdd lane")
+
+    def test_tech_debt_fast_group_is_delegated(self):
+        group = _group(_issue("issue:a", "a.py", kind="tech_debt"))
+        group.lane, group.lane_reason = decide_lane(group)
+        assert decide_execution(group) == ("delegated", "fast-lane group holds a non-lint issue")
+
+    def test_lane_override_drives_execution(self):
+        plan = plan_fix_batch(
+            [
+                {
+                    "issue_id": "issue:a",
+                    "title": "lint",
+                    "kind": "lint",
+                    "severity": "minor",
+                    "about": ["sym:a.py"],
+                }
+            ],
+            lane_override="sdd",
+            generated_at="x",
+        )
+        assert plan.groups[0].execution == "delegated"
+        assert plan.groups[0].execution_reason == "sdd lane"
+
+    def test_planner_version_is_2(self):
+        assert PLANNER_VERSION == "2"
+
+
 class TestSuggestSlug:
     def test_suggest_slug_is_deterministic_for_same_input(self):
         issues = [_issue("issue:a", "pkg/mod.py", severity="minor", kind="tech_debt")]
@@ -236,7 +283,7 @@ class TestPlanFixBatch:
         plan: FixPlan = plan_fix_batch(snapshot_issues, generated_at="x")
 
         well_formed = 0
-        valid_kinds = {"bug", "tech_debt", "feature_gap", "vulnerability"}
+        valid_kinds = {"bug", "tech_debt", "feature_gap", "vulnerability", "lint"}
         for row in snapshot_issues:
             if row.get("issue_id") and row.get("kind") in valid_kinds and row.get("severity") in SEVERITY_ORDER:
                 well_formed += 1
@@ -250,7 +297,7 @@ class TestPlanFixBatch:
                 assert group.lane == "sdd"
             if group.lane == "fast":
                 assert len(group.files) == 1
-                assert all(issue.kind == "tech_debt" for issue in group.issues)
+                assert all(issue.kind in {"tech_debt", "lint"} for issue in group.issues)
                 assert all(issue.severity in {"minor", "low"} for issue in group.issues)
 
 

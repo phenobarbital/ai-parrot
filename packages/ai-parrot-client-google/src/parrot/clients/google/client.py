@@ -131,9 +131,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     models: type[Enum] = GoogleModel
 
     _default_model: str = GoogleModel.GEMINI_FLASH_LATEST.value
-    _fallback_model: str = "gemini-3.1-flash-lite"
+    _fallback_model: str = "gemini-3.5-flash-lite"
     _model_garden: bool = False
-    _lightweight_model: str = "gemini-3.1-flash-lite"
+    _lightweight_model: str = "gemini-3.5-flash-lite"
     # Gemini bills reasoning tokens against max_output_tokens, and the Gemini 3.x
     # Pro family is thinking-only (see _requires_thinking) so reasoning cannot be
     # switched off. Reasoning routinely consumes several thousand tokens before
@@ -273,13 +273,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     def _allowed_thinking_levels(model: Any) -> tuple[str, ...]:
         """Return the supported ``ThinkingLevel`` names for a Gemini 4.x model.
 
-        Verified live against ``google-genai==3.6.1`` (2026-11-30):
-        - ``gemini-4-neon`` accepts ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
-        - ``gemini-4-argon`` (and other 4.x models) accept ``LOW``, ``MEDIUM``, ``HIGH``.
+        Verified live against ``google-genai==3.6.1`` and Gemini 4 release notes:
+        - ``gemini-4-neon`` and ``gemini-4-hydrogen`` accept ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
+        - ``gemini-4-argon`` and ``gemini-4-carbon`` accept ``LOW``, ``MEDIUM``, ``HIGH``.
         - ``MINIMAL`` returns ``400 INVALID_ARGUMENT`` on Gemini 4.x.
         """
         model_str = GoogleGenAIClient._as_model_str(model).lower()
-        if model_str.startswith("gemini-4-neon"):
+        if model_str.startswith(("gemini-4-neon", "gemini-4-hydrogen")):
             return ("LOW", "MEDIUM", "HIGH", "XHIGH")
         if model_str.startswith("gemini-4"):
             return ("LOW", "MEDIUM", "HIGH")
@@ -1059,7 +1059,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     def _retry_delay_from_error(self, retry_count: int, error: Union[Exception, str]) -> int:
         """Compute retry delay using exponential backoff and retryDelay hints."""
         error_text = str(error)
-        delay = min(2 ** max(retry_count, 1), 60)
+        policy = self.retry_policy
+        if policy is None:
+            delay = min(2 ** max(retry_count, 1), 60)
+        else:
+            delay = int(min(policy.base_delay * policy.backoff_factor ** (max(retry_count, 1) - 1), policy.max_delay))
         try:
             match = re.search(r"retryDelay.*?(\d+)s", error_text, re.IGNORECASE)
             if match:
@@ -2614,6 +2618,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             # Update tool call objects
             for tc, result in zip(tool_call_objects, tool_results, strict=False):
                 tc.execution_time = execution_time / len(tool_call_objects)
+                from parrot.human.journal import HitlAuditUnavailable
+
+                if isinstance(result, HitlAuditUnavailable):
+                    raise result
+
                 if isinstance(result, HumanInteractionInterrupt):
                     result.session_id = session_id
                     result.messages = messages.copy() if messages else []
@@ -3797,7 +3806,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     reason_code="unsupported_mode",
                 )
 
-        max_retries = kwargs.pop("max_retries", 2)
+        default_attempts = self.retry_policy.max_attempts if self.retry_policy is not None else 2
+        max_retries = kwargs.pop("max_retries", default_attempts)
         retry_on_fail = kwargs.pop("retry_on_fail", True)
 
         if not retry_on_fail:
@@ -5178,6 +5188,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             tool_call_objects, collected_function_calls, tool_results, strict=False
                         ):
                             tc.execution_time = execution_time / len(tool_call_objects) if tool_call_objects else 0
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(result, HitlAuditUnavailable):
+                                raise result
+
                             if isinstance(result, HumanInteractionInterrupt):
                                 result.session_id = current_session_id.get()
                                 result.messages = messages.copy() if messages else []

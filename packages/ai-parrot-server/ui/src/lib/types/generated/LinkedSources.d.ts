@@ -70,12 +70,20 @@ export type Kind1 = "derived";
 export type SnapshotAt1 = string | null;
 export type SnapshotTruncated1 = boolean;
 export type Target1 = string;
+export type Endpoint = string;
+export type Host = string;
+export type Kind2 = "host_endpoint";
+export type Locked1 = string[];
+export type Name2 = string;
+export type SnapshotAt2 = string | null;
+export type SnapshotTruncated2 = boolean;
+export type Target2 = string;
 
 /**
  * Value of ``metadata.extensions['parrot_data_sources']`` keyed by data-model root.
  */
 export interface LinkedSources {
-  [k: string]: LinkedDataSource | DerivedDataSource;
+  [k: string]: LinkedDataSource | DerivedDataSource | HostDataSource;
 }
 /**
  * One data source of a linked surface (spec §2 Data Models).
@@ -256,4 +264,26 @@ export interface DerivedDataSource {
   snapshot_truncated?: SnapshotTruncated1;
   target: Target1;
   transform: TransformSpec;
+}
+/**
+ * A source the host application serves from its own backend (FEAT-972).
+ *
+ * The renderer POSTs ``{"params": …}`` to the host base URL it is configured with, joined with
+ * ``endpoint``. Never executed by the Python lanes.
+ */
+export interface HostDataSource {
+  endpoint: Endpoint;
+  host?: Host;
+  kind: Kind2;
+  locked?: Locked1;
+  name: Name2;
+  params?: Params2;
+  refresh?: RefreshPolicy;
+  snapshot_at?: SnapshotAt2;
+  snapshot_truncated?: SnapshotTruncated2;
+  target: Target2;
+  transform?: TransformSpec | null;
+}
+export interface Params2 {
+  [k: string]: ParamSpec;
 }

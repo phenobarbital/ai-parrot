@@ -1,0 +1,105 @@
+{
+  "summary": "Reviewed accepted Option A against the existing schema plane, database adapters, toolkit registration, semantic governance, and integration tests. The main gaps are authoritative enumeration, atomic revision publication, execution guarantees, and distinguishing output exposure from internal column usage.",
+  "suggestions": [
+    {
+      "id": "S1",
+      "kind": "api",
+      "title": "Give authoritative introspection its own paginated, completeness-aware contract",
+      "rationale": "Do not build or detect deletions through search_schema. producers/live.py:109-117 treats a search response as the enumeration, while bigquery.py:60-64 declares a hook without the limit argument passed by sql.py:877; bigquery.py:79-95 also selects only the first dataset and hard-caps results at 20. sql.py:1023-1053 discards individual catalog-query errors, and :1074 constructs empty foreign_keys. Specify enumeration completeness separately from column/PK/FK/UNIQUE/view completeness, preserve unknown versus empty, and reject execution when required facets are unverified. Test more than 20 BigQuery tables, multiple datasets, catalog permission failures, composite keys, and partial metadata responses through the production adapter.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py",
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/bigquery.py",
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S2",
+      "kind": "architecture",
+      "title": "Publish revisions with conflict detection and coherent reader snapshots",
+      "rationale": "service.py:114-117 infers removals from successfully returned IDs even when introspection failed; :140-145 either replaces the origin or commits pages, columns, and edges separately. store.py:195-224 already supplies a transaction boundary worth extending, but :205 discards relation provenance. Specify a publication operation containing physical facts, typed relationships, annotations, indexes, communities, and revision, with an expected-base-revision check so an older concurrent build cannot overwrite a newer refresh. Readers must pin one revision across their multiple lookups. Test interrupted publication, concurrent refreshes, failed enumeration, removed FKs, and preservation of human annotations.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/store.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S3",
+      "kind": "architecture",
+      "title": "Separate opaque identity encoding from SQL identifier rendering and legacy references",
+      "rationale": "ids.py:12-14 and :27-41 use punctuation-delimited strings that cannot unambiguously represent every quoted schema/table combination. producers/live.py:67-71 separately reparses names with rpartition. agent.py:249-270 keys toolkit/cache partitions by database_type and primary_schema, then defaults the origin to database_type. Specify one canonical structured identity and reversible opaque encoding, with dialect-aware rendering kept separate. The migration must rewrite every dependent reference and cache namespace using explicit connection mappings; a connection target change also needs a host-controlled generation that invalidates prior candidates. Acceptance tests should include two servers with identical names, quoted dots and case, BigQuery project IDs, and a restart after migration.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/ids.py",
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py",
+        "packages/ai-parrot/src/parrot/bots/database/agent.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S4",
+      "kind": "api",
+      "title": "Extract output lineage separately from clause-use classification",
+      "rationale": "lineage.py:110-127 classifies windows as window and transformed projections as derived; :185-187 only enforces non-projection usage rights. Consequently, this classifier alone cannot implement the required prohibition on exposing transformed IDs. masking.py:30-54 already resolves root-output lineage independently, and :94-98 explicitly handles expressions, windows, and CTE passthroughs. Extract a reusable physical-schema/lineage primitive that reports both root-output dependencies and clause uses; keep semantic masking and policy adapters in the satellite. Require projection grants for every physical dependency of each output, while preserving permitted internal JOIN usage. Test CAST(id), CASE, window outputs, nested CTEs, scalar subqueries, and a CTE-local ID used only for a final JOIN.",
+      "affected_paths": [
+        "packages/ai-parrot-semantic/src/parrot/semantic/governance/lineage.py",
+        "packages/ai-parrot-semantic/src/parrot/semantic/governance/masking.py",
+        "packages/ai-parrot-semantic/src/parrot/semantic/governance/pipeline.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S5",
+      "kind": "risk",
+      "title": "Make the registered tool set an executable security contract",
+      "rationale": "toolkit.py:575-611 automatically exposes every public async method except a small exclusion list. Reusing or subclassing SQLToolkit can therefore retain unintended execution paths: sql.py:384-407 provides EXPLAIN ANALYZE, and :363-375 performs stale-schema repair and sample collection during retries. Specify the exact facade tool names and generated input schemas, compose legacy adapters behind private methods, and keep build/refresh or host policy mutation outside agent-callable methods. Tests should enumerate the tools actually registered on the migrated agent and invoke every SQL-executing route, asserting governance, drift checks, and sampling-disabled behavior on failures as well as successes.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/tools/toolkit.py",
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+        "packages/ai-parrot/src/parrot/bots/database/agent.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S6",
+      "kind": "api",
+      "title": "Define execution capabilities and drift guarantees before promising engine parity",
+      "rationale": "sql.py:827-843 explicitly leaves timeout unused, fetches all rows, and only then slices the result. Each call acquires its own connection at :836. bigquery.py:161-178 yields an asyncdb wrapper, while :56-58 represents dry-run estimation only as a SQL comment prefix; this is not evidence of job configuration or cancellation support. Define engine adapters that bind typed parameters, enforce server/job budgets, stream bounded results, cancel work, and expose an explicit capability check. For PostgreSQL, specify and test how fresh metadata checks and execution share a session and how concurrent DDL is prevented or detected for the supported objects. For BigQuery, document the remaining preflight-to-job race and refuse unsupported mandatory guarantees. Test adversarial DDL interleavings and actual adapter configuration, not just SQL LIMIT insertion.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/bigquery.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S7",
+      "kind": "testing",
+      "title": "Add production-path connector tests alongside the synthetic Navigator scenario",
+      "rationale": "test_schema_plane_e2e.py:24-67 overrides describe_table and supplies its own FK extraction, bypassing the production builder that returns foreign_keys=[] at sql.py:1074. Its two-table scenario at :95-120 therefore cannot establish PostgreSQL or BigQuery extraction correctness. Require separate adapter contract tests and a deterministic Navigator fixture with explicit access semantics and expected people. The no-FK fixture should distinguish sufficient metadata evidence from genuinely ambiguous candidates, asserting clarification rather than forcing every graph to produce a join. Keep live Navigator verification separately gated until its real membership objects and access rules are supplied.",
+      "affected_paths": [
+        "packages/ai-parrot/tests/integration/knowledge/wiki/test_schema_plane_e2e.py",
+        "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+        "sdd/proposals/graph-databasetoolkit.brainstorm.md"
+      ],
+      "risk": "medium",
+      "confidence": "high"
+    },
+    {
+      "id": "S8",
+      "kind": "testing",
+      "title": "Define community reproducibility beyond supplying a random seed",
+      "rationale": "communities.py:668-701 converts the supplied graph and runs Louvain with a seed, while :740-746 constructs community members from sets before centroid and ordering calculations. The reused function also mutates input nodes by default (:630 and :652-654). Specify canonical node/edge insertion order, duplicate-edge weight aggregation, tie-breaking, explicit algorithm and library-version provenance, and write_back_to_nodes=False for disposable projections. Test identical community IDs and explanations after shuffled introspection order, restart, and unchanged refresh, including isolated nodes and empty partitions; describe reproducibility within a pinned algorithm/version contract rather than across arbitrary dependency upgrades.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/knowledge/graphindex/communities.py"
+      ],
+      "risk": "medium",
+      "confidence": "high"
+    }
+  ]
+}

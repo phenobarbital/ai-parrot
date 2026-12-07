@@ -349,6 +349,7 @@ class Chatbot(BaseBot):
 
         # LLM Configuration
         self._llm = self._from_db(bot, "llm", default="google")
+        self.allow_custom_llm = self._from_db(bot, "allow_custom_llm", default=False) is True
         self._llm_model = self._from_db(
             bot,
             "model",

@@ -97,3 +97,36 @@ def test_source_fanin_does_not_inherit_hub_fanin(tmp_path):
     hub_fanin, _ = source_fanin(index, "pd.hub")
     assert leaf_fanin == 1, "leaf is imported only by hub"
     assert hub_fanin == 40, "hub keeps its own direct fan-in"
+
+
+def _flat_tree(tmp_path: Path) -> Path:
+    """Flat layout: pkg/base.py imported by pkg/impl.py; root tests import each."""
+    _write(tmp_path, "pyproject.toml", '[project]\nname = "pkg"\n')
+    _write(tmp_path, "pkg/__init__.py")
+    _write(tmp_path, "pkg/base.py", "X = 1\n")
+    _write(tmp_path, "pkg/impl.py", "from .base import X\n")
+    _write(tmp_path, "tests/test_impl.py", "import pkg.impl\n")
+    _write(tmp_path, "tests/test_other.py", "import os\n")
+    return tmp_path
+
+
+def test_flat_layout_index_and_impacted_tests(tmp_path):
+    """FEAT-916: a flat package is indexed under the root distribution and its importers are impacted."""
+    root = _flat_tree(tmp_path)
+    index = ImportIndex.build(root)
+    assert index.module_dist["pkg.base"] == "root"
+    assert index.src_importers["pkg.base"] == {"pkg.impl"}
+    assert impacted_tests(index, ["pkg/base.py"], worktree=root, depth=0) == []
+    assert impacted_tests(index, ["pkg/base.py"], worktree=root, depth=1) == ["tests/test_impl.py"]
+    hits = detect_core(index, ["pkg/base.py"], policy=ScopePolicy(core_fanin_threshold=1))
+    assert [(hit.module, hit.distributions) for hit in hits] == [("pkg.base", ("root",))]
+
+
+def test_module_name_for_default_is_packages_only(tmp_path):
+    """Without a layout only packages/<dist>/src maps (regen_core_paths relies on it); with one, flat maps."""
+    from parrot.flows.dev_loop.test_scope.layout import PythonLayout
+
+    root = _flat_tree(tmp_path)
+    assert module_name_for("pkg/base.py") is None
+    assert module_name_for("pkg/base.py", PythonLayout.detect(root)) == "pkg.base"
+    assert module_name_for("packages/a/src/pa/base.py", PythonLayout.detect(root)) == "pa.base"

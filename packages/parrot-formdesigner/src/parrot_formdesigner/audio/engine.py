@@ -90,7 +90,7 @@ from .models import (
     Phase,
     ReviewItemData,
 )
-from .narration.engine import Narrator
+from .narration.engine import Narrator, reject_key
 from .narration.lexicon import Lexicon, normalize
 from .option_matcher import match_option, match_review_item
 from .planner import PlanDelta, QuestionPlanner
@@ -158,6 +158,7 @@ class AudioFormSession:
         self._refining: _PendingRefine | None = None
         self._refine_warned: set[str] = set()
         self._synthesized: set[str] = set()  # field_ids whose narration has already been requested
+        self._sent_texts: dict[str, str] = {}  # NAV-10726: segment key -> text already sent for synthesis
         self._started_emitted = False
         self._last_section: str | None = None
         self._handlers: dict[str, Callable[[Any], list[Outbound]]] = {
@@ -299,6 +300,32 @@ class AudioFormSession:
             )
         return out
 
+    def _no_match(self, field_id: str, q: Any, meta: FieldVoiceMeta) -> list[Outbound]:
+        """NO_MATCH said out loud: ``sys:no_match`` (synthesised at start), then the valid options.
+
+        NAV-10726. A yes/no question, or a choice question that already says its option count,
+        reuses the ``q:<uid>:options`` segment of the question itself, but only while the audio sent
+        for that key says the same words (a refreshed option list changes the count). Otherwise the
+        ``q:<uid>:reject`` segment is synthesised when its text is new for the key; the Synthesize
+        goes out BEFORE the AnswerRejected, so its audio reaches the client first.
+        """
+        error = v1_error = self.narrator.render("no_match")  # v1 clients keep the plain phrase
+        keys = ["sys:no_match"]
+        out: list[Outbound] = []
+        options = self.narrator.reject_options(q, meta, self.cfg)
+        if options is not None:
+            key, text = options
+            if self._sent_texts.get(key) != text:
+                key = reject_key(q.field_uid)
+                if self._sent_texts.get(key) != text:
+                    self._sent_texts[key] = text
+                    out.append(Synthesize(keys=[key], texts={key: text}))
+            keys.append(key)
+            error = f"{error} {text}"
+        return out + [
+            AnswerRejected(field_id=field_id, error=error, code="NO_MATCH", audio_keys=keys, v1_error=v1_error)
+        ]
+
     def _synthesize_request(self, field_ids: list[str], *, include_system: bool) -> Synthesize:
         """One Synthesize for the narration segments of ``field_ids`` (+ sys:* phrases on first plan)."""
         texts: dict[str, str] = dict(self.narrator.system_phrases()) if include_system else {}
@@ -308,6 +335,7 @@ class AudioFormSession:
                 continue
             plan = self.narrator.plan_question(q, self.cfg, field_voice_meta(self._fields[fid], logger=self.logger))
             texts.update(plan.segments)
+        self._sent_texts.update(texts)
         return Synthesize(keys=list(texts), texts=texts)
 
     def _ask(self, field_id: str) -> list[Outbound]:
@@ -438,9 +466,7 @@ class AudioFormSession:
         if outcome is not None:
             multi = field.field_type == FieldType.MULTI_SELECT
             if outcome.status == "no_match":
-                return out + [
-                    AnswerRejected(field_id=ev.field_id, error=self.narrator.render("no_match"), code="NO_MATCH")
-                ]
+                return out + self._no_match(ev.field_id, q, meta)
             value: Any = [m.value for m in outcome.matches] if multi else outcome.match.value  # type: ignore[union-attr]
             if outcome.status == "confirm" or confirm_pref == "always":
                 alternatives = outcome.alternatives or (outcome.matches if multi else [])
@@ -732,7 +758,7 @@ class AudioFormSession:
                 return self.on_end(EndSession(type="end_session"))
             self.state.phase = prev
             if prev is Phase.REVIEW:
-                return [ReviewPrompt(text=self.narrator.render("review_all_correct"))]
+                return [self._review_reprompt()]
             cursor = self.state.cursor
             return [self._question(cursor)] if cursor is not None else []
         pending = self.state.pending
@@ -1042,8 +1068,12 @@ class AudioFormSession:
         segments["review:close"] = closing
         text_parts.append(closing)
         out.append(Synthesize(keys=list(segments), texts=segments))
-        out.append(ReviewPrompt(text=" ".join(text_parts)))
+        out.append(ReviewPrompt(text=" ".join(text_parts), audio_keys=list(segments)))
         return out + [self._save()]
+
+    def _review_reprompt(self) -> ReviewPrompt:
+        """Short re-prompt during REVIEW; names ``sys:review_all_correct`` (synthesised at start) so it is spoken."""
+        return ReviewPrompt(text=self.narrator.render("review_all_correct"), audio_keys=["sys:review_all_correct"])
 
     def _review_item(self, position: int, field_id: str) -> ReviewItemData:
         """One review row; sensitive answers read "[hidden]" (S8)."""
@@ -1150,8 +1180,8 @@ class AudioFormSession:
         if cmd is VoiceCommand.STOP:
             return [CommandAck(command=cmd.value)] + self._request_stop_confirm()
         if cmd is not None:
-            return [CommandAck(command=cmd.value), ReviewPrompt(text=self.narrator.render("review_all_correct"))]
-        return [ReviewPrompt(text=self.narrator.render("review_all_correct"))]
+            return [CommandAck(command=cmd.value), self._review_reprompt()]
+        return [self._review_reprompt()]
 
     # ---- snapshot / resume ---------------------------------------------
     def _save(self) -> SaveSnapshot:
@@ -1313,6 +1343,7 @@ class AudioFormSession:
                         if fid in self._fields and a.value is not None
                     },
                     plausibility_summary=None,
+                    audio_keys=["sys:submitted"],  # NAV-10726: say it out loud (synthesised at start)
                 )
             ]
         normalised: dict[str, list[str]] = {

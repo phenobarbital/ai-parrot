@@ -10,13 +10,30 @@ Provides:
 """
 
 from __future__ import annotations
+import contextlib
 import io
 import re
 import warnings
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, Literal, Optional, Any, Sequence, Set, Tuple, Union, TYPE_CHECKING
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Any,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+    TYPE_CHECKING,
+)
 from parrot._imports import lazy_import
 import redis.asyncio as aioredis
 from os import PathLike
@@ -665,6 +682,12 @@ class FileEntry:
     metadata: Optional[Dict[str, Any]] = None
 
 
+#: FEAT-949 — request-local redirects of dataset tool calls: ``id(source manager) -> target manager``.
+_tool_redirects: ContextVar[Optional[Mapping[int, "DatasetManager"]]] = ContextVar(
+    "dataset_manager_tool_redirects", default=None
+)
+
+
 class DatasetManager(AbstractToolkit):
     """
     Dataset Catalog and toolkit for managing DataFrames and Queries.
@@ -748,8 +771,23 @@ class DatasetManager(AbstractToolkit):
         dataplane_guard: Optional["DataPlanePolicyGuard"] = None,
         usage_rules: Optional[str] = None,
         expose_admin_tools: bool = False,
+        contexts: Optional[Dict[str, List[Any]]] = None,
         **kwargs,
     ):
+        """Initialize the dataset manager and its agent-level configuration.
+
+        Args:
+            df_prefix: Prefix used to name generated DataFrames.
+            generate_guide: Whether to generate the dataset guide.
+            include_summary_stats: Whether the guide includes summary statistics.
+            auto_detect_types: Whether to infer dataset column types.
+            policy_guard: Optional dataset-level policy guard.
+            dataplane_guard: Optional data-plane policy guard.
+            usage_rules: Optional instructions supplied to an LLM using the toolkit.
+            expose_admin_tools: Whether datasource registration tools are LLM-accessible.
+            contexts: Context names mapped to datasource descriptors, activated per session.
+            **kwargs: Additional AbstractToolkit constructor arguments.
+        """
         # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
         # default stays trimmed. Must be set before tools are generated.
         self.expose_admin_tools: bool = expose_admin_tools
@@ -758,6 +796,14 @@ class DatasetManager(AbstractToolkit):
         super().__init__(**kwargs)
         # None → fall back to DEFAULT_USAGE_RULES; "" disables the block entirely.
         self._usage_rules: Optional[str] = usage_rules
+        # FEAT-949: context name -> datasource descriptors (models or dicts); activated per session by the
+        # server, never replayed by the constructor.
+        self.contexts: Dict[str, List[Any]] = dict(contexts or {})
+        # FEAT-949: state of a session catalog built by the server from an agent's manager.
+        self._inherited_names: set[str] = set()  # agent datasets already offered to this catalog
+        self._policy_hidden: Dict[str, DatasetEntry] = {}  # entries the access policy currently denies
+        self._pending_descriptors: List[Any] = []  # context descriptors still to register
+        self._redis_owner: Optional["DatasetManager"] = None  # manager whose Redis client is reused
         self._datasets: Dict[str, DatasetEntry] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
@@ -790,6 +836,31 @@ class DatasetManager(AbstractToolkit):
         # ContextVar (set by _pre_execute, read by _get_current_pctx).
         # Using a ContextVar instead of an instance attribute isolates concurrent
         # requests on a shared DatasetManager from cross-contaminating contexts.
+
+    # ── FEAT-949: request-local tool dispatch ─────────────────────
+
+    @contextlib.contextmanager
+    def _redirect_tools(self, target: "DatasetManager") -> Iterator[None]:
+        """Serve this manager's tool calls from ``target`` in the current context only.
+
+        Tools registered from this manager (for example on a shared agent's ToolManager) read and write
+        ``target``'s catalog until the block exits; concurrent contexts are unaffected.
+
+        Args:
+            target: The request's session DatasetManager.
+        """
+        token = _tool_redirects.set({**(_tool_redirects.get() or {}), id(self): target})
+        try:
+            yield
+        finally:
+            _tool_redirects.reset(token)
+
+    def _dispatch_method(self, bound_method: Callable[..., Any]) -> Callable[..., Any]:
+        """Return the redirected manager's method when this context redirects this manager."""
+        target = (_tool_redirects.get() or {}).get(id(self))
+        if target is None:
+            return bound_method
+        return getattr(target, bound_method.__name__, bound_method)
 
     # ── FEAT-228: Data-plane authorization factory ────────────────
 
@@ -2543,6 +2614,7 @@ class DatasetManager(AbstractToolkit):
         if name not in self._datasets:
             raise ValueError(f"Dataset '{name}' not found")
         del self._datasets[name]
+        self._evict_composites_of(name)
 
         # Regenerate guide if enabled
         if self.generate_guide:
@@ -2550,6 +2622,21 @@ class DatasetManager(AbstractToolkit):
 
         self.logger.debug("Dataset '%s' removed", name)
         return f"Dataset '{name}' removed"
+
+    def _evict_composites_of(self, name: str) -> None:
+        """Release the cached rows of every composite that joins ``name``, directly or through others."""
+        from .sources.composite import find_composite
+
+        gone = {name}
+        pending = True
+        while pending:
+            pending = False
+            for other, entry in self._datasets.items():
+                composite = find_composite(entry.source)
+                if other not in gone and composite is not None and gone & set(composite.component_names):
+                    entry.evict()
+                    gone.add(other)
+                    pending = True
 
     def set_query_loader(self, loader: Any) -> None:
         """Set the query loader callable (from PandasAgent)."""
@@ -4514,6 +4601,8 @@ class DatasetManager(AbstractToolkit):
 
     async def _get_redis_connection(self) -> aioredis.Redis:
         """Get or create a pooled Redis connection (binary mode for Parquet)."""
+        if self._redis_owner is not None:
+            return await self._redis_owner._get_redis_connection()
         if self._redis is None:
             self._redis = aioredis.Redis.from_url(REDIS_DATASET_URL, decode_responses=False)
         return self._redis
