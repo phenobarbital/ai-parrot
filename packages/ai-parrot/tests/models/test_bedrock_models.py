@@ -20,6 +20,8 @@ from parrot.clients.amazon.models import (
     REGION_PREFIX_ENV,
     REGION_PREFIX_PROFILES,
     REQUIRES_REGION_PREFIX,
+    RETIRED_MODELS,
+    RetiredModelError,
     _is_bedrock_id,
     _parse_prefix_override,
     translate,
@@ -33,9 +35,6 @@ def _no_region_prefix_override(monkeypatch):
 
 
 class TestBedrockModelTranslateNova:
-    def test_nova_sonic_v1(self):
-        assert translate("nova-sonic") == "amazon.nova-sonic-v1:0"
-
     def test_nova_2_sonic(self):
         assert translate("nova-2-sonic") == "amazon.nova-2-sonic-v1:0"
 
@@ -46,7 +45,7 @@ class TestBedrockModelTranslateNova:
         assert translate("amazon.nova-2-sonic-v1:0") == "amazon.nova-2-sonic-v1:0"
 
     def test_is_bedrock_id_amazon(self):
-        assert _is_bedrock_id("amazon.nova-sonic-v1:0") is True
+        assert _is_bedrock_id("amazon.nova-2-sonic-v1:0") is True
 
     def test_nova_pro(self):
         assert translate("nova-pro") == "amazon.nova-pro-v1:0"
@@ -58,26 +57,69 @@ class TestBedrockModelTranslateNova:
         assert translate("nova-micro") == "amazon.nova-micro-v1:0"
 
 
-class TestBedrockModelTranslateNovaFeat315:
-    """New Nova Premier/Canvas/Reel entries (FEAT-315, TASK-1810)."""
+_RETIRED = sorted(RETIRED_MODELS)
 
-    def test_nova_premier(self):
-        assert translate("nova-premier") == "amazon.nova-premier-v1:0"
 
-    def test_nova_premier_with_region(self):
-        assert translate("nova-premier", region_prefix="us") == "us.amazon.nova-premier-v1:0"
+class TestRetiredModels:
+    """Models AWS answered "reached the end of its life" for on 2026-12-07."""
 
-    def test_nova_canvas(self):
-        assert translate("nova-canvas") == "amazon.nova-canvas-v1:0"
+    def test_registry_holds_the_seven_retired_models(self):
+        assert set(RETIRED_MODELS) == {
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-20250219",
+            "claude-3-5-haiku-20241022",
+            "nova-sonic",
+            "nova-premier",
+            "nova-canvas",
+            "nova-reel",
+        }
 
-    def test_nova_reel(self):
-        assert translate("nova-reel") == "amazon.nova-reel-v1:0"
+    @pytest.mark.parametrize("public_id", _RETIRED)
+    def test_not_offered_as_active(self, public_id):
+        assert public_id not in PUBLIC_TO_BEDROCK
+        assert public_id not in {m.value for m in AmazonModel}
+        assert public_id not in REQUIRES_REGION_PREFIX
 
-    def test_nova_canvas_with_region_still_prefixes(self):
-        # Canvas/Reel are in-region only, but translate() itself has no
-        # knowledge of that constraint — it is the caller's (NovaClient's)
-        # responsibility not to pass a region_prefix for these models.
-        assert translate("nova-canvas", region_prefix="us") == "us.amazon.nova-canvas-v1:0"
+    @pytest.mark.parametrize("public_id", _RETIRED)
+    def test_public_id_raises(self, public_id):
+        with pytest.raises(RetiredModelError, match="reached end of life"):
+            translate(public_id)
+
+    @pytest.mark.parametrize("public_id", _RETIRED)
+    def test_public_id_with_region_prefix_raises(self, public_id):
+        with pytest.raises(RetiredModelError):
+            translate(public_id, region_prefix="us")
+
+    @pytest.mark.parametrize("public_id", _RETIRED)
+    def test_bedrock_id_raises(self, public_id):
+        with pytest.raises(RetiredModelError):
+            translate(RETIRED_MODELS[public_id].bedrock_id)
+
+    @pytest.mark.parametrize("prefix", ["us.", "global."])
+    def test_region_prefixed_bedrock_id_raises(self, prefix):
+        with pytest.raises(RetiredModelError):
+            translate(f"{prefix}amazon.nova-premier-v1:0")
+
+    def test_arn_raises(self):
+        arn = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-canvas-v1:0"
+        with pytest.raises(RetiredModelError):
+            translate(arn)
+
+    def test_message_names_the_eol_date(self):
+        with pytest.raises(RetiredModelError, match="on 2026-09-30"):
+            translate("nova-canvas")
+
+    def test_message_without_a_published_date(self):
+        with pytest.raises(RetiredModelError) as exc:
+            translate("claude-3-5-haiku-20241022")
+        assert "reached end of life and AWS no longer serves it" in str(exc.value)
+
+    def test_is_a_value_error(self):
+        assert issubclass(RetiredModelError, ValueError)
+
+    def test_active_neighbours_still_translate(self):
+        assert translate("nova-2-sonic") == "amazon.nova-2-sonic-v1:0"
+        assert translate("nova-pro") == "amazon.nova-pro-v1:0"
 
 
 class TestPrefixPolicy:
@@ -266,7 +308,7 @@ class TestRegionPrefixOverride:
         monkeypatch.setenv(REGION_PREFIX_ENV, "global")
         assert translate("glm-5") == "zai.glm-5"
         assert translate("nova-pro") == "amazon.nova-pro-v1:0"
-        assert translate("claude-3-7-sonnet-20250219") == "anthropic.claude-3-7-sonnet-20250219-v1:0"
+        assert translate("nova-2-lite") == "amazon.nova-2-lite-v1:0"
 
     def test_unknown_override_is_ignored_with_a_warning(self, monkeypatch, caplog):
         monkeypatch.setenv(REGION_PREFIX_ENV, "mars-test")
@@ -334,9 +376,13 @@ class TestUnprefixedIdRepair:
         assert translate("anthropic.claude-sonnet-4-5-20250929-v1:0") == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
     def test_complete_base_id_still_passes_through(self):
-        """A prefix-free base ID of a model outside the allowlist must NOT be rewritten."""
-        bid = "anthropic.claude-sonnet-4-20250514-v1:0"
-        assert "claude-sonnet-4-20250514" not in REQUIRES_REGION_PREFIX
+        """A prefix-free base ID of a model outside the allowlist must NOT be rewritten.
+
+        Every Claude model still served on Bedrock is on the allowlist, so the example is Nova Pro
+        (the previous one, Claude Sonnet 4, reached end of life on 2026-10-14).
+        """
+        bid = "amazon.nova-pro-v1:0"
+        assert "nova-pro" not in REQUIRES_REGION_PREFIX
         assert translate(bid) == bid
 
     def test_already_prefixed_id_untouched(self):

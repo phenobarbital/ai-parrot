@@ -18,9 +18,11 @@ a case. Run it and read the pass/skip/fail breakdown to see, empirically,
 which models this AWS account can actually use today.
 
 Excluded on purpose (not chat/completion models, so ``ask()`` does not
-apply): ``nova-sonic`` / ``nova-2-sonic`` (speech-to-speech, real-time
-bidirectional protocol — see ``NovaClient`` instead), ``nova-canvas`` /
-``nova-reel`` (image/video generation, not chat completion).
+apply): ``nova-2-sonic`` (speech-to-speech, real-time bidirectional
+protocol — see ``NovaClient`` instead). Retired models
+(``parrot.clients.amazon.models.RETIRED_MODELS``: Nova Sonic v1, Premier,
+Canvas, Reel, Claude Sonnet 4, 3.7 Sonnet, 3.5 Haiku) are not listed —
+AWS took them out of service and ``translate()`` refuses them.
 
 Run with::
 
@@ -214,19 +216,15 @@ CONVERSE_MODELS = [
     "claude-opus-4-7",
     "claude-sonnet-4-6",
     "claude-opus-4-6",
-    # Claude 4.5 / 4.1 / 4 / 3.x
+    # Claude 4.5 / 4.1
     "claude-sonnet-4-5",
     "claude-haiku-4-5",
     "claude-opus-4-5",
     "claude-opus-4-1",
-    "claude-sonnet-4-20250514",
-    "claude-3-7-sonnet-20250219",
-    "claude-3-5-haiku-20241022",
     # Amazon Nova (text-capable only)
     "nova-pro",
     "nova-lite",
     "nova-micro",
-    "nova-premier",
     "nova-2-lite",
     # Amazon Ergo 1.0 (FEAT-964) — inference-profile only; translate() adds "us.".
     "ergo-1.0",

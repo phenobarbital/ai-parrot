@@ -5,6 +5,10 @@ Translates public Anthropic/Amazon model IDs (e.g. ``claude-sonnet-4-6``,
 ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``, ``amazon.nova-2-sonic-v1:0``).
 
 Translation strategy (applied in order):
+0. **Retired**: a model AWS has taken out of service (:data:`RETIRED_MODELS`),
+   asked for by its public ID or by its Bedrock ID with or without a region
+   prefix, raises :class:`RetiredModelError` naming the end-of-life date —
+   the request would only fail at AWS with ``ResourceNotFoundException``.
 1. **Pass-through**: IDs that are already Bedrock-shaped (contain ``anthropic.``
    or ``amazon.``, start with ``arn:``, begin with a known region prefix like
    ``us.`` / ``eu.`` / ``apac.`` / ``au.`` / ``jp.`` / ``global.``, or begin with a
@@ -48,8 +52,12 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import date
 from enum import Enum
 from functools import lru_cache
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +196,8 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     # ── Claude 4.1 ─────────────────────────────────────────────────────────
     "claude-opus-4-1-20250805": "anthropic.claude-opus-4-1-20250805-v1:0",
     "claude-opus-4-1": "anthropic.claude-opus-4-1-20250805-v1:0",
-    # ── Claude Sonnet 4 ────────────────────────────────────────────────────
-    "claude-sonnet-4-20250514": "anthropic.claude-sonnet-4-20250514-v1:0",
-    # ── Claude 3.x ─────────────────────────────────────────────────────────
-    "claude-3-7-sonnet-20250219": "anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "claude-3-5-haiku-20241022": "anthropic.claude-3-5-haiku-20241022-v1:0",
+    # Claude Sonnet 4 (20250514), 3.7 Sonnet and 3.5 Haiku reached end of
+    # life on Bedrock — see RETIRED_MODELS.
     # ── Claude 5 (2026 generation, FEAT-405) ───────────────────────────────
     # NOTE: Claude 5 family models carry NO ``-vN:0`` suffix — breaks the
     # ``anthropic.<id>-vN:0`` convention used by every model above.
@@ -216,24 +221,81 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     # Moonshot AI Kimi K2.5 — same id on both endpoints, never prefixed.
     "kimi-k2.5": "moonshotai.kimi-k2.5",
     # ── Amazon Nova (multi-provider, FEAT-302) ─────────────────────────────
-    "nova-sonic": "amazon.nova-sonic-v1:0",
+    # Nova Sonic v1, Premier, Canvas and Reel reached end of life — see
+    # RETIRED_MODELS.
     "nova-pro": "amazon.nova-pro-v1:0",
     "nova-lite": "amazon.nova-lite-v1:0",
     "nova-micro": "amazon.nova-micro-v1:0",
-    # Nova Premier is geo-inference-only (needs a "us." region_prefix at call
-    # time, e.g. via NovaClient); Legacy on Bedrock, EOL 2026-09-14 (FEAT-315).
-    "nova-premier": "amazon.nova-premier-v1:0",
-    # Nova Canvas/Reel are in-region only (no inference profiles) — the base
-    # IDs below are the only valid ones; do NOT prefix them. Legacy on
-    # Bedrock, EOL 2026-09-30 (FEAT-315, spec §6 Verified AWS Facts).
-    "nova-canvas": "amazon.nova-canvas-v1:0",
-    "nova-reel": "amazon.nova-reel-v1:0",
     # ── Amazon Nova 2 ─────────────────────────────────────────────────────
     "nova-2-sonic": "amazon.nova-2-sonic-v1:0",
     "nova-2-lite": "amazon.nova-2-lite-v1:0",
     # ── Amazon Ergo ───────────────────────────────────────────────────────
     "ergo-1.0": "amazon.ergo-1.0",
 }
+
+
+class BedrockRetirement(BaseModel):
+    """End-of-life record for a Bedrock model AWS no longer serves.
+
+    Attributes:
+        bedrock_id: Base Bedrock model ID, without a region prefix.
+        eol: AWS end-of-life date, or ``None`` when AWS publishes none.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    bedrock_id: str = Field(..., description="Base Bedrock model ID, without a region prefix.")
+    eol: Optional[date] = Field(default=None, description="AWS end-of-life date; None when AWS publishes none.")
+
+
+class RetiredModelError(ValueError):
+    """Raised by :func:`translate` for a model listed in :data:`RETIRED_MODELS`."""
+
+
+# Public model ID → retirement record. Bedrock answered "This model version has
+# reached the end of its life" (ResourceNotFoundException) for every ID below,
+# in us-east-1 and us-east-2, on 2026-12-07. Dates come from the AWS model
+# lifecycle table (model-lifecycle-legacy.html, read 2026-12-07), which names no
+# replacement for any of them. Nova Premier is not on that table: its date is
+# the one FEAT-315 recorded. Claude 3.5 Haiku is not on it either: no date.
+# The Amazon clients publish this registry as ``deprecated_models``.
+RETIRED_MODELS: dict[str, BedrockRetirement] = {
+    "claude-sonnet-4-20250514": BedrockRetirement(
+        bedrock_id="anthropic.claude-sonnet-4-20250514-v1:0", eol=date(2026, 10, 14)
+    ),
+    "claude-3-7-sonnet-20250219": BedrockRetirement(
+        bedrock_id="anthropic.claude-3-7-sonnet-20250219-v1:0", eol=date(2026, 11, 13)
+    ),
+    "claude-3-5-haiku-20241022": BedrockRetirement(bedrock_id="anthropic.claude-3-5-haiku-20241022-v1:0"),
+    "nova-sonic": BedrockRetirement(bedrock_id="amazon.nova-sonic-v1:0", eol=date(2026, 9, 14)),
+    "nova-premier": BedrockRetirement(bedrock_id="amazon.nova-premier-v1:0", eol=date(2026, 9, 14)),
+    "nova-canvas": BedrockRetirement(bedrock_id="amazon.nova-canvas-v1:0", eol=date(2026, 9, 30)),
+    "nova-reel": BedrockRetirement(bedrock_id="amazon.nova-reel-v1:0", eol=date(2026, 9, 30)),
+}
+
+_RETIRED_BY_BEDROCK_ID: dict[str, str] = {info.bedrock_id: public for public, info in RETIRED_MODELS.items()}
+
+
+def _retired_public_id(model_id: str) -> str | None:
+    """Return the :data:`RETIRED_MODELS` key ``model_id`` names, or ``None``.
+
+    Accepts the public ID, the base Bedrock ID, a region-prefixed Bedrock ID
+    (``us.amazon.nova-premier-v1:0``) and an ARN ending in either of those.
+
+    Args:
+        model_id: The model ID a caller passed to :func:`translate`.
+
+    Returns:
+        The retired model's public ID, or ``None`` when the model is not retired.
+    """
+    if model_id in RETIRED_MODELS:
+        return model_id
+    base = model_id.rsplit("/", 1)[-1] if model_id.startswith("arn:") else model_id
+    for prefix in _REGION_PREFIXES:
+        if base.startswith(prefix):
+            base = base[len(prefix) :]
+            break
+    return _RETIRED_BY_BEDROCK_ID.get(base)
 
 
 @lru_cache(maxsize=16)
@@ -406,6 +468,10 @@ def translate(public_id: str, region_prefix: str | None = None) -> str:
     Returns:
         The corresponding Bedrock model ID string.
 
+    Raises:
+        RetiredModelError: When ``public_id`` names a model in
+            :data:`RETIRED_MODELS`, in any of its accepted forms.
+
     Examples:
         >>> translate("claude-sonnet-4-6")
         'us.anthropic.claude-sonnet-4-6'
@@ -419,6 +485,15 @@ def translate(public_id: str, region_prefix: str | None = None) -> str:
         >>> translate("minimax.minimax-m2.5", region_prefix="us")
         'minimax.minimax-m2.5'
     """
+    # 0. Retired: AWS no longer serves the model, so fail before any request.
+    retired = _retired_public_id(public_id)
+    if retired is not None:
+        info = RETIRED_MODELS[retired]
+        when = f" on {info.eol.isoformat()}" if info.eol else ""
+        raise RetiredModelError(
+            f"Bedrock model {public_id!r} ({info.bedrock_id}) reached end of life{when} and AWS no longer "
+            "serves it. Choose an active model from AmazonModel."
+        )
     # 1. Pass-through: already a Bedrock ID, ARN, or native vendor namespace.
     if _is_bedrock_id(public_id):
         # An id that already carries a region/global prefix (or is a full
@@ -515,11 +590,7 @@ class AmazonModel(str, Enum):
     # Claude 4.1
     CLAUDE_OPUS_4_1_20250805 = "claude-opus-4-1-20250805"
     CLAUDE_OPUS_4_1 = "claude-opus-4-1"
-    # Claude Sonnet 4
-    CLAUDE_SONNET_4_20250514 = "claude-sonnet-4-20250514"
-    # Claude 3.x
-    CLAUDE_3_7_SONNET_20250219 = "claude-3-7-sonnet-20250219"
-    CLAUDE_3_5_HAIKU_20241022 = "claude-3-5-haiku-20241022"
+    # Claude Sonnet 4 (20250514), 3.7 Sonnet and 3.5 Haiku: retired, see RETIRED_MODELS
     # Claude 5 (2026 generation, FEAT-405)
     CLAUDE_OPUS_5_5 = "claude-opus-5-5"
     CLAUDE_OPUS_5 = "claude-opus-5"
@@ -534,14 +605,10 @@ class AmazonModel(str, Enum):
     QWEN3_CODER_480B_A35B = "qwen3-coder-480b-a35b"
     GLM_5 = "glm-5"
     KIMI_K2_5 = "kimi-k2.5"
-    # Amazon Nova (multi-provider, FEAT-302)
-    NOVA_SONIC = "nova-sonic"
+    # Amazon Nova (multi-provider, FEAT-302); retired ids live in RETIRED_MODELS
     NOVA_PRO = "nova-pro"
     NOVA_LITE = "nova-lite"
     NOVA_MICRO = "nova-micro"
-    NOVA_PREMIER = "nova-premier"
-    NOVA_CANVAS = "nova-canvas"
-    NOVA_REEL = "nova-reel"
     # Amazon Nova 2
     NOVA_2_SONIC = "nova-2-sonic"
     NOVA_2_LITE = "nova-2-lite"

@@ -51,8 +51,12 @@ def test_passthrough_bedrock_id():
 
 
 def test_passthrough_bedrock_id_no_prefix():
-    """A Bedrock ID with ``anthropic.`` and no prefix, for a model outside the allowlist, passes through."""
-    bid = "anthropic.claude-sonnet-4-20250514-v1:0"
+    """An unprefixed Bedrock ID (``amazon.``) for a model outside the allowlist passes through.
+
+    Every Claude model still served is on the allowlist, so the example is Nova Pro (2026-12-07: the
+    previous example, Claude Sonnet 4, reached end of life on Bedrock).
+    """
+    bid = "amazon.nova-pro-v1:0"
     assert translate(bid) == bid
 
 
@@ -86,5 +90,5 @@ def test_unknown_with_region_prefix_passthrough(caplog):
 
 def test_no_region_prefix_means_no_dot_prefix():
     """Without a region_prefix, a model outside the allowlist gets the raw Bedrock base ID."""
-    out = translate("claude-3-7-sonnet-20250219")
-    assert out == "anthropic.claude-3-7-sonnet-20250219-v1:0"
+    out = translate("nova-pro")
+    assert out == "amazon.nova-pro-v1:0"
