@@ -143,3 +143,16 @@ Notes:
   are unchanged and stay outside the allowlist.
 - `BEDROCK_REGION_PREFIX` is read from `os.environ`, not `navconfig.config`, so `models.py` keeps no import side effects
   (the coder-seat benchmark loads it standalone); navconfig exports `env/.env` into the process environment.
+
+**Follow-up 2026-12-07 — retired end-of-life models** (operator request; commit cf63ba6072):
+- A sweep of every `PUBLIC_TO_BEDROCK` id through Converse (us-east-1 and us-east-2) found seven ids Bedrock answers with
+  "This model version has reached the end of its life": Claude Sonnet 4 (20250514), Claude 3.7 Sonnet, Claude 3.5 Haiku,
+  Nova Sonic v1, Nova Premier, Nova Canvas, Nova Reel. This supersedes the note above that kept the three Claude rows.
+- They left `PUBLIC_TO_BEDROCK` and `AmazonModel` for a `RETIRED_MODELS` registry (AWS lifecycle-table EOL dates; none
+  names a replacement). `translate()` raises `RetiredModelError` for any form of a retired id, and the three Amazon
+  clients publish the registry as `deprecated_models`.
+- Nova Canvas/Reel stay the generation defaults so `generate_image`/`video_generation` fail before any S3 or Bedrock call
+  (operator choice over deleting the feature).
+- Validation: the affected suites 205 passed / 36 skipped; the 104 Amazon, Nova, Bedrock, voice and price-coverage test
+  files 1343 passed, 9 failed — the same 9 fail identically on a baseline of 3e14fd25dd (environment and voice tests,
+  none touching the retired models). `ruff check` and `black --check -l 120` clean.
