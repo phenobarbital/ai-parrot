@@ -119,3 +119,93 @@ def test_overlay_subtitle_size_open(dashboard):
     issues = validate_components(_overlay_chart(size="huge"), origin=ProducerOrigin.LLM,
                                  surface_catalog_id=DEFAULT_CATALOG_ID, props_mode="report")
     assert [i["code"] for i in issues if i["severity"] == "hard"] == ["INVALID_REACTION_ARGS"]
+
+
+COLS = [{"name": "region", "title": "Region"}, {"name": "month", "title": "Month"}, {"name": "stores", "title": "S"}]
+PIVOT = {"columns": COLS, "data": {"path": "/t"}, "variant": "pivot"}
+
+
+def test_pivot_measures_exclusive(dashboard):
+    measures = [{"field": "stores", "label": "Stores"}]
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "measures": measures})
+    assert not warnings
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "rows": "region", "measure": "stores",
+                                                         "measures": measures})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "measures" not in comp["pivot"]
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "measures": measures * 7})
+    # the dropped prop leaves a pivot nothing can render: one extra `kept` finding (spec D14)
+    assert _codes(warnings) == [INVALID_PROP_VALUE] * 2 and "measures" not in comp["pivot"]
+    assert [w["action"] for w in warnings] == ["dropped", "kept"]
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "measures": measures, "sort": "total",
+                                                         "mutedRows": ["2025"]})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] * 2
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "measures": [{"field": "nope", "label": "x"}]})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] * 2
+    comp, warnings = _strip("DataTable", **PIVOT, pivot={"column": "month", "measures": measures,
+                                                         "delta": {"label": "x" * 41}})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "delta" not in comp["pivot"]
+
+
+def test_pivot_totals_gated_by_variant(monkeypatch):
+    clear_model_cache()
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0 | {ix.MAP_PARITY, ix.REPORT_PARITY})
+    grouped = {"columns": COLS, "data": {"path": "/t"}, "variant": "grouped", "groupBy": ["region"],
+               "measures": [{"field": "stores", "aggregate": "sum"}], "totalRow": True}
+    comp, warnings = _strip("DataTable", **grouped)
+    assert not warnings
+    pivot = {**PIVOT, "pivot": {"column": "month", "rows": "region", "measure": "stores"}, "totalRow": True}
+    comp, warnings = _strip("DataTable", **pivot)
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "totalRow" not in comp
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", ALL_OPEN)
+    comp, warnings = _strip("DataTable", **pivot)
+    assert not warnings and comp["totalRow"] is True
+    comp, warnings = _strip("DataTable", **pivot, totalColumn=False)
+    assert not warnings
+    comp, warnings = _strip("DataTable", **grouped, totalColumn=True)
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "totalColumn" not in comp
+    clear_model_cache()
+
+
+def _table(**props):
+    return [Component.model_validate({"id": "t", "component": "DataTable", "columns": COLS, "data": {"path": "/t"},
+                                      "interactions": {"rowClick": {"functionCall": {"call": "setFilter", "args": {
+                                          "column": "region", "values": [{"path": "/$event/key"}]}}}}, **props})]
+
+
+def _hard(comps):
+    issues = validate_components(comps, origin=ProducerOrigin.LLM, surface_catalog_id=DEFAULT_CATALOG_ID,
+                                 props_mode="report")
+    return [i["code"] for i in issues if i["severity"] == "hard"]
+
+
+def test_pivot_rowclick_payload(dashboard, monkeypatch):
+    keyed = {"variant": "pivot", "pivot": {"column": "month", "rows": "region", "measure": "stores"}}
+    assert "EVENT_NOT_EMITTED_BY_VARIANT" not in _hard(_table(**keyed))
+    with_measures = {"variant": "pivot", "pivot": {"column": "month", "measures": [{"field": "stores", "label": "S"}]}}
+    assert "EVENT_NOT_EMITTED_BY_VARIANT" in _hard(_table(**with_measures))
+    monkeypatch.setattr(ix, "ENABLED_FEATURES", GATES_1_8_0)
+    assert "EVENT_NOT_EMITTED_BY_VARIANT" in _hard(_table(**keyed))
+
+
+def test_compare_variant_shape(dashboard):
+    cmp = {"key": "region", "column": "month", "measures": [{"field": "stores", "label": "Stores"}]}
+    comp, warnings = _strip("DataTable", **{"columns": COLS, "data": {"path": "/t"}, "variant": "compare",
+                                            "compare": cmp})
+    assert not warnings
+    comp, warnings = _strip("DataTable", **{"columns": COLS, "data": {"path": "/t"}, "variant": "compare"})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "variant" not in comp
+    comp, warnings = _strip("DataTable", **{"columns": COLS, "data": {"path": "/t"}, "compare": cmp})
+    assert _codes(warnings) == [INVALID_PROP_VALUE] and "compare" not in comp
+    for bad in ({**cmp, "key": "nope"}, {**cmp, "sort": "x"}, {**cmp, "defaultA": 3},
+                {**cmp, "measures": [{"field": "stores", "label": "x" * 41}]}):
+        comp, warnings = _strip("DataTable", **{"columns": COLS, "data": {"path": "/t"}, "variant": "compare",
+                                                "compare": bad})
+        assert INVALID_PROP_VALUE in _codes(warnings) and "compare" not in comp, bad
+
+
+def test_closed_pivot_v2_unknown(closed):
+    pivot = {"column": "month", "rows": "region", "measure": "stores", "measures": [{"field": "stores", "label": "S"}],
+             "delta": {"label": "d"}}
+    comp, warnings = _strip("DataTable", **PIVOT, pivot=pivot)
+    assert _codes(warnings).count(UNKNOWN_PROP) >= 2
+    assert "measures" not in comp["pivot"] and "delta" not in comp["pivot"]

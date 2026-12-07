@@ -75,3 +75,21 @@ def test_closed_artifact_is_byte_identical():
     artifact, lock = export.render_artifact()
     assert artifact == (_SPEC_DIR / "parrot_catalog.json").read_text(encoding="utf-8")
     assert lock == (_SPEC_DIR / "version.lock").read_text(encoding="utf-8")
+
+
+def test_closed_datatable_schema_is_todays(gates):
+    gates()
+    assert _offered("DataTable") == {k: v for k, v in _committed()["components"]["DataTable"].items()
+                                     if k not in ("allowedParents", "allowedChildren")}
+    gates(ix.MAP_PARITY, ix.REPORT_PARITY)
+    props = _offered("DataTable")["properties"]
+    assert props["pivot"]["required"] == ["rows", "column", "measure"]
+    assert "compare" not in json.dumps(props["variant"])
+    assert "measures" not in props["pivot"]["properties"] and "delta" not in props["pivot"]["properties"]
+    assert "totalColumn" not in props and "compare" not in props
+    gates(ix.MAP_PARITY, ix.REPORT_PARITY, ix.DASHBOARD_PARITY)
+    props = _offered("DataTable")["properties"]
+    assert props["pivot"]["required"] == ["column"]
+    assert {"totalColumn", "compare"} <= set(props)
+    assert {"measures", "delta"} <= set(props["pivot"]["properties"])
+    assert "compare" in json.dumps(props["variant"])

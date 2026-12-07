@@ -71,7 +71,7 @@ DATATABLE_SCHEMA["properties"].update(
         "title": {"type": "string", "description": "Table title."},
         "variant": {
             "type": "string",
-            "enum": ["grouped", "pivot", "formatted"],
+            "enum": ["grouped", "pivot", "formatted", "compare"],
             "description": "Report variants: grouped (nested subtotals), pivot, formatted (per-column `formats`).",
         },
         "groupBy": {
@@ -110,7 +110,7 @@ DATATABLE_SCHEMA["properties"].update(
         },
         "pivot": {
             "type": "object",
-            "required": ["rows", "column", "measure"],
+            "required": ["column"],
             "additionalProperties": False,
             "properties": {
                 "rows": {"type": "string", "description": "Column providing the row labels."},
@@ -126,6 +126,33 @@ DATATABLE_SCHEMA["properties"].update(
                     "items": {"type": "string"},
                     "maxItems": 12,
                     "description": "Row keys drawn muted, e.g. the prior year ['2025'].",
+                },
+                "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 6,
+                    "items": {
+                        "type": "object",
+                        "required": ["field", "label"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "field": {"type": "string"},
+                            "label": {"type": "string"},
+                            "format": {"enum": ["integer", "number", "percent", "currency"]},
+                            "decimals": {"type": "integer", "minimum": 0, "maximum": 4},
+                        },
+                    },
+                    "description": "Metrics as rows: one row per measure, columns from `column` (excludes `measure`).",
+                },
+                "delta": {
+                    "type": "object",
+                    "required": ["label"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "label": {"type": "string", "maxLength": 40},
+                        "higherIsBetter": {"type": "boolean", "default": True},
+                    },
+                    "description": "Last column = last - first column, signed, coloured positive/negative.",
                 },
             },
             "description": "Pivot variant definition.",
@@ -191,6 +218,35 @@ DATATABLE_SCHEMA["properties"].update(
         },
         "totalRow": {"type": "boolean", "description": "Draw the grand-total row (default true)."},
         "totalLabel": {"type": "string", "maxLength": 40, "description": "Label of the grand-total row."},
+        "totalColumn": {"type": "boolean", "description": "Pivot: draw the Total column (default true)."},
+        "compare": {
+            "type": "object",
+            "required": ["key", "column", "measures"],
+            "additionalProperties": False,
+            "properties": {
+                "key": {"type": "string", "description": "Row identity column."},
+                "column": {"type": "string", "description": "Period column; its distinct values feed the two selects."},
+                "measures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 6,
+                    "items": {
+                        "type": "object",
+                        "required": ["field", "label"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "field": {"type": "string"},
+                            "label": {"type": "string", "maxLength": 40},
+                            "higherIsBetter": {"type": "boolean"},
+                        },
+                    },
+                },
+                "defaultA": {"type": "string"},
+                "defaultB": {"type": "string"},
+                "sort": {"enum": ["absDelta", "key"], "default": "absDelta"},
+            },
+            "description": "variant 'compare': periods A and B side by side with delta B - A per measure.",
+        },
         "interactions": interactions_schema("DataTable", enabled_only=False),
     }
 )

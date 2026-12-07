@@ -415,10 +415,13 @@ def _check_report_table(comp: dict[str, Any], findings: list[_Finding]) -> None:
             continue
         value = comp[key]
         problem = None
-        if comp.get("variant") != "grouped":
+        allowed = ("grouped", "pivot") if key != "groupSort" and _ix._gate_open(_ix.DASHBOARD_PARITY) else ("grouped",)
+        if comp.get("variant") not in allowed:
             problem = f"{key} needs variant 'grouped'"
             if comp.get("variant") == "pivot" and key != "groupSort":
                 problem = "pivot totals need dashboard-parity"
+        elif comp.get("variant") == "pivot" and key == "groupSort":
+            problem = "groupSort needs variant 'grouped'"
         elif key == "groupSort":
             problem = _group_sort_problem(value, fields)
         elif key == "totalRow" and not isinstance(value, bool):
@@ -510,6 +513,96 @@ def _check_dashboard_props(comp: dict[str, Any], name: str, findings: list[_Find
     if "legendValues" in comp and not _is_binding(comp["legendValues"]) and comp.get("type") not in ("pie", "donut"):
         _drop_nested(comp, comp, "legendValues", INVALID_PROP_VALUE, "legendValues needs a pie or donut chart",
                      "legendValues", findings)
+
+
+def _in(value: Any, names: set[str]) -> bool:
+    return isinstance(value, str) and value in names
+
+
+def _pivot_measures_problem(measures: Any, columns: set[str]) -> str | None:
+    if not isinstance(measures, list) or not 1 <= len(measures) <= 6:
+        return "pivot.measures must be a list of 1-6 objects"
+    for item in measures:
+        if not isinstance(item, dict) or not _in(item.get("field"), columns) or not isinstance(item.get("label"), str):
+            return "each pivot.measures entry needs a column `field` and a string `label`"
+        if "format" in item and item["format"] not in ("integer", "number", "percent", "currency"):
+            return f"pivot.measures format {item['format']!r} is not offered"
+        if "decimals" in item and (
+            isinstance(item["decimals"], bool) or not isinstance(item["decimals"], int) or not 0 <= item["decimals"] <= 4
+        ):
+            return "pivot.measures decimals must be an integer 0..4"
+    return None
+
+
+def _compare_problem(value: Any, columns: set[str]) -> str | None:
+    if not isinstance(value, dict) or set(value) - {"key", "column", "measures", "defaultA", "defaultB", "sort"}:
+        return "compare must be an object with key/column/measures/defaultA/defaultB/sort only"
+    if not _in(value.get("key"), columns) or not _in(value.get("column"), columns):
+        return "compare.key and compare.column must be columns"
+    measures = value.get("measures")
+    if not isinstance(measures, list) or not 1 <= len(measures) <= 6:
+        return "compare.measures must be a list of 1-6 objects"
+    for item in measures:
+        label = item.get("label") if isinstance(item, dict) else None
+        if not isinstance(item, dict) or not _in(item.get("field"), columns) or not isinstance(label, str) or len(label) > 40:
+            return "each compare.measures entry needs a column `field` and a label of at most 40 characters"
+        if "higherIsBetter" in item and not isinstance(item["higherIsBetter"], bool):
+            return "compare.measures higherIsBetter must be a boolean"
+    if "sort" in value and value["sort"] not in ("absDelta", "key"):
+        return "compare.sort must be absDelta or key"
+    if any(k in value and not isinstance(value[k], str) for k in ("defaultA", "defaultB")):
+        return "compare.defaultA/defaultB must be strings"
+    return None
+
+
+def _check_pivot_v2(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D14: pivot measures/delta, totalColumn, compare (closed gate: nested keys are UNKNOWN_PROP)."""
+    pivot = comp.get("pivot") if isinstance(comp.get("pivot"), dict) else None
+    if not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        for key in ("measures", "delta"):
+            if pivot is not None and key in pivot:
+                _drop_nested(comp, pivot, key, UNKNOWN_PROP, f"unknown key {key!r}", f"pivot.{key}", findings)
+        return
+    declared = comp.get("columns") if isinstance(comp.get("columns"), list) else []
+    columns = {c["name"] for c in declared if isinstance(c, dict) and isinstance(c.get("name"), str)}
+    if pivot is not None:
+        if "measures" in pivot and not _is_binding(pivot["measures"]):
+            problem = "pivot.measure and pivot.measures are exclusive" if "measure" in pivot else (
+                _pivot_measures_problem(pivot["measures"], columns))
+            if problem is not None:
+                _drop_nested(comp, pivot, "measures", INVALID_PROP_VALUE, problem, "pivot.measures", findings)
+        if "measures" in pivot:
+            for key in ("sort", "mutedRows"):
+                if key in pivot:
+                    _drop_nested(comp, pivot, key, INVALID_PROP_VALUE, f"pivot.{key} is ignored with pivot.measures",
+                                 f"pivot.{key}", findings)
+        delta = pivot.get("delta")
+        if "delta" in pivot and not _is_binding(delta):
+            bad = not isinstance(delta, dict) or set(delta) - {"label", "higherIsBetter"}
+            bad = bad or not isinstance(delta.get("label"), str) or len(delta["label"]) > 40
+            bad = bad or not isinstance(delta.get("higherIsBetter", True), bool)
+            if bad:
+                _drop_nested(comp, pivot, "delta", INVALID_PROP_VALUE, "pivot.delta needs a label of at most 40 "
+                             "characters and an optional boolean higherIsBetter", "pivot.delta", findings)
+        if "measures" not in pivot and ("measure" not in pivot or "rows" not in pivot):
+            why = "a pivot needs `rows` with `measure`, or `measures`; kept as sent"
+            findings.append(_finding(INVALID_PROP_VALUE, f"DataTable (id={comp.get('id')!r}) pivot: {why}.",
+                                     comp, "pivot", "kept"))
+    if "totalColumn" in comp and not _is_binding(comp["totalColumn"]):
+        if not isinstance(comp["totalColumn"], bool):
+            _drop_nested(comp, comp, "totalColumn", INVALID_PROP_VALUE, "totalColumn must be a boolean",
+                         "totalColumn", findings)
+        elif comp.get("variant") != "pivot":
+            _drop_nested(comp, comp, "totalColumn", INVALID_PROP_VALUE, "totalColumn needs variant 'pivot'",
+                         "totalColumn", findings)
+    if "compare" in comp and not _is_binding(comp["compare"]):
+        problem = "compare needs variant 'compare'" if comp.get("variant") != "compare" else (
+            _compare_problem(comp["compare"], columns))
+        if problem is not None:
+            _drop_nested(comp, comp, "compare", INVALID_PROP_VALUE, problem, "compare", findings)
+    if comp.get("variant") == "compare" and "compare" not in comp:
+        _drop_nested(comp, comp, "variant", INVALID_PROP_VALUE, "variant 'compare' needs a compare object",
+                     "variant", findings)
 
 
 def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
@@ -639,6 +732,7 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_measures(comp, findings)
         _check_pivot_gate(comp, findings)
         _check_report_table(comp, findings)
+        _check_pivot_v2(comp, findings)
     elif name == "Chart":
         _check_chart_parity(comp, findings)
         _check_dashboard_props(comp, name, findings)
@@ -776,7 +870,9 @@ def _variant_problem(comp: dict[str, Any], event: str) -> str | None:
     elif name == "DataTable" and event == "rowClick":
         variant = comp.get("variant")
         grouped_ok = variant == "grouped" and _ix.GROUPED_INTERACTIONS in _ix.ENABLED_FEATURES
-        if variant in ("grouped", "pivot") and not grouped_ok:
+        pivot = comp.get("pivot") if isinstance(comp.get("pivot"), dict) else {}
+        pivot_ok = variant == "pivot" and _ix._gate_open(_ix.DASHBOARD_PARITY) and "measures" not in pivot
+        if variant in ("grouped", "pivot", "compare") and not (grouped_ok or pivot_ok):
             return f"a {variant!r} table emits no rowClick in this version"
         if comp.get("truncated") or comp.get("totalRows") is not None:
             return "a server-paged or capped table (`truncated`/`totalRows`) emits no rowClick"

@@ -591,6 +591,14 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
     if not _gate_open(DASHBOARD_PARITY):
         for name in DASHBOARD_PARITY_PROPS.get(component, ()):
             props.pop(name, None)
+    if component == "DataTable" and not _gate_open(DASHBOARD_PARITY):
+        _drop_enum_values(props.get("variant"), ("compare",))
+        pivot = props.get("pivot")
+        if isinstance(pivot, dict):
+            if isinstance(pivot.get("properties"), dict):
+                pivot["properties"].pop("measures", None)
+                pivot["properties"].pop("delta", None)
+            pivot["required"] = ["rows", "column", "measure"]
     return out
 
 
