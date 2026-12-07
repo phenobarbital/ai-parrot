@@ -460,6 +460,58 @@ def _check_chart_parity(comp: dict[str, Any], findings: list[_Finding]) -> None:
             _drop_nested(comp, comp, "seriesDomain", INVALID_PROP_VALUE, problem, "seriesDomain", findings)
 
 
+def _strip_overlay_extras(comp: dict[str, Any], findings: list[_Finding]) -> None:
+    """FEAT-985 D17: drop openOverlay ``subtitle``/``size`` (soft UNKNOWN_PROP) while ``dashboard-parity`` is closed."""
+    interactions = comp.get("interactions")
+    if not isinstance(interactions, dict):
+        return
+    for event, value in interactions.items():
+        for action in value if isinstance(value, list) else [value]:
+            call_obj = action.get("functionCall") if isinstance(action, dict) else None
+            args = call_obj.get("args") if isinstance(call_obj, dict) else None
+            if not (isinstance(call_obj, dict) and call_obj.get("call") == "openOverlay" and isinstance(args, dict)):
+                continue
+            for arg in _ix._DASHBOARD_OVERLAY_ARGS:
+                if arg not in args:
+                    continue
+                args.pop(arg)
+                findings.append(
+                    _finding(
+                        UNKNOWN_PROP,
+                        f"Component {comp.get('component')!r} (id={comp.get('id')!r}): `openOverlay.{arg}` is not "
+                        "available in this version; dropped.",
+                        comp,
+                        f"interactions.{event}.{arg}",
+                        "dropped",
+                    )
+                )
+
+
+def _check_dashboard_props(comp: dict[str, Any], name: str, findings: list[_Finding]) -> None:
+    """FEAT-985 D12/D13 (gate open): Chart tone/legendValues placement, KPICard sparkline needs series."""
+    if not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        return
+    if name == "KPICard":
+        if "sparkline" in comp and not _is_binding(comp["sparkline"]) and not comp.get("series"):
+            _drop_nested(comp, comp, "sparkline", INVALID_PROP_VALUE, "sparkline needs series", "sparkline", findings)
+        return
+    y = comp.get("y")
+    series = len(y) if isinstance(y, list) else 1
+    if "tone" in comp and not _is_binding(comp["tone"]):
+        multi = (
+            comp.get("type") in ("pie", "donut")
+            or comp.get("colorBy") == "category"
+            or comp.get("variant") == "split"
+            or series >= 2
+        )
+        if multi:
+            why = "tone applies to a single-series, non-category chart"
+            _drop_nested(comp, comp, "tone", INVALID_PROP_VALUE, why, "tone", findings)
+    if "legendValues" in comp and not _is_binding(comp["legendValues"]) and comp.get("type") not in ("pie", "donut"):
+        _drop_nested(comp, comp, "legendValues", INVALID_PROP_VALUE, "legendValues needs a pie or donut chart",
+                     "legendValues", findings)
+
+
 def _strip_back_widget(comp: dict[str, Any], findings: list[_Finding]) -> None:
     """FEAT-983 D4: drop ``back.widget`` (soft UNKNOWN_PROP) while ``drill`` is closed."""
     interactions = comp.get("interactions")
@@ -589,6 +641,9 @@ def _check_props(comp: dict[str, Any], name: str, resolved: str, findings: list[
         _check_report_table(comp, findings)
     elif name == "Chart":
         _check_chart_parity(comp, findings)
+        _check_dashboard_props(comp, name, findings)
+    elif name == "KPICard":
+        _check_dashboard_props(comp, name, findings)
     _check_caps(name, comp, findings)
 
 
@@ -652,6 +707,8 @@ def _analyze(
         _check_text_extensions(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and "drill" not in _ix.ENABLED_FEATURES:
         _strip_back_widget(comp, findings)
+    if resolved == DEFAULT_CATALOG_ID and not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        _strip_overlay_extras(comp, findings)
     if resolved == DEFAULT_CATALOG_ID and name in STRIP_COMPONENTS:
         _check_props(comp, name, resolved, findings)
     if resolved == DEFAULT_CATALOG_ID and name == "Map":
@@ -925,6 +982,8 @@ def _check_action(
         return [_hard(INVALID_REACTION_ARGS, f"{where}: {call}.args must be an object.", owner)]
     if call == "back" and "drill" not in _ix.ENABLED_FEATURES:
         args = {k: v for k, v in args.items() if k != "widget"}  # soft-dropped by _strip_back_widget (FEAT-983 D4)
+    if call == "openOverlay" and not _ix._gate_open(_ix.DASHBOARD_PARITY):
+        args = {k: v for k, v in args.items() if k not in _ix._DASHBOARD_OVERLAY_ARGS}  # soft-dropped (FEAT-985 D17)
     errors = sorted(
         jsonschema.Draft202012Validator(offered_reaction_args(call)).iter_errors(args),
         key=lambda e: [str(p) for p in e.path],

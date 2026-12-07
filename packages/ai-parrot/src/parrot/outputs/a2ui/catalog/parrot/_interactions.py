@@ -111,7 +111,21 @@ _MAP_PARITY_DEFS: Final[tuple[str, ...]] = ("MapAggregateHue", "MapAggregateMeas
 _REPORT_PARITY_CHART_PROPS: Final[tuple[str, ...]] = ("categoryOrder", "neutralValues", "legendPosition", "seriesDomain")
 _REPORT_PARITY_TABLE_PROPS: Final[tuple[str, ...]] = ("groupSort", "totalRow", "totalLabel")
 #: Gates that are open only when the gates they name are open too (FEAT-985 D11, D18).
-_GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {MAP_PARITY: (MAP_REGIONS,)}
+#: FEAT-985 rev 0.4 (P6): dashboard parity (closed until navigator-svelte FEAT-1098 renders it; requires both gates above).
+DASHBOARD_PARITY: Final[str] = "dashboard-parity"
+#: FEAT-985 D18: the top-level props ``dashboard-parity`` hides per component (nested ones are stripped explicitly).
+DASHBOARD_PARITY_PROPS: Final[dict[str, tuple[str, ...]]] = {
+    "KPICard": ("sparkline",),
+    "Chart": ("tone", "legendValues"),
+    "DataTable": ("totalColumn", "compare"),  # + pivot.measures/delta, pivot totals, "compare" enum value (TASK-6196)
+    "Map": (),  # "us-insets" enum value; MapLayer: tone, splitFields, splitDomain (TASK-6197)
+}
+#: FEAT-985 D18: the openOverlay args ``dashboard-parity`` hides.
+_DASHBOARD_OVERLAY_ARGS: Final[tuple[str, ...]] = ("subtitle", "size")
+_GATE_REQUIRES: Final[dict[str, tuple[str, ...]]] = {
+    MAP_PARITY: (MAP_REGIONS,),
+    DASHBOARD_PARITY: (MAP_PARITY, REPORT_PARITY),
+}
 
 
 def _gate_open(feature: str) -> bool:
@@ -309,6 +323,11 @@ _ARGS: Final[dict[str, dict[str, Any]]] = {
             "contentId": {**_COMPONENT_ID, "description": "Literal id of the overlay content root (no binding)."},
             "presentation": {"enum": ["modal", "drawer"], "default": "modal"},
             "title": _DYNAMIC_STRING,
+            "subtitle": {
+                **_DYNAMIC_STRING,
+                "description": "Shown under the title; /$event/... paths resolve as for `title`.",
+            },
+            "size": {"enum": ["narrow", "wide"], "description": "narrow ~520 px or wide ~1,180 px; default width if omitted."},
             "filters": {
                 "type": "array",
                 "items": {
@@ -403,6 +422,9 @@ def offered_reaction_args(name: str) -> dict[str, Any]:
     props = schema.get("properties", {})
     if name == "back" and "drill" not in ENABLED_FEATURES:
         props.pop("widget", None)
+    if name == "openOverlay" and not _gate_open(DASHBOARD_PARITY):
+        for arg in _DASHBOARD_OVERLAY_ARGS:
+            props.pop(arg, None)
     if name == "clear" and isinstance(props.get("scope"), dict):
         extra = [value for value in ("selection", "drill") if value in ENABLED_FEATURES]
         props["scope"]["enum"] = ["filters", "all", *extra]
@@ -566,6 +588,9 @@ def offered_schema(component: str, schema: dict[str, Any]) -> dict[str, Any]:
         measure = props.get("measures", {}).get("items", {}) if isinstance(props.get("measures"), dict) else {}
         if isinstance(measure, dict) and isinstance(measure.get("properties"), dict):
             measure["properties"].pop("decimals", None)
+    if not _gate_open(DASHBOARD_PARITY):
+        for name in DASHBOARD_PARITY_PROPS.get(component, ()):
+            props.pop(name, None)
     return out
 
 

@@ -113,6 +113,11 @@ KPICARD_SCHEMA: dict[str, Any] = {
         },
         # FEAT-950 System A props. SCHEMA holds the full contract; the offered
         # (phase-gated) view is computed lazily by `offered_schema` (D16).
+        "sparkline": {
+            "type": "string",
+            "enum": ["bars", "line"],
+            "description": "Series drawing: bars (default; daily) or a line with a dot on the last point (any grain).",
+        },
         "sub": {
             "type": "string",
             "maxLength": LENGTH_CAPS["KPICard.sub"],

@@ -586,6 +586,12 @@ class StructuredChartConfig(BaseModel):
         alias="seriesDomain",
         description="Category column the y series come from (colour domain of the series), e.g. worker_type.",
     )
+    tone: Optional[Literal["primary", "neutral", "positive", "negative"]] = Field(
+        default=None, description="Colour role of a single-series, non-category chart (default primary)."
+    )
+    legend_values: Optional[Literal["value", "pct", "value-pct"]] = Field(
+        default=None, alias="legendValues", description="Pie/donut legend rows: value, pct or value-pct."
+    )
 
     @field_validator("data", mode="before")
     @classmethod
