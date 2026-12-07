@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-986
 **Date**: 2026-12-07
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.4.0
 
 ---
@@ -87,7 +87,7 @@ Three facts shape the solution:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:5305968b16c362381afd61d44b5599f253c99813a6c84240253fd145d53a02a7 evaluation_digest=sha256:55e940367945690d394f3b2ebe039e303cea2a77cac06191b3c5e91eaa3e53c0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c11cf7328ec1b3cc81f13cb9810a69366092ff3a8eb8e3d486af4327ec4d9f47 evaluation_digest=sha256:a644aff99f73c328a03724df1af1956297932d1b742eab3b01b056f71131131f rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -143,7 +143,10 @@ three questions the proposal left open by making each one a setting with a defau
 | `unassigned_epic_title` | `Ledger — unassigned` | U3 |
 | `label_prefix` | `ledger` | the dedupe labels |
 
-Without the block, `ledger jira push|status` exit with a clear error and `/sdd-done` skips the step silently.
+This repository commits `"jira": {"project": "NAV"}` and keeps every default: `parent` for the Epic link, and
+"Done" for both closed and superseded issues (Q1). NAV needs no "Epic Name" field (Q2).
+
+Without the block, `ledger jira push` exits with a clear error and `/sdd-done` skips the step silently.
 
 ### Component Diagram
 
@@ -331,8 +334,9 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 2: `jira` config block
 
-- **Path**: `packages/ai-parrot/src/parrot/sdd/config.py`
-- **Responsibility**: Validate the `jira` block of `sdd/config.json`.
+- **Path**: `packages/ai-parrot/src/parrot/sdd/config.py`, `sdd/config.json`
+- **Responsibility**: Validate the `jira` block of `sdd/config.json`, and add `"jira": {"project": "NAV"}` to
+  this repository's own file.
 - **Depends on**: existing code only.
 - **Interface Skeleton**:
   ```python
@@ -633,7 +637,8 @@ def jira_settings():
 - [ ] **AC11** — `wikitoolkit ledger jira status` reports linked, unlinked and pending-finish counts per group
       with no Jira call and no `jira` block.
 - [ ] **AC12** — `sdd/config.json` accepts the `jira` block described in §2 and rejects unknown keys inside it;
-      a config without the block loads as before.
+      a config without the block loads as before. This repository's `sdd/config.json` carries
+      `"jira": {"project": "NAV"}`.
 - [ ] **AC13** — Without the `jira` block, without ai-parrot-tools / `jira`, or with rejected credentials,
       `push` exits non-zero with a message that names the cause; `wikitoolkit --help` imports none of them.
 - [ ] **AC14** — When `/sdd-done` closes issues and the `jira` block is set, `close_resolved_issues` runs the
@@ -822,6 +827,7 @@ Verified against: `4317c3f888`
 | `packages/ai-parrot/src/parrot/knowledge/wiki/cli.py` | MODIFY | `@ledger.group("outbox")` | `cli.py:3827` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/config.py` | MODIFY | `class SddConfig(BaseModel):` | `config.py:48` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/config.py` | MODIFY | `fix_max_workers: int = Field(default=3, ge=1)` | `config.py:70` | 1 |
+| `sdd/config.json` | MODIFY | `  "jira_host": "trocglobal.atlassian.net",` | `sdd/config.json:6` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py` | MODIFY | `class CloseReport(BaseModel):` | `close_resolved_issues.py:76` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py` | MODIFY | `        outcome.outcome = "read-only" if any(m in err.lower() for m in _READ_ONLY_MARKERS) else "error"` / `        outcome.detail = err[:200]` / `    return report` | `close_resolved_issues.py:249-251` | 2 (`    return report` alone: lines 188, 251) |
 | `packages/ai-parrot/tests/knowledge/wiki/test_ledger_issue_linked.py` | CREATE | — | — | — |
@@ -858,7 +864,7 @@ Verified against: `4317c3f888`
   (reducer rule R-d).
 - **Epic → Task parenting differs per project.** Team-managed and recent company-managed projects accept
   `parent`; older ones need the Epic Link custom field. `parent_field` covers both. Some classic projects also
-  require an "Epic Name" field on the Epic; that case is not covered (§8).
+  require an "Epic Name" field on the Epic; NAV does not (Q2), and that case is not covered.
 - **No transition reaches a done status.** Reported per issue as "no matching transition"; the fix is in
   `done_statuses` or in the `JIRA_WORKFLOW_PATH*` settings `jira_transition_to` already reads.
 - **First-run volume.** On 2026-12-07 a full push meant about 113 Epics and 335 Tasks, with lint and review
@@ -893,7 +899,7 @@ Verified against: `4317c3f888`
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:5305968b16c362381afd61d44b5599f253c99813a6c84240253fd145d53a02a7 evaluation_digest=sha256:55e940367945690d394f3b2ebe039e303cea2a77cac06191b3c5e91eaa3e53c0 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c11cf7328ec1b3cc81f13cb9810a69366092ff3a8eb8e3d486af4327ec4d9f47 evaluation_digest=sha256:a644aff99f73c328a03724df1af1956297932d1b742eab3b01b056f71131131f rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -949,10 +955,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/wikitoolkit-ledger-sync-jira.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:55e940367945690d394f3b2ebe039e303cea2a77cac06191b3c5e91eaa3e53c0",
+  "evaluation_digest": "sha256:a644aff99f73c328a03724df1af1956297932d1b742eab3b01b056f71131131f",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:5305968b16c362381afd61d44b5599f253c99813a6c84240253fd145d53a02a7",
+  "input_digest": "sha256:c11cf7328ec1b3cc81f13cb9810a69366092ff3a8eb8e3d486af4327ec4d9f47",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -989,14 +995,11 @@ Coverage:
 - [x] **U5 — Identity and config** — *Resolved in proposal*: a service account plus `sdd/config.json`.
   Credentials come from JIRA_* env/navconfig; the project key, issue types and done transitions go in a new
   `jira` block of `sdd/config.json`.
-- [ ] **Q1 — Which `jira` block does this repository commit?** The spec makes the three questions the proposal
-  left open into settings (`parent_field`, `done_statuses`, `superseded_statuses`), so they no longer block the
-  code. The values for the target project are still needed before the first real push: the project key, whether
-  Tasks take `parent` or an Epic Link field, the done status, and whether a superseded issue becomes "Done" or
-  "Won't Do". — *Owner: Jesus Lara*
-- [ ] **Q2 — Does the target project require an "Epic Name" field when creating an Epic?** If it does, Epic
-  creation fails and the spec needs one more setting (extra Epic fields). Check with one `--feature` push. —
-  *Owner: Jesus Lara*
+- [x] **Q1 — Which `jira` block does this repository commit?** — *Resolved by Jesus Lara, 2026-12-07*: project
+  `NAV`; Tasks link to their Epic with the `parent` field; a closed issue and a superseded issue both end in
+  "Done". These are the defaults, so the committed block is `"jira": {"project": "NAV"}`.
+- [x] **Q2 — Does the target project require an "Epic Name" field when creating an Epic?** — *Resolved by Jesus
+  Lara, 2026-12-07*: no. No extra Epic-field setting is added.
 
 ---
 
@@ -1047,3 +1050,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-07 | Jesus Lara | Initial draft from the FEAT-986 proposal |
+| 0.2 | 2026-12-07 | Jesus Lara | Q1/Q2 resolved: project NAV, `parent`, Done for closed and superseded, no Epic Name; `sdd/config.json` gains the `jira` block |
