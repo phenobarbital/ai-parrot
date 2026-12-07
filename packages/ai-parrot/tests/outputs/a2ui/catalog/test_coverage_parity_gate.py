@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 import parrot.outputs.a2ui.catalog.parrot  # noqa: F401
-from parrot.outputs.a2ui.catalog import export, get_component  # noqa: F401
+from parrot.models.outputs import MapLayer, StructuredChartConfig, StructuredMapConfig
+from parrot.outputs.a2ui.catalog import export, get_component
 from parrot.outputs.a2ui.catalog._model import clear_model_cache
 from parrot.outputs.a2ui.catalog.parrot import _interactions as ix
 
@@ -127,3 +128,97 @@ def test_closed_artifact_is_byte_identical():
     artifact, lock = export.render_artifact()
     assert artifact == (_SPEC_DIR / "parrot_catalog.json").read_text(encoding="utf-8")
     assert lock == (_SPEC_DIR / "version.lock").read_text(encoding="utf-8")
+
+
+_LAYER_PROPS = set(ix.MAP_PARITY_LAYER_PROPS)
+_MAP_PROPS = set(ix.MAP_PARITY_MAP_PROPS)
+_CHART_PROPS = {"categoryOrder", "neutralValues", "legendPosition", "seriesDomain"}
+_AGG_DEFS = ("MapAggregateHue", "MapAggregateMeasure", "MapLayerAggregate")
+
+
+def _offered(name: str) -> dict:
+    return ix.offered_schema(name, get_component(name).definition.schema_)
+
+
+def _committed_entry(name: str) -> dict:
+    entry = dict(_committed()["components"][name])
+    entry.pop("allowedParents", None)
+    entry.pop("allowedChildren", None)
+    return entry
+
+
+def test_fields_by_alias_and_name():
+    from pydantic import ValidationError
+
+    by_alias = MapLayer.model_validate(
+        {"layer": "x", "columns": [], "categoryOrder": ["a"], "neutralValues": ["b"], "intensityField": "i", "markerShape": "flag",
+         "label": "L", "toggle": True, "visible": False,
+         "aggregate": {"hue": {"field": "f"}, "measures": {"m": {"aggregate": "sum", "field": "v"}}}}
+    )
+    by_name = MapLayer(layer="x", columns=[], category_order=["a"], neutral_values=["b"], intensity_field="i", marker_shape="flag")
+    assert by_alias.category_order == by_name.category_order == ["a"]
+    assert by_alias.aggregate.measures["m"].aggregate == "sum"
+    assert StructuredMapConfig.model_validate({"layers": [], "legendPlacement": "side",
+                                               "baseLayerAttribution": "x", "framing": "geo"}).legend_placement == "side"
+    assert StructuredMapConfig(layers=[], legend_placement="overlay", base_layer_attribution="x", framing="us-ca-insets")
+    chart = StructuredChartConfig.model_validate(
+        {"type": "bar", "x": "a", "y": ["b"], "legendPosition": "right", "seriesDomain": "w", "categoryOrder": ["a"], "neutralValues": ["n"],
+         "pointLabels": "value-pct"}
+    )
+    assert chart.legend_position == "right" and chart.series_domain == "w"
+    assert StructuredChartConfig(type="bar", x="a", y=["b"], legend_position="bottom", series_domain="w").legend_position == "bottom"
+    with pytest.raises(ValidationError):
+        MapLayer.model_validate({"layer": "x", "columns": [], "markerShape": "pin"})
+    with pytest.raises(ValidationError):
+        StructuredMapConfig.model_validate({"layers": [], "framing": "mexico"})
+    with pytest.raises(ValidationError):
+        StructuredChartConfig.model_validate({"type": "bar", "x": "a", "y": ["b"], "legendPosition": "top"})
+    with pytest.raises(ValidationError):
+        MapLayer.model_validate({"layer": "x", "columns": [], "categoryOrder": [str(i) for i in range(65)]})
+
+
+def test_map_parity_closed_strips_props(gates):
+    gates()
+    out = _offered("Map")
+    assert not set(out["properties"]) & _MAP_PROPS
+    assert not _LAYER_PROPS & set(out["$defs"]["MapLayer"]["properties"])
+    assert not set(_AGG_DEFS) & set(out["$defs"])
+    assert out == _committed_entry("Map")
+
+
+def test_map_parity_open_offers_props(gates):
+    gates(ix.MAP_PARITY)
+    out = _offered("Map")
+    assert _MAP_PROPS <= set(out["properties"])
+    assert _LAYER_PROPS <= set(out["$defs"]["MapLayer"]["properties"])
+    assert set(_AGG_DEFS) <= set(out["$defs"])
+    assert out["properties"]["framing"]["anyOf"][0]["enum"] == ["geo", "us-ca-insets"]
+
+
+def test_report_parity_chart_real_schema(gates):
+    gates()
+    out = _offered("Chart")
+    assert not set(out["properties"]) & _CHART_PROPS
+    assert out["properties"]["pointLabels"] == _committed()["components"]["Chart"]["properties"]["pointLabels"]
+    assert out == _committed_entry("Chart")
+    gates(ix.REPORT_PARITY)
+    out = _offered("Chart")
+    assert _CHART_PROPS <= set(out["properties"])
+    assert "value-pct" in json.dumps(out["properties"]["pointLabels"])
+
+
+def test_no_colour_valued_prop_added(gates):
+    gates(ix.MAP_PARITY, ix.REPORT_PARITY)
+    map_schema, chart_schema = _offered("Map"), _offered("Chart")
+    layer_props = map_schema["$defs"]["MapLayer"]["properties"]
+    checked = [map_schema["properties"][n] for n in _MAP_PROPS]
+    checked += [layer_props[n] for n in _LAYER_PROPS]
+    checked += [chart_schema["properties"][n] for n in _CHART_PROPS]
+    checked += [map_schema["$defs"][n] for n in _AGG_DEFS]
+    for schema in checked:
+        text = json.dumps(schema)
+        assert '"format": "color"' not in text
+        assert "#" not in json.dumps(schema.get("pattern", ""))
+    names = _MAP_PROPS | _LAYER_PROPS | _CHART_PROPS
+    assert not any(n.endswith(("Color", "Colors")) for n in names)
+    assert "categoryColors" not in json.dumps(map_schema) + json.dumps(chart_schema)
