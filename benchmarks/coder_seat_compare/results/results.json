@@ -1,5 +1,5 @@
 {
-  "task_sha256": "85332eaac08fa841d969b9dece4ad9920269ff84a754d256214e91c2e4997cf4",
+  "task_sha256": "5a588002cfd136b92dc09152c53df54039cc461eabf09dbe7e1ff451de8e6397",
   "seed": 964,
   "runs": [
     {
@@ -15,13 +15,13 @@
     },
     {
       "arm": "ergo",
-      "model": "global.amazon.ergo-1.0",
+      "model": "us.amazon.ergo-1.0",
       "launched": true,
       "failure_reason": "DispatchOutputValidationError: No assistant text found in dispatch result.",
-      "elapsed_ms": 29877,
-      "turns": 4,
-      "input_tokens": 43439,
-      "output_tokens": 8304,
+      "elapsed_ms": 49880,
+      "turns": 7,
+      "input_tokens": 125144,
+      "output_tokens": 15093,
       "cost_usd": null
     },
     {
@@ -29,70 +29,70 @@
       "model": "gpt-5.6-luna",
       "launched": true,
       "failure_reason": null,
-      "elapsed_ms": 64131,
+      "elapsed_ms": 81882,
       "turns": 1,
-      "input_tokens": 191018,
-      "output_tokens": 2932,
-      "cost_usd": 0.041722
+      "input_tokens": 239860,
+      "output_tokens": 3672,
+      "cost_usd": 0.052378
     },
     {
       "arm": "agy",
       "model": "gemini-4-hydrogen",
       "launched": true,
       "failure_reason": null,
-      "elapsed_ms": 54333,
+      "elapsed_ms": 71214,
       "turns": 1,
-      "input_tokens": 80036,
-      "output_tokens": 18818,
-      "cost_usd": 0.261189
+      "input_tokens": 49470,
+      "output_tokens": 13057,
+      "cost_usd": 0.172132
     }
   ],
   "scores": [
     {
       "arm": "reference",
-      "tests_passed": 61,
-      "tests_total": 61,
+      "tests_passed": 109,
+      "tests_total": 109,
       "lint_clean": true,
-      "changed_lines": 97,
+      "changed_lines": 98,
       "deterministic_pass": true
     },
     {
       "arm": "ergo",
-      "tests_passed": 2,
-      "tests_total": 61,
+      "tests_passed": 25,
+      "tests_total": 109,
       "lint_clean": true,
       "changed_lines": 0,
       "deterministic_pass": false
     },
     {
       "arm": "codex",
-      "tests_passed": 61,
-      "tests_total": 61,
+      "tests_passed": 109,
+      "tests_total": 109,
       "lint_clean": true,
-      "changed_lines": 68,
+      "changed_lines": 79,
       "deterministic_pass": true
     },
     {
       "arm": "agy",
-      "tests_passed": 61,
-      "tests_total": 61,
+      "tests_passed": 109,
+      "tests_total": 109,
       "lint_clean": true,
-      "changed_lines": 58,
+      "changed_lines": 59,
       "deterministic_pass": true
     }
   ],
   "verdict": {
     "ranking": [
-      "B",
       "A",
+      "B",
       "D",
       "C"
     ],
     "notes": {
-      "B": "Passes 61/61 and is the cleanest of the three working versions; I judged all candidates by reading the code and the reported checks, not by running them. `_is_bedrock_id` uses only anchored `startswith` checks against the module's own tables (ARN, region prefixes, vendor namespaces, prefixable namespaces), so an arbitrary string that merely contains a namespace is not misclassified. `_repair_unprefixed_id` handles both documented cases by pure lookup: `anthropic.<public-id>` goes through `PUBLIC_TO_BEDROCK`, and a bare base ID goes through reverse lookup, honouring the caller's prefix only for allowlisted models and returning `None` otherwise. `translate` is short and follows the docstring, warning only when a prefix is actually ignored. Minor nit: `split('.', 1)` assumes each namespace ends at its first dot, which holds for the current tables.",
-      "A": "Passes 61/61 and is correct on the tested behaviour, with sensible structure: an early return for IDs that already carry a region prefix, then repair, then a warned pass-through. Weaker than B in two ways. `_is_bedrock_id` hard-codes `'anthropic.'` and `'amazon.'` with substring (`in`) matching instead of relying on the module tables, so any string merely containing those tokens is treated as Bedrock-shaped, and the check partly duplicates `_PREFIXABLE_NAMESPACES`. `_repair_unprefixed_id` is harder to follow: it reassigns `public_id` and `mapped_id` in a fallback branch and relies on `public_ids[0]` being the allowlisted alias. `_public_ids_for` is correct but filters the list twice where a stable sort would do.",
-      "D": "Passes 61/61 but is the most verbose and loosest of the working versions. `_is_bedrock_id` uses substring matching for every namespace, vendor ones included, and `_repair_unprefixed_id` bails out if a vendor namespace appears anywhere in the ID; both are over-broad. The repair recurses into `translate` (mutual recursion) where a direct lookup would be clearer. The warning condition includes `public_id not in REQUIRES_REGION_PREFIX`, which is effectively always true for a Bedrock-shaped ID since that table is keyed by public IDs, so it is dead logic. It also skips the warning when a prefix is ignored for an ARN. Long log messages and hand-written loops instead of tuple `startswith` add bulk (97 changed lines).",
-      "C": "No implementation: all four functions still raise `NotImplementedError`, with 2/61 tests passing and 0 changed lines. It does not accomplish the task."
+      "A": "Passes 109/109; judged by reading the code, not by running it. It follows the docstrings most closely: region-prefixed ids and ARNs pass through verbatim, repair is done purely by table lookup (glued `namespace.<public-id>` first, then a reverse lookup restricted to allowlisted models), and a caller prefix is honoured only for models in `REQUIRES_REGION_PREFIX`. It is the only candidate that also logs the 'ignoring region prefix' warning when a repaired id is not allowlisted. Weaknesses: the inline `required` generator in `translate` is convoluted and repeats lookup logic already in the repair helper, and the `is not None` checks would turn an empty-string `region_prefix` into a leading-dot id.",
+      "B": "Passes 109/109 and is the cleanest and most compact: one tuple `startswith` in `_is_bedrock_id`, a simple partition-and-lookup repair, and `region_prefix or default` handles an empty string gracefully. The caller prefix is correctly honoured only for allowlisted models. Its one gap against the docstring is that a glued, non-allowlisted id (e.g. `anthropic.<public-id>` that repairs to a versioned base id) given a `region_prefix` drops the prefix silently, with no warning. That is a small behavioural miss, which is why it sits just behind A despite being more readable.",
+      "D": "Passes 109/109 but has latent correctness problems. `_is_bedrock_id` and the repair guard use substring `in` checks rather than `startswith`, so any id merely containing a namespace string is misclassified as Bedrock-shaped. The repair recurses into `translate(candidate, region_prefix)`, which applies the caller prefix even to non-allowlisted models, contradicting 'honoured only for models in REQUIRES_REGION_PREFIX'. The check `public_id not in REQUIRES_REGION_PREFIX` on a Bedrock-shaped id is effectively always true, since that table holds public ids. It is also the most verbose, with hand-written loops and mutual recursion.",
+      "C": "No implementation: all four bodies still raise `NotImplementedError`, with 0 changed lines and 25/109 tests passing only where the removed functions are not exercised. It fails the task outright."
     },
     "label_map": {
       "A": "codex",
@@ -102,11 +102,13 @@
     }
   },
   "limits": [
+    "Scoring requires Linux, Bubblewrap and system CPython under /usr; unavailable containment aborts the run.",
+    "Scoring isolates host files, environment and network; it does not prevent forged scores or impose resource quotas.",
     "One task, one repetition: a go/no-go for a plain seat, not a ranking of models.",
     "Ergo runs the parrot nova seat loop; codex (gpt-5.6-luna, a strong model) and agy run their own harnesses.",
     "Arms are isolated by directory only; a CLI arm could read files outside its workdir.",
     "agy runs with --dangerously-skip-permissions; codex with --skip-git-repo-check.",
-    "Costs ignore cached-input discounts; turn counts are not comparable across harnesses.",
+    "Input tokens are not comparable: codex includes cached input (priced in full), agy excludes cache reads (not priced). Turn counts are not comparable across harnesses.",
     "A failed test score on an arm with a failure reason may reflect infrastructure, not the model.",
     "ergo arm failed: DispatchOutputValidationError: No assistant text found in dispatch result."
   ]
