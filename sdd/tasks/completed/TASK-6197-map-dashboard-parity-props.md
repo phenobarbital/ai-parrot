@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6196
@@ -305,4 +305,4 @@ See the test blocks: closed Map schema == today's; the five §4 M9 tests plus cl
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint. splitFields is validated before tone so a split+tone layer drops splitFields (spec D15 'exclusive'). Closed Map schema equals committed entry; artifact byte-identical. Deviation: test_coverage_parity_conformance.py (TASK-6193) category/intensity tests now open dashboard-parity (tone/splitFields are UNKNOWN_PROP while it is closed) — test_coverage_parity_conformance.py touched beyond the listed files for that reason only.
