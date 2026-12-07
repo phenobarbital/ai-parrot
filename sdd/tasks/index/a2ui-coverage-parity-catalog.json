@@ -98,7 +98,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -106,8 +106,9 @@
       "parallelism_notes": "first task: creates MAP_PARITY/REPORT_PARITY, _gate_open and the offered_schema strip in parrot/_interactions.py and test_coverage_parity_gate.py; lands before TASK-6190/6191 (lower ids) because their model/schema additions are only artifact-neutral once the strip exists",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6192-parity-gates-and-offered-strip.md"
+      "completed_at": "2026-12-07T18:48:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6192-parity-gates-and-offered-strip.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6193",

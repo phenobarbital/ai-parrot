@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -364,4 +364,4 @@ See the blueprint test file: constants, requirement rule, synthetic Map/Chart/Da
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint. Gates/strips in _interactions.py; tests 7 green; guard tests (filterbar_gate, export_artifact, interactions, map_regions_model_gate) green; artifact byte-identical; mutation-checked decimals strip. Tests run via a sibling worktree venv (read-only) + PYTHONPATH.
