@@ -183,7 +183,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "L",
       "depends_on": [
@@ -193,8 +193,9 @@
       "parallelism_notes": "depends on TASK-6195 (same files parrot/_interactions.py, _conformance.py, test_dashboard_parity_gate.py, test_dashboard_parity_conformance.py; DASHBOARD_PARITY constant) and transitively TASK-6191/6194 (same file parrot/datatable.py; totals rules in _check_report_table)",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6196-pivot-v2-and-compare.md"
+      "completed_at": "2026-12-07T18:55:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6196-pivot-v2-and-compare.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6197",
