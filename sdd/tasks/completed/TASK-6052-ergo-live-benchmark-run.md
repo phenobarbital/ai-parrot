@@ -210,3 +210,18 @@ they replace the 2026-12-05 files, which stay in e0e5a4194e.
   `inference-profile/us.amazon.ergo-1.0`; the bearer key (`AWS_NOVA_API_KEY`) answers on that profile. Same deviation
   as the first run: the comparison ran despite the AC2 failure.
 - Run log (outside git): `/tmp/claude-1000/s/689038039784/scratchpad/ergo/logs/rerun-compare.log`.
+
+**Re-run 2026-12-07 (b) — Ergo output budget 32,768** — requested by the operator after both runs above failed
+on the 8,192 limit. Spec revision 2026-12-07 (b) (1ff02144ba) raised the Ergo floor and the arm budget to 32,768
+(4b81c2b2d7). One full `--live` run, seed 964, task `5a588002…`; results committed unedited (2d4e890f3b).
+- **Gate (ergo deterministic_pass)**: **true** — tests 109/109, lint clean, 111 changed lines.
+- Ergo (`us.amazon.ergo-1.0`, max_tokens 32,768): 11 turns, 132.2 s; read and listed files, four `edit_file` turns
+  (12–32 s each), two `run_command` calls (one `git` call failed: the arm workdir is not a repository), then
+  `final_output`. 229,247 input / 46,847 output tokens; about $0.41 at the US rate ($1.10 / $3.30 per 1M; the run
+  had no price row, so `cost_usd` is null in results.json).
+- codex `gpt-5.6-luna` 109/109 (64 lines, $0.048); agy `gemini-4-hydrogen` 109/109 (66 lines, $0.119); reference
+  109/109 (98 lines). Blind ranking: agy, ergo, codex, reference.
+- An earlier Ergo-only run at 32,768 (same task, not committed: scratch driver over `run_ergo_arm`) also passed 109/109
+  in 12 turns with 29,420 output tokens — two passing samples at 32K against two failing ones at 8,192.
+- AC2 still NOT MET (Converse key-pair IAM user lacks Ergo); unchanged, so this task stays `done-with-issues`.
+- Run log (outside git): `/tmp/claude-1000/s/689038039784/scratchpad/ergo/logs/rerun-32k-compare.log`.

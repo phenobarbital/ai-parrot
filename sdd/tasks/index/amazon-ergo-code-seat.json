@@ -165,7 +165,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "done-with-issues",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -177,7 +177,7 @@
       "started_at": null,
       "completed_at": "2026-12-04T23:33:48+00:00",
       "file": "sdd/tasks/completed/TASK-6053-ergo-seat-roster.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6054",
