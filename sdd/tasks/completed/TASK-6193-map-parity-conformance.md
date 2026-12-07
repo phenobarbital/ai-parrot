@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6192
@@ -403,4 +403,4 @@ aggregate fixture.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per Rules table. Findings are dicts (test helper indexes f['code']). Validation commands green; mutation-checked visible/attribution rules; ruff clean.

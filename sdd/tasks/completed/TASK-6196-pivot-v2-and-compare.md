@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6195
@@ -336,4 +336,4 @@ See the test blocks: closed schema == today's; the four §4 M8 tests.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as blueprint. Note: a malformed pivot.measures drop cascades into the spec's 'kept' finding (pivot with neither measure nor measures); tests assert both. Closed DataTable schema equals the 1.8.0 entry; artifact byte-identical; mutation-checked.

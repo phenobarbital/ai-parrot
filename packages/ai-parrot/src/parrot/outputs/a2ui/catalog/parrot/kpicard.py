@@ -113,6 +113,11 @@ KPICARD_SCHEMA: dict[str, Any] = {
         },
         # FEAT-950 System A props. SCHEMA holds the full contract; the offered
         # (phase-gated) view is computed lazily by `offered_schema` (D16).
+        "sparkline": {
+            "type": "string",
+            "enum": ["bars", "line"],
+            "description": "Series drawing: bars (default; daily) or a line with a dot on the last point (any grain).",
+        },
         "sub": {
             "type": "string",
             "maxLength": LENGTH_CAPS["KPICard.sub"],
@@ -199,6 +204,7 @@ KPICARD_INSTRUCTIONS = (
     "({source, column, fn}: recompute the figure from rows of a DataTable/Chart so the KPI follows a "
     "cross-filter on report pages; `value` stays the fallback). `interactions` takes `kpiClick` only; "
     "`/$event` carries {metric, value, period} (period is null without a period selector).⟧ "
+    "⟦dashboard-parity|`sparkline` ('bars'/'line': how `series` is drawn; needs `series`). ⟧"
     "Display-only."
 )
 
