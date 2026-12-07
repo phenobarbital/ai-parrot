@@ -229,7 +229,7 @@
       "feature_id": "FEAT-964",
       "feature": "amazon-ergo-code-seat",
       "spec": "sdd/specs/amazon-ergo-code-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -239,8 +239,9 @@
       "parallelism_notes": "edits the Amazon model tables TASK-6047 created; filed by /sdd-fix issue:5c0fef9e18b8",
       "assigned_to": "agent:sdd-fix:862d2031",
       "started_at": "2026-12-07T17:23:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6189-claude-bedrock-model-table.md"
+      "completed_at": "2026-12-07T17:24:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6189-claude-bedrock-model-table.md",
+      "verification": "verified"
     }
   ]
 }

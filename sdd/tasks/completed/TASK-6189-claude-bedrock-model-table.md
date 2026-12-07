@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6047
@@ -98,10 +98,10 @@ Callers that pass no `region_prefix` and therefore see the new default: `Bedrock
 
 ## Acceptance Criteria
 
-- [ ] AC1: every documented Claude row maps to the documented base id and translates to `us.<base id>` with the env var unset.
-- [ ] AC2: `BEDROCK_REGION_PREFIX=global` gives `global.` for models that publish it (Opus 5, Opus 5.5, Ergo) and keeps `us.` for Opus 4.1 and Llama 4 Maverick. An explicit `region_prefix` beats it, and an unknown value is ignored with a warning.
-- [ ] AC3: `REGION_PREFIX_PROFILES` covers exactly the allowlist, and each default is in its set.
-- [ ] AC4: the feature's test contract passes, `ruff check` is clean on the changed files.
+- [x] AC1: every documented Claude row maps to the documented base id and translates to `us.<base id>` with the env var unset.
+- [x] AC2: `BEDROCK_REGION_PREFIX=global` gives `global.` for models that publish it (Opus 5, Opus 5.5, Ergo) and keeps `us.` for Opus 4.1 and Llama 4 Maverick. An explicit `region_prefix` beats it, and an unknown value is ignored with a warning.
+- [x] AC3: `REGION_PREFIX_PROFILES` covers exactly the allowlist, and each default is in its set.
+- [x] AC4: the feature's test contract passes, `ruff check` is clean on the changed files.
 
 ---
 
@@ -113,3 +113,33 @@ Callers that pass no `region_prefix` and therefore see the new default: `Bedrock
 
 ## Completion Note
 
+
+- Task: TASK-6189
+- Feature: amazon-ergo-code-seat
+- Implementation SHA: 66e3240f0c
+- Closed at (UTC): 2026-12-07T17:24:05+00:00
+- Discovered-from: `issue:5c0fef9e18b8` (closed by `/sdd-fix` with `--resolved-by task:TASK-6189`)
+- Built by `/sdd-fix` (actor `agent:sdd-fix:862d2031`) in a baseline tree at the FEAT-964 tip `d2dea23151`, then
+  fast-forwarded into the feature worktree.
+
+Validation (PYTHONPATH = every `packages/*/src` of the baseline tree):
+- the Validation Commands: 158 passed; the same three translator/converse files with `BEDROCK_REGION_PREFIX=global`
+  exported: 136 passed (the autouse fixtures pin the table defaults).
+- the feature test contract (`test_nova_dispatcher.py`, `test_nova_clamping.py`, `sdd_coder/test_roster.py`,
+  `test_price_coverage.py`, `test_coder_seat_compare.py`): all passed.
+- every `tests/clients/*` file matching bedrock/anthropic/nova/amazon/mantle (live matrix excluded): the only failure the
+  change introduced was `test_bedrock_converse.py::test_model_id_translated` (it pinned the bare
+  `anthropic.claude-sonnet-4-5-...` id), updated to the new `us.` default. Five other failures fail identically without
+  the change (environment: `us-east-2` region in env, a max_tokens floor, a pyproject extra, a Nova frame) and are out
+  of scope.
+- `packages/ai-parrot-client-anthropic/tests/unit` plus the dev_flow partner/model-plan and dev_loop mantle suites:
+  207 passed.
+- `ruff check` and `black --check -l 120` clean on the changed Python files.
+
+Notes:
+- Behavior change by design (user decision): a public Claude 4.x id, or its bare Bedrock base id
+  (`anthropic.claude-sonnet-4-5-20250929-v1:0`), now resolves to the `us.` profile instead of the bare id, which the
+  docs say fails with HTTP 400 in most regions. Rows the docs table no longer lists (Sonnet 4, 3.7 Sonnet, 3.5 Haiku)
+  are unchanged and stay outside the allowlist.
+- `BEDROCK_REGION_PREFIX` is read from `os.environ`, not `navconfig.config`, so `models.py` keeps no import side effects
+  (the coder-seat benchmark loads it standalone); navconfig exports `env/.env` into the process environment.
