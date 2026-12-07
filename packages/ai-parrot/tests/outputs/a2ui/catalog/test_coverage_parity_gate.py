@@ -222,3 +222,20 @@ def test_no_colour_valued_prop_added(gates):
     names = _MAP_PROPS | _LAYER_PROPS | _CHART_PROPS
     assert not any(n.endswith(("Color", "Colors")) for n in names)
     assert "categoryColors" not in json.dumps(map_schema) + json.dumps(chart_schema)
+
+
+def test_report_parity_datatable_real_schema(gates):
+    gates()
+    out = _offered("DataTable")
+    assert not set(out["properties"]) & {"groupSort", "totalRow", "totalLabel"}
+    assert "totalRows" in out["properties"]
+    assert "decimals" not in out["properties"]["measures"]["items"]["properties"]
+    assert out == _committed_entry("DataTable")
+    gates(ix.REPORT_PARITY)
+    out = _offered("DataTable")
+    props = out["properties"]
+    assert {"groupSort", "totalRow", "totalLabel", "totalRows"} <= set(props)
+    assert props["groupSort"]["properties"]["dir"]["enum"] == ["asc", "desc"]
+    assert props["totalLabel"]["maxLength"] == 40
+    decimals = props["measures"]["items"]["properties"]["decimals"]
+    assert (decimals["minimum"], decimals["maximum"]) == (0, 4)

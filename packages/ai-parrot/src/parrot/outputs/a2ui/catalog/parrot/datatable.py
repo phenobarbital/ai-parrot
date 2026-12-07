@@ -89,6 +89,12 @@ DATATABLE_SCHEMA["properties"].update(
                 "properties": {
                     "field": {"type": "string"},
                     "aggregate": {"enum": ["sum", "count", "avg", "min", "max", "ratio"]},
+                    "decimals": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4,
+                        "description": "Display decimals of a ratio/avg measure (a ratio shown as a percentage).",
+                    },
                     "label": {"type": "string"},
                     "numerator": {
                         "type": "string",
@@ -173,6 +179,18 @@ DATATABLE_SCHEMA["properties"].update(
                 ]
             },
         },
+        "groupSort": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["by"],
+            "properties": {
+                "by": {"type": "string", "description": "A measure `field`, or 'label' (default)."},
+                "dir": {"enum": ["asc", "desc"], "description": "Default asc."},
+            },
+            "description": "Order of the top-level groups (default by label, asc); a header sort overrides it.",
+        },
+        "totalRow": {"type": "boolean", "description": "Draw the grand-total row (default true)."},
+        "totalLabel": {"type": "string", "maxLength": 40, "description": "Label of the grand-total row."},
         "interactions": interactions_schema("DataTable", enabled_only=False),
     }
 )
