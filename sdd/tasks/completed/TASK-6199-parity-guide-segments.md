@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-985 — A2UI catalog: coverage- and dashboard-parity contract
 **Spec**: `sdd/specs/a2ui-coverage-parity-catalog.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6197
@@ -290,4 +290,4 @@ See the test file stub: closed identity, three open-segment term tests, no colou
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per blueprint; closed instruction text and artifact byte-identical (test_export_artifact, test_filterbar_gate green); guide with all gates open within GUIDE_MAX_CHARS. Spec gap (already noted in task): guide.py openOverlay line. In the coverage example intensityField names the aggregated measure 'n' (aggregate exposes only aggregated names, D6).

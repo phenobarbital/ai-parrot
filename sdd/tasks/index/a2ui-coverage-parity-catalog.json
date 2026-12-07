@@ -246,7 +246,7 @@
       "feature_id": "FEAT-985",
       "feature": "a2ui-coverage-parity-catalog",
       "spec": "sdd/specs/a2ui-coverage-parity-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -256,8 +256,9 @@
       "parallelism_notes": "depends on TASK-6197 (map segment documents MapLayer tone/splitFields/framing us-insets; its coverage example validates through _conformance_map) and transitively TASK-6196 (same file parrot/datatable.py), TASK-6195 (same file parrot/kpicard.py; DASHBOARD_PARITY) and TASK-6194 (_check_chart_parity for the donut in the example); runs in parallel with TASK-6198 (no shared file)",
       "assigned_to": null,
       "started_at": "2026-12-07T18:46:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6199-parity-guide-segments.md"
+      "completed_at": "2026-12-07T19:01:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6199-parity-guide-segments.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6200",
