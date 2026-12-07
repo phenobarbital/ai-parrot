@@ -193,3 +193,20 @@ None — evidence task.
   running loop, so every asyncio subprocess raised `NotImplementedError` (Ergo's search tool failed, codex never
   launched, agy and the judge never ran). Fixed in 8a7b992132; also 076a2634a7 (invalid node id). That attempt's
   Ergo arm is discarded as invalid, not counted as a result.
+
+**Re-run 2026-12-07 (us. profile)** — requested by the operator after the Ergo default moved to
+`us.amazon.ergo-1.0` (d2dea23151) and the Claude table changed (TASK-6189). Results committed unedited (c021890cf0);
+they replace the 2026-12-05 files, which stay in e0e5a4194e.
+- **Gate (ergo deterministic_pass)**: false — tests 25/109 (the task grew to 109 tests with TASK-6189's table;
+  task SHA-256 `5a588002…`).
+- Ergo (`us.amazon.ergo-1.0`, us-east-2 via `DEV_LOOP_NOVA_MANTLE_REGION`): 7 turns, 49.9 s; read_file, search_files,
+  then two `run_command` git calls that failed (the arm workdir is not a git repository); turn 7 hit
+  `max_tokens=8192` with no tool call and no text → `DispatchOutputValidationError`. 0 changed lines;
+  125,144 input / 15,093 output tokens; no price row. Same failure mode as 2026-12-05.
+- codex `gpt-5.6-luna` 109/109 ($0.052); agy `gemini-4-hydrogen` 109/109 ($0.172, as reported — the doubled-usage
+  defect noted above was not re-checked); reference 109/109. Blind ranking: codex, agy, reference, ergo.
+- AC3 PASSED (`test_ergo_runtime_openai_tool_round`). AC2 still NOT MET: the Converse client authenticates with the
+  `AWS_CREDENTIALS["bedrock"]` key pair, whose IAM user lacks `bedrock:InvokeModel` on
+  `inference-profile/us.amazon.ergo-1.0`; the bearer key (`AWS_NOVA_API_KEY`) answers on that profile. Same deviation
+  as the first run: the comparison ran despite the AC2 failure.
+- Run log (outside git): `/tmp/claude-1000/s/689038039784/scratchpad/ergo/logs/rerun-compare.log`.
