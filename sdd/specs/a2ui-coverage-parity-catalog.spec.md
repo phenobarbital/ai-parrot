@@ -631,7 +631,8 @@ Totals: 6 modules — reuse 5 · single change 1 · new 0 · deferred 5 · est. 
   `{regionField, hue.field} ∪ measures` instead of `columns` when `aggregate` is set.
 
 ### Module 5: Guide
-- **Path**: `catalog/parrot/map.py`, `catalog/parrot/datatable.py`, `catalog/parrot/chart.py`
+- **Path**: `catalog/parrot/map.py`, `catalog/parrot/datatable.py`, `catalog/parrot/chart.py`, `catalog/parrot/guide.py`
+  (openOverlay args are documented only in `_REACTION_TEXT`, which gains a gated segment for D17)
 - Two segments: `⟦map-parity|…⟧` (styling props, "colours are theme roles: order identities with `categoryOrder`, grey
   the rest with `neutralValues`; never a colour value", + the D6 filter rule; the closed form keeps today's "do not narrow" clause via
   `⟦*+!map-parity|…⟧`, the pattern at `map.py:47`) and `⟦report-parity|…⟧`. `_layer_summary_text` adds `label` and
@@ -657,7 +658,10 @@ pass as the other two (one guide-budget judgement). Rev 0.4 totals: 10 modules, 
 
 ### Module 7: KPICard, Chart, openOverlay (D12, D13, D17) and the `dashboard-parity` constant
 - **Path**: `catalog/parrot/kpicard.py`, `catalog/parrot/chart.py`, `catalog/parrot/_interactions.py`,
-  `models/outputs.py` (`StructuredChartConfig.tone`, `legend_values`)
+  `_conformance.py` (D13 cross-property drops), `models/outputs.py` (`StructuredChartConfig.tone`, `legend_values`).
+  Order: M3 lands before M1/M2 (the strip must exist before fields are added, or the artifact changes); pivot
+  `rowClick` lives in `_conformance._variant_problem` (M8 edits it there; with `measures` it stays the existing
+  `EVENT_NOT_EMITTED_BY_VARIANT` error)
 - **Interface Skeleton**:
   ```python
   # catalog/parrot/_interactions.py — next to MAP_PARITY / REPORT_PARITY (M3)
@@ -716,9 +720,12 @@ only flips `ENABLED_FEATURES`, bumps the version and exports.
   class NarrativeComponent:
       """The ``Narrative`` catalog component (display-only; gated by ``dashboard-parity``)."""
   ```
-  Hidden from the offered catalog **and from the export** while `dashboard-parity` is closed. If no component-level
-  gate exists (the export iterates every registered component today), **this module** adds it (to `offered_schema`
-  and the export) — never the gate task — and proves the closed artifact byte-identical before it merges.
+  Hidden from the offered catalog **and from the export** while `dashboard-parity` is closed. No component-level gate
+  exists today (the export iterates every registered component), so **this module** adds it — never the gate task:
+  `GATED_COMPONENTS: Final[dict[str, str]] = {"Narrative": DASHBOARD_PARITY}` and `component_offered(name) -> bool`
+  in `_interactions.py`, used by `offered_schema`, `export.py`, `catalog/__init__.py` (instructions) and
+  `_conformance.py` (a closed-gate `Narrative` is an unknown component) — and proves the closed artifact
+  byte-identical before it merges.
 
 
 ---
@@ -779,9 +786,20 @@ tests:
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_conformance.py
 - packages/ai-parrot/tests/outputs/a2ui/catalog/test_narrative_component.py
+- packages/ai-parrot/tests/models/test_structured_map_config.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_styling_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_filterbar_gate.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_grouped_interactions.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_bubbles.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_map_regions_prose.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_micro_charts.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py
+- packages/ai-parrot/tests/outputs/a2ui/test_catalog.py
 markers: none
-
----
 
 ## 5. Acceptance Criteria
 
@@ -876,6 +894,9 @@ Verified against: fd98012dfd
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/datatable.py` | MODIFY | `"enum": ["grouped", "pivot", "formatted"],` | `datatable.py:74` | fixed at task time |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/_interactions.py` | MODIFY | `"openOverlay": {` | `_interactions.py:260` | fixed at task time |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/narrative.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/export.py` | MODIFY | (M10 component gate; anchor fixed at task time) | — | — |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py` | MODIFY | (M10 component gate for instructions; anchor fixed at task time) | — | — |
+| `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/guide.py` | MODIFY | `_REACTION_TEXT` (M5, D17 overlay args segment) | — | fixed at task time |
 | `packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/__init__.py` | MODIFY | `from parrot.outputs.a2ui.catalog.parrot import (` | `__init__.py:13` | fixed at task time |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_conformance.py` | CREATE | — | — | — |
@@ -1035,3 +1056,4 @@ Transcript: `/tmp/claude-1000/s/078647856250/scratchpad/codex-cruce-out.md` (sum
 | 0.3 | 2026-12-07 | Claude | rev 0.3 — colour policy per Juan 2026-12-07: D2 `categoryColors` (hex) replaced by colour roles (`categoryOrder`, `neutralValues`, surface colour domains, 8 + Others, stable under filters); D3 intensity = OKLab mix from `neutral` to the categorical hue (option A); D9 donut Covered = `primary`, Uncovered = `neutral`; gates, conformance, tests, acceptance updated; relation to the P6 parity specs; codex triage §9b |
 | 0.4 | 2026-12-07 | Claude | rev 0.4 — one catalog contract for P3 and P6: D12-D18 (KPICard `sparkline`, Chart `tone`/`legendValues`, pivot v2 + compare, `us-insets`/MapLayer `tone`/insets clicks/region labels/split fill, `Narrative`, overlay `subtitle`/`size`) behind gate `dashboard-parity`; one `framing` enum; one totals shape for grouped and pivot; tone = role names; D19 one release (1.9.0) for the three gates; modules M7-M10; cross-check with FEAT-1098/43/1099/44 and codex pass (§9c) |
 | 0.4.1 | 2026-12-07 | Claude | task-writing fixes: D8 `groupSort` unset = today's order (was wrongly stated as label asc); D14 measures-mode total column aggregates source rows; compare `higherIsBetter` default true; D2 split-band size = band-field sum over unfiltered rows |
+| 0.4.2 | 2026-12-07 | Claude | from task writing: stray `---` in §4 removed; existing regression tests (artifact unchanged, guide, gates) added to the Validation Contract; M10 component gate declared (`GATED_COMPONENTS`, `component_offered`; `export.py`, `catalog/__init__.py`, `_conformance.py`); M5 edits `guide.py` `_REACTION_TEXT`; M7 edits `_conformance.py`; M3 before M1/M2; pivot rowClick in `_variant_problem` |
