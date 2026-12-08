@@ -30,10 +30,10 @@ Gate get_allowed and both public/tenant listing paths with the same per-call Cat
 
 **NOT in scope**: other tasks’ implementation files, clients/base.py, new dependencies, changing RequestScope, or broad refactoring.
 
-**Existing tests that go red (expected — do NOT edit them)**: `packages/ai-parrot-tools/tests/querysource/test_catalog.py` and
-`test_catalog_tenant.py` build `SlugCatalog` without `data_catalog`, so default deny fails them. TASK-6234 migrates
-them. Leave both files untouched: editing any undeclared file rejects the whole delivery. Run only the Validation
-Commands below.
+**Existing fixtures this task MUST migrate** (moved here from TASK-6234 on 2026-12-08, because task-tier validation
+runs them): in `packages/ai-parrot-tools/tests/querysource/test_catalog.py` and `test_catalog_tenant.py`, pass
+`data_catalog=TRUSTED_INTERNAL` (`from parrot.datacatalog.models import TRUSTED_INTERNAL`) to every `SlugCatalog`
+construction. Change nothing else in those two files.
 
 **Parallelism**: SlugCatalog authorization and migration exception: TASK-6221: consume packages/ai-parrot/src/parrot/datacatalog/catalog.py.
 
@@ -48,6 +48,8 @@ Commands below.
 | `packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py` | MODIFY | Scoped module deliverable |
 
 | `packages/ai-parrot-tools/tests/querysource/test_data_catalog_gate.py` | CREATE | Acceptance tests |
+| `packages/ai-parrot-tools/tests/querysource/test_catalog.py` | MODIFY | Fixture migration: `data_catalog=TRUSTED_INTERNAL` |
+| `packages/ai-parrot-tools/tests/querysource/test_catalog_tenant.py` | MODIFY | Fixture migration: `data_catalog=TRUSTED_INTERNAL` |
 
 
 ## Codebase Contract (Anti-Hallucination)

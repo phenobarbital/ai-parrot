@@ -30,6 +30,9 @@ Migrate each declared constructor/helper to an explicit trusted sentinel for too
 
 **NOT in scope**: other tasks’ implementation files, clients/base.py, new dependencies, changing RequestScope, or broad refactoring.
 
+**Already migrated by TASK-6222**: `tests/querysource/test_catalog.py` and `test_catalog_tenant.py` already pass
+`data_catalog=TRUSTED_INTERNAL`; verify them, do not duplicate the argument.
+
 **Parallelism**: QuerySource regression fixtures — batch 1: TASK-6223: consume packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py, packages/ai-parrot-tools/src/parrot_tools/querysource/config.py, packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml.
 
 
