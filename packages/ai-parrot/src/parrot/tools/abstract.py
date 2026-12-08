@@ -78,10 +78,9 @@ def current_credential() -> Optional[Any]:
 # extend that pattern to new state without the same review).
 _A2UI_SURFACE_STATE_VAR: ContextVar[Optional[Any]] = ContextVar("_parrot_a2ui_surface_state", default=None)
 
-# The PermissionContext of the call running in this task. ``_current_pctx`` is shared by every caller of a
-# tool instance, so identity checks read this instead; ``NO_CALL_CONTEXT`` means no ``execute()`` is active.
-NO_CALL_CONTEXT: Any = object()
-CALL_PCTX_VAR: ContextVar[Any] = ContextVar("_parrot_call_pctx", default=NO_CALL_CONTEXT)
+# PermissionContext per tool instance, per task: one tool instance serves many concurrent callers.
+# The mapping is replaced on every write and never mutated, so tasks cannot see each other's entries.
+_TOOL_PCTX_VAR: ContextVar[Dict[int, Any]] = ContextVar("_parrot_tool_pctx", default={})
 
 
 def current_a2ui_surface_state() -> Optional[Any]:
@@ -507,6 +506,20 @@ class AbstractTool(EventEmitterMixin, ABC):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         gates.validate_tool_subclass(cls)
+
+    @property
+    def _current_pctx(self) -> Optional[Any]:
+        """The PermissionContext of this tool's call in the running task, or ``None``."""
+        return _TOOL_PCTX_VAR.get().get(id(self))
+
+    @_current_pctx.setter
+    def _current_pctx(self, value: Optional[Any]) -> None:
+        entries = dict(_TOOL_PCTX_VAR.get())
+        if value is None:
+            entries.pop(id(self), None)
+        else:
+            entries[id(self)] = value
+        _TOOL_PCTX_VAR.set(entries)
 
     def __init__(
         self,
@@ -1149,10 +1162,7 @@ class AbstractTool(EventEmitterMixin, ABC):
         # Store for lifecycle hooks.  ToolkitTool._execute reads ``_current_pctx``
         # and injects it back into the ``_pre_execute`` / ``_post_execute`` calls
         # so toolkits can access the request context (FEAT-107 oauth2_3lo mode).
-        # NOTE: _current_pctx is intentionally NOT guarded by a lock.
-        # This design assumes single-agent sessions where a given ToolkitTool
-        # instance is never awaited concurrently from multiple coroutines.
-        # If that assumption changes, replace this with a contextvars.ContextVar.
+        # The property keeps this per task.
         self._current_pctx = pctx
 
         # ── FEAT-176: lifecycle — derive / mint trace context ─────────────────
@@ -1217,7 +1227,6 @@ class AbstractTool(EventEmitterMixin, ABC):
             # (the vast majority) are unaffected — this branch is never entered.
             _cred_token = _CREDENTIAL_VAR.set(None)  # establish reset point
             _pctx_token = None
-            _call_pctx_token = CALL_PCTX_VAR.set(pctx)
             _a2ui_token = (
                 _A2UI_SURFACE_STATE_VAR.set(_a2ui_surface_state_explicit)
                 if _a2ui_surface_state_explicit is not None
@@ -1286,7 +1295,6 @@ class AbstractTool(EventEmitterMixin, ABC):
                 # Always reset the ContextVar so the credential never leaks
                 # to other concurrent tasks sharing the same context.
                 _CREDENTIAL_VAR.reset(_cred_token)
-                CALL_PCTX_VAR.reset(_call_pctx_token)
                 if _pctx_token is not None:
                     _pctx_var.reset(_pctx_token)
                 if _a2ui_token is not None:
