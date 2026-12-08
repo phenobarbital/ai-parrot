@@ -175,16 +175,77 @@ def test_ensure_rejects_path_with_foreign_branch(tmp_git_repo: Path) -> None:
     assert "expected branch" in str(exc_info.value)
 
 
-def test_ensure_rejects_existing_unchecked_branch(tmp_git_repo: Path) -> None:
-    """A leftover branch with no worktree must be reported, not reused blindly."""
+def test_ensure_rejects_unchecked_branch_with_own_commits(tmp_git_repo: Path) -> None:
+    """A checked-out-nowhere branch holding work is refused, with the way out, and kept."""
     plan = _plan()
-    # Create a branch with the target name but no worktree
-    subprocess.run(["git", "branch", plan.name], cwd=tmp_git_repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "-b", plan.name, "origin/dev"], cwd=tmp_git_repo, check=True)
+    _commit_file(tmp_git_repo, "work.txt", "real work", "own commit")
+    own_sha = _git_out(tmp_git_repo, "rev-parse", "HEAD")
+    subprocess.run(["git", "checkout", "-q", "dev"], cwd=tmp_git_repo, check=True)
 
     with pytest.raises(EnsureWorktreeError) as exc_info:
         ensure(plan, repo_root=tmp_git_repo)
-    assert plan.name in str(exc_info.value)
-    assert "already exists but is not checked out" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "already exists but is not checked out" in message
+    assert "1 commit(s) not on origin/dev" in message
+    assert f"git worktree add {(tmp_git_repo / plan.path).resolve()} {plan.name}" in message
+    assert f"git branch -D {plan.name}" in message
+    assert _git_out(tmp_git_repo, "rev-parse", f"refs/heads/{plan.name}") == own_sha
+
+
+def test_ensure_recreates_empty_leftover_branch(tmp_git_repo: Path) -> None:
+    """issue:253bdf0b3c45 — a leftover branch with no commits of its own no longer blocks every retry.
+
+    The leftover sits on an older base commit (origin/dev moved on since), as an
+    interrupted launch leaves it; the new worktree starts from the current base.
+    """
+    plan = _plan()
+    subprocess.run(["git", "branch", plan.name, "origin/dev"], cwd=tmp_git_repo, check=True)
+    _commit_file(tmp_git_repo, "sdd/tasks/index/newer.json", "{}", "newer base commit")
+    subprocess.run(["git", "push", "-q", "origin", "dev"], cwd=tmp_git_repo, check=True)
+
+    path, created = ensure(plan, repo_root=tmp_git_repo)
+
+    assert created is True
+    assert _git_out(path, "rev-parse", "--abbrev-ref", "HEAD") == plan.name
+    assert _git_out(path, "rev-parse", "HEAD") == _git_out(tmp_git_repo, "rev-parse", "origin/dev")
+
+
+def test_failed_add_into_occupied_path_leaves_no_branch(tmp_git_repo: Path) -> None:
+    """git creates the ``-b`` branch before refusing an occupied path; ensure deletes it again."""
+    plan = _plan()
+    target = (tmp_git_repo / plan.path).resolve()
+    target.mkdir(parents=True)
+    (target / "keep.txt").write_text("not ours", encoding="utf-8")
+
+    with pytest.raises(EnsureWorktreeError):
+        ensure(plan, repo_root=tmp_git_repo)
+
+    assert _git_out(tmp_git_repo, "branch", "--list", plan.name) == ""
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "not ours"
+
+
+def test_interrupted_add_leaves_no_branch(tmp_git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Ctrl-C during ``git worktree add -b`` re-raises and leaves no branch behind, so a retry works."""
+    import scripts.sdd.ensure_worktree as ew
+
+    plan = _plan()
+    real_git = ew._git
+
+    def interrupted_git(*args: str, cwd: Path) -> str:
+        if args[:2] == ("worktree", "add"):
+            real_git("branch", plan.name, plan.base_ref, cwd=cwd)  # git creates the branch first
+            raise KeyboardInterrupt
+        return real_git(*args, cwd=cwd)
+
+    monkeypatch.setattr(ew, "_git", interrupted_git)
+    with pytest.raises(KeyboardInterrupt):
+        ensure(plan, repo_root=tmp_git_repo)
+    assert _git_out(tmp_git_repo, "branch", "--list", plan.name) == ""
+
+    monkeypatch.setattr(ew, "_git", real_git)
+    path, created = ensure(plan, repo_root=tmp_git_repo)
+    assert created is True and path.is_dir()
 
 
 def test_ensure_requires_paths_visible(tmp_git_repo: Path) -> None:
