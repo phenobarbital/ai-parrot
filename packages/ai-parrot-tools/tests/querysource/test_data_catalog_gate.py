@@ -1,13 +1,27 @@
 """Focused FEAT-988 acceptance tests for the QuerySource catalog gate."""
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import pandas as pd
 import pytest
 
 from parrot.datacatalog.catalog import CatalogView, DataCatalog
-from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.models import (
+    CatalogAccessDenied,
+    CatalogEntry,
+    CatalogGrant,
+    Confidentiality,
+    TRUSTED_INTERNAL,
+)
+from parrot.datacatalog.store import InMemoryCatalogStore
+from parrot_tools.querysource import _qs
 from parrot_tools.querysource.catalog import SlugCatalog, TenantGuard
+from parrot_tools.querysource.config import QuerysourceToolkitConfig
 from parrot_tools.querysource.errors import TenantDeniedError
+from parrot_tools.querysource.models import DashboardSource, SlugDetail
+from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
 
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
@@ -36,6 +50,47 @@ def _data_catalog(view: CatalogView) -> DataCatalog:
     catalog = DataCatalog(MagicMock())
     catalog.resolve = AsyncMock(return_value=view)
     return catalog
+
+
+def _slug_entry(
+    name: str,
+    slug: str,
+    *,
+    tenant: str | None = None,
+    tenant_key: str | None = None,
+) -> CatalogEntry:
+    """Build a public query-slug catalog entry without credentials."""
+    return CatalogEntry.model_validate(
+        {
+            "name": name,
+            "tenant": tenant,
+            "category": "finance",
+            "confidentiality": Confidentiality.PUBLIC,
+            "payload": {"kind": "query_slug", "name": name, "slug": slug},
+            "tenant_key": tenant_key,
+        }
+    )
+
+
+async def _catalog_with(*entries: CatalogEntry) -> DataCatalog:
+    """Create a real in-memory catalog containing independent entry copies."""
+    store = InMemoryCatalogStore()
+    for entry in entries:
+        await store.save(entry)
+    return DataCatalog(store)
+
+
+class _QuerysourceExceptions:
+    """Minimal QuerySource exception module used by deterministic execution fakes."""
+
+    class QueryException(Exception):
+        """Base query failure."""
+
+    class SlugNotFound(QueryException):
+        """Missing query slug."""
+
+    class DataNotFound(QueryException):
+        """Empty query result."""
 
 
 @pytest.mark.asyncio
@@ -194,3 +249,179 @@ def test_allow_uncataloged_requires_programs() -> None:
     """Refuse the migration exception without a bounded program allowlist."""
     with pytest.raises(ValueError, match="requires configured programs"):
         SlugCatalog("postgres://fake", TenantGuard(None), allow_uncataloged=True)
+
+    with pytest.raises(ValueError, match="requires configured programs"):
+        QuerysourceToolkit(dsn="postgres://fake", allow_uncataloged=True)
+
+    with pytest.raises(ValueError, match="requires configured programs"):
+        QuerysourceToolkitConfig(allow_uncataloged=True)
+
+
+def test_querysource_config_accepts_grants_but_not_trusted_substitutes() -> None:
+    """Declarative config accepts grants while the code-only sentinel remains inexpressible."""
+    grant = CatalogGrant(categories=["finance"])
+    config = QuerysourceToolkitConfig(data_catalog=grant, programs=["epson"], allow_uncataloged=True)
+
+    assert config.data_catalog == grant
+    assert config.allow_uncataloged is True
+    for substitute in (TRUSTED_INTERNAL, "TRUSTED_INTERNAL"):
+        with pytest.raises(ValueError):
+            QuerysourceToolkitConfig(data_catalog=substitute)
+
+
+@pytest.mark.asyncio
+async def test_no_catalog_denies_and_trusted_identity_passes(patched_qs) -> None:
+    """Default construction denies before a backend read; the exact trusted sentinel preserves legacy access."""
+    denied = QuerysourceToolkit(dsn="postgres://fake")
+    with pytest.raises(CatalogAccessDenied, match="no data catalog"):
+        await denied.list_slugs()
+
+    trusted = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
+    records = await trusted.list_slugs()
+
+    assert {record.slug for record in records} == {"epson_field_activity", "pokemon_all_fso_odoo_new"}
+    assert trusted.data_catalog is TRUSTED_INTERNAL
+
+
+@pytest.mark.asyncio
+async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
+    patched_qs, monkeypatch
+) -> None:
+    """Catalog tenant conditions override configured values on direct and linked execution descriptors."""
+    state: dict[str, object] = {}
+
+    class FakeQS:
+        """Recording query executor."""
+
+        def __init__(self, **kwargs: object) -> None:
+            state.update(kwargs)
+
+        async def query(self, output_format: str | None = None) -> tuple[pd.DataFrame, None]:
+            return pd.DataFrame({"visits": [1]}), None
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(_qs, "QS", FakeQS)
+    monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
+    bind_caller(None)
+    catalog = await _catalog_with(
+        _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug")
+    )
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake",
+        programs=["epson"],
+        data_catalog=catalog,
+        forced_conditions={"program_slug": ["configured"], "stable": True},
+    )
+
+    await toolkit.execute_slug("epson_field_activity")
+
+    assert state["conditions"]["program_slug"] == ["epson"]
+    assert state["conditions"]["stable"] is True
+
+    await toolkit._catalog.get_allowed("epson_field_activity")
+    detail = SlugDetail(
+        slug="epson_field_activity",
+        program_slug="epson",
+        provider="db",
+        is_multiquery=False,
+        is_cached=False,
+        cache_timeout=0,
+    )
+    source = toolkit._build_linked_source(
+        DashboardSource(slug="epson_field_activity"),
+        detail,
+        key="activity",
+    )
+
+    assert source.conditions["program_slug"] == ["epson"]
+    assert source.conditions["stable"] is True
+    assert set(source.locked) == {"program_slug", "stable"}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(
+    patched_qs, monkeypatch
+) -> None:
+    """Nested slugs carry catalog conditions, while raw/file/external nodes require trusted construction."""
+    state: dict[str, object] = {}
+
+    class FakeMultiQS:
+        """Recording MultiQuery executor."""
+
+        def __init__(self, **kwargs: object) -> None:
+            state.update(kwargs)
+
+        async def query(self) -> tuple[dict[str, pd.DataFrame], dict[str, object]]:
+            return {"result": pd.DataFrame({"visits": [1]})}, {}
+
+    monkeypatch.setattr(_qs, "MultiQS", FakeMultiQS)
+    monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
+    bind_caller(None)
+    catalog = await _catalog_with(
+        _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug")
+    )
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake",
+        programs=["epson"],
+        data_catalog=catalog,
+        forced_conditions={"program_slug": ["configured"]},
+    )
+    toolkit._destination_names = AsyncMock(return_value=set())
+
+    await toolkit.run_multiquery(pipeline={"queries": {"activity": {"slug": "epson_field_activity"}}})
+
+    assert state["conditions"]["program_slug"] == ["epson"]
+
+    denied = QuerysourceToolkit(
+        dsn="postgres://fake",
+        data_catalog=catalog,
+        allow_raw_sql=True,
+        allow_external_sources=True,
+    )
+    denied._destination_names = AsyncMock(return_value=set())
+    trusted = QuerysourceToolkit(
+        dsn="postgres://fake",
+        data_catalog=TRUSTED_INTERNAL,
+        allow_raw_sql=True,
+        allow_external_sources=True,
+    )
+    trusted._destination_names = AsyncMock(return_value=set())
+    pipelines = (
+        ({"queries": {"raw": {"query": "select 1"}}}, "query"),
+        ({"files": {"input": "rows.csv"}}, "files"),
+        ({"sources": [{"input": {"kind": "external"}}]}, "sources"),
+    )
+    for pipeline, denied_field in pipelines:
+        validation = await denied._policy_check(pipeline)
+        trusted_validation = await trusted._policy_check(pipeline)
+        assert denied_field in {issue.field for issue in validation.issues}
+        assert trusted_validation.valid is True
+
+
+@pytest.mark.asyncio
+async def test_anonymous_tool_call_rebinds_and_preserves_configured_tenants(patched_qs) -> None:
+    """The wrapped path rebinds missing context and retains configured anonymous tenant scope."""
+    catalog = await _catalog_with(_slug_entry("field_activity", "epson_field_activity", tenant="epson"))
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", programs=["epson"], data_catalog=catalog)
+    list_tool = toolkit.get_tool("qs_list_slugs")
+
+    wrapped = await list_tool.execute(_permission_context=None)
+    direct = await toolkit.list_slugs()
+
+    assert wrapped.status == "success"
+    assert [record["slug"] for record in wrapped.result] == ["epson_field_activity"]
+    assert [record.slug for record in direct] == ["epson_field_activity"]
+
+
+def test_querysource_template_defaults_are_fail_closed() -> None:
+    """The shipped MCP template documents migration without enabling write or raw SQL."""
+    repository = Path(__file__).resolve().parents[4]
+    template = (repository / "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml").read_text()
+
+    assert "allow_write: false" in template
+    assert "allow_raw_sql: false" in template
+    assert "# data_catalog: {categories: [finance]}" in template
+    assert "# programs: [epson]" in template
+    assert "# allow_uncataloged: true" in template

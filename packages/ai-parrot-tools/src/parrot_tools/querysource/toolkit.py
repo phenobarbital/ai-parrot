@@ -17,6 +17,9 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.config_schema import ConfigOption
 from parrot.tools.toolkit import AbstractToolkit  # verified: packages/ai-parrot/src/parrot/tools/toolkit.py:206
 
@@ -97,11 +100,23 @@ class QuerysourceToolkit(AbstractToolkit):
         forced_conditions: dict[str, Any] | None = None,
         dsn: str | None = None,
         multiquery_timeout: float = 600.0,
+        data_catalog: Any = None,
+        allow_uncataloged: bool = False,
         **kwargs: Any,
     ) -> None:
-        """Configure tenancy and gates; querysource itself is imported lazily on first use."""
+        """Configure tenancy and gates; querysource itself is imported lazily on first use.
+
+        Args:
+            data_catalog: A catalog instance, declarative grant, ``TRUSTED_INTERNAL``, or ``None``.
+            allow_uncataloged: Temporarily admit uncatalogued slugs within ``programs``.
+
+        Raises:
+            ValueError: If uncatalogued access is requested without a bounded program list.
+        """
         super().__init__(**kwargs)
         self.programs = list(programs) if programs is not None else None
+        if allow_uncataloged and not self.programs:
+            raise ValueError("allow_uncataloged requires configured programs")
         self.allow_write = allow_write
         self.allow_raw_sql = allow_raw_sql
         self.allow_external_sources = allow_external_sources
@@ -109,6 +124,10 @@ class QuerysourceToolkit(AbstractToolkit):
         self.max_rows = int(max_rows)
         self.forced_conditions = dict(forced_conditions or {})
         self.multiquery_timeout = float(multiquery_timeout)
+        self.data_catalog: Any = (
+            TRUSTED_INTERNAL if data_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(data_catalog)
+        )
+        self.allow_uncataloged = allow_uncataloged
         self._dsn = dsn
         self.guard = TenantGuard(self.programs)
         self._catalog: SlugCatalog | None = None
@@ -129,7 +148,12 @@ class QuerysourceToolkit(AbstractToolkit):
     async def _open(self) -> None:
         """Build the catalog (AsyncDB over querysource's asyncpg_url unless dsn was given)."""
         if self._catalog is None:
-            self._catalog = SlugCatalog(self._dsn or _qs.default_dsn(), self.guard)
+            self._catalog = SlugCatalog(
+                self._dsn or _qs.default_dsn(),
+                self.guard,
+                data_catalog=self.data_catalog,
+                allow_uncataloged=self.allow_uncataloged,
+            )
         await self._catalog.open()
 
     async def _close(self) -> None:
@@ -271,6 +295,10 @@ class QuerysourceToolkit(AbstractToolkit):
         started = time.monotonic()
         await self._open()
         rec = await self._catalog.get_allowed(slug, tenant=tenant)  # tenant check first (spec §2)
+        catalog_forced = self._catalog.forced_tenant_conditions(slug, tenant=tenant)
+        if rec.is_multiquery and rec.pipeline is not None:
+            catalog_forced.update(await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant))
+            self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
         placeholders = dict(placeholders or {})
         validate_placeholders(placeholders, set(rec.placeholder_names))
         rejected = validate_filter(dict(filter or {}))  # raises when strict (default)
@@ -284,7 +312,7 @@ class QuerysourceToolkit(AbstractToolkit):
             offset=offset,
             refresh=refresh,
             max_rows=self.max_rows,
-            forced=self.forced_conditions,
+            forced={**self.forced_conditions, **catalog_forced},
         )
         self.logger.info("qs_execute_slug %s querylimit=%s", slug, conditions.get("querylimit"))
         exc_mod = _qs.get_exceptions()
@@ -626,7 +654,10 @@ class QuerysourceToolkit(AbstractToolkit):
         req = SourceRequest.model_validate(spec.request or {})
         validate_placeholders(dict(req.placeholders), set(detail.placeholders))
         validate_filter(dict(req.filter))
-        forced = dict(self.forced_conditions)
+        forced = {
+            **self.forced_conditions,
+            **self._catalog.forced_tenant_conditions(spec.slug, tenant=spec.tenant),
+        }
         reject_variable_values({**req.placeholders, "filter": req.filter, **forced})
         params, locked = self._linked_params(detail, forced)
         transform = spec.transform if isinstance(spec, DashboardSource) else None
@@ -721,7 +752,8 @@ class QuerysourceToolkit(AbstractToolkit):
             except (TenantDeniedError, SlugNotFoundError) as exc:
                 issues.append(PipelineIssue(step=node, field="slug", message=str(exc)))
         destinations = sorted(set(norm.output_steps) & await self._destination_names())
-        if norm.raw_nodes and (self.restricted or not self.allow_raw_sql):
+        catalog_enforced = self.data_catalog is not TRUSTED_INTERNAL
+        if norm.raw_nodes and (catalog_enforced or self.restricted or not self.allow_raw_sql):
             for node in norm.raw_nodes:
                 issues.append(
                     PipelineIssue(
@@ -730,13 +762,13 @@ class QuerysourceToolkit(AbstractToolkit):
                         message="inline query/raw_query nodes are not allowed for this instance",
                     )
                 )
-        if norm.has_files and not self.allow_external_sources:
+        if norm.has_files and (catalog_enforced or not self.allow_external_sources):
             issues.append(
                 PipelineIssue(
                     step="files", field="files", message="external files are disabled (allow_external_sources=False)"
                 )
             )
-        if norm.has_sources and not self.allow_external_sources:
+        if norm.has_sources and (catalog_enforced or not self.allow_external_sources):
             issues.append(
                 PipelineIssue(
                     step="sources",
@@ -787,14 +819,19 @@ class QuerysourceToolkit(AbstractToolkit):
             raise WriteDisabledError(f"pipeline rejected: {msg}")
         raise QuerysourceToolkitError(f"pipeline rejected: {msg}")
 
-    async def _assert_pipeline_slugs_allowed(self, pipeline: dict[str, Any], *, tenant: str | None = None) -> None:
+    async def _assert_pipeline_slugs_allowed(
+        self, pipeline: dict[str, Any], *, tenant: str | None = None
+    ) -> dict[str, Any]:
         """Re-verify every queries[*] slug node directly against the tenant guard, letting `TenantDeniedError`
         / `SlugNotFoundError` propagate with their real type — `_policy_check` collapses both into a single
         `PipelineIssue(field="slug")` for `validate_pipeline`'s report-only contract, which would otherwise
         surface a generic `QuerysourceToolkitError` from `run_multiquery`/`save_multiquery` (spec §5 AC5:
         a foreign slug must raise `TenantDeniedError`, the same as the top-level `slug=` argument)."""
-        for referenced_slug in set(normalize_pipeline(pipeline).slug_nodes.values()):
+        forced: dict[str, Any] = {}
+        for referenced_slug in sorted(set(normalize_pipeline(pipeline).slug_nodes.values())):
             await self._catalog.get_allowed(referenced_slug, tenant=tenant)
+            forced.update(self._catalog.forced_tenant_conditions(referenced_slug, tenant=tenant))
+        return forced
 
     async def run_multiquery(
         self,
@@ -814,17 +851,22 @@ class QuerysourceToolkit(AbstractToolkit):
         await self._open()
         if slug is not None:
             rec = await self._catalog.get_allowed(slug, tenant=tenant)
+            catalog_forced = self._catalog.forced_tenant_conditions(slug, tenant=tenant)
             if rec.is_multiquery:
-                await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant)
+                catalog_forced.update(await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant))
                 self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
             mq = _qs.get_multiqs()(
-                slug=slug, conditions=dict(conditions or {}), tenant=tenant
+                slug=slug,
+                conditions={**dict(conditions or {}), **self.forced_conditions, **catalog_forced},
+                tenant=tenant,
             )  # multi/__init__.py:106-121
         else:
-            await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)
+            catalog_forced = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)
             self._raise_for_issues(await self._policy_check(pipeline, tenant=tenant))
             mq = _qs.get_multiqs()(
-                query=copy.deepcopy(pipeline), conditions=dict(conditions or {}), tenant=tenant
+                query=copy.deepcopy(pipeline),
+                conditions={**dict(conditions or {}), **self.forced_conditions, **catalog_forced},
+                tenant=tenant,
             )  # deepcopy: __init__ pops keys (:95-97)
         exc_mod = _qs.get_exceptions()
         self.logger.info("qs_run_multiquery slug=%s inline=%s", slug, pipeline is not None)
@@ -858,6 +900,7 @@ class QuerysourceToolkit(AbstractToolkit):
         )
 
     async def _pre_execute(self, tool_name: str, /, **kwargs: Any) -> None:
-        """Defence in depth: block the write tool even if it were exposed (toolkit.py:455 hook)."""
+        """Bind the request caller and block disabled writes before every tool execution."""
+        bind_caller(kwargs.get("_permission_context"))
         if tool_name.endswith("save_multiquery") and not self.allow_write:
             raise WriteDisabledError("save_multiquery is disabled for this toolkit (allow_write=False)")
