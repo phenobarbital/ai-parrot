@@ -404,3 +404,98 @@ async def push(
                 )
             )
     return report
+
+
+def _auth_errors() -> tuple[type[BaseException], ...]:
+    """Return JiraToolkit's authentication error type, or an empty tuple when ai-parrot-tools is absent."""
+    try:
+        from parrot_tools.jiratoolkit import JiraAuthenticationError
+    except ImportError:
+        return ()
+    return (JiraAuthenticationError,)
+
+
+class JiraToolkitWriter:
+    """``JiraWriter`` backed by ``parrot_tools.jiratoolkit.JiraToolkit`` (service-account JIRA_* settings)."""
+
+    def __init__(self, toolkit: Any, settings: JiraSyncSettings) -> None:
+        self._toolkit = toolkit
+        self._settings = settings
+
+    async def find_by_label(self, label: str) -> list[str]:
+        """Return the keys of the project's issues carrying ``label``.
+
+        Raises:
+            JiraSyncUnavailable: Jira rejected the credentials.
+            RuntimeError: The search itself failed (never treated as "no match").
+        """
+        jql = f'project = "{self._settings.project}" AND labels = "{label}"'
+        try:
+            envelope = await self._toolkit.jira_search_issues(jql=jql, fields="key", max_results=5)
+        except _auth_errors() as exc:
+            raise JiraSyncUnavailable(str(exc)) from exc
+        if envelope.get("status") == "error":
+            raise RuntimeError(envelope.get("message") or "Jira issue search failed")
+        return [item["key"] for item in (envelope.get("data") or {}).get("issues", [])]
+
+    async def create(
+        self, *, issue_type: str, summary: str, description: str, labels: list[str], parent_key: str | None
+    ) -> str:
+        """Create an issue and return its key; the parent goes in ``parent`` or in ``settings.parent_field``."""
+        kwargs: dict[str, Any] = {
+            "project": self._settings.project,
+            "summary": summary,
+            "issuetype": issue_type,
+            "description": description,
+            "labels": labels,
+        }
+        if parent_key is not None:
+            if self._settings.parent_field == "parent":
+                kwargs["parent"] = parent_key
+            else:
+                kwargs["fields"] = {self._settings.parent_field: parent_key}
+        try:
+            result = await self._toolkit.jira_create_issue(**kwargs)
+        except _auth_errors() as exc:
+            raise JiraSyncUnavailable(str(exc)) from exc
+        key = result.get("key")
+        if not key:
+            raise RuntimeError("Jira create_issue response did not include a key")
+        return key
+
+    async def finish(self, key: str, statuses: Sequence[str], comment: str) -> str | None:
+        """Comment the issue, then try each status in order; return the one reached, or ``None``."""
+        try:
+            await self._toolkit.jira_add_comment(key, comment)
+            for status in statuses:
+                try:
+                    await self._toolkit.jira_transition_to(key, status)
+                except ValueError:
+                    continue
+                return status
+        except _auth_errors() as exc:
+            raise JiraSyncUnavailable(str(exc)) from exc
+        return None
+
+
+def build_writer(settings: JiraSyncSettings) -> JiraWriter:
+    """Import ``JiraToolkit`` lazily and build the writer for ``settings.project``.
+
+    Raises:
+        JiraSyncUnavailable: ai-parrot-tools or the ``jira`` package is missing, the JIRA_* credentials
+            are missing, or Jira rejected them. The message names the cause.
+    """
+    try:
+        from parrot_tools.jiratoolkit import JiraAuthenticationError, JiraToolkit
+    except ImportError as exc:
+        raise JiraSyncUnavailable(
+            f"Jira support is not installed ({exc}); run: pip install 'ai-parrot-tools[jira]'"
+        ) from exc
+    try:
+        toolkit = JiraToolkit(default_project=settings.project)
+    except JiraAuthenticationError as exc:
+        raise JiraSyncUnavailable(f"Jira rejected the JIRA_* credentials: {exc}") from exc
+    if getattr(toolkit, "jira", None) is None:
+        detail = getattr(toolkit, "_auth_error", None) or "JIRA_INSTANCE / JIRA_USERNAME / JIRA_API_TOKEN are not set"
+        raise JiraSyncUnavailable(f"Jira credentials are not configured: {detail}")
+    return JiraToolkitWriter(toolkit, settings)
