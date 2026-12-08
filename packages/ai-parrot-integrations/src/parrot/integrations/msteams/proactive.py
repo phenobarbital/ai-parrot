@@ -37,6 +37,7 @@ OQ-2 resolution (botbuilder v4.17.1):
 Serialisation format: ``ConversationReference.serialize()`` → JSON string.
 Deserialisation: ``ConversationReference.deserialize(json.loads(json_str))``.
 """
+
 from __future__ import annotations
 
 import json
@@ -223,9 +224,7 @@ class SentActivityStore:
                 "Error storing sent activity for interaction %r", interaction_id
             )
 
-    async def get(
-        self, interaction_id: str, delivery_id: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
+    async def get(self, interaction_id: str, delivery_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieve metadata for a delivery or the latest send.
 
         Args:
@@ -255,9 +254,7 @@ class SentActivityStore:
             )
             return None
 
-    async def delete(
-        self, interaction_id: str, delivery_id: Optional[str] = None
-    ) -> None:
+    async def delete(self, interaction_id: str, delivery_id: Optional[str] = None) -> None:
         """Delete one delivery or the legacy latest-send entry.
 
         Args:
