@@ -491,6 +491,14 @@ def test_status_shape(empty_repo: Path) -> None:
     assert report["receipt_version"]
 
 
+def _experts_verbs() -> set[str]:
+    """Command names of the lazy `parrot sdd experts` group, read from source (importing it loads navconfig)."""
+    spec = importlib.util.find_spec("parrot.sdd.experts_cli")
+    assert spec is not None and spec.origin, "parrot.sdd.experts_cli not found"
+    text = Path(spec.origin).read_text(encoding="utf-8")
+    return set(re.findall(r'@experts\.command\(name="([a-z0-9-]+)"\)', text))
+
+
 @pytest.mark.parametrize("hosts", [("claude",), ("codex",), ("google",)])
 def test_sdd_flow_in_foreign_repo(empty_repo: Path, hosts: tuple[str, ...]) -> None:
     """Integration (spec §4, rev 0.2): installed markdown invokes helpers ONLY as `parrot sdd <noun> <verb>`,
@@ -504,11 +512,17 @@ def test_sdd_flow_in_foreign_repo(empty_repo: Path, hosts: tuple[str, ...]) -> N
     for noun, verb in pairs:
         if noun in {"install", "uninstall", "status", "ledger", "launch"}:
             continue  # installer verbs, the re-mounted ledger group (TASK-5099) and launch (TASK-5100)
-        assert verb in VERBS.get(noun, {}), (noun, verb)
+        known = _experts_verbs() if noun == "experts" else VERBS.get(noun, {})
+        assert verb in known, (noun, verb)
     assert "parrot sdd run" not in joined
     assert "python -m parrot.sdd.scripts." not in joined
     assert "python -m scripts.sdd." not in joined
     assert not re.search(r"scripts/sdd/[a-z_0-9]+\.(py|sh)", joined)
+
+
+def test_experts_verbs_parsed_from_source() -> None:
+    """The `experts` verbs the shipped assets name are the group's real commands (issue:b7e1ccac4844)."""
+    assert {"consult", "triage", "promote"} <= _experts_verbs()
 
 
 def test_rewrite_preserves_asset_names() -> None:
