@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 from collections.abc import Sequence
@@ -45,6 +46,54 @@ class ProcedureSettings(BaseModel):
         return sorted(set(values))
 
 
+class JiraSyncSettings(BaseModel):
+    """Ledger -> Jira sync settings (``sdd/config.json`` key ``jira`` — FEAT-986). No secrets here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Jira project key that receives the Epics and Tasks.
+    project: str
+    epic_issue_type: str = "Epic"
+    task_issue_type: str = "Task"
+    #: ``"parent"``, or an Epic Link custom field id such as ``"customfield_10014"``.
+    parent_field: str = "parent"
+    #: Statuses tried in order to finish a Task.
+    done_statuses: list[str] = Field(default_factory=lambda: ["Done"])
+    #: Statuses for a superseded issue; ``None`` means ``done_statuses``.
+    superseded_statuses: list[str] | None = None
+    unassigned_epic_title: str = "Ledger — unassigned"
+    #: Prefix of the dedupe labels (Jira labels take no spaces).
+    label_prefix: str = "ledger"
+
+    @field_validator("project")
+    @classmethod
+    def _project_key(cls, value: str) -> str:
+        """Require a non-blank project key; upper-case it."""
+        value = value.strip()
+        if not value:
+            raise ValueError("project must not be blank")
+        return value.upper()
+
+    @field_validator("done_statuses", "superseded_statuses")
+    @classmethod
+    def _status_list(cls, values: list[str] | None) -> list[str] | None:
+        """Require at least one non-blank status when the list is given."""
+        if values is None:
+            return None
+        stripped = [value.strip() for value in values]
+        if not stripped or any(not value for value in stripped):
+            raise ValueError("status lists must contain at least one non-blank status")
+        return stripped
+
+    @field_validator("label_prefix")
+    @classmethod
+    def _label_prefix(cls, value: str) -> str:
+        """Require ``[A-Za-z0-9_-]+``."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise ValueError(f"label_prefix must match [A-Za-z0-9_-]+: {value!r}")
+        return value
+
+
 class SddConfig(BaseModel):
     """Team-owned SDD settings. Secrets never belong here."""
 
@@ -68,6 +117,8 @@ class SddConfig(BaseModel):
     procedure: ProcedureSettings | None = None
     #: FEAT-965 — most workers one /sdd-fix run may leave running (counts every live worker of the repository).
     fix_max_workers: int = Field(default=3, ge=1)
+    #: FEAT-986 — ledger -> Jira sync settings; ``None`` means the sync is not configured.
+    jira: JiraSyncSettings | None = None
 
     @field_validator("test_command")
     @classmethod
