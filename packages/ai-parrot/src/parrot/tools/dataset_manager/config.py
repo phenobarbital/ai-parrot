@@ -133,7 +133,6 @@ DatasourceSpec = Annotated[
 # Imported after DatasourceSpec so parrot.datacatalog.models can define CatalogGrant first and import DatasourceSpec.
 from parrot.datacatalog.models import CatalogGrant  # noqa: E402
 
-
 class DatasetManagerConfig(BaseModel):
     """Constructor flags, optional catalog grant, and datasource lists."""
 
