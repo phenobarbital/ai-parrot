@@ -158,9 +158,7 @@ def _default_runner(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["wikitoolkit", "ledger", *args], capture_output=True, text=True, check=False)
 
 
-def _reconcile_jira(
-    worktree: Path, closed: list[str], actor: str, ledger: LedgerRunner
-) -> tuple[dict | None, str]:
+def _reconcile_jira(worktree: Path, closed: list[str], actor: str, ledger: LedgerRunner) -> tuple[dict | None, str]:
     """Finish the Jira Tasks of ``closed`` through ``ledger jira push --close-only`` (FEAT-986). Never raises.
 
     Args:
