@@ -19,7 +19,6 @@ from parrot.handlers.scope import (
     scope_grants_read,
 )
 
-
 class _Resolver:
     def __init__(self, tag: str) -> None:
         self.tag = tag
@@ -220,9 +219,9 @@ def test_scope_grants_read_administer_limited_to_single_tenant() -> None:
                 allowed_groups=[],
                 scope=scope,
             )
-            assert granted is (scope_tenant == "t1" and record_tenant == "t1"), (
-                f"scope_tenant={scope_tenant!r}, record_tenant={record_tenant!r}, visibility={visibility!r}"
-            )
+            assert granted is (
+                scope_tenant == "t1" and record_tenant == "t1"
+            ), f"scope_tenant={scope_tenant!r}, record_tenant={record_tenant!r}, visibility={visibility!r}"
 
 
 def test_scope_grants_unchanged_for_multi_program_scope() -> None:
