@@ -432,9 +432,7 @@ async def test_cross_path_matrix(patched_qs, monkeypatch) -> None:
     """Reject a catalogued slug when its retrieved tenant does not match the view."""
     caller = _caller("epson", anonymous=False)
     monkeypatch.setattr("parrot_tools.querysource.catalog.current_caller", lambda _: caller)
-    data_catalog = _data_catalog(
-        _view(_resolved(fixed_tenant="epson", effective_tenant="epson"), catalogued=True)
-    )
+    data_catalog = _data_catalog(_view(_resolved(fixed_tenant="epson", effective_tenant="epson"), catalogued=True))
     catalog = SlugCatalog("postgres://fake", TenantGuard(["epson"]), data_catalog=data_catalog)
     catalog.get = AsyncMock(return_value=MagicMock(slug="shared_sales", program_slug="hisense"))
 
