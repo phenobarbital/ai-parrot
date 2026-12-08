@@ -3872,6 +3872,17 @@ def _render_jira_push(report: Any) -> str:
     return "\n".join(lines)
 
 
+def _jira_feature_arg(raw: str) -> str:
+    """Normalize known Jira feature filter spellings while preserving unknown values."""
+    value = raw.strip()
+    match = re.fullmatch(r"feat-(\d+)", value, flags=re.IGNORECASE)
+    if match is not None:
+        return f"FEAT-{match.group(1)}"
+    if value.casefold() == "unassigned":
+        return "unassigned"
+    return raw
+
+
 @ledger_jira.command("push")
 @click.option("--feature", "features", multiple=True, help="FEAT-<NNN> or 'unassigned'; repeatable.")
 @click.option("--issue", "issue_ids", multiple=True, help="Ledger issue id; repeatable.")
@@ -3883,7 +3894,7 @@ def ledger_jira_push(
     features: tuple[str, ...], issue_ids: tuple[str, ...], close_only: bool, dry_run: bool, as_json: bool, actor: str
 ) -> None:
     """Create missing Epics/Tasks and finish the Tasks of closed issues."""
-    from parrot.knowledge.wiki.ledger.jira_export import JiraSyncUnavailable, build_writer, push
+    from parrot.knowledge.wiki.ledger.jira_export import JiraSyncUnavailable, PushReport, build_writer, plan_sync, push
     from parrot.sdd.config import SddConfigError, load_sdd_config
 
     service = _ledger_jira_local_service()
@@ -3893,23 +3904,35 @@ def ledger_jira_push(
         raise click.ClickException(str(exc)) from exc
     if settings is None:
         raise click.ClickException('sdd/config.json has no "jira" block (FEAT-986); add {"jira": {"project": "<KEY>"}}')
-    try:
-        writer = None if dry_run else build_writer(settings)
-    except JiraSyncUnavailable as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    report = _run(
-        push(
-            service,
-            writer,
-            settings,
-            features=features,
-            issue_ids=[normalize_issue_id(issue_id) for issue_id in issue_ids],
-            close_only=close_only,
-            dry_run=dry_run,
-            actor=actor,
-        )
+    wanted_features = tuple(_jira_feature_arg(feature) for feature in features)
+    wanted_issues = [normalize_issue_id(issue_id) for issue_id in issue_ids]
+    unknown = [issue_id for issue_id in wanted_issues if _run(service.get_issue(issue_id)) is None]
+    if unknown:
+        raise click.ClickException(f"unknown ledger issue id(s): {', '.join(unknown)}")
+    rows = _run(service.list_issues(("open", "claimed", "closed", "superseded")))
+    pending = any(
+        action.action != "none"
+        for action in plan_sync(rows, features=wanted_features, issue_ids=wanted_issues, close_only=close_only)
     )
+    if not pending:
+        report = PushReport(project=settings.project, dry_run=dry_run)
+    else:
+        try:
+            writer = None if dry_run else build_writer(settings)
+        except JiraSyncUnavailable as exc:
+            raise click.ClickException(str(exc)) from exc
+        report = _run(
+            push(
+                service,
+                writer,
+                settings,
+                features=wanted_features,
+                issue_ids=wanted_issues,
+                close_only=close_only,
+                dry_run=dry_run,
+                actor=actor,
+            )
+        )
     click.echo(report.model_dump_json(indent=2) if as_json else _render_jira_push(report))
     if any(outcome.outcome == "error" for outcome in report.outcomes):
         raise SystemExit(1)
