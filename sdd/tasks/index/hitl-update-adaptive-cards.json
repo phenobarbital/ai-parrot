@@ -101,7 +101,7 @@
       "feature_id": "FEAT-993",
       "feature": "hitl-update-adaptive-cards",
       "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -111,8 +111,9 @@
       "parallelism_notes": "Consumes PromptState from TASK-6252 in render_resolved; owns only hitl_cards.py and its existing renderer tests, independent of manager and storage changes.",
       "assigned_to": null,
       "started_at": "2026-12-08T19:09:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6255-hitl-resolved-card-texts.md"
+      "completed_at": "2026-12-08T19:43:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6255-hitl-resolved-card-texts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6256",

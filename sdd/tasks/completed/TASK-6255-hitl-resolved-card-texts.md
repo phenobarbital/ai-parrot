@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-993 — Update Sent HITL Adaptive Cards in Teams
 **Spec**: `sdd/specs/hitl-update-adaptive-cards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6252
@@ -304,4 +304,15 @@ Use the per-file test blueprints and scope cases above. Keep existing regression
 
 ## Completion Note
 
-Pending; written by the finalization command after implementation and validation.
+
+- Task: TASK-6255
+- Feature: hitl-update-adaptive-cards
+- Implementation SHA: ca196f57146f5ed66d889e41dd14a3cac346016b
+- Closed at (UTC): 2026-12-08T19:43:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 385.3s · Tokens: n/a |
