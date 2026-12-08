@@ -205,7 +205,15 @@ registered on the server). The response returns the transformed rows (up to 5000
 
 With JWT authentication from the viewer's session. The request includes:
 - `refresh: true` only on a manual refresh; the field is omitted otherwise (never sent as false)
-- `querylimit` capped at 5000 rows per fetch (`DEFAULT_MAX_FETCH_ROWS`); `request.limit` may lower it, never raise it
+- `querylimit` is computed at fetch time as `min(request.limit or cap, cap)` where `cap` is the configured fetch cap
+  (default 5000, `DEFAULT_MAX_FETCH_ROWS`): a missing, `null` or zero `request.limit` selects the cap; a smaller
+  positive limit wins; a larger limit is clamped down to the cap. Canonical `conditions` never represent
+  `request.limit` — `deriveConditions`/`derive_conditions` never emit it — so every fetch lane calculates
+  `querylimit` itself, and conditions passed to `fetchSource` cannot override the computed value. `_offset` is
+  derived independently from `request.offset` and is omitted when the offset is absent or zero. The builder's
+  one-row probe (`querylimit=1`, §1) is separate from this rule. Both lanes are pinned to the shared fixture
+  [`fetch_limits.json`](https://github.com/phenobarbital/ai-parrot/blob/a93636c3652be47c84a4ea0a7454ae88d8339867/packages/ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/fetch_limits.json)
+  (absent/null/zero/smaller/equal/larger limits, with omitted, zero and nonzero offsets)
 - All other request parameters from the descriptor
 
 An empty result is answered with HTTP 204 (`x-status: Empty Result`) and no body; the lane treats it as zero
