@@ -316,14 +316,18 @@ Responses never include a DSN; `connection_env` is returned as a name.
 | M5: QuerySource gate | R7 | `SlugCatalog.get_allowed` — verified: `packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py:202`; `TenantGuard` — verified: `catalog.py:119`; `forced_conditions` — verified: `packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py:110`. No caller check exists: `_pre_execute` at `toolkit.py:860` only blocks the write tool | G3, G8, AC 16–22 | view checks in 2 methods, 2 ctor args, 2 config fields, template defaults | ~120 |
 | M6: SQL toolkit gate | R7 | `SQLToolkit._check_query_safety` — verified: `packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py:578`; `PostgresToolkit._resolve_table` — verified: `packages/ai-parrot/src/parrot/bots/database/toolkits/postgres.py:343`. No table gate exists: `execute_query` at `sql.py:297` calls only `_check_query_safety` | G3, AC 23–29 | 1 gate method, calls at 6 sites, 3 deny sites | ~150 |
 | M7: DatabaseQueryToolkit gate | R7 | `resolve_physical_resources` — verified: `resolver.py:120`; existing guard chain — verified: `packages/ai-parrot/src/parrot/tools/databasequery/tool.py:591` | G3, G11, AC 30–32 | 1 gate method, calls at 4 tools | ~80 |
-| M8: DatasetManager adapter | R6 | `DatasetManager.replay_datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:2444`; `_register_context_datasources` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:556` | G4, AC 33–35 | 1 ctor arg, 1 method, 1 config field, 1 handler branch | ~70 |
+| M8: DatasetManager adapter | R7 | `DatasetManager.replay_datasources` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:2444`; `_register_context_datasources` — verified: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py:556` | G4, AC 33–35 | 1 ctor arg, 1 method, 1 config field, 1 handler branch | ~70 |
 | M9: REST handler and migration | R7 | `MetricDefinitionsHandler` — verified: `packages/ai-parrot-server/src/parrot/handlers/metric_definitions.py:29`; `metric_definitions_set` — verified: `packages/ai-parrot-server/src/parrot/server/migrations/providers.py:26`; route registration — verified: `packages/ai-parrot-server/src/parrot/manager/manager.py:2783`. Does NOT Exist `DataCatalogHandler` (query: `grep -rn "datacatalog" packages/ai-parrot-server/src`) | G9, AC 36–42 | 1 handler, 1 migration set, 2 SQL files, 3 routes | ~260 |
 | M10: metadata refresh | R7 | `DataSource.prefetch_schema` — verified: `packages/ai-parrot/src/parrot/tools/dataset_manager/sources/base.py:54`; `replay_datasources` (as M8) | G9, AC 43 | 1 function | ~50 |
 | M11: trusted consumers and MetricsToolkit | R6 | construction sites — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py:275`, `packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py:139`, `packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py:18`, `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py:96`, `packages/ai-parrot-semantic/src/parrot/semantic/accounting/toolkit.py:173`, `packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py:72` | G10, AC 44–46 | one argument per site | ~25 |
 | M12: existing tests and examples | R6 | every test and example that builds a gated toolkit | AC 47 | `data_catalog=` argument or fixture per site | 0 |
-| M13: documentation and sample policy | R6 | `wiki/tools/querysource-toolkit.md`, `wiki/tools/mcp-local-toolkits.md`, `policies/datasets/` | G6, AC 48 | 1 new page, 3 updated pages, 1 policy file | 0 |
+| M13: documentation and sample policy | R7 | `wiki/tools/querysource-toolkit.md`, `wiki/tools/mcp-local-toolkits.md`, `policies/datasets/` | G6, AC 48 | 1 new page, 3 updated pages, 1 policy file | 0 |
 
-Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 9 · deferred 8 · est. new LOC 1415
+Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 11 · deferred 8 · est. new LOC 1415
+
+M8 is R7 because its scoped deliverable includes a new catalog-adapter test file; the production adapter
+continues to reuse `replay_datasources` unchanged. M13 is R7 because it creates the catalog guide and
+sample clearance policy. These classifications do not expand either module’s implementation scope.
 
 #### Delegation-eligible modules
 
@@ -1146,7 +1150,10 @@ Verified against: `dc8a4dca6a` (origin/dev)
 | `policies/datasets/catalog-clearance.yaml` | CREATE | — | — | — |
 | `wiki/tools/data-catalog.md` | CREATE | — | — | — |
 
-Test files of the Validation Contract are CREATE. The files touched by Module 12 are found at task time with
+The first ten test files in the Validation Contract are CREATE. The seven existing regression test files
+(from `packages/ai-parrot-tools/tests/querysource/test_catalog.py` through
+`packages/ai-parrot/tests/tools/dataset_manager/test_replay_datasources.py`) are MODIFY: preserve their
+existing coverage. The files touched by Module 12 are found at task time with
 `grep -rlE "(PostgresToolkit|SQLToolkit|BigQueryToolkit|QuerysourceToolkit|DatabaseQueryToolkit)\(" packages/*/tests examples`.
 
 ---
@@ -1410,3 +1417,5 @@ Summary: **11** confirmed (4 in part) · **1** rejected in part (S9) · **1** es
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Jesus Lara | Initial draft from the FEAT-988 proposal |
 | 0.2 | 2026-12-08 | Jesus Lara | Owner answers to Q2–Q6: semantic layer trusted, slug tenant = `program_slug`, Pg store in core, fixed clearance without PBAC |
+
+| 0.3 | 2026-12-08 | Codex, owner-authorized | Reconcile M8/M13 ladder classifications with required new files; distinguish new validation tests from existing regression tests. No implementation scope change. |
