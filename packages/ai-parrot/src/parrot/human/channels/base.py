@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Callable, ClassVar, Optional
 
 if TYPE_CHECKING:
-    from ..models import ChoiceOption, HumanInteraction, HumanResponse
+    from ..models import ChoiceOption, HumanInteraction, HumanResponse, PromptState
 
 
 # ── Escalation button constants ───────────────────────────────────────────────
@@ -41,7 +42,9 @@ def escalate_option() -> "ChoiceOption":
 CancelCallback = Callable[[str, str], Awaitable[bool]]
 
 # Signature of the response callback registered by HumanInteractionManager.
-ResponseCallback = Callable[["HumanResponse"], Awaitable[None]]
+# The callback returns the PromptState the channel should display for an
+# accepted answer, or None when the response was ignored.
+ResponseCallback = Callable[["HumanResponse"], Awaitable[Optional["PromptState"]]]
 
 
 class HumanChannel(ABC):
@@ -164,6 +167,34 @@ class HumanChannel(ABC):
         """
         ...
 
+    async def update_interaction(
+        self,
+        interaction_id: str,
+        recipient: str,
+        *,
+        delivery_id: Optional[str],
+        state: "PromptState",
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> bool:
+        """Change a prompt already sent to ``recipient`` so it shows ``state`` and accepts no answer.
+
+        Non-abstract; the default does nothing and returns False. Implementations are best-effort:
+        they swallow transport errors and return False, and are idempotent.
+
+        Args:
+            interaction_id: Interaction the prompt belongs to.
+            recipient: Address the prompt was dispatched to.
+            delivery_id: The delivery attempt that produced the prompt, when known.
+            state: What the prompt must now show.
+            respondent: Display name (or id) of who decided, for APPROVED / REJECTED / COMPLETED.
+            decided_at: When the state was reached (UTC).
+
+        Returns:
+            True when a sent prompt was found and updated.
+        """
+        return False
+
     # ── Inbound (callback registration) ───────────────────────────────────
 
     @abstractmethod
@@ -174,7 +205,9 @@ class HumanChannel(ABC):
         """Register a callback invoked when a human responds.
 
         The callback is :meth:`HumanInteractionManager.receive_response`.
-        It takes a :class:`HumanResponse` and returns ``None``.
+        It takes a :class:`HumanResponse` and returns the
+        :class:`~parrot.human.models.PromptState` the channel should display
+        for an accepted answer, or ``None`` when the response was ignored.
         """
         ...
 
