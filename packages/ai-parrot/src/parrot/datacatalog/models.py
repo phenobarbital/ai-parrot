@@ -107,9 +107,11 @@ class CatalogEntry(BaseModel):
             [
                 self.payload.model_dump(),
                 {k: v for k, v in (self.metadata or {}).items() if k != "columns"},
-                list(((self.metadata or {}).get("columns") or {}).values())
-                if isinstance((self.metadata or {}).get("columns"), dict)
-                else (self.metadata or {}).get("columns"),
+                (
+                    list(((self.metadata or {}).get("columns") or {}).values())
+                    if isinstance((self.metadata or {}).get("columns"), dict)
+                    else (self.metadata or {}).get("columns")
+                ),
             ]
         ):
             raise ValueError("Catalog payloads cannot persist connection secrets; use connection_env")

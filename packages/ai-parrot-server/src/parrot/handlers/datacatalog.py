@@ -150,9 +150,7 @@ class DataCatalogHandler(BaseView):
         ):
             return None
         allowed = (
-            entry.payload.kind == "query_slug"
-            and entry.source_tenant == entry.tenant
-            and entry.connection_env is None
+            entry.payload.kind == "query_slug" and entry.source_tenant == entry.tenant and entry.connection_env is None
         )
         if allowed:
             try:

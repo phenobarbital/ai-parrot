@@ -3,6 +3,7 @@
 Inherits directly from ``DatabaseToolkit`` (not ``SQLToolkit``) since
 InfluxDB uses Flux query language, not SQL.
 """
+
 from __future__ import annotations
 
 import time
@@ -12,6 +13,7 @@ from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
 from parrot.datacatalog.models import CatalogAccessDenied
 
+
 class InfluxDBToolkit(DatabaseToolkit):
     """InfluxDB toolkit with Flux query language support.
 
@@ -20,7 +22,11 @@ class InfluxDBToolkit(DatabaseToolkit):
     """
 
     exclude_tools: tuple[str, ...] = (
-        "start", "stop", "cleanup", "get_table_metadata", "health_check",
+        "start",
+        "stop",
+        "cleanup",
+        "get_table_metadata",
+        "health_check",
     )
 
     def __init__(
@@ -131,18 +137,13 @@ class InfluxDBToolkit(DatabaseToolkit):
         # Cache-first
         if self.cache_partition:
             target = [bucket] if bucket else self.allowed_schemas
-            cached = await self.cache_partition.search_similar_tables(
-                target, search_term, limit=limit
-            )
+            cached = await self.cache_partition.search_similar_tables(target, search_term, limit=limit)
             if cached:
                 return cached
 
         # Query InfluxDB for measurement names
         target_bucket = bucket or (self.allowed_schemas[0] if self.allowed_schemas else "default")
-        flux = (
-            f'import "influxdata/influxdb/schema"\n'
-            f'schema.measurements(bucket: "{target_bucket}")'
-        )
+        flux = f'import "influxdata/influxdb/schema"\n' f'schema.measurements(bucket: "{target_bucket}")'
         try:
             if self._connection is None:
                 return []
@@ -232,7 +233,9 @@ class InfluxDBToolkit(DatabaseToolkit):
             if self._connection is None:
                 elapsed = (time.monotonic() - start) * 1000
                 return QueryExecutionResponse(
-                    success=False, row_count=0, execution_time_ms=elapsed,
+                    success=False,
+                    row_count=0,
+                    execution_time_ms=elapsed,
                     schema_used=self.primary_schema,
                     error_message="Not connected (call start() first)",
                 )
@@ -241,21 +244,30 @@ class InfluxDBToolkit(DatabaseToolkit):
                 elapsed = (time.monotonic() - start) * 1000
                 if error:
                     return QueryExecutionResponse(
-                        success=False, row_count=0, execution_time_ms=elapsed,
-                        schema_used=self.primary_schema, error_message=str(error),
+                        success=False,
+                        row_count=0,
+                        execution_time_ms=elapsed,
+                        schema_used=self.primary_schema,
+                        error_message=str(error),
                     )
                 data = [dict(row) for row in result] if result else []
                 if limit and len(data) > limit:
                     data = data[:limit]
                 return QueryExecutionResponse(
-                    success=True, row_count=len(data), data=data,
-                    execution_time_ms=elapsed, schema_used=self.primary_schema,
+                    success=True,
+                    row_count=len(data),
+                    data=data,
+                    execution_time_ms=elapsed,
+                    schema_used=self.primary_schema,
                 )
         except Exception as exc:
             elapsed = (time.monotonic() - start) * 1000
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=elapsed,
-                schema_used=self.primary_schema, error_message=str(exc),
+                success=False,
+                row_count=0,
+                execution_time_ms=elapsed,
+                schema_used=self.primary_schema,
+                error_message=str(exc),
             )
 
     async def explore_buckets(self) -> List[str]:
@@ -271,7 +283,7 @@ class InfluxDBToolkit(DatabaseToolkit):
             CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
         await self._require_trusted()
-        flux = 'buckets()'
+        flux = "buckets()"
         try:
             if self._connection is None:
                 return []
@@ -279,10 +291,7 @@ class InfluxDBToolkit(DatabaseToolkit):
                 result, error = await conn.query(flux)
                 if error or not result:
                     return []
-                return [
-                    row.get("name", str(row)) if isinstance(row, dict) else str(row)
-                    for row in result
-                ]
+                return [row.get("name", str(row)) if isinstance(row, dict) else str(row) for row in result]
         except Exception as exc:
             self.logger.warning("Failed to list buckets: %s", exc)
             return []

@@ -17,6 +17,7 @@ Row count estimation is available for LLM size warnings.
 A static helper create_from_parquet() enables creating a new Delta table from
 an existing Parquet file.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -179,9 +180,7 @@ class DeltaTableSource(DataSource):
             async with await driver.connection() as conn:
                 self._schema = conn.schema()
         except Exception as exc:
-            raise RuntimeError(
-                f"DeltaTableSource: failed to prefetch schema for '{self._path}': {exc}"
-            ) from exc
+            raise RuntimeError(f"DeltaTableSource: failed to prefetch schema for '{self._path}': {exc}") from exc
 
         logger.debug(
             "DeltaTableSource '%s': schema prefetched (%d columns)",
@@ -283,9 +282,7 @@ class DeltaTableSource(DataSource):
                         factory="pandas",
                     )
                     if error:
-                        raise RuntimeError(
-                            f"DeltaTableSource '{self._path}' SQL query failed: {error}"
-                        )
+                        raise RuntimeError(f"DeltaTableSource '{self._path}' SQL query failed: {error}")
                     return self._extract_df(result)
 
                 elif columns:
@@ -296,9 +293,7 @@ class DeltaTableSource(DataSource):
                     )
                     result, error = await conn.to_df(columns=columns, factory="pandas")
                     if error:
-                        raise RuntimeError(
-                            f"DeltaTableSource '{self._path}' column fetch failed: {error}"
-                        )
+                        raise RuntimeError(f"DeltaTableSource '{self._path}' column fetch failed: {error}")
                     return self._extract_df(result)
 
                 elif filter_expr:
@@ -307,13 +302,9 @@ class DeltaTableSource(DataSource):
                         self._path,
                         filter_expr,
                     )
-                    result, error = await conn.query(
-                        sentence=filter_expr, factory="pandas"
-                    )
+                    result, error = await conn.query(sentence=filter_expr, factory="pandas")
                     if error:
-                        raise RuntimeError(
-                            f"DeltaTableSource '{self._path}' filter query failed: {error}"
-                        )
+                        raise RuntimeError(f"DeltaTableSource '{self._path}' filter query failed: {error}")
                     return self._extract_df(result)
 
                 else:
@@ -323,17 +314,13 @@ class DeltaTableSource(DataSource):
                     )
                     result, error = await conn.to_df(factory="pandas")
                     if error:
-                        raise RuntimeError(
-                            f"DeltaTableSource '{self._path}' full-table fetch failed: {error}"
-                        )
+                        raise RuntimeError(f"DeltaTableSource '{self._path}' full-table fetch failed: {error}")
                     return self._extract_df(result)
 
         except RuntimeError:
             raise
         except Exception as exc:
-            raise RuntimeError(
-                f"DeltaTableSource '{self._path}' fetch failed: {exc}"
-            ) from exc
+            raise RuntimeError(f"DeltaTableSource '{self._path}' fetch failed: {exc}") from exc
 
     @staticmethod
     def _extract_df(result: Any) -> pd.DataFrame:
@@ -365,10 +352,7 @@ class DeltaTableSource(DataSource):
         path_display = self._path
         if len(path_display) > 60:
             path_display = "..." + path_display[-57:]
-        desc = (
-            f"Delta Lake table at '{path_display}' "
-            f"(table_name: {self._table_name}, {n_cols} columns known)"
-        )
+        desc = f"Delta Lake table at '{path_display}' " f"(table_name: {self._table_name}, {n_cols} columns known)"
         if self._row_count_estimate is not None:
             desc += f", ~{self._row_count_estimate:,} rows"
         return desc

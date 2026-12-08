@@ -3,6 +3,7 @@
 Inherits directly from ``DatabaseToolkit`` since DocumentDB/MongoDB
 uses its own query language, not SQL.
 """
+
 from __future__ import annotations
 
 import time
@@ -12,6 +13,7 @@ from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
 from parrot.datacatalog.models import CatalogAccessDenied
 
+
 class DocumentDBToolkit(DatabaseToolkit):
     """DocumentDB/MongoDB toolkit with MQL support.
 
@@ -20,7 +22,11 @@ class DocumentDBToolkit(DatabaseToolkit):
     """
 
     exclude_tools: tuple[str, ...] = (
-        "start", "stop", "cleanup", "get_table_metadata", "health_check",
+        "start",
+        "stop",
+        "cleanup",
+        "get_table_metadata",
+        "health_check",
     )
 
     def __init__(self, dsn: str, database_name: str = "default", **kwargs: Any) -> None:
@@ -67,12 +73,15 @@ class DocumentDBToolkit(DatabaseToolkit):
         """
         await self._require_trusted()
         import json
+
         start = time.monotonic()
         try:
             cmd = json.loads(query) if isinstance(query, str) else query
         except json.JSONDecodeError:
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=0.0,
+                success=False,
+                row_count=0,
+                execution_time_ms=0.0,
                 schema_used=self.primary_schema,
                 error_message="Invalid JSON MQL query",
             )
@@ -80,7 +89,9 @@ class DocumentDBToolkit(DatabaseToolkit):
             if self._connection is None:
                 elapsed = (time.monotonic() - start) * 1000
                 return QueryExecutionResponse(
-                    success=False, row_count=0, execution_time_ms=elapsed,
+                    success=False,
+                    row_count=0,
+                    execution_time_ms=elapsed,
                     schema_used=self.primary_schema,
                     error_message="Not connected",
                 )
@@ -89,21 +100,30 @@ class DocumentDBToolkit(DatabaseToolkit):
                 elapsed = (time.monotonic() - start) * 1000
                 if error:
                     return QueryExecutionResponse(
-                        success=False, row_count=0, execution_time_ms=elapsed,
-                        schema_used=self.primary_schema, error_message=str(error),
+                        success=False,
+                        row_count=0,
+                        execution_time_ms=elapsed,
+                        schema_used=self.primary_schema,
+                        error_message=str(error),
                     )
                 data = list(result) if result else []
                 if limit and len(data) > limit:
                     data = data[:limit]
                 return QueryExecutionResponse(
-                    success=True, row_count=len(data), data=data,
-                    execution_time_ms=elapsed, schema_used=self.primary_schema,
+                    success=True,
+                    row_count=len(data),
+                    data=data,
+                    execution_time_ms=elapsed,
+                    schema_used=self.primary_schema,
                 )
         except Exception as exc:
             elapsed = (time.monotonic() - start) * 1000
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=elapsed,
-                schema_used=self.primary_schema, error_message=str(exc),
+                success=False,
+                row_count=0,
+                execution_time_ms=elapsed,
+                schema_used=self.primary_schema,
+                error_message=str(exc),
             )
 
     # ------------------------------------------------------------------
@@ -135,9 +155,7 @@ class DocumentDBToolkit(DatabaseToolkit):
         await self._require_trusted()
         if self.cache_partition:
             target = [database] if database else self.allowed_schemas
-            cached = await self.cache_partition.search_similar_tables(
-                target, search_term, limit=limit
-            )
+            cached = await self.cache_partition.search_similar_tables(target, search_term, limit=limit)
             if cached:
                 return cached
 
@@ -223,6 +241,7 @@ class DocumentDBToolkit(DatabaseToolkit):
         """
         await self._require_trusted()
         import json
+
         try:
             if self._connection is None:
                 return "Not connected."

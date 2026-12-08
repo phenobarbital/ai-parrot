@@ -10,12 +10,19 @@ Write tools are hidden from the LLM when ``read_only=True`` (the default)
 by extending ``exclude_tools`` before ``AbstractToolkit._generate_tools()``
 runs.
 """
+
 from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
 from typing import (
-    Any, AsyncIterator, Dict, FrozenSet, List, Optional, Type,
+    Any,
+    AsyncIterator,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Type,
 )
 
 from pydantic import BaseModel
@@ -24,6 +31,7 @@ from ..models import TableMetadata
 from .sql import SQLToolkit
 from . import _crud
 from parrot.datacatalog.models import CatalogAccessDenied
+
 
 class PostgresToolkit(SQLToolkit):
     """PostgreSQL-specific toolkit with first-class CRUD tools.
@@ -165,9 +173,7 @@ class PostgresToolkit(SQLToolkit):
         """
         return sql, (schemas, f"%{search_term}%", limit)
 
-    def _get_columns_query(
-        self, schema: str, table: str
-    ) -> tuple[str, tuple]:
+    def _get_columns_query(self, schema: str, table: str) -> tuple[str, tuple]:
         """Query columns via ``pg_catalog.pg_attribute`` with comment support.
 
         Filters out dropped columns (``attisdropped``) and system columns
@@ -227,9 +233,7 @@ class PostgresToolkit(SQLToolkit):
         """
         return sql, (schema, table)
 
-    def _get_unique_constraints_query(
-        self, schema: str, table: str
-    ) -> tuple[str, tuple]:
+    def _get_unique_constraints_query(self, schema: str, table: str) -> tuple[str, tuple]:
         """Query UNIQUE constraint columns via ``pg_catalog.pg_constraint``.
 
         Returns one row per constraint/column combination so the base-class
@@ -370,15 +374,9 @@ class PostgresToolkit(SQLToolkit):
 
         # Whitelist check
         if self.tables:
-            whitelist = {
-                entry.lower().replace('"', '').replace(' ', '')
-                for entry in self.tables
-            }
+            whitelist = {entry.lower().replace('"', "").replace(" ", "") for entry in self.tables}
             if full not in whitelist:
-                raise ValueError(
-                    f"Table {full!r} is not in the allowed table list. "
-                    f"Allowed: {sorted(whitelist)}"
-                )
+                raise ValueError(f"Table {full!r} is not in the allowed table list. " f"Allowed: {sorted(whitelist)}")
 
         # Metadata lookup (synchronous — metadata should be warm after start())
         meta: Optional[TableMetadata] = None
@@ -391,8 +389,7 @@ class PostgresToolkit(SQLToolkit):
             # Build a minimal stub for cases where cache is not warm
             # (unit tests that mock _resolve_table can bypass this path)
             raise RuntimeError(
-                f"No cached metadata for {full!r}. "
-                "Call await toolkit.start() first to warm the metadata cache."
+                f"No cached metadata for {full!r}. " "Call await toolkit.start() first to warm the metadata cache."
             )
 
         return schema, table_name, meta
@@ -569,9 +566,7 @@ class PostgresToolkit(SQLToolkit):
         if cached is not None:
             return cached
         cols: FrozenSet[str] = frozenset(
-            c["name"]
-            for c in meta.columns
-            if (c.get("type") or "").lower() in _crud._JSONB_CAST_TYPES
+            c["name"] for c in meta.columns if (c.get("type") or "").lower() in _crud._JSONB_CAST_TYPES
         )
         self._json_cols_cache[key] = cols
         return cols
@@ -583,9 +578,7 @@ class PostgresToolkit(SQLToolkit):
         if cached is not None:
             return cached
         cols: FrozenSet[str] = frozenset(
-            c["name"]
-            for c in meta.columns
-            if (c.get("type") or "").lower() in _crud._HSTORE_TYPES
+            c["name"] for c in meta.columns if (c.get("type") or "").lower() in _crud._HSTORE_TYPES
         )
         self._hstore_cols_cache[key] = cols
         return cols
@@ -643,7 +636,9 @@ class PostgresToolkit(SQLToolkit):
             columns = kwargs.get("columns", [])
             returning = kwargs.get("returning")
             result = _crud._build_insert_sql(
-                schema, table, columns,
+                schema,
+                table,
+                columns,
                 returning=returning,
                 json_cols=json_cols,
                 hstore_cols=hstore_cols,
@@ -654,7 +649,9 @@ class PostgresToolkit(SQLToolkit):
             update_cols = kwargs.get("update_cols")
             returning = kwargs.get("returning")
             result = _crud._build_upsert_sql(
-                schema, table, columns,
+                schema,
+                table,
+                columns,
                 conflict_cols=conflict_cols,
                 update_cols=update_cols,
                 returning=returning,
@@ -666,7 +663,8 @@ class PostgresToolkit(SQLToolkit):
             where_columns = kwargs.get("where_columns", [])
             returning = kwargs.get("returning")
             result = _crud._build_update_sql(
-                schema, table,
+                schema,
+                table,
                 set_columns=set_columns,
                 where_columns=where_columns,
                 returning=returning,
@@ -677,7 +675,8 @@ class PostgresToolkit(SQLToolkit):
             where_columns = kwargs.get("where_columns", [])
             returning = kwargs.get("returning")
             result = _crud._build_delete_sql(
-                schema, table,
+                schema,
+                table,
                 where_columns=where_columns,
                 returning=returning,
             )
@@ -692,7 +691,8 @@ class PostgresToolkit(SQLToolkit):
             casts_key = kwargs.get("column_casts")
             column_casts: Optional[Dict[str, str]] = dict(casts_key) if casts_key else None
             result = _crud._build_select_sql(
-                schema, table,
+                schema,
+                table,
                 columns=list(columns) if columns else None,
                 where_columns=list(where_columns) if where_columns else None,
                 order_by=list(order_by) if order_by else None,
@@ -791,7 +791,10 @@ class PostgresToolkit(SQLToolkit):
 
         columns = list(validated.keys())
         sql, param_order = self._get_or_build_template(
-            "insert", schema, table_name, meta,
+            "insert",
+            schema,
+            table_name,
+            meta,
             columns=tuple(columns),
             returning=tuple(returning) if returning else None,
         )
@@ -879,7 +882,10 @@ class PostgresToolkit(SQLToolkit):
             effective_update = [c for c in columns if c not in conflict_set]
 
         sql, param_order = self._get_or_build_template(
-            "upsert", schema, table_name, meta,
+            "upsert",
+            schema,
+            table_name,
+            meta,
             columns=tuple(columns),
             conflict_cols=tuple(effective_conflict),
             update_cols=tuple(effective_update),
@@ -901,16 +907,17 @@ class PostgresToolkit(SQLToolkit):
                 where[tk] = eff_tenant
             if where:
                 fallback_sql, fallback_params = self._get_or_build_template(
-                    "select", schema, table_name, meta,
+                    "select",
+                    schema,
+                    table_name,
+                    meta,
                     columns=tuple(returning),
                     where_columns=tuple(where.keys()),
                     order_by=None,
                     limit=1,
                 )
                 fallback_args = self._prepare_args(where, list(where.keys()), frozenset())
-                rows = await self._execute_crud(
-                    fallback_sql, fallback_args, returning, conn, single_row=False
-                )
+                rows = await self._execute_crud(fallback_sql, fallback_args, returning, conn, single_row=False)
                 if rows and isinstance(rows, list) and rows:
                     return rows[0]
 
@@ -977,7 +984,10 @@ class PostgresToolkit(SQLToolkit):
         where_columns = list(validated_where.keys())
 
         sql, param_order = self._get_or_build_template(
-            "update", schema, table_name, meta,
+            "update",
+            schema,
+            table_name,
+            meta,
             set_columns=tuple(set_columns),
             where_columns=tuple(where_columns),
             returning=tuple(returning) if returning else None,
@@ -992,9 +1002,7 @@ class PostgresToolkit(SQLToolkit):
             primary_keys=meta.primary_keys,
         )
         if not check.get("is_safe"):
-            raise RuntimeError(
-                f"UPDATE rejected by QueryValidator: {check.get('message')}"
-            )
+            raise RuntimeError(f"UPDATE rejected by QueryValidator: {check.get('message')}")
 
         json_cols = self._json_cols_for(meta)
         hstore_cols = self._hstore_cols_for(meta)
@@ -1055,7 +1063,10 @@ class PostgresToolkit(SQLToolkit):
 
         where_columns = list(validated_where.keys())
         sql, param_order = self._get_or_build_template(
-            "delete", schema, table_name, meta,
+            "delete",
+            schema,
+            table_name,
+            meta,
             where_columns=tuple(where_columns),
             returning=tuple(returning) if returning else None,
         )
@@ -1068,9 +1079,7 @@ class PostgresToolkit(SQLToolkit):
             primary_keys=meta.primary_keys,
         )
         if not check.get("is_safe"):
-            raise RuntimeError(
-                f"DELETE rejected by QueryValidator: {check.get('message')}"
-            )
+            raise RuntimeError(f"DELETE rejected by QueryValidator: {check.get('message')}")
 
         json_cols = self._json_cols_for(meta)
         args = self._prepare_args(validated_where, param_order, json_cols)
@@ -1154,7 +1163,10 @@ class PostgresToolkit(SQLToolkit):
         # Encode column_casts as a sorted tuple for a deterministic cache key.
         casts_key = tuple(sorted(column_casts.items())) if column_casts else None
         sql, param_order = self._get_or_build_template(
-            "select", schema, table_name, meta,
+            "select",
+            schema,
+            table_name,
+            meta,
             columns=tuple(effective_columns) if effective_columns else None,
             where_columns=tuple(where_columns) if where_columns else None,
             order_by=tuple(order_by) if order_by else None,
@@ -1174,9 +1186,7 @@ class PostgresToolkit(SQLToolkit):
             )
             args = (*args, tenant_list)
 
-        result = await self._execute_crud(
-            sql, args, effective_columns or ["*"], conn, single_row=False
-        )
+        result = await self._execute_crud(sql, args, effective_columns or ["*"], conn, single_row=False)
         if isinstance(result, list):
             return result
         return []

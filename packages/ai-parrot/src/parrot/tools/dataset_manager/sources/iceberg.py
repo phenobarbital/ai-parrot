@@ -10,6 +10,7 @@ reads (via driver.to_df()). A static helper create_table_from_df() enables
 the register-as-dataset workflow: write a DataFrame to a new Iceberg table,
 then register it as a source.
 """
+
 from __future__ import annotations
 
 import logging
@@ -145,9 +146,7 @@ class IcebergSource(DataSource):
                 await conn.load_table(self._table_id)
                 self._schema = conn.schema()
         except Exception as exc:
-            raise RuntimeError(
-                f"IcebergSource: failed to prefetch schema for '{self._table_id}': {exc}"
-            ) from exc
+            raise RuntimeError(f"IcebergSource: failed to prefetch schema for '{self._table_id}': {exc}") from exc
         logger.debug(
             "IcebergSource '%s': schema prefetched (%d columns)",
             self._table_id,
@@ -170,9 +169,7 @@ class IcebergSource(DataSource):
         try:
             async with await driver.connection() as conn:
                 await conn.load_table(self._table_id)
-                result, error = await conn.query(
-                    sql, table_id=self._table_id, factory=self._factory
-                )
+                result, error = await conn.query(sql, table_id=self._table_id, factory=self._factory)
                 if error:
                     logger.warning(
                         "IcebergSource: row count query failed for '%s': %s",
@@ -231,13 +228,9 @@ class IcebergSource(DataSource):
                         self._table_id,
                         sql,
                     )
-                    result, error = await conn.query(
-                        sql, table_id=self._table_id, factory=self._factory
-                    )
+                    result, error = await conn.query(sql, table_id=self._table_id, factory=self._factory)
                     if error:
-                        raise RuntimeError(
-                            f"IcebergSource '{self._table_id}' SQL query failed: {error}"
-                        )
+                        raise RuntimeError(f"IcebergSource '{self._table_id}' SQL query failed: {error}")
                     return result if result is not None else pd.DataFrame()
                 else:
                     logger.info(
@@ -250,9 +243,7 @@ class IcebergSource(DataSource):
         except RuntimeError:
             raise
         except Exception as exc:
-            raise RuntimeError(
-                f"IcebergSource '{self._table_id}' fetch failed: {exc}"
-            ) from exc
+            raise RuntimeError(f"IcebergSource '{self._table_id}' fetch failed: {exc}") from exc
 
     def describe(self) -> str:
         """Return a human-readable description for the LLM guide.
@@ -261,13 +252,8 @@ class IcebergSource(DataSource):
             String describing the Iceberg table, column count, and catalog info.
         """
         n_cols = len(self._schema)
-        catalog_type = self._catalog_params.get("type") or self._catalog_params.get(
-            "catalog_type", "unknown"
-        )
-        desc = (
-            f"Iceberg table '{self._table_id}' "
-            f"(catalog: {catalog_type}, {n_cols} columns known)"
-        )
+        catalog_type = self._catalog_params.get("type") or self._catalog_params.get("catalog_type", "unknown")
+        desc = f"Iceberg table '{self._table_id}' " f"(catalog: {catalog_type}, {n_cols} columns known)"
         if self._row_count_estimate is not None:
             desc += f", ~{self._row_count_estimate:,} rows"
         return desc
@@ -330,16 +316,14 @@ class IcebergSource(DataSource):
             await driver.create_table(table_id, schema=schema)
         except Exception as exc:
             raise RuntimeError(
-                f"IcebergSource.create_table_from_df: failed to create table "
-                f"'{table_id}': {exc}"
+                f"IcebergSource.create_table_from_df: failed to create table " f"'{table_id}': {exc}"
             ) from exc
 
         try:
             await driver.write(df, table_id, mode=mode)
         except Exception as exc:
             raise RuntimeError(
-                f"IcebergSource.create_table_from_df: failed to write data to "
-                f"'{table_id}': {exc}"
+                f"IcebergSource.create_table_from_df: failed to write data to " f"'{table_id}': {exc}"
             ) from exc
 
         logger.info(

@@ -27,6 +27,7 @@ Usage::
     # resources.driver = "bigquery"
     # resources.tables = {"bigquery:schema.table"}
 """
+
 from __future__ import annotations
 
 from typing import Optional
@@ -101,8 +102,7 @@ def physical_tables(sql: str, dialect: str) -> set[str]:
     # Read-only gate
     if not isinstance(tree, _READ_ONLY_TYPES):
         raise ReadOnlyViolation(
-            f"Statement type '{type(tree).__name__}' is not read-only; "
-            "only SELECT/UNION/SUBQUERY/WITH are allowed"
+            f"Statement type '{type(tree).__name__}' is not read-only; " "only SELECT/UNION/SUBQUERY/WITH are allowed"
         )
 
     tables: set[str] = set()

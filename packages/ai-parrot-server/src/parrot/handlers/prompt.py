@@ -31,6 +31,7 @@ Routes:
     POST   /api/v1/agents/prompt/{agent_name}/save     — apply the draft to the live bot
     DELETE /api/v1/agents/prompt/{agent_name}          — discard the draft + test clone
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -163,9 +164,7 @@ class PromptTunerHandler(BaseView):
         cached = self.request.app.get("_prompt_tuner_meta_doc")
         if cached is not None:
             return cached
-        path = os.getenv("PROMPT_TUNER_META_DOC") or str(
-            Path(__file__).parent / "prompts" / "meta_prompting.md"
-        )
+        path = os.getenv("PROMPT_TUNER_META_DOC") or str(Path(__file__).parent / "prompts" / "meta_prompting.md")
         try:
             doc = Path(path).read_text(encoding="utf-8")
         except OSError as exc:
@@ -269,9 +268,7 @@ class PromptTunerHandler(BaseView):
             for field in spec["fields"]:
                 if field == "pre_instructions":
                     items = merged.get("pre_instructions", []) or []
-                    subs["pre_instructions_content"] = "\n".join(
-                        f"- {item}" for item in items
-                    )
+                    subs["pre_instructions_content"] = "\n".join(f"- {item}" for item in items)
                 else:
                     subs[field] = _resolve(merged.get(field, ""))
             overrides[layer_name] = Template(spec["template"]).safe_substitute(**subs)
@@ -307,9 +304,7 @@ class PromptTunerHandler(BaseView):
         builder = bot.prompt_builder
         if builder is None:
             # Legacy bot: single system_prompt string.
-            return draft.get("fields", {}).get(
-                "system_prompt", getattr(bot, "system_prompt", "") or ""
-            )
+            return draft.get("fields", {}).get("system_prompt", getattr(bot, "system_prompt", "") or "")
         dynamic_context = await self._dynamic_context()
         overrides = self._effective_overrides(bot, draft, dynamic_context)
         preview = builder.clone()
@@ -333,13 +328,15 @@ class PromptTunerHandler(BaseView):
         sorted_layers = sorted(builder._layers.values(), key=lambda lyr: lyr.priority)
         for layer in sorted_layers:
             phase = getattr(layer.phase, "value", layer.phase)
-            layers.append({
-                "name": layer.name,
-                "priority": int(layer.priority),
-                "phase": str(phase),
-                "template": layer.template,
-                "field_driven": layer.name in field_driven,
-            })
+            layers.append(
+                {
+                    "name": layer.name,
+                    "priority": int(layer.priority),
+                    "phase": str(phase),
+                    "template": layer.template,
+                    "field_driven": layer.name in field_driven,
+                }
+            )
         return layers
 
     async def _apply_draft_to(self, bot: "AbstractBot", draft: Dict[str, Any]) -> List[str]:
@@ -380,20 +377,22 @@ class PromptTunerHandler(BaseView):
 
         draft = await self._load_draft(agent_name)
         rendered = await self._render_preview(bot, draft)
-        return self.json_response({
-            "agent": agent_name,
-            "has_prompt_builder": bot.prompt_builder is not None,
-            "fields": self._current_fields(bot),
-            "layers": self._layers_payload(bot),
-            "rendered_prompt": rendered,
-            "draft": draft,
-            "note": (
-                "Edits are in-memory only and lost on restart. Semantic fields "
-                "(role/goal/backstory/rationale/capabilities) regenerate their "
-                "feeding layer; everything else is editable via raw layer "
-                "templates (keep $placeholders intact)."
-            ),
-        })
+        return self.json_response(
+            {
+                "agent": agent_name,
+                "has_prompt_builder": bot.prompt_builder is not None,
+                "fields": self._current_fields(bot),
+                "layers": self._layers_payload(bot),
+                "rendered_prompt": rendered,
+                "draft": draft,
+                "note": (
+                    "Edits are in-memory only and lost on restart. Semantic fields "
+                    "(role/goal/backstory/rationale/capabilities) regenerate their "
+                    "feeding layer; everything else is editable via raw layer "
+                    "templates (keep $placeholders intact)."
+                ),
+            }
+        )
 
     # ------------------------------------------------------------------ #
     # PATCH — record edits into the draft (phase 4)                       #
@@ -422,19 +421,19 @@ class PromptTunerHandler(BaseView):
         incoming_fields = data.get("fields") or {}
         incoming_layers = data.get("layers") or {}
         if not isinstance(incoming_fields, dict) or not isinstance(incoming_layers, dict):
-            return self.error(
-                response={"message": "'fields' and 'layers' must be objects"}, status=400
-            )
+            return self.error(response={"message": "'fields' and 'layers' must be objects"}, status=400)
         draft["fields"].update(incoming_fields)
         draft["layers"].update(incoming_layers)
         await self._store_draft(agent_name, draft)
 
         rendered = await self._render_preview(bot, draft)
-        return self.json_response({
-            "agent": agent_name,
-            "draft": draft,
-            "rendered_prompt": rendered,
-        })
+        return self.json_response(
+            {
+                "agent": agent_name,
+                "draft": draft,
+                "rendered_prompt": rendered,
+            }
+        )
 
     # ------------------------------------------------------------------ #
     # POST — suggest / test / save (phases 5-7)                           #
@@ -465,8 +464,10 @@ class PromptTunerHandler(BaseView):
             data = await self.request.json()
         except Exception:
             data = {}
-        instruction = data.get("instruction") or data.get("goal") or (
-            "Improve clarity, specificity and consistency of this agent's prompt."
+        instruction = (
+            data.get("instruction")
+            or data.get("goal")
+            or ("Improve clarity, specificity and consistency of this agent's prompt.")
         )
         try:
             bot = await manager.get_bot(agent_name, request=self.request)
@@ -497,12 +498,14 @@ class PromptTunerHandler(BaseView):
             return self.error(response={"message": f"Suggestion failed: {exc}"}, status=502)
 
         content = getattr(response, "content", None)
-        return self.json_response({
-            "agent": agent_name,
-            "instruction": instruction,
-            "model": llm,
-            "suggestions": str(content) if content is not None else str(response),
-        })
+        return self.json_response(
+            {
+                "agent": agent_name,
+                "instruction": instruction,
+                "model": llm,
+                "suggestions": str(content) if content is not None else str(response),
+            }
+        )
 
     async def _test(self) -> web.Response:
         """Build an ephemeral clone with the draft applied and run a query."""
@@ -521,9 +524,7 @@ class PromptTunerHandler(BaseView):
         draft = await self._load_draft(agent_name)
         session_id = uuid.uuid4().hex[:12]
         try:
-            clone = await manager.get_bot(
-                agent_name, new=True, session_id=session_id, request=self.request
-            )
+            clone = await manager.get_bot(agent_name, new=True, session_id=session_id, request=self.request)
         except Exception as exc:
             return self._not_found_or_denied(agent_name, exc)
         if not clone:
@@ -536,7 +537,7 @@ class PromptTunerHandler(BaseView):
         user_session = await self._get_session()
         try:
             # AbstractBot.session reads request.session for context binding.
-            setattr(self.request, "session", user_session)
+            self.request.session = user_session
             async with clone.session(request=self.request, app=self.request.app) as bot:
                 response = await bot.ask(question=query)
         except Exception as exc:
@@ -545,13 +546,15 @@ class PromptTunerHandler(BaseView):
 
         content = getattr(response, "content", None)
         rendered = await self._render_preview(clone, draft)
-        return self.json_response({
-            "agent": agent_name,
-            "clone": clone.name,
-            "query": query,
-            "response": str(content) if content is not None else str(response),
-            "rendered_prompt": rendered,
-        })
+        return self.json_response(
+            {
+                "agent": agent_name,
+                "clone": clone.name,
+                "query": query,
+                "response": str(content) if content is not None else str(response),
+                "rendered_prompt": rendered,
+            }
+        )
 
     async def _save(self) -> web.Response:
         """Apply the draft to the live in-memory instance (no persistence)."""
@@ -576,13 +579,15 @@ class PromptTunerHandler(BaseView):
 
         # Clear the draft + discard any test clone now that changes are live.
         await self._discard(agent_name, draft)
-        return self.json_response({
-            "agent": agent_name,
-            "saved": True,
-            "skipped_layers": skipped,
-            "rendered_prompt": rendered,
-            "note": "Applied in-memory only; resets on server restart.",
-        })
+        return self.json_response(
+            {
+                "agent": agent_name,
+                "saved": True,
+                "skipped_layers": skipped,
+                "rendered_prompt": rendered,
+                "note": "Applied in-memory only; resets on server restart.",
+            }
+        )
 
     # ------------------------------------------------------------------ #
     # DELETE — discard draft + test clone                                 #
@@ -616,8 +621,6 @@ class PromptTunerHandler(BaseView):
         if name == "AgentAccessDenied":
             return self.error(response={"message": str(exc)}, status=403)
         if isinstance(exc, (LookupError, KeyError)):
-            return self.error(
-                response={"message": f"Agent '{agent_name}' not found"}, status=404
-            )
+            return self.error(response={"message": f"Agent '{agent_name}' not found"}, status=404)
         self.logger.exception("Error resolving agent '%s'", agent_name)
         return self.error(response={"message": f"Error resolving agent: {exc}"}, status=500)

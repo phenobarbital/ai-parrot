@@ -2489,9 +2489,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if manager is None:
             return None
         tenant = await resolve_request_tenant(self.request.app, self.request)
-        user_context = UserContext(
-            channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant
-        )
+        user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(

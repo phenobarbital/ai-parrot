@@ -126,7 +126,15 @@ def test_combined_environment_discovers_all_sets() -> None:
     sets = discover_sets()
     set_names = sorted([s.name for s in sets])
 
-    expected_sets = ["bots", "crew_definitions", "data_catalog", "metric_definitions", "recipes", "scheduler", "ui_surfaces"]
+    expected_sets = [
+        "bots",
+        "crew_definitions",
+        "data_catalog",
+        "metric_definitions",
+        "recipes",
+        "scheduler",
+        "ui_surfaces",
+    ]
 
     assert set_names == expected_sets, f"Expected {expected_sets}, got {set_names}"
     assert len(sets) == 7, f"Expected 7 sets, got {len(sets)}"

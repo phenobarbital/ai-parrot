@@ -73,9 +73,7 @@ def with_request_caller(method: Callable[..., Awaitable[Any]]) -> Callable[..., 
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             # Views carry their request; function-style handler methods receive it as an argument.
-            request = next(
-                (item for item in (*args, *kwargs.values()) if isinstance(item, web.BaseRequest)), None
-            )
+            request = next((item for item in (*args, *kwargs.values()) if isinstance(item, web.BaseRequest)), None)
             request = self.request if request is None else request
             scope = await get_scope_resolver(request.app).resolve(request)
             context = await permission_context_for(request, scope)

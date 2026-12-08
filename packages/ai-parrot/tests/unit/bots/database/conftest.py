@@ -16,6 +16,7 @@ Examples::
     db = MockDatabaseToolkit(tool_prefix="db")  # db_search_schema, …
     no = MockDatabaseToolkit(tool_prefix=None)   # search_schema, …
 """
+
 from __future__ import annotations
 
 import itertools

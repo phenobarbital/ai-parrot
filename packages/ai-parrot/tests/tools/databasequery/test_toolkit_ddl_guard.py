@@ -5,12 +5,12 @@ are rejected BEFORE the underlying source is contacted.
 
 Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
+
 import pytest
 from unittest.mock import AsyncMock, patch
 
 from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery import DatabaseQueryToolkit, ValidationResult
-
 
 DDL_QUERIES = [
     "DROP TABLE users",
@@ -68,9 +68,7 @@ class TestDDLGuard:
         """SELECT statements pass the safety check."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgresql")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgresql"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(driver="pg", query="SELECT 1")
         assert result.valid is True
@@ -80,9 +78,7 @@ class TestDDLGuard:
         """WITH (CTE) SELECT statements pass the safety check."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgresql")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgresql"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(driver="pg", query="WITH cte AS (SELECT 1) SELECT * FROM cte")
         assert result.valid is True
@@ -92,9 +88,7 @@ class TestDDLGuard:
         """Valid Flux query (from() source) passes."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="flux")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="flux"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="influx",
@@ -116,9 +110,7 @@ class TestDDLGuard:
         """MQL find queries are allowed (QueryValidator returns is_safe=True for MQL)."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="mql")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="mql"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="mongo",
@@ -143,8 +135,8 @@ class TestDriverLanguageMapping:
             _DRIVER_TO_QUERY_LANGUAGE,
             _resolve_query_language,
         )
-        sql_drivers = ["pg", "mysql", "bigquery", "sqlite", "oracle",
-                       "mssql", "clickhouse", "duckdb"]
+
+        sql_drivers = ["pg", "mysql", "bigquery", "sqlite", "oracle", "mssql", "clickhouse", "duckdb"]
         for driver in sql_drivers:
             lang = _resolve_query_language(driver)
             assert lang == QueryLanguage.SQL, f"Expected SQL for '{driver}', got {lang}"
@@ -153,12 +145,14 @@ class TestDriverLanguageMapping:
         """Influx driver resolves to QueryLanguage.FLUX."""
         from parrot.security import QueryLanguage
         from parrot.tools.databasequery.toolkit import _resolve_query_language
+
         assert _resolve_query_language("influx") == QueryLanguage.FLUX
 
     def test_driver_to_query_language_mongo_family(self):
         """Mongo-family drivers resolve to QueryLanguage.MQL."""
         from parrot.security import QueryLanguage
         from parrot.tools.databasequery.toolkit import _resolve_query_language
+
         for driver in ["mongo", "atlas", "documentdb"]:
             lang = _resolve_query_language(driver)
             assert lang == QueryLanguage.MQL, f"Expected MQL for '{driver}'"
@@ -167,16 +161,19 @@ class TestDriverLanguageMapping:
         """Elastic driver resolves to QueryLanguage.JSON."""
         from parrot.security import QueryLanguage
         from parrot.tools.databasequery.toolkit import _resolve_query_language
+
         assert _resolve_query_language("elastic") == QueryLanguage.JSON
 
     def test_alias_resolves_via_normalize(self):
         """Driver alias ('postgres') is normalized before mapping lookup."""
         from parrot.security import QueryLanguage
         from parrot.tools.databasequery.toolkit import _resolve_query_language
+
         assert _resolve_query_language("postgres") == QueryLanguage.SQL
 
     def test_unsupported_driver_raises(self):
         """Unknown driver raises ValueError."""
         from parrot.tools.databasequery.toolkit import _resolve_query_language
+
         with pytest.raises(ValueError, match="Unsupported driver"):
             _resolve_query_language("unknown_driver_xyz")

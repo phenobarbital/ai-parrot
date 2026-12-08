@@ -14,6 +14,7 @@ All stubs are in-memory so the test requires no external services.
 Implements the integration test row from FEAT-172 spec §4
 (TASK-1211 — "SQL Analyst no-regression integration test").
 """
+
 from __future__ import annotations
 
 import logging
@@ -137,16 +138,12 @@ async def test_sql_analyst_unchanged_after_feat_172(caplog):
 
     # configure() must not raise for a valid, well-prefixed toolkit.
     await agent.configure()
-    assert agent._internal_toolkit is not None, (
-        "configure() must set _internal_toolkit on success"
-    )
+    assert agent._internal_toolkit is not None, "configure() must set _internal_toolkit on success"
 
     # _compute_active_tools must surface the canonical sql_analyst tools.
     with caplog.at_level(logging.WARNING):
         tools = agent._compute_active_tools(
-            OutputComponent.SQL_QUERY
-            | OutputComponent.SCHEMA_CONTEXT
-            | OutputComponent.EXECUTION_PLAN,
+            OutputComponent.SQL_QUERY | OutputComponent.SCHEMA_CONTEXT | OutputComponent.EXECUTION_PLAN,
         )
 
     names = {getattr(t, "name", None) for t in tools}
@@ -156,16 +153,8 @@ async def test_sql_analyst_unchanged_after_feat_172(caplog):
         "db_validate_query",
         "db_explain_query",
     }
-    assert expected.issubset(names), (
-        f"Missing from canonical tool surface: {expected - names}"
-    )
+    assert expected.issubset(names), f"Missing from canonical tool surface: {expected - names}"
 
     # No collision warning should fire on the normal request path.
-    collision_warnings = [
-        r
-        for r in caplog.records
-        if r.levelno == logging.WARNING and "collision" in r.getMessage()
-    ]
-    assert collision_warnings == [], (
-        f"Unexpected collision warnings on clean path: {collision_warnings}"
-    )
+    collision_warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "collision" in r.getMessage()]
+    assert collision_warnings == [], f"Unexpected collision warnings on clean path: {collision_warnings}"

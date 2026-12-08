@@ -8,11 +8,11 @@ Validates:
 - AC12: DML in query → ReadOnlyViolation propagates.
 - No PermissionContext → fail-open.
 """
+
 from __future__ import annotations
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -47,12 +47,11 @@ def mock_guard() -> MagicMock:
 def denying_guard() -> MagicMock:
     """Mock DataPlanePolicyGuard that denies every request."""
     from parrot.auth.exceptions import AuthorizationRequired
+
     guard = MagicMock()
     guard.is_sensitive_driver.return_value = False
     guard.authorize_source = AsyncMock(
-        side_effect=AuthorizationRequired(
-            tool_name="dataplane_authz", message="access denied"
-        )
+        side_effect=AuthorizationRequired(tool_name="dataplane_authz", message="access denied")
     )
     guard.rls_predicates = AsyncMock(return_value=[])
     guard.can_connect_driver = AsyncMock(return_value=False)
@@ -62,9 +61,8 @@ def denying_guard() -> MagicMock:
 @pytest.fixture
 def pctx():
     from parrot.auth.permission import PermissionContext, UserSession
-    return PermissionContext(
-        session=UserSession(user_id="test_user", tenant_id="corp", roles=frozenset())
-    )
+
+    return PermissionContext(session=UserSession(user_id="test_user", tenant_id="corp", roles=frozenset()))
 
 
 # ── Constructor ───────────────────────────────────────────────────────────────
@@ -74,12 +72,14 @@ class TestDatabaseQueryToolInit:
     def test_no_guard_by_default(self) -> None:
         """No dataplane_guard configured → _dataplane_guard is None."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         assert tool._dataplane_guard is None
 
     def test_guard_stored_on_init(self, mock_guard: MagicMock) -> None:
         """dataplane_guard kwarg stored as _dataplane_guard."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
+
         tool = DatabaseQueryTool(dataplane_guard=mock_guard)
         assert tool._dataplane_guard is mock_guard
 
@@ -122,9 +122,7 @@ class TestExecuteAuthzGate:
         assert result is not None
 
     @pytest.mark.asyncio
-    async def test_guard_denies_raises(
-        self, denying_guard: MagicMock, pctx
-    ) -> None:
+    async def test_guard_denies_raises(self, denying_guard: MagicMock, pctx) -> None:
         """AC3: guard denies → AuthorizationRequired raised."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         from parrot.auth.exceptions import AuthorizationRequired
@@ -143,9 +141,7 @@ class TestExecuteAuthzGate:
             _pctx_var.reset(token)
 
     @pytest.mark.asyncio
-    async def test_guard_allows_proceeds(
-        self, mock_guard: MagicMock, pctx
-    ) -> None:
+    async def test_guard_allows_proceeds(self, mock_guard: MagicMock, pctx) -> None:
         """AC3: guard allows → query proceeds to execution."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         from parrot.tools.dataset_manager.tool import _pctx_var
@@ -170,9 +166,7 @@ class TestExecuteAuthzGate:
         assert len(result["result"]) == 2
 
     @pytest.mark.asyncio
-    async def test_readonly_violation_propagates(
-        self, mock_guard: MagicMock, pctx
-    ) -> None:
+    async def test_readonly_violation_propagates(self, mock_guard: MagicMock, pctx) -> None:
         """AC12: DML query → ReadOnlyViolation propagates from resolver."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         from parrot.tools.dataset_manager.sources.resolver import ReadOnlyViolation
@@ -211,9 +205,7 @@ class TestTestConnectionGate:
         assert result["status"] == "success"
 
     @pytest.mark.asyncio
-    async def test_connection_denied_raises(
-        self, denying_guard: MagicMock, pctx
-    ) -> None:
+    async def test_connection_denied_raises(self, denying_guard: MagicMock, pctx) -> None:
         """test_connection gated on driver:connect — denied raises AuthorizationRequired."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         from parrot.auth.exceptions import AuthorizationRequired
@@ -229,9 +221,7 @@ class TestTestConnectionGate:
             _pctx_var.reset(token)
 
     @pytest.mark.asyncio
-    async def test_connection_allowed_proceeds(
-        self, mock_guard: MagicMock, pctx
-    ) -> None:
+    async def test_connection_allowed_proceeds(self, mock_guard: MagicMock, pctx) -> None:
         """test_connection allowed when driver:connect passes."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         from parrot.tools.dataset_manager.tool import _pctx_var
@@ -254,9 +244,7 @@ class TestTestConnectionGate:
         assert result["status"] == "success"
 
     @pytest.mark.asyncio
-    async def test_connection_no_context_failopen(
-        self, mock_guard: MagicMock
-    ) -> None:
+    async def test_connection_no_context_failopen(self, mock_guard: MagicMock) -> None:
         """No PermissionContext → test_connection proceeds without guard check."""
         from parrot.tools.databasequery.tool import DatabaseQueryTool
         import pandas as pd

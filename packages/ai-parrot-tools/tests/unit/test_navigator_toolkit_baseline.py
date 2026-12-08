@@ -17,6 +17,7 @@ called without explicit user approval AND must make zero calls to the
 underlying CRUD primitives (insert_row, upsert_row, update_row,
 delete_row).
 """
+
 from __future__ import annotations
 
 import pytest
@@ -63,90 +64,38 @@ EXPECTED_TOOL_NAMES: list[str] = [
 #: First-line (LLM-visible) description for each tool.
 #: Pinned so that wording changes surface before they reach agents.
 EXPECTED_TOOL_DESCRIPTIONS: dict[str, str] = {
-    "nav_assign_module_to_client": (
-        "Activate a module for a specific client within a program."
-    ),
-    "nav_assign_module_to_group": (
-        "Grant a group access to a module within a specific client context."
-    ),
-    "nav_clone_dashboard": (
-        "Clone a dashboard and all its active widgets to a new dashboard."
-    ),
-    "nav_create_dashboard": (
-        "Create a new Navigator dashboard inside a module."
-    ),
-    "nav_create_module": (
-        "Create a Navigator module with optional menu hierarchy and permissions."
-    ),
-    "nav_create_program": (
-        "Create a new Navigator program with client and group assignments."
-    ),
-    "nav_create_widget": (
-        "Create a widget inside a dashboard."
-    ),
-    "nav_find_widget_templates": (
-        "Find available widget templates for a given widget type."
-    ),
-    "nav_get_dashboard": (
-        "Get a dashboard by UUID or Name. Requires access to the dashboard."
-    ),
+    "nav_assign_module_to_client": ("Activate a module for a specific client within a program."),
+    "nav_assign_module_to_group": ("Grant a group access to a module within a specific client context."),
+    "nav_clone_dashboard": ("Clone a dashboard and all its active widgets to a new dashboard."),
+    "nav_create_dashboard": ("Create a new Navigator dashboard inside a module."),
+    "nav_create_module": ("Create a Navigator module with optional menu hierarchy and permissions."),
+    "nav_create_program": ("Create a new Navigator program with client and group assignments."),
+    "nav_create_widget": ("Create a widget inside a dashboard."),
+    "nav_find_widget_templates": ("Find available widget templates for a given widget type."),
+    "nav_get_dashboard": ("Get a dashboard by UUID or Name. Requires access to the dashboard."),
     "nav_get_full_program_structure": (
         "Get the complete structure of a program: modules, dashboards, and widget count."
     ),
-    "nav_get_module": (
-        "Get a module by ID or Slug. Requires access to the module."
-    ),
-    "nav_get_program": (
-        "Get a program by ID or slug. Requires access to the program."
-    ),
-    "nav_get_widget": (
-        "Get a widget by UUID or Name. Requires access to the widget."
-    ),
-    "nav_get_widget_schema": (
-        "Get the full JSON configuration schema for a specific widget type."
-    ),
-    "nav_list_clients": (
-        "List Navigator clients (tenants). Returns up to 500 by default."
-    ),
-    "nav_list_dashboards": (
-        "List dashboards the current user has access to."
-    ),
-    "nav_list_groups": (
-        "List auth groups, optionally filtered by client."
-    ),
-    "nav_list_modules": (
-        "List Navigator modules the current user has access to."
-    ),
-    "nav_list_programs": (
-        "List Navigator programs the current user has access to."
-    ),
+    "nav_get_module": ("Get a module by ID or Slug. Requires access to the module."),
+    "nav_get_program": ("Get a program by ID or slug. Requires access to the program."),
+    "nav_get_widget": ("Get a widget by UUID or Name. Requires access to the widget."),
+    "nav_get_widget_schema": ("Get the full JSON configuration schema for a specific widget type."),
+    "nav_list_clients": ("List Navigator clients (tenants). Returns up to 500 by default."),
+    "nav_list_dashboards": ("List dashboards the current user has access to."),
+    "nav_list_groups": ("List auth groups, optionally filtered by client."),
+    "nav_list_modules": ("List Navigator modules the current user has access to."),
+    "nav_list_programs": ("List Navigator programs the current user has access to."),
     "nav_list_widget_categories": (
         "List all widget categories (6 categories: generic, walmart, utility, mso, blank, loreal)."
     ),
-    "nav_list_widget_types": (
-        "List all available widget types in the platform (108 types)."
-    ),
-    "nav_list_widgets": (
-        "List widgets the current user has access to."
-    ),
-    "nav_search": (
-        "Search across Navigator entities by name, slug, or title."
-    ),
-    "nav_search_widget_docs": (
-        "Search the Navigator widget documentation using PageIndex tree-search."
-    ),
-    "nav_update_dashboard": (
-        "Update an existing Navigator dashboard. Requires write access."
-    ),
-    "nav_update_module": (
-        "Update an existing Navigator module. Requires write access."
-    ),
-    "nav_update_program": (
-        "Update an existing Navigator program. Only provided fields are changed."
-    ),
-    "nav_update_widget": (
-        "Update an existing widget. Only provided fields are changed."
-    ),
+    "nav_list_widget_types": ("List all available widget types in the platform (108 types)."),
+    "nav_list_widgets": ("List widgets the current user has access to."),
+    "nav_search": ("Search across Navigator entities by name, slug, or title."),
+    "nav_search_widget_docs": ("Search the Navigator widget documentation using PageIndex tree-search."),
+    "nav_update_dashboard": ("Update an existing Navigator dashboard. Requires write access."),
+    "nav_update_module": ("Update an existing Navigator module. Requires write access."),
+    "nav_update_program": ("Update an existing Navigator program. Only provided fields are changed."),
+    "nav_update_widget": ("Update an existing widget. Only provided fields are changed."),
 }
 
 # ---------------------------------------------------------------------------
@@ -163,8 +112,7 @@ def _assert_no_writes(tk: NavigatorToolkit) -> None:
     for method in _WRITE_CRUD:
         mock = getattr(tk, method)
         assert mock.call_count == 0, (
-            f"{method} was called {mock.call_count} time(s); "
-            "confirm_execution=False must not trigger any write."
+            f"{method} was called {mock.call_count} time(s); " "confirm_execution=False must not trigger any write."
         )
 
 
@@ -198,9 +146,7 @@ class TestGetToolsSnapshot:
         for name, expected_desc in EXPECTED_TOOL_DESCRIPTIONS.items():
             actual = (tools_by_name[name].description or "").split("\n")[0].strip()
             assert actual == expected_desc, (
-                f"Description for {name!r} changed:\n"
-                f"  Expected: {expected_desc!r}\n"
-                f"  Actual:   {actual!r}"
+                f"Description for {name!r} changed:\n" f"  Expected: {expected_desc!r}\n" f"  Actual:   {actual!r}"
             )
 
 
@@ -213,9 +159,7 @@ class TestConfirmExecutionFalseCreate:
     """Every create_* tool must return a plan dict and make zero CRUD writes."""
 
     @pytest.mark.asyncio
-    async def test_create_program_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_create_program_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.create_program(
             program_name="Test Program",
@@ -226,9 +170,7 @@ class TestConfirmExecutionFalseCreate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_create_module_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_create_module_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.create_module(
             module_name="Test Module",
@@ -240,9 +182,7 @@ class TestConfirmExecutionFalseCreate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_create_dashboard_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_create_dashboard_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.create_dashboard(
             name="Test Dashboard",
@@ -254,9 +194,7 @@ class TestConfirmExecutionFalseCreate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_create_widget_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_create_widget_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.create_widget(
             program_id=1,
@@ -275,9 +213,7 @@ class TestConfirmExecutionFalseCreate:
 
 class TestConfirmExecutionFalseClone:
     @pytest.mark.asyncio
-    async def test_clone_dashboard_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_clone_dashboard_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.clone_dashboard(
             source_dashboard_id=_STUB_UUID,
@@ -297,9 +233,7 @@ class TestConfirmExecutionFalseUpdate:
     """Every update_* tool must return a plan dict and make zero CRUD writes."""
 
     @pytest.mark.asyncio
-    async def test_update_program_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_update_program_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         """update_program delegates to _nav_build_update(confirm_execution=False)."""
         tk = navigator_toolkit_factory()
         result = await tk.update_program(program_id=1, program_name="New Name")
@@ -307,9 +241,7 @@ class TestConfirmExecutionFalseUpdate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_update_module_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_update_module_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         """update_module delegates to _nav_build_update(confirm_execution=False)."""
         tk = navigator_toolkit_factory()
         result = await tk.update_module(module_id=1, module_name="New Name")
@@ -317,9 +249,7 @@ class TestConfirmExecutionFalseUpdate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_update_dashboard_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_update_dashboard_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.update_dashboard(
             dashboard_id=_STUB_UUID,
@@ -330,9 +260,7 @@ class TestConfirmExecutionFalseUpdate:
         _assert_no_writes(tk)
 
     @pytest.mark.asyncio
-    async def test_update_widget_confirm_execution_false_returns_plan_dict(
-        self, navigator_toolkit_factory
-    ) -> None:
+    async def test_update_widget_confirm_execution_false_returns_plan_dict(self, navigator_toolkit_factory) -> None:
         tk = navigator_toolkit_factory()
         result = await tk.update_widget(
             widget_id=_STUB_UUID,

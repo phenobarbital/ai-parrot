@@ -698,9 +698,7 @@ class QuerysourceToolkit(AbstractToolkit):
                 step_filters = await self._assert_pipeline_slugs_allowed(record.pipeline, tenant=spec.tenant)
                 self._raise_for_issues(await self._policy_check(record.pipeline, tenant=spec.tenant))
             if forced or any(step_filters.values()):
-                raise CatalogAccessDenied(
-                    "Query slug denied by data catalog: a filtered multiquery cannot be linked"
-                )
+                raise CatalogAccessDenied("Query slug denied by data catalog: a filtered multiquery cannot be linked")
             await self._catalog.get_allowed(spec.slug, tenant=spec.tenant)  # rebind the parent
             return
         if "filter" in forced or "where_cond" in forced:
@@ -1036,9 +1034,7 @@ class QuerysourceToolkit(AbstractToolkit):
             if rec.is_multiquery:
                 self._assert_pipeline_inspectable(rec.pipeline)
                 stored = rec.pipeline
-                step_filters = await self._assert_pipeline_slugs_allowed(
-                    stored, tenant=tenant, outer=catalog_forced
-                )
+                step_filters = await self._assert_pipeline_slugs_allowed(stored, tenant=tenant, outer=catalog_forced)
                 self._raise_for_issues(await self._policy_check(stored, tenant=tenant))
             self._assert_request_conditions(request, stored)
             columns = {*self.forced_conditions, *catalog_forced, *(k for step in step_filters.values() for k in step)}
@@ -1048,7 +1044,9 @@ class QuerysourceToolkit(AbstractToolkit):
                 payload = self._apply_step_filters(payload, stored, step_filters, catalog_forced)
                 await self._assert_steps_filterable(stored, payload, step_filters, catalog_forced, tenant)
             else:
-                await self._assert_filterable(rec, {**self.forced_conditions, **catalog_forced}, payload, catalog_forced)
+                await self._assert_filterable(
+                    rec, {**self.forced_conditions, **catalog_forced}, payload, catalog_forced
+                )
             mq = _qs.get_multiqs()(slug=slug, conditions=payload, tenant=tenant)  # multi/__init__.py:106-121
         else:
             step_filters = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)

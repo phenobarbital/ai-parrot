@@ -4,6 +4,7 @@ Verifies inheritance, tool count, tool naming, and exclude_tools behaviour.
 
 Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
+
 import pytest
 
 from parrot.datacatalog.models import TRUSTED_INTERNAL
@@ -64,6 +65,7 @@ class TestAbstractToolkitContract:
     def test_no_abstract_tool_subclasses_remain(self):
         """toolkit.py no longer contains the old AbstractTool subclasses."""
         import parrot.tools.databasequery.toolkit as m
+
         removed_classes = [
             "GetDatabaseMetadataTool",
             "ValidateDatabaseQueryTool",
@@ -76,9 +78,7 @@ class TestAbstractToolkitContract:
             "FetchRowArgs",
         ]
         for cls_name in removed_classes:
-            assert not hasattr(m, cls_name), (
-                f"Old class {cls_name!r} should have been removed from toolkit.py"
-            )
+            assert not hasattr(m, cls_name), f"Old class {cls_name!r} should have been removed from toolkit.py"
 
     def test_each_tool_has_docstring_description(self):
         """Every auto-generated tool has a non-empty description (from method docstring)."""

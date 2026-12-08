@@ -127,7 +127,19 @@ _SAFE_FUNCTIONS = frozenset(
 
 # T-SQL needs no statement separator, and sqlglot reads these trailing statements as table aliases.
 _TSQL_STATEMENT_WORDS = frozenset(
-    {"checkpoint", "commit", "dbcc", "exec", "execute", "kill", "reconfigure", "revert", "rollback", "shutdown", "waitfor"}
+    {
+        "checkpoint",
+        "commit",
+        "dbcc",
+        "exec",
+        "execute",
+        "kill",
+        "reconfigure",
+        "revert",
+        "rollback",
+        "shutdown",
+        "waitfor",
+    }
 )
 
 

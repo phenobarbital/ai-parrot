@@ -362,9 +362,7 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
             _entry_body(**{**own, "connection_env": "CATALOG_TEST_DSN"}),
             _entry_body(**{**own, "source_tenant": None}),
             _entry_body(**{**own, "source_tenant": "hisense"}),
-            _entry_body(
-                **{**own, "payload": {**own["payload"], "permanent_filter": {"where_cond": "1=1"}}}
-            ),
+            _entry_body(**{**own, "payload": {**own["payload"], "permanent_filter": {"where_cond": "1=1"}}}),
         ):
             assert (await client.post("/api/v1/datacatalog", json=forbidden)).status == 403
         # 403: membership in a tenant is not administration of it.

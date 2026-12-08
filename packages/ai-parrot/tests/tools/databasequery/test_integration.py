@@ -9,6 +9,7 @@ No real database connections are required.
 
 Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from parrot.datacatalog.models import TRUSTED_INTERNAL
@@ -79,9 +80,7 @@ class TestThreeStepFlow:
         """Step 2: validate_query with valid SQL returns valid=True."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgres")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgres"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(driver="pg", query="SELECT id, name FROM users WHERE id = 1")
         assert result.valid is True
@@ -181,9 +180,7 @@ class TestThreeStepFlow:
         """MongoDB validate_query passes for valid MQL filter."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="mql")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="mql"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="mongo",
@@ -196,9 +193,7 @@ class TestThreeStepFlow:
         """InfluxDB validate_query passes for valid Flux query."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="flux")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="flux"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="influx",
@@ -211,9 +206,7 @@ class TestThreeStepFlow:
         """Elasticsearch validate_query passes for valid JSON DSL."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="json")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="json"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="elastic",
@@ -226,9 +219,7 @@ class TestThreeStepFlow:
         """Driver aliases ('postgresql') resolve correctly."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgres")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgres"))
             mock_get_source.return_value = mock_source
             result = await toolkit.validate_query(
                 driver="postgresql",

@@ -2858,9 +2858,13 @@ class BaseBot(AbstractBot):
                     async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None:
                         """Persist the (possibly partial) streamed turn exactly once (FEAT-524 single writer)."""
                         nonlocal _stream_saved
-                        if _stream_saved or not persist_turn or not (
-                            (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
-                            and full_response
+                        if (
+                            _stream_saved
+                            or not persist_turn
+                            or not (
+                                (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
+                                and full_response
+                            )
                         ):
                             return
                         _stream_saved = True

@@ -1,6 +1,7 @@
 """
 Database Query Tool migrated to use AbstractTool framework.
 """
+
 from __future__ import annotations
 import re
 import json
@@ -17,9 +18,9 @@ from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.security import QueryLanguage, QueryValidator
 from parrot.tools.databasequery.base import add_row_limit as _add_row_limit_free
 from parrot.tools.databasequery.sources import normalize_driver
+
 # querysource is optional — imported lazily when needed (extra="db")
 from parrot.tools.abstract import AbstractTool
-
 
 # ---------------------------------------------------------------------------
 # Driver → QueryLanguage mapping (mirrors toolkit.py; kept local for compat)
@@ -87,7 +88,7 @@ class DatabaseQueryArgs(BaseModel):
             "Time-series: 'influx' (InfluxDB - uses Flux query language)\n"
             "Document-based: 'mongo' (MongoDB), 'atlas' (MongoDB Atlas), 'documentdb' (AWS DocumentDB)\n"
             "Note: Query syntax must match the driver's query language."
-        )
+        ),
     )
     query: Union[str, Dict[str, Any]] = Field(
         ...,
@@ -96,15 +97,15 @@ class DatabaseQueryArgs(BaseModel):
             "SQL drivers (pg, mysql, bigquery, etc.):\n"
             "  Use SQL SELECT statements, e.g.: SELECT * FROM users WHERE age > 25\n\n"
             "InfluxDB (influx):\n"
-            "  Use Flux query language, e.g.: from(bucket:\"my-bucket\") |> range(start: -1h)\n\n"
+            '  Use Flux query language, e.g.: from(bucket:"my-bucket") |> range(start: -1h)\n\n'
             "MongoDB/DocumentDB (mongo, atlas, documentdb):\n"
             "  Provide the MongoDB query filter as JSON.\n"
             "  The collection_name must be specified in the 'credentials' parameter, OR in the query.\n"
             "  Examples:\n"
-            "    - Filter only: {\"status\": \"active\"}\n"
-            "    - Command style: { \"find\": \"users\", \"filter\": {\"status\": \"active\"}, \"limit\": 10, \"sort\": {\"created_at\": -1} }\n\n"
+            '    - Filter only: {"status": "active"}\n'
+            '    - Command style: { "find": "users", "filter": {"status": "active"}, "limit": 10, "sort": {"created_at": -1} }\n\n'
             "Only data retrieval queries are allowed - no DDL or DML operations."
-        )
+        ),
     )
     credentials: Optional[Dict[str, Any]] = Field(
         default=None,
@@ -124,40 +125,33 @@ class DatabaseQueryArgs(BaseModel):
             "    'ssl': True,  # For DocumentDB\n"
             "    'tlsCAFile': '/path/to/cert.pem'  # For DocumentDB\n"
             "  }"
-        )
+        ),
     )
     dsn: Optional[str] = Field(
-        default=None,
-        description="Optional DSN string for database connection (overrides credentials if provided)"
+        default=None, description="Optional DSN string for database connection (overrides credentials if provided)"
     )
-    output_format: Literal["pandas", "json", 'native', 'arrow'] = Field(
+    output_format: Literal["pandas", "json", "native", "arrow"] = Field(
         "pandas",
-        description="Output format for query results: 'pandas' for DataFrame, 'json' for JSON string, 'native' for native format, 'arrow' for Apache Arrow format"
+        description="Output format for query results: 'pandas' for DataFrame, 'json' for JSON string, 'native' for native format, 'arrow' for Apache Arrow format",
     )
-    query_timeout: int = Field(
-        300,
-        description="Query timeout in seconds (default: 300)"
-    )
-    max_rows: int = Field(
-        10000,
-        description="Maximum number of rows to return (default: 10000)"
-    )
+    query_timeout: int = Field(300, description="Query timeout in seconds (default: 300)")
+    max_rows: int = Field(10000, description="Maximum number of rows to return (default: 10000)")
 
-    @field_validator('query_timeout')
+    @field_validator("query_timeout")
     @classmethod
     def validate_timeout(cls, v):
         if v <= 0:
             raise ValueError("Query timeout must be positive")
         return v
 
-    @field_validator('max_rows')
+    @field_validator("max_rows")
     @classmethod
     def validate_max_rows(cls, v):
         if v <= 0:
             raise ValueError("Max rows must be positive")
         return v
 
-    @field_validator('driver')
+    @field_validator("driver")
     @classmethod
     def validate_driver(cls, v):
         # Normalize and validate driver using shared normalize_driver function
@@ -167,12 +161,12 @@ class DatabaseQueryArgs(BaseModel):
             raise ValueError(f"Database driver must be one of: {supported}")
         return normalized
 
-    @field_validator('credentials', mode='before')
+    @field_validator("credentials", mode="before")
     @classmethod
     def validate_credentials(cls, v):
         """Ensure credentials is either None, a dict, or a DSN string."""
         if isinstance(v, str):
-            v = { "dsn": v }
+            v = {"dsn": v}
         return v
 
 
@@ -313,9 +307,7 @@ class DatabaseQueryTool(AbstractTool):
         return QueryValidator.validate_query(query, query_language)
 
     def _get_default_credentials(
-        self,
-        driver: str,
-        provided_credentials: Optional[Dict[str, Any]] = None
+        self, driver: str, provided_credentials: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], Optional[str]]:
         """Get default credentials for the specified database driver.
 
@@ -332,6 +324,7 @@ class DatabaseQueryTool(AbstractTool):
             Tuple of (credentials_dict, dsn_or_None).
         """
         from parrot.interfaces.database import get_default_credentials as _iface_creds
+
         normalized_driver = normalize_driver(driver)
         creds = _iface_creds(normalized_driver)
         # Extract DSN separately — legacy callers expect a tuple (creds, dsn)
@@ -346,9 +339,7 @@ class DatabaseQueryTool(AbstractTool):
         return creds, dsn
 
     def _get_credentials(
-        self,
-        driver: str,
-        provided_credentials: Optional[Dict[str, Any]]
+        self, driver: str, provided_credentials: Optional[Dict[str, Any]]
     ) -> Tuple[Dict[str, Any], str]:
         """Get database credentials, either provided or default."""
 
@@ -356,9 +347,7 @@ class DatabaseQueryTool(AbstractTool):
             default_creds, dsn = self._get_default_credentials(driver, provided_credentials)
             return default_creds, dsn
         except Exception as e:
-            raise ValueError(
-                f"No credentials provided and could not get default for {driver}: {e}"
-            )
+            raise ValueError(f"No credentials provided and could not get default for {driver}: {e}")
 
     def _add_row_limit(self, query: str, max_rows: int, driver: str) -> str:
         """Add row limit to query based on query language.
@@ -378,7 +367,7 @@ class DatabaseQueryTool(AbstractTool):
         query: str,
         output_format: str,
         timeout: int,
-        max_rows: int
+        max_rows: int,
     ) -> Union[pd.DataFrame, str]:
         """Execute the actual database query using Asyncdb."""
 
@@ -391,37 +380,32 @@ class DatabaseQueryTool(AbstractTool):
                 # Set output format
                 conn.output_format(output_format)
                 # For mongo-based drivers, ensure we're using the correct database
-                if driver == 'mongo':
-                    if database_name := credentials.get('database'):
+                if driver == "mongo":
+                    if database_name := credentials.get("database"):
                         await conn.use(database_name)
 
                 # Add row limit to query if specified and not already present
                 modified_query = self._add_row_limit(query, max_rows, driver)
 
                 if isinstance(modified_query, str):
-                    self.logger.info(
-                        f"Executing query on {driver}: {modified_query[:100]}..."
-                    )
+                    self.logger.info(f"Executing query on {driver}: {modified_query[:100]}...")
                 else:
-                    self.logger.info(
-                        f"Executing query on {driver}: {modified_query}..."
-                    )
+                    self.logger.info(f"Executing query on {driver}: {modified_query}...")
 
                 # Execute query with timeout
-                if driver == 'influx':
+                if driver == "influx":
                     # InfluxDB requires a different method to execute Flux queries
                     result, errors = await asyncio.wait_for(
-                        conn.query(modified_query, frmt='recordset'),
-                        timeout=timeout
+                        conn.query(modified_query, frmt="recordset"), timeout=timeout
                     )
-                elif driver == 'mongo':
+                elif driver == "mongo":
                     # For mongo-based drivers:
                     # 1. collection_name MUST be in credentials
                     # 2. query parameter contains ONLY the MongoDB filter (JSON)
                     # For mongo-based drivers:
                     # Support both standard JSON filter and {find:..., filter:...} command style
 
-                    collection_name = credentials.get('collection_name')
+                    collection_name = credentials.get("collection_name")
                     query_dict = {}
                     possible_limit = None
                     mongo_kwargs = {}
@@ -429,17 +413,17 @@ class DatabaseQueryTool(AbstractTool):
                     # 1. Parsing logic
                     if modified_query:
                         # Handle legacy 'collection::json_query' format first
-                        if isinstance(modified_query, str) and '::' in modified_query:
-                             self.logger.warning(
+                        if isinstance(modified_query, str) and "::" in modified_query:
+                            self.logger.warning(
                                 "Detected '::' format in query. For MongoDB/DocumentDB, "
                                 "please provide collection_name in credentials or use the "
                                 "{'find': 'collection', 'filter': {...}} syntax."
-                             )
-                             c_name, json_query = modified_query.split('::', 1)
-                             collection_name = c_name.strip()
-                             try:
+                            )
+                            c_name, json_query = modified_query.split("::", 1)
+                            collection_name = c_name.strip()
+                            try:
                                 query_dict = json.loads(json_query.strip()) if json_query.strip() else {}
-                             except Exception:
+                            except Exception:
                                 query_dict = {}
 
                         else:
@@ -457,20 +441,20 @@ class DatabaseQueryTool(AbstractTool):
 
                     # 2. Extract structured command components
                     # Check if it's a command object with 'filter' or 'find'
-                    if isinstance(query_dict, dict) and ('filter' in query_dict or 'find' in query_dict):
-                        if 'find' in query_dict and isinstance(query_dict['find'], str):
-                            collection_name = query_dict['find']
+                    if isinstance(query_dict, dict) and ("filter" in query_dict or "find" in query_dict):
+                        if "find" in query_dict and isinstance(query_dict["find"], str):
+                            collection_name = query_dict["find"]
 
                         # Extract limit/sort/projection
-                        if 'limit' in query_dict:
-                            possible_limit = query_dict['limit']
-                        if 'sort' in query_dict:
-                            mongo_kwargs['sort'] = query_dict['sort']
-                        if 'projection' in query_dict:
-                            mongo_kwargs['projection'] = query_dict['projection']
+                        if "limit" in query_dict:
+                            possible_limit = query_dict["limit"]
+                        if "sort" in query_dict:
+                            mongo_kwargs["sort"] = query_dict["sort"]
+                        if "projection" in query_dict:
+                            mongo_kwargs["projection"] = query_dict["projection"]
 
                         # The actual query is the filter
-                        query_dict = query_dict.get('filter', {})
+                        query_dict = query_dict.get("filter", {})
 
                     # 3. Validation
                     if not collection_name:
@@ -481,11 +465,9 @@ class DatabaseQueryTool(AbstractTool):
                         )
 
                     if not isinstance(query_dict, dict):
-                         query_dict = {}
+                        query_dict = {}
 
-                    self.logger.info(
-                        f"Querying collection '{collection_name}' with filter: {query_dict}"
-                    )
+                    self.logger.info(f"Querying collection '{collection_name}' with filter: {query_dict}")
 
                     # 4. Enforce Limits
                     # Baseline hard limit
@@ -497,15 +479,12 @@ class DatabaseQueryTool(AbstractTool):
 
                     # Consider query-embedded limit
                     if possible_limit is not None and isinstance(possible_limit, int):
-                         final_max_rows = min(final_max_rows, possible_limit)
+                        final_max_rows = min(final_max_rows, possible_limit)
 
                     result, errors = await conn.query(
-                        collection_name=collection_name,
-                        query=query_dict,
-                        limit=final_max_rows,
-                        **mongo_kwargs
+                        collection_name=collection_name, query=query_dict, limit=final_max_rows, **mongo_kwargs
                     )
-                elif driver in ('elastic', 'elasticsearch', 'opensearch'):
+                elif driver in ("elastic", "elasticsearch", "opensearch"):
                     # Handle index parameter for Elastic/OpenSearch
                     query_obj = None
                     is_json_str = False
@@ -521,72 +500,56 @@ class DatabaseQueryTool(AbstractTool):
 
                     if isinstance(query_obj, dict):
                         # Extract index if present
-                        if 'index' in query_obj:
-                            target_index = query_obj.pop('index')
+                        if "index" in query_obj:
+                            target_index = query_obj.pop("index")
                             if target_index:
                                 await conn.use(target_index)
                                 self.logger.info(f"Switched to index: {target_index}")
 
                         # Update modified_query
                         if is_json_str:
-                             modified_query = json.dumps(query_obj)
+                            modified_query = json.dumps(query_obj)
                         else:
-                             modified_query = query_obj
+                            modified_query = query_obj
 
-                    result, errors = await asyncio.wait_for(
-                        conn.query(modified_query),
-                        timeout=timeout
-                    )
+                    result, errors = await asyncio.wait_for(conn.query(modified_query), timeout=timeout)
                 else:
-                    result, errors = await asyncio.wait_for(
-                        conn.query(modified_query),
-                        timeout=timeout
-                    )
+                    result, errors = await asyncio.wait_for(conn.query(modified_query), timeout=timeout)
 
                 # Handle "Empty Data" error from asyncdb's pandas serializer
                 # This is NOT a real error for Elasticsearch/OpenSearch - it just means
                 # the query returned 0 hits, which is a valid result
                 if errors:
                     error_str = str(errors)
-                    if "Empty Data" in error_str and driver in ('elastic', 'elasticsearch', 'opensearch'):
-                        self.logger.info(
-                            "OpenSearch/Elasticsearch query returned 0 hits (empty result)"
-                        )
+                    if "Empty Data" in error_str and driver in ("elastic", "elasticsearch", "opensearch"):
+                        self.logger.info("OpenSearch/Elasticsearch query returned 0 hits (empty result)")
                         # Return an empty DataFrame or empty JSON instead of raising an error
-                        if output_format == 'pandas':
+                        if output_format == "pandas":
                             return pd.DataFrame()
                         else:
                             return "[]"
                     else:
-                        raise RuntimeError(
-                            f"Database query errors: {errors}"
-                        )
+                        raise RuntimeError(f"Database query errors: {errors}")
 
                 # Return the actual result based on format
-                if output_format == 'pandas':
+                if output_format == "pandas":
                     if result is None:
                         return pd.DataFrame()
                     if not isinstance(result, pd.DataFrame):
-                        raise RuntimeError(
-                            f"Expected pandas DataFrame but got {type(result)}"
-                        )
+                        raise RuntimeError(f"Expected pandas DataFrame but got {type(result)}")
                     return result
                 else:  # json
                     if isinstance(result, str):
                         return result
                     elif isinstance(result, pd.DataFrame):
-                        return result.to_json(orient='records', date_format='iso')
+                        return result.to_json(orient="records", date_format="iso")
                     else:
                         return json.dumps(result, default=str, indent=2)
 
         except asyncio.TimeoutError as e:
-            raise RuntimeError(
-                f"Query execution exceeded {timeout} seconds"
-            ) from e
+            raise RuntimeError(f"Query execution exceeded {timeout} seconds") from e
         except Exception as e:
-            raise RuntimeError(
-                f"Database query failed: {str(e)}"
-            ) from e
+            raise RuntimeError(f"Database query failed: {str(e)}") from e
 
     async def _execute(
         self,
@@ -597,7 +560,7 @@ class DatabaseQueryTool(AbstractTool):
         output_format: str = "pandas",
         query_timeout: int = 300,
         max_rows: int = 10000,
-        **kwargs
+        **kwargs,
     ) -> Union[pd.DataFrame, str]:
         """
         Execute the database query with multi-language support.
@@ -622,10 +585,7 @@ class DatabaseQueryTool(AbstractTool):
             driver = normalize_driver(driver)
             driver_query_language = _get_query_language(driver)
 
-            self.logger.info(
-                f"Starting query on {driver} "
-                f"(language: {driver_query_language.value})"
-            )
+            self.logger.info(f"Starting query on {driver} " f"(language: {driver_query_language.value})")
 
             # Default-deny: nothing below runs for a query the catalog does not allow.
             query, credentials, dsn = await self._catalog_gate(driver, query, credentials, dsn)
@@ -655,9 +615,7 @@ class DatabaseQueryTool(AbstractTool):
                     await self._dataplane_guard.authorize_source(_ctx, _resources)
 
                     # Collect RLS predicates and inject into the SQL.
-                    _predicates = await self._dataplane_guard.rls_predicates(
-                        _ctx, _resources
-                    )
+                    _predicates = await self._dataplane_guard.rls_predicates(_ctx, _resources)
                     if _predicates:
                         _dialect = driver_to_dialect(driver) or "generic"
                         query, _bound = inject_rls_sql(query, _dialect, _predicates)
@@ -667,7 +625,7 @@ class DatabaseQueryTool(AbstractTool):
 
             # Validate query safety based on query language
             validation_result = self._validate_query_safety(query, driver)
-            if not validation_result['is_safe']:
+            if not validation_result["is_safe"]:
                 raise ValueError(
                     f"Query validation failed: {validation_result['message']}\n"
                     f"Suggestions: {', '.join(validation_result.get('suggestions', []))}"
@@ -676,57 +634,48 @@ class DatabaseQueryTool(AbstractTool):
             # Get credentials
             creds, resolved_dsn = self._get_credentials(driver, credentials)
             final_dsn = dsn or resolved_dsn
-            if 'driver' in creds:
-                driver = creds.pop('driver')
+            if "driver" in creds:
+                driver = creds.pop("driver")
 
             # Add row limit if applicable
             modified_query = self._add_row_limit(query, max_rows, driver)
 
             # Execute query
             result = await self._execute_database_query(
-                driver,
-                creds,
-                final_dsn,
-                modified_query,
-                output_format,
-                query_timeout,
-                max_rows
+                driver, creds, final_dsn, modified_query, output_format, query_timeout, max_rows
             )
 
             end_time = datetime.now()
             execution_time = (end_time - start_time).total_seconds()
 
             # Log execution details
-            if output_format == 'pandas' and isinstance(result, pd.DataFrame):
+            if output_format == "pandas" and isinstance(result, pd.DataFrame):
                 self.logger.info(
                     f"Query executed successfully in {execution_time:.2f}s. "
                     f"Retrieved {len(result)} rows, {len(result.columns)} columns "
                     f"from {driver}."
                 )
             else:
-                self.logger.info(
-                    f"Query executed successfully in {execution_time:.2f}s "
-                    f"on {driver}."
-                )
+                self.logger.info(f"Query executed successfully in {execution_time:.2f}s " f"on {driver}.")
 
             rows_returned = len(result) if isinstance(result, pd.DataFrame) else None
 
             response = {
                 "status": "success",
                 "result": result,
-                'metadata': {
+                "metadata": {
                     "query": modified_query,
                     "driver": driver,
-                    'rows_returned': rows_returned,
-                    'columns_returned': len(result.columns) if isinstance(result, pd.DataFrame) else None,
-                    'execution_time_seconds': execution_time,
-                    'output_format': output_format
-                }
+                    "rows_returned": rows_returned,
+                    "columns_returned": len(result.columns) if isinstance(result, pd.DataFrame) else None,
+                    "execution_time_seconds": execution_time,
+                    "output_format": output_format,
+                },
             }
 
             # Warn the LLM about data handling best practices
             if rows_returned is not None and rows_returned > 50:
-                response['important'] = (
+                response["important"] = (
                     f"This result has {rows_returned} rows. "
                     "NEVER copy this data as a Python literal into python_repl_pandas code. "
                     "If you need to join this with another dataset, either: "
@@ -742,17 +691,13 @@ class DatabaseQueryTool(AbstractTool):
             end_time = datetime.now()
             execution_time = (end_time - start_time).total_seconds()
 
-            self.logger.error(
-                f"Query failed on {driver} after {execution_time:.2f}s: {e}"
-            )
+            self.logger.error(f"Query failed on {driver} after {execution_time:.2f}s: {e}")
             # Provide actionable guidance for common BigQuery errors
             error_str = str(e)
-            if 'must be qualified with a dataset' in error_str:
+            if "must be qualified with a dataset" in error_str:
                 # Extract the unqualified table name from the error
-                _tbl_match = re.search(
-                    r'Table "([^"]+)" must be qualified', error_str
-                )
-                bad_name = _tbl_match.group(1) if _tbl_match else '<table>'
+                _tbl_match = re.search(r'Table "([^"]+)" must be qualified', error_str)
+                bad_name = _tbl_match.group(1) if _tbl_match else "<table>"
                 raise RuntimeError(
                     f"BigQuery requires fully-qualified table names in the form "
                     f"'dataset.table'. You used '{bad_name}' without a dataset prefix. "
@@ -766,15 +711,20 @@ class DatabaseQueryTool(AbstractTool):
     def get_supported_drivers(self) -> List[str]:
         """Get list of supported database drivers."""
         return [
-            'bigquery', 'pg', 'postgres', 'postgresql', 'mysql', 'influx', 'sqlite',
-            'oracle', 'mssql', 'clickhouse', 'snowflake'
+            "bigquery",
+            "pg",
+            "postgres",
+            "postgresql",
+            "mysql",
+            "influx",
+            "sqlite",
+            "oracle",
+            "mssql",
+            "clickhouse",
+            "snowflake",
         ]
 
-    async def test_connection(
-        self,
-        driver: str,
-        credentials: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+    async def test_connection(self, driver: str, credentials: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Test database connection.
 
@@ -793,16 +743,11 @@ class DatabaseQueryTool(AbstractTool):
             _ctx = _pctx_var.get(None)
             if _ctx is not None:
                 _normalized = normalize_driver(driver)
-                _allowed = await self._dataplane_guard.can_connect_driver(
-                    _ctx, _normalized
-                )
+                _allowed = await self._dataplane_guard.can_connect_driver(_ctx, _normalized)
                 if not _allowed:
                     raise AuthorizationRequired(
                         tool_name="dataplane_authz",
-                        message=(
-                            f"Driver '{_normalized}' access denied for "
-                            f"current user"
-                        ),
+                        message=(f"Driver '{_normalized}' access denied for " f"current user"),
                     )
 
         try:
@@ -815,26 +760,20 @@ class DatabaseQueryTool(AbstractTool):
                 credentials=credentials,
                 output_format="pandas",
                 query_timeout=30,
-                max_rows=1
+                max_rows=1,
             )
 
             return {
                 "status": "success",
                 "message": f"Successfully connected to {driver}",
-                "test_result": result.to_dict('records') if isinstance(result, pd.DataFrame) else result
+                "test_result": result.to_dict("records") if isinstance(result, pd.DataFrame) else result,
             }
 
         except Exception as e:
-            return {
-                "status": "error",
-                "message": f"Failed to connect to {driver}: {str(e)}"
-            }
+            return {"status": "error", "message": f"Failed to connect to {driver}: {str(e)}"}
 
     def save_query_result(
-        self,
-        result: Union[pd.DataFrame, str],
-        filename: Optional[str] = None,
-        file_format: str = "csv"
+        self, result: Union[pd.DataFrame, str], filename: Optional[str] = None, file_format: str = "csv"
     ) -> Dict[str, Any]:
         """
         Save query result to file.
@@ -859,15 +798,15 @@ class DatabaseQueryTool(AbstractTool):
 
         try:
             if isinstance(result, pd.DataFrame):
-                if file_format.lower() == 'csv':
+                if file_format.lower() == "csv":
                     file_path = self.output_dir / f"{filename}.csv"
                     result.to_csv(file_path, index=False)
-                elif file_format.lower() == 'excel':
+                elif file_format.lower() == "excel":
                     file_path = self.output_dir / f"{filename}.xlsx"
                     result.to_excel(file_path, index=False)
-                elif file_format.lower() == 'json':
+                elif file_format.lower() == "json":
                     file_path = self.output_dir / f"{filename}.json"
-                    result.to_json(file_path, orient='records', date_format='iso', indent=2)
+                    result.to_json(file_path, orient="records", date_format="iso", indent=2)
                 else:
                     raise ValueError(f"Unsupported file format: {file_format}")
             else:
@@ -875,7 +814,7 @@ class DatabaseQueryTool(AbstractTool):
                 file_path = self.output_dir / f"{filename}.json"
                 # CodeQL[py/clear-text-storage-sensitive-data] — result is query
                 # output being exported to a file, not credential storage
-                with open(file_path, 'w', encoding='utf-8') as f:
+                with open(file_path, "w", encoding="utf-8") as f:
                     f.write(result)
 
             file_url = self.to_static_url(file_path)
@@ -885,10 +824,8 @@ class DatabaseQueryTool(AbstractTool):
                 "file_path": str(file_path),
                 "file_url": file_url,
                 "file_size": file_path.stat().st_size,
-                "format": file_format
+                "format": file_format,
             }
 
         except Exception as e:
-            raise ValueError(
-                f"Error saving query result: {e}"
-            )
+            raise ValueError(f"Error saving query result: {e}")

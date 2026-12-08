@@ -1,7 +1,10 @@
 """Unit tests for BigQuery, InfluxDB, Elasticsearch, and DocumentDB toolkits."""
+
 import os, sys  # noqa: E401
+
 sys.path.insert(0, os.path.dirname(__file__))
 from conftest_db import setup_worktree_imports  # noqa: E402
+
 setup_worktree_imports()
 
 import pytest  # noqa: E402
@@ -10,10 +13,10 @@ from parrot.bots.database.toolkits.influx import InfluxDBToolkit  # noqa: E402
 from parrot.bots.database.toolkits.elastic import ElasticToolkit  # noqa: E402
 from parrot.bots.database.toolkits.documentdb import DocumentDBToolkit  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # BigQuery
 # ---------------------------------------------------------------------------
+
 
 class TestBigQueryToolkit:
     def test_explain_prefix(self):
@@ -43,6 +46,7 @@ class TestBigQueryToolkit:
 # ---------------------------------------------------------------------------
 # InfluxDB
 # ---------------------------------------------------------------------------
+
 
 class TestInfluxDBToolkit:
     def test_asyncdb_driver(self):
@@ -81,6 +85,7 @@ class TestInfluxDBToolkit:
 # Elasticsearch
 # ---------------------------------------------------------------------------
 
+
 class TestElasticToolkit:
     def test_asyncdb_driver(self):
         tk = ElasticToolkit(dsn="http://localhost:9200")
@@ -110,6 +115,7 @@ class TestElasticToolkit:
 # ---------------------------------------------------------------------------
 # DocumentDB
 # ---------------------------------------------------------------------------
+
 
 class TestDocumentDBToolkit:
     def test_asyncdb_driver(self):

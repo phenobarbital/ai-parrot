@@ -152,9 +152,7 @@ async def test_materialize_forbidden_slug_build_failed_no_save(fake_core_qs, mon
         user_id="u1",
         user_message="payroll data",
         assistant_response="…",
-        tool_invocations=[
-            ToolInvocation(tool_name="qs_execute_slug", input={"slug": FORBIDDEN_SLUG, "limit": 100})
-        ],
+        tool_invocations=[ToolInvocation(tool_name="qs_execute_slug", input={"slug": FORBIDDEN_SLUG, "limit": 100})],
     )
     history = ConversationHistory(session_id="s1", user_id="u1", turns=[turn])
     bot = SimpleNamespace(conversation_memory=_Memory(history), memory_key_id="agent", tool_manager=tool_manager)

@@ -1,7 +1,10 @@
 """Unit tests for SQLToolkit."""
+
 import os, sys  # noqa: E401
+
 sys.path.insert(0, os.path.dirname(__file__))
 from conftest_db import setup_worktree_imports  # noqa: E402
+
 setup_worktree_imports()
 
 import pytest  # noqa: E402

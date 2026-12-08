@@ -29,7 +29,9 @@ def test_physical_tables_respects_cte_scope(sql: str, expected: set[str]) -> Non
 
 
 def _entry(name: str, payload: dict, **fields: object) -> CatalogEntry:
-    return CatalogEntry.model_validate({"name": name, "category": "ops", "payload": {"name": name, **payload}, **fields})
+    return CatalogEntry.model_validate(
+        {"name": name, "category": "ops", "payload": {"name": name, **payload}, **fields}
+    )
 
 
 @pytest.mark.asyncio

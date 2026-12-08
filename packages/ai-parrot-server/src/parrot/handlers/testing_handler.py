@@ -7,6 +7,7 @@ Endpoints:
     POST   /api/v1/agents/test/{agent_name} — send query to test agent
     DELETE /api/v1/agents/test/{agent_name} — stop test session
 """
+
 from __future__ import annotations
 
 import uuid
@@ -110,10 +111,7 @@ class BotConfigTestHandler(BaseView):
 
         # Store the temporary bot name in the session
         user_session[key] = agent.name
-        self.logger.info(
-            f"Test session started for '{agent_name}' "
-            f"(temp bot: '{agent.name}')"
-        )
+        self.logger.info(f"Test session started for '{agent_name}' " f"(temp bot: '{agent.name}')")
 
         return self.json_response(
             {
@@ -194,11 +192,9 @@ class BotConfigTestHandler(BaseView):
         # Use the ask() method
         try:
             # Patch request with session for AbstractBot.session
-            setattr(self.request, "session", user_session)
+            self.request.session = user_session
 
-            async with agent.session(
-                request=self.request, app=self.request.app
-            ) as bot:
+            async with agent.session(request=self.request, app=self.request.app) as bot:
                 response = await bot.ask(question=query)
         except Exception as exc:
             self.logger.error(
@@ -218,12 +214,14 @@ class BotConfigTestHandler(BaseView):
             if hasattr(response, "metadata"):
                 metadata = response.metadata or {}
 
-        return self.json_response({
-            "agent_name": agent_name,
-            "query": query,
-            "response": content,
-            "metadata": metadata,
-        })
+        return self.json_response(
+            {
+                "agent_name": agent_name,
+                "query": query,
+                "response": content,
+                "metadata": metadata,
+            }
+        )
 
     # -- DELETE: stop test session ----------------------------------------------
 
@@ -251,16 +249,13 @@ class BotConfigTestHandler(BaseView):
         if manager:
             try:
                 manager.remove_bot(bot_name)
-                self.logger.info(
-                    f"Test session stopped for '{agent_name}' "
-                    f"(removed bot: '{bot_name}')"
-                )
+                self.logger.info(f"Test session stopped for '{agent_name}' " f"(removed bot: '{bot_name}')")
             except KeyError:
-                self.logger.warning(
-                    f"Bot '{bot_name}' already removed from manager"
-                )
+                self.logger.warning(f"Bot '{bot_name}' already removed from manager")
 
-        return self.json_response({
-            "message": f"Test session for '{agent_name}' stopped",
-            "agent_name": agent_name,
-        })
+        return self.json_response(
+            {
+                "message": f"Test session for '{agent_name}' stopped",
+                "agent_name": agent_name,
+            }
+        )

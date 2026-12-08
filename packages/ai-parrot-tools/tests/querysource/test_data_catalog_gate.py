@@ -25,6 +25,7 @@ from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.metrics.toolkit import MetricsToolkit
 
+
 def _use_real_definition(fake_rows: dict) -> None:
     """Swap the stand-in row for a definition the real QuerySource parser can render."""
     from querysource.models import QueryModel
@@ -353,9 +354,7 @@ async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
 
 
 @pytest.mark.asyncio
-async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(
-    patched_qs, fake_rows, monkeypatch
-) -> None:
+async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(patched_qs, fake_rows, monkeypatch) -> None:
     """Nested slugs carry catalog conditions, while raw/file/external nodes require trusted construction."""
     _use_real_definition(fake_rows)
     state: dict[str, object] = {}
@@ -609,7 +608,9 @@ async def test_unfilterable_slug_never_runs_under_a_tenant_template(monkeypatch)
 @pytest.mark.asyncio
 async def test_operator_forced_conditions_reach_every_multiquery_step(patched_qs) -> None:
     """MultiQS reads conditions by step name, so operator filters are placed under each step."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL, forced_conditions={"region": "x"})
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL, forced_conditions={"region": "x"}
+    )
     pipeline = {"queries": {"a": {"slug": "epson_field_activity"}, "b": {"slug": "epson_field_activity"}}}
 
     payload = toolkit._apply_step_filters({"region": "x"}, pipeline, {}, {})
@@ -694,9 +695,7 @@ async def test_linked_source_is_checked_with_its_own_request(
 async def test_forced_filter_cannot_be_linked(patched_qs, fake_rows, monkeypatch) -> None:
     from types import SimpleNamespace
 
-    toolkit, _ = await _pipeline_toolkit(
-        fake_rows, monkeypatch, forced_conditions={"filter": {"region": "north"}}
-    )
+    toolkit, _ = await _pipeline_toolkit(fake_rows, monkeypatch, forced_conditions={"filter": {"region": "north"}})
     await toolkit._open()
     spec = SimpleNamespace(slug="epson_field_activity", tenant=None, request={"filter": {"region": "south"}})
 

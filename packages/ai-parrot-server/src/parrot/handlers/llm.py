@@ -5,7 +5,7 @@ Allows direct interaction with LLM clients (parrot.clients) without using an Age
 Supports configuration via LLMFactory and dynamic ToolManager creation.
 """
 
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Union
 import logging
 from aiohttp import web
 import pandas as pd
@@ -15,7 +15,6 @@ from navigator.views import BaseView
 from parrot.clients.factory import LLMFactory, SUPPORTED_CLIENTS
 from parrot.tools.manager import ToolManager
 from parrot.models.responses import AIMessage
-from parrot.outputs import OutputMode
 from parrot.handlers.caller_context import with_request_caller
 
 logger = logging.getLogger("Parrot.LLMClient")

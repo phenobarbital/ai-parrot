@@ -51,7 +51,6 @@ from parrot.tools.databasequery.sources import get_source_class, normalize_drive
 from parrot.tools.dataset_manager.sources.dialects import driver_to_dialect
 from parrot.tools.toolkit import AbstractToolkit
 
-
 # ---------------------------------------------------------------------------
 # Driver → QueryLanguage mapping
 # ---------------------------------------------------------------------------
@@ -92,10 +91,7 @@ def _resolve_query_language(driver: str) -> QueryLanguage:
     """
     canonical = normalize_driver(driver)
     if canonical not in _DRIVER_TO_QUERY_LANGUAGE:
-        raise ValueError(
-            f"Unsupported driver for query validation: {driver!r} "
-            f"(resolved to {canonical!r})"
-        )
+        raise ValueError(f"Unsupported driver for query validation: {driver!r} " f"(resolved to {canonical!r})")
     return _DRIVER_TO_QUERY_LANGUAGE[canonical]
 
 

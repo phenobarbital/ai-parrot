@@ -3,6 +3,7 @@
 Inherits directly from ``DatabaseToolkit`` since Elasticsearch uses
 its own DSL, not SQL.
 """
+
 from __future__ import annotations
 
 import time
@@ -12,6 +13,7 @@ from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
 from parrot.datacatalog.models import CatalogAccessDenied
 
+
 class ElasticToolkit(DatabaseToolkit):
     """Elasticsearch toolkit with DSL query support.
 
@@ -20,7 +22,11 @@ class ElasticToolkit(DatabaseToolkit):
     """
 
     exclude_tools: tuple[str, ...] = (
-        "start", "stop", "cleanup", "get_table_metadata", "health_check",
+        "start",
+        "stop",
+        "cleanup",
+        "get_table_metadata",
+        "health_check",
     )
 
     def __init__(self, dsn: str, **kwargs: Any) -> None:
@@ -66,11 +72,14 @@ class ElasticToolkit(DatabaseToolkit):
         """
         await self._require_trusted()
         import json
+
         try:
             dsl = json.loads(query) if isinstance(query, str) else query
         except json.JSONDecodeError:
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=0.0,
+                success=False,
+                row_count=0,
+                execution_time_ms=0.0,
                 schema_used=self.primary_schema,
                 error_message="Invalid JSON DSL query",
             )
@@ -102,9 +111,7 @@ class ElasticToolkit(DatabaseToolkit):
         """
         await self._require_trusted()
         if self.cache_partition:
-            cached = await self.cache_partition.search_similar_tables(
-                self.allowed_schemas, search_term, limit=limit
-            )
+            cached = await self.cache_partition.search_similar_tables(self.allowed_schemas, search_term, limit=limit)
             if cached:
                 return cached
 
@@ -187,11 +194,14 @@ class ElasticToolkit(DatabaseToolkit):
         """
         await self._require_trusted()
         import json
+
         try:
             body = json.loads(agg_body) if isinstance(agg_body, str) else agg_body
         except json.JSONDecodeError:
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=0.0,
+                success=False,
+                row_count=0,
+                execution_time_ms=0.0,
                 schema_used=self.primary_schema,
                 error_message="Invalid JSON aggregation body",
             )
@@ -211,37 +221,47 @@ class ElasticToolkit(DatabaseToolkit):
     ) -> QueryExecutionResponse:
         """Execute an Elasticsearch DSL query."""
         import json
+
         start = time.monotonic()
         try:
             if self._connection is None:
                 elapsed = (time.monotonic() - start) * 1000
                 return QueryExecutionResponse(
-                    success=False, row_count=0, execution_time_ms=elapsed,
+                    success=False,
+                    row_count=0,
+                    execution_time_ms=elapsed,
                     schema_used=self.primary_schema,
                     error_message="Not connected",
                 )
             async with await self._connection.connection() as conn:
                 target = index or (self.allowed_schemas[0] if self.allowed_schemas else "*")
-                result, error = await conn.query(
-                    f"{target}/_search", json.dumps(dsl)
-                )
+                result, error = await conn.query(f"{target}/_search", json.dumps(dsl))
                 elapsed = (time.monotonic() - start) * 1000
                 if error:
                     return QueryExecutionResponse(
-                        success=False, row_count=0, execution_time_ms=elapsed,
-                        schema_used=self.primary_schema, error_message=str(error),
+                        success=False,
+                        row_count=0,
+                        execution_time_ms=elapsed,
+                        schema_used=self.primary_schema,
+                        error_message=str(error),
                     )
                 hits = result.get("hits", {}).get("hits", []) if isinstance(result, dict) else []
                 data = [h.get("_source", h) for h in hits]
                 if limit and len(data) > limit:
                     data = data[:limit]
                 return QueryExecutionResponse(
-                    success=True, row_count=len(data), data=data,
-                    execution_time_ms=elapsed, schema_used=self.primary_schema,
+                    success=True,
+                    row_count=len(data),
+                    data=data,
+                    execution_time_ms=elapsed,
+                    schema_used=self.primary_schema,
                 )
         except Exception as exc:
             elapsed = (time.monotonic() - start) * 1000
             return QueryExecutionResponse(
-                success=False, row_count=0, execution_time_ms=elapsed,
-                schema_used=self.primary_schema, error_message=str(exc),
+                success=False,
+                row_count=0,
+                execution_time_ms=elapsed,
+                schema_used=self.primary_schema,
+                error_message=str(exc),
             )

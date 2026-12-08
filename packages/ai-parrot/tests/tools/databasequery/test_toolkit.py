@@ -5,6 +5,7 @@ inheritance and dq_ tool prefix.
 
 Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
+
 import pytest
 from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery import DatabaseQueryToolkit
@@ -109,9 +110,19 @@ class TestDatabaseQueryToolkit:
         """All 13 canonical drivers can be accessed via get_source()."""
         tk = _toolkit()
         drivers = [
-            "pg", "mysql", "sqlite", "bigquery", "oracle",
-            "clickhouse", "duckdb", "mssql", "mongo", "documentdb",
-            "atlas", "influx", "elastic",
+            "pg",
+            "mysql",
+            "sqlite",
+            "bigquery",
+            "oracle",
+            "clickhouse",
+            "duckdb",
+            "mssql",
+            "mongo",
+            "documentdb",
+            "atlas",
+            "influx",
+            "elastic",
         ]
         for driver in drivers:
             src = tk.get_source(driver)

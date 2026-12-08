@@ -193,8 +193,10 @@ def check_file_source_params(params: Mapping[str, Any]) -> None:
         CatalogAccessDenied: ``sql`` or ``filter`` was given, or ``columns`` holds more than names.
     """
     columns = params.get("columns") or []
-    if params.get("sql") or params.get("filter") or not all(
-        isinstance(column, str) and _FILE_COLUMN_RE.match(column) for column in columns
+    if (
+        params.get("sql")
+        or params.get("filter")
+        or not all(isinstance(column, str) and _FILE_COLUMN_RE.match(column) for column in columns)
     ):
         raise CatalogAccessDenied("Request denied by data catalog: only column selection is allowed here")
 
