@@ -29,15 +29,17 @@ def test_judgment_only_strong() -> None:
 
 
 def test_balanced_unchanged() -> None:
+    """FEAT-987: the standard hint keeps roster order and drops strong seats."""
     out = eligible_seats_for_tier("balanced", [WEAK, STRONG, NATIVE], _policy(), _config())
-    assert [s.label for s in out] == ["weak", "strong", "haiku"]
+    assert [s.label for s in out] == ["weak", "haiku"]
 
 
 def test_unknown_tier_is_standard() -> None:
     out = eligible_seats_for_tier("mystery", [STRONG, WEAK], _policy(), _config())
-    assert [s.label for s in out] == ["strong", "weak"]
+    assert [s.label for s in out] == ["weak"]
 
 
 def test_templated_cheapest_first() -> None:
+    """FEAT-987: the cheap hint returns plain seats only."""
     out = eligible_seats_for_tier("templated", [STRONG, WEAK, NATIVE], _policy(), _config())
-    assert [s.label for s in out] == ["weak", "haiku", "strong"]
+    assert [s.label for s in out] == ["weak", "haiku"]

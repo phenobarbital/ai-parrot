@@ -490,6 +490,51 @@ def test_main_dry_run_skips_sync(tmp_git_repo: Path, monkeypatch, capsys) -> Non
     assert not path.exists()
 
 
+def test_main_from_inside_worktree_returns_same_path(tmp_git_repo: Path, capsys, monkeypatch) -> None:
+    """Run from inside the worktree it names, the command reuses it instead of planning a nested one."""
+    monkeypatch.chdir(tmp_git_repo)
+    assert main(["--slug", SLUG, "--feature-id", FEATURE_ID, "--no-native-sync"]) == 0
+    created = Path(capsys.readouterr().out.strip())
+
+    monkeypatch.chdir(created)
+    args = ["--slug", SLUG, "--feature-id", FEATURE_ID, "--no-native-sync", "--json"]
+    spec_args = ["--spec", "sdd/specs/demo-feature.spec.md", "--index", "sdd/tasks/index/demo-feature.json"]
+    assert main([*args, *spec_args]) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+
+    assert Path(payload["path"]) == created
+    assert payload["created"] is False
+    assert not (created / ".parrot").exists()
+
+
+def test_main_from_subdirectory_plans_under_primary_checkout(tmp_git_repo: Path, capsys, monkeypatch) -> None:
+    """A subdirectory of the primary checkout resolves the same target as its top level."""
+    monkeypatch.chdir(tmp_git_repo / "sdd" / "specs")
+    assert main(["--slug", SLUG, "--feature-id", FEATURE_ID, "--dry-run", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+
+    assert Path(payload["path"]) == (tmp_git_repo / _plan().path).resolve()
+
+
+def test_main_native_sync_copies_from_primary_checkout(tmp_git_repo: Path, monkeypatch, capsys) -> None:
+    """From inside a worktree the native artifacts still come from the primary checkout."""
+    seen: list[Path] = []
+
+    def _fake_sync(*, main_root: Path, target: Path, autobuild: bool) -> NativeSyncReport:
+        seen.append(main_root)
+        return NativeSyncReport(enabled=False)
+
+    monkeypatch.setattr("scripts.sdd.ensure_worktree.sync_native_artifacts", _fake_sync)
+    monkeypatch.chdir(tmp_git_repo)
+    assert main(["--slug", SLUG, "--feature-id", FEATURE_ID]) == 0
+    created = Path(capsys.readouterr().out.strip())
+
+    monkeypatch.chdir(created)
+    assert main(["--slug", SLUG, "--feature-id", FEATURE_ID]) == 0
+
+    assert [path.resolve() for path in seen] == [tmp_git_repo.resolve()] * 2
+
+
 def test_ensure_signature_unchanged(tmp_git_repo: Path) -> None:
     """ensure() still returns the two-item tuple expected by existing callers."""
     result = ensure(_plan(), repo_root=tmp_git_repo, dry_run=True)

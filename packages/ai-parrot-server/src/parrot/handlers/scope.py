@@ -33,6 +33,7 @@ __all__ = [
     "normalize_visibility",
     "resolve_request_tenant",
     "scope_grants",
+    "scope_grants_read",
 ]
 
 
@@ -51,6 +52,8 @@ class RequestScope:
             (the metric, surface and studio write lanes trust it as-is).
         may_administer: Host gate granting tenant-wide administration.
         studio_enabled: Host gate for the Agent Studio surface.
+        tenants: Non-empty tenant memberships for opt-in reads; always includes
+            a non-empty tenant. Writes and partitions continue to use tenant.
     """
 
     user_id: str | None
@@ -60,6 +63,31 @@ class RequestScope:
     may_author: bool = True
     may_administer: bool = False
     studio_enabled: bool = True
+    tenants: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        """Normalize membership and include the non-empty single tenant.
+
+        Accept a non-string iterable of strings and store a frozenset; drop
+        empty strings. Preserve the existing single tenant without changes.
+
+        Raises:
+            TypeError: Membership is str/bytes or contains a non-string.
+        """
+        if isinstance(self.tenants, (str, bytes)):
+            raise TypeError("tenants must be a non-string iterable of strings")
+
+        normalized: set[str] = set()
+        for tenant in self.tenants:
+            if not isinstance(tenant, str):
+                raise TypeError("tenants must contain only strings")
+            if tenant:
+                normalized.add(tenant)
+
+        if isinstance(self.tenant, str) and self.tenant:
+            normalized.add(self.tenant)
+
+        object.__setattr__(self, "tenants", frozenset(normalized))
 
 
 #: Scope of an unauthenticated/unresolvable caller.
@@ -80,8 +108,10 @@ class SessionScopeResolver:
 
     Resolves ``tenant`` from ``session[AUTH_SESSION_OBJECT]["programs"]``
     ONLY when that list has exactly one entry — never ``programs[0]`` for a
-    multi-program session. Every value read from the session ``Mapping`` is
-    type-checked, never truth-checked.
+    multi-program session. All non-empty string programs populate ``tenants``;
+    the single-tenant computation and early returns retain their existing
+    behavior. Every value read from the session ``Mapping`` is type-checked,
+    never truth-checked.
     """
 
     async def resolve(self, request: web.Request) -> RequestScope:
@@ -124,7 +154,13 @@ class SessionScopeResolver:
 
         tenant = programs_list[0] if len(programs_list) == 1 else None
 
-        return RequestScope(user_id=user_id, tenant=tenant, groups=groups, is_superuser=is_superuser)
+        return RequestScope(
+            user_id=user_id,
+            tenant=tenant,
+            groups=groups,
+            is_superuser=is_superuser,
+            tenants=frozenset(p for p in programs_list if p),
+        )
 
 
 _DEFAULT_RESOLVER = SessionScopeResolver()
@@ -191,6 +227,30 @@ def scope_grants(*, tenant: str | None, visibility: str, allowed_groups: Iterabl
     if scope.tenant is None or tenant is None or tenant != scope.tenant:
         return False
     if scope.is_superuser or scope.may_administer:
+        return True
+    level = normalize_visibility(visibility)
+    if level == "tenant":
+        return True
+    if level == "groups":
+        return bool(scope.groups & set(allowed_groups))
+    return False
+
+
+def scope_grants_read(
+    *, tenant: str | None, visibility: str, allowed_groups: Iterable[str], scope: RequestScope
+) -> bool:
+    """Pure multi-tenant READ grant rule; ignore ownership, never authorize writes.
+
+    Deny None and tenants outside scope.tenants before checking privileges.
+    Within the set, superusers bypass visibility; administrators bypass it
+    only for scope.tenant. Otherwise grant tenant visibility or groups
+    visibility with an intersection. Private and unknown levels deny.
+    """
+    if tenant is None or tenant not in scope.tenants:
+        return False
+    if scope.is_superuser:
+        return True
+    if scope.may_administer and tenant == scope.tenant:
         return True
     level = normalize_visibility(visibility)
     if level == "tenant":

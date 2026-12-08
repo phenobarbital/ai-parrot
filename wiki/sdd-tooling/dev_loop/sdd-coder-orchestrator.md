@@ -135,15 +135,20 @@ The roster is pure configuration (`kwargs.roster` in the yaml) — no model
 id, backend, or provider key appears in Python or in either the
 `sdd-worker`/`sdd-coder` prompts:
 
-| label | kind | backend | model | fallback_model |
-|---|---|---|---|---|
-| `qwen` | mcp | `nova` | `qwen.qwen3-coder-480b-a35b-instruct` | — |
-| `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — |
-| `gemini` | mcp | `google-compat` | `gemini-3.5-flash` | — |
-| `antigravity` | mcp | `google_antigravity` | `gemini-4-neon` | — |
-| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — |
-| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | `gpt-5.3-codex` |
-| `haiku` | native | — | `haiku` | — |
+| label | kind | backend | model | fallback_model | role |
+|---|---|---|---|---|---|
+| `qwen` | mcp | `nova` | `qwen.qwen3-coder-next` | — | plain |
+| `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — | plain |
+| `minimax` | mcp | `nova` | `minimax.minimax-m2.5` | — | plain |
+| `gemini` | mcp | `google-compat` | `gemini-3.6-flash` | — | plain |
+| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | — | plain |
+| `gpt-5.6-terra` | mcp | `codex` | `gpt-5.6-terra` | — | plain |
+| `haiku` | native | — | `haiku` | — | plain |
+| `sonnet` | native | — | `sonnet` | — | plain |
+| `gpt-5.6-sol` | mcp | `codex` | `gpt-5.6-sol` | — | strong |
+| `kimi-k3` | mcp | `nova` | `us.moonshotai.kimi-k3` | — | strong |
+| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — | strong |
+| `opus` | native | — | `opus` | — | strong |
 
 `ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
 FEAT-964 comparison with a 32,768-token output budget; see the
@@ -262,9 +267,33 @@ or drop it with `coder_cleanup`.
 ## Complexity Routing (FEAT-561)
 
 Task complexity is classified deterministically before dispatch using five signal families.
-The classification drives model eligibility: **complex** and **unknown** tasks require explicit
-strong-model candidates (`gpt-5.6-terra` or `sonnet-5`); standard tasks use the configured
-roster rotation. This prevents weak models from being assigned to complex code changes.
+The classification drives model eligibility in both directions (FEAT-987): **complex** and **unknown** tasks run
+only on *strong seats* — seats whose exact `(backend, model)` is listed under `complexity.strong_models` — and
+**standard** tasks run only on the remaining *plain seats*. A strong seat never receives a standard task, so an
+expensive thinking model is not spent on a lint fix or a test run.
+
+### Strong seats are exclusive (FEAT-987)
+
+A seat whose `(backend, model)` is listed in `complexity.strong_models` is a *strong seat* and serves only
+`complex` and `unknown` tasks. Every other seat is a *plain seat* and serves only `standard` tasks. This is
+enforced at three points:
+
+- **Planning**: `plan()` computes `eligible_seats()` for each classification. For `standard`, it returns only
+  plain seats; for `complex` and `unknown`, it returns only strong seats. If a `standard` task has no plain seat
+  available, the block code is `standard_seat_unavailable` (the existing `complex_model_unavailable` code is used
+  for `complex` and `unknown`).
+- **Dispatch admission**: `_run_attempt()` and `prepare_native()` refuse a `standard` task on a strong seat with
+  `CoderFailure("standard_seat_unavailable")` before allocating a worktree or creating a native agent.
+- **Retry labels**: `_eligible_retry_labels()` returns the labels of plain seats for a `standard` task when
+  `strong_models` is non-empty, and `None` (unrestricted) when it is empty.
+
+If `strong_models` is empty, every seat is available to `standard` tasks and the rule has no effect. If the
+roster contains only strong seats (no plain seats), `ExecutionPool._roster_warnings()` appends the advisory:
+
+> **Roster has only strong seats; every standard task will block at admission.**
+
+This warning is advisory only; the block code is still `standard_seat_unavailable` when a `standard` task
+encounters a strong-only roster.
 
 ### Scoring system
 
@@ -294,10 +323,12 @@ Unknown tasks also require strong-model candidates until evidence is available.
 
 ### Routing rules
 
-- **Standard tasks** use normal roster rotation (round-robin by label).
-- **Complex/unknown tasks** route only to explicitly configured candidates:
-  - `gpt-5.6-terra` (MCP seat backed by codex)
-  - `sonnet-5` (native seat or explicit Claude configuration)
+- **Standard tasks** use normal roster rotation (round-robin by label) but only on plain seats.
+- **Complex/unknown tasks** route only to explicitly configured strong seats:
+  - `gpt-5.6-sol` (MCP seat backed by codex)
+  - `kimi-k3` (MCP seat backed by nova)
+  - `agy` (MCP seat backed by google_coding)
+  - `opus` (native seat)
 - If the configured seat is unavailable or already occupied in a chunk, the task blocks
   with error code `complex_model_unavailable` (not a dependency block); other ready
   tasks continue independently.
@@ -319,8 +350,10 @@ against the `roster` list, not by naming a seat directly:
 ```yaml
 complexity:
   strong_models:
-    - {canonical_model: gpt-5.6-terra, backend: codex, model: gpt-5.6-terra}
-    - {canonical_model: sonnet-5, backend: native, model: sonnet-5}
+    - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+    - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
+    - {canonical_model: opus-4, backend: native, model: opus}
 ```
 
 An earlier, orphaned `policy: {strong_model_candidates: [{..., seat_label}]}` draft
@@ -329,15 +362,15 @@ this feature landed; `SddCoderToolkit.__init__` never had a `policy` kwarg, so t
 shape was inert. Superseded by the `complexity:` block above.
 
 **Operator responsibility**: An operator may maintain a local identity mapping that
-connects the canonical candidate (e.g., `sonnet-5`) to the exact provider model ID
+connects the canonical candidate (e.g., `opus-4`) to the exact provider model ID
 deployed in their environment. Example mapping (operator-maintained, not in spec):
 
 ```
-canonical: sonnet-5       → deployed: Claude-Sonnet-5-20260916
-canonical: gpt-5.6-terra  → deployed: gpt-5.6-terra-2025-09
+canonical: opus-4       → deployed: opus
+canonical: gpt-5.6-sol  → deployed: gpt-5.6-sol
 ```
 
-**Important**: Never silently equate `sonnet`, `haiku` or other aliases with `sonnet-5`.
+**Important**: A seat matches only by the exact `(backend, model)` pair listed.
 The candidate names are fixed by policy; aliases are not validated as equivalents.
 If an operator's environment does not have an exact match for a canonical candidate,
 that candidate is unavailable and tasks remain blocked (no silent degradation).
@@ -384,13 +417,13 @@ Unknown measurements preserve evidence state and block is reported clearly.
 
 ```
 Complexity routing:
-  TASK-001: complex (assessment_id=abc123, max_cc=25, blast=35, score=6) → [gpt-5.6-terra]
-  TASK-002: standard (assessment_id=def456, max_cc=8, blast=5, scope=2, score=2) → [qwen, gemini]
-  TASK-003: unknown (assessment_id=ghi789, max_cc=unknown, blast=unknown) → [gpt-5.6-terra, sonnet-5]
+  TASK-001: complex (assessment_id=abc123, max_cc=25, blast=35, score=6) → [gpt-5.6-sol]
+  TASK-002: standard (assessment_id=def456, max_cc=8, blast=5, scope=2, score=2) → [qwen, gemini, ergo]
+  TASK-003: unknown (assessment_id=ghi789, max_cc=unknown, blast=unknown) → [gpt-5.6-sol, kimi-k3]
   
   Blocked (complex_model_unavailable):
-    TASK-004: strong-model candidate gpt-5.6-terra unavailable (offline)
-    TASK-005: strong-model candidate sonnet-5 unavailable (already in chunk with TASK-006)
+    TASK-004: strong-model candidate gpt-5.6-sol unavailable (offline)
+    TASK-005: strong-model candidate kimi-k3 unavailable (already in chunk with TASK-006)
 ```
 
 The worker displays this evidence and does NOT bypass a `complex_model_unavailable` block

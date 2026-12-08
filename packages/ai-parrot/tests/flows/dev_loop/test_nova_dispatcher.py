@@ -147,6 +147,20 @@ class TestErgoRuntimeRoute:
         assert ergo.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
         assert qwen.base_url == "https://custom.example/v1"
 
+    def test_kimi_k3_uses_runtime_base_url(self, dispatcher):
+        """issue d680ce6b9583: Kimi K3 is not on Mantle (404); it keeps its temperature."""
+        client = dispatcher._create_mantle_client("nova:us.moonshotai.kimi-k3")
+        assert client.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+        assert client.model == "us.moonshotai.kimi-k3"
+        profile = NovaCodeDispatchProfile(model="us.moonshotai.kimi-k3", temperature=0.2, max_tokens=8192)
+        args = dispatcher._completion_args(profile, tools=[])
+        assert args["temperature"] == 0.2
+        assert args["max_tokens"] == 8192
+
+    def test_kimi_k2_5_stays_on_mantle(self, dispatcher):
+        client = dispatcher._create_mantle_client("nova:moonshotai.kimi-k2.5")
+        assert client.base_url == "https://bedrock-mantle.us-east-1.api.aws/v1"
+
     def test_ergo_completion_args_omit_temperature(self, dispatcher):
         ergo = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", temperature=0.2)
         qwen = NovaCodeDispatchProfile(model="qwen.qwen3-coder-480b-a35b-instruct", temperature=0.2)
