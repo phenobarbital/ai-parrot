@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -266,4 +266,8 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+- Implementation SHA: e322ce9e28 (merged in e4fe2b1f26)
+- Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 226.7s · Tokens: 133907/15170
+- Review: coder-review:6ac3814dc442de2e9b100f62, no corrections. Merge-tier validation 6d481c49:W3:merge completed.
+- Closed with close_task.sh: another task merged after this one, so `task finalize` could not diff this commit alone.
+- test_sample_catalog_clearance_policy calls setup_pbac, which fails where the configured PDP host does not resolve (seen in the worker sandbox).
