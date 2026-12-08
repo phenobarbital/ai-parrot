@@ -41,7 +41,7 @@
       "feature_id": "FEAT-989",
       "feature": "request-scope-tenants",
       "spec": "sdd/specs/request-scope-tenants.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No dependencies: owns packages/ai-parrot-server/src/parrot/handlers/scope.py and packages/ai-parrot-server/tests/handlers/test_request_scope.py; changes no manifests, shared fixtures, DDL or compiled resources.",
       "assigned_to": null,
       "started_at": "2026-12-08T01:48:18+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6216-request-scope-tenant-set.md"
+      "completed_at": "2026-12-08T01:56:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6216-request-scope-tenant-set.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6217",
