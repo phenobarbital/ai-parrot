@@ -3,15 +3,45 @@
 from __future__ import annotations
 
 import ast
+import functools
 import re
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from benchmarks.coder_seat_compare.score import score_candidate
+from benchmarks.coder_seat_compare.score import _sandbox_argv, score_candidate
 from benchmarks.coder_seat_compare.task import SOURCE_FILE, TARGET_FUNCTIONS, blank_functions, materialize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@functools.cache
+def _scoring_sandbox_unavailable() -> str | None:
+    """Return why this host cannot host the scoring sandbox, or None when it can.
+
+    Only the environment prerequisites ``_sandbox_argv`` checks count (Linux, Bubblewrap,
+    system CPython under /usr and its shared libraries, the pytest runtime). CI's
+    ``actions/setup-python`` interpreter lives outside /usr, so scoring refuses there by
+    design. A preflight that fails on a capable host is a real failure, never a skip.
+    """
+    with tempfile.TemporaryDirectory(prefix="coder-seat-probe-") as tmp:
+        directories = [Path(tmp) / name for name in ("inputs", "runtime", "results")]
+        for directory in directories:
+            directory.mkdir()
+        try:
+            _sandbox_argv(*directories)
+        except RuntimeError as exc:
+            return str(exc)
+    return None
+
+
+@pytest.fixture
+def scoring_sandbox() -> None:
+    """Skip a test that needs real Bubblewrap containment on a host that cannot provide it."""
+    reason = _scoring_sandbox_unavailable()
+    if reason is not None:
+        pytest.skip(f"scoring sandbox unavailable on this host: {reason}")
 
 
 def test_blank_functions_keeps_signature_and_docstring():
@@ -84,6 +114,7 @@ def test_materialize_refuses_workdir_inside_repo(tmp_path):
     }
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_reference_candidate_scores_full_pass(tmp_path):
     pristine = tmp_path / "pristine"
     materialize(REPO_ROOT, pristine)
@@ -91,6 +122,7 @@ def test_reference_candidate_scores_full_pass(tmp_path):
     assert score.deterministic_pass and score.tests_total > 0
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_blanked_candidate_fails_deterministic_checks(tmp_path):
     pristine = tmp_path / "pristine"
     materialize(REPO_ROOT, pristine)
@@ -140,6 +172,7 @@ async def test_missing_usage_is_none_not_zero(tmp_path):
     assert run.input_tokens is None and run.output_tokens is None and run.cost_usd is None
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_offline_run_makes_no_subprocess_for_model_arms(tmp_path, monkeypatch):
     import json
     import os
@@ -213,6 +246,7 @@ async def test_timeout_kills_descendants_holding_the_pipes(tmp_path, monkeypatch
     assert run.failure_reason is not None and run.failure_reason.startswith("timed out")
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_live_run_reports_an_arm_without_models_py(tmp_path, monkeypatch):
     import json
 
@@ -329,6 +363,7 @@ def test_terminal_result_usage_is_not_added_to_the_steps():
     assert _parse_usage(stdout) == (40, 7, 1)
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_scoring_contains_host_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A real candidate cannot reach host secrets, files, imports or loopback sockets."""
     import socket
@@ -397,11 +432,12 @@ def test_scoring_refuses_unavailable_sandbox(
     candidate.write_text(f"from pathlib import Path; Path({str(marker)!r}).touch()")
     original_which = score.shutil.which
     monkeypatch.setattr(score.shutil, "which", lambda name: binary if name == "bwrap" else original_which(name))
-    with pytest.raises(RuntimeError, match="requires Linux|preflight failed"):
+    with pytest.raises(RuntimeError, match="requires Linux|requires system CPython|preflight failed"):
         score_candidate("refused", candidate, pristine)
     assert not marker.exists()
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_scoring_timeout_cannot_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A timeout cannot use a partial or forged passing result."""
     from benchmarks.coder_seat_compare import score
@@ -415,6 +451,7 @@ def test_scoring_timeout_cannot_pass(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert not result.deterministic_pass and result.tests_total == 0
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_sandbox_timeout_kills_detached_descendants(tmp_path: Path) -> None:
     """A setsid child in the scoring namespace stops when its sandbox times out."""
     import subprocess
@@ -465,6 +502,7 @@ def test_junit_reader_rejects_symlinks_and_fifos(tmp_path: Path) -> None:
     assert _junit_counts(host) == (1, 0, 0, 0)
 
 
+@pytest.mark.usefixtures("scoring_sandbox")
 def test_nonzero_pytest_cannot_pass_with_green_junit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A test process that exits abnormally cannot pass from report counts alone."""
     from benchmarks.coder_seat_compare import score
