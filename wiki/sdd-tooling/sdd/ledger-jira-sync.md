@@ -112,10 +112,10 @@ The result appears in the `/sdd-done` report under `jira` and `jira_detail`.
 
 ## Gotchas
 
-- **Duplicate avoidance**: The link event is the primary guard. When two machines push before the shared log syncs, the label search is the second guard. An ambiguous label (more than one match) is an error for the whole group.
-- **"no matching transition"**: When `done_statuses` does not match the Jira workflow, the finish fails. Fix it by setting `done_statuses` to the statuses your workflow accepts, or set `JIRA_WORKFLOW_PATH` to a workflow file that lists them.
-- **Sandboxed `/sdd-done`**: A sandboxed worker cannot reach Jira, so the reconciliation is skipped silently. The host's `/sdd-done` runs it.
-- **Remote ledgers**: `ledger jira push` refuses a remote ledger (exit 2 with "not supported with a remote ledger").
+- **Duplicate avoidance**: The link event is the primary guard. When two machines push before the shared log syncs, the label search is the second guard. An ambiguous Epic label (more than one match) is an error for every issue of that group; an ambiguous Task label is an error for that issue only.
+- **"no matching transition"**: When `done_statuses` does not match the Jira workflow, the finish fails. Fix it by setting `done_statuses` to the statuses your workflow accepts. For a multi-step workflow, `JIRA_WORKFLOW_PATH` declares the ordered statuses to walk, e.g. `Backlog > To Do > Done`.
+- **`/sdd-done` without Jira access**: a Jira failure never fails `/sdd-done` and does not change a `closed` outcome. The report shows it in `jira_detail`, or as `error` outcomes under `jira`. Run `wikitoolkit ledger jira push --close-only` later from a host that can reach Jira.
+- **Remote ledgers**: `ledger jira push` and `ledger jira status` refuse a remote ledger ("not supported with a remote ledger", non-zero exit).
 - **First-run volume**: A full push of ~450 creates runs sequentially. Upgrade to concurrent calls when it becomes routine.
 - **Epic stability**: An issue keeps the Epic it was created under, even when its `feature_id` changes later.
 
