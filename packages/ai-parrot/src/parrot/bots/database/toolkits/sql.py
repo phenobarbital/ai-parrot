@@ -66,8 +66,7 @@ def _is_cte_in_scope(table: exp.Table, name: str, dialect: str) -> bool:
 
     def _defines(ctes: List[exp.Expression]) -> bool:
         return any(
-            cte.args.get("alias") is not None
-            and _resolve_sql_identifier(cte.args["alias"].this, dialect) == name
+            cte.args.get("alias") is not None and _resolve_sql_identifier(cte.args["alias"].this, dialect) == name
             for cte in ctes
         )
 
@@ -150,9 +149,7 @@ class SQLToolkit(DatabaseToolkit):
             return "postgres"
         if db_type == "bq":
             return "bigquery"
-        raise CatalogAccessDenied(
-            f"SQL denied by data catalog: unsupported SQL dialect for {db_type!r}"
-        )
+        raise CatalogAccessDenied(f"SQL denied by data catalog: unsupported SQL dialect for {db_type!r}")
 
     def _qualify_unqualified_tables(self, sql: str, dialect: str) -> str:
         """Qualify unqualified physical tables with ``self.primary_schema`` without touching CTEs."""
@@ -290,9 +287,7 @@ class SQLToolkit(DatabaseToolkit):
 
         if allowed_tables is not None:
             merged = {
-                key: meta
-                for key, meta in merged.items()
-                if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables
+                key: meta for key, meta in merged.items() if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables
             }
 
         if not merged:
@@ -350,10 +345,7 @@ class SQLToolkit(DatabaseToolkit):
                 required=Completeness.FULL,
             )
             if cached is not None:
-                if (
-                    allowed_tables is not None
-                    and f"{cached.schema}.{cached.tablename}".lower() not in allowed_tables
-                ):
+                if allowed_tables is not None and f"{cached.schema}.{cached.tablename}".lower() not in allowed_tables:
                     return None
                 return cached
 
@@ -420,11 +412,7 @@ class SQLToolkit(DatabaseToolkit):
                     resolved.append(full)
 
         if allowed_tables is not None:
-            resolved = [
-                meta
-                for meta in resolved
-                if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables
-            ]
+            resolved = [meta for meta in resolved if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables]
 
         if not resolved:
             return (
@@ -460,10 +448,7 @@ class SQLToolkit(DatabaseToolkit):
                     ref_column = fk.get("ref_column")
                     if not (column and ref_schema and ref_table and ref_column):
                         continue
-                    if (
-                        allowed_tables is not None
-                        and f"{ref_schema}.{ref_table}".lower() not in allowed_tables
-                    ):
+                    if allowed_tables is not None and f"{ref_schema}.{ref_table}".lower() not in allowed_tables:
                         continue
                     join_path_lines.append(
                         f"JOIN PATHS: {meta.schema}.{meta.tablename}.{column} -> "

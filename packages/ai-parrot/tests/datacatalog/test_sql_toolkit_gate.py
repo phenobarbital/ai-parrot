@@ -605,9 +605,7 @@ async def test_prompt_discovery_and_system_prompt_respect_catalog() -> None:
     toolkit._search_in_database = AsyncMock(  # type: ignore[method-assign]
         return_value=[_meta("public", "orders"), _meta("public", "secret")]
     )
-    toolkit._introspect_table_full = AsyncMock(  # type: ignore[method-assign]
-        side_effect=lambda s, t: _meta(s, t)
-    )
+    toolkit._introspect_table_full = AsyncMock(side_effect=lambda s, t: _meta(s, t))  # type: ignore[method-assign]
 
     bind_caller(_pctx("alice", "epson"))
     discovered = await toolkit.search_schema("public")
@@ -617,7 +615,9 @@ async def test_prompt_discovery_and_system_prompt_respect_catalog() -> None:
     # Build system prompt via DatabaseAgent.create_system_prompt with filtered toolkit context.
     agent = DatabaseAgent.__new__(DatabaseAgent)
     builder = MagicMock()
-    builder.build = MagicMock(side_effect=lambda ctx: f"PROMPT:{ctx.get('schema_summary', '')}:{ctx.get('user_context', '')}")
+    builder.build = MagicMock(
+        side_effect=lambda ctx: f"PROMPT:{ctx.get('schema_summary', '')}:{ctx.get('user_context', '')}"
+    )
     agent._prompt_builder = builder
 
     prompt = await DatabaseAgent.create_system_prompt(

@@ -156,9 +156,7 @@ class DatabaseToolkit(AbstractToolkit, ABC):
             )
         # Normalize catalog binding before super().__init__ exposes any tool.
         self.data_catalog: Any = (
-            TRUSTED_INTERNAL
-            if data_catalog is TRUSTED_INTERNAL
-            else DataCatalog.from_config(data_catalog)
+            TRUSTED_INTERNAL if data_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(data_catalog)
         )
         self.catalog_connection: Optional[str] = catalog_connection
         super().__init__(**kwargs)
@@ -200,9 +198,7 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         if catalog is TRUSTED_INTERNAL:
             return None
         if catalog is None:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: no data catalog configured"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
         if not isinstance(catalog, DataCatalog):
             catalog = DataCatalog.from_config(catalog)
         return await catalog.resolve(current_caller())
