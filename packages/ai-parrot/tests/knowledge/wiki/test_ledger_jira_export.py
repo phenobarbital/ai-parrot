@@ -6,6 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -15,6 +16,8 @@ from parrot.knowledge.wiki.ledger.index import LedgerIndex
 from parrot.knowledge.wiki.ledger.jira_export import (
     UNASSIGNED_GROUP,
     JiraSyncUnavailable,
+    JiraToolkitWriter,
+    build_writer,
     group_label,
     issue_label,
     plan_sync,
@@ -542,6 +545,128 @@ async def test_second_clone_does_not_duplicate(tmp_path: Path, settings: JiraSyn
     rows_two = {r["issue_id"]: r for r in await clone_two.list_issues()}
     assert rows_one[a1]["jira"] == rows_two[a2]["jira"]
     assert rows_one[b1]["jira"] == rows_two[b2]["jira"]
+
+
+def _stub_toolkit() -> MagicMock:
+    toolkit = MagicMock()
+    toolkit.jira_search_issues = AsyncMock(return_value={"status": "empty", "data": {"total": 0, "issues": []}})
+    toolkit.jira_create_issue = AsyncMock(return_value={"ok": True, "key": "PROJ-7"})
+    toolkit.jira_add_comment = AsyncMock(return_value={})
+    toolkit.jira_transition_to = AsyncMock(return_value={})
+    return toolkit
+
+
+async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
+    from parrot_tools.jiratoolkit import JiraAuthenticationError
+
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    assert await writer.find_by_label("ledger-issue-abc") == []
+    assert toolkit.jira_search_issues.await_args.kwargs["jql"] == (
+        'project = "PROJ" AND labels = "ledger-issue-abc"'
+    )
+
+    key = await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key="PROJ-1")
+    assert key == "PROJ-7"
+    assert toolkit.jira_create_issue.await_args.kwargs["parent"] == "PROJ-1"
+
+    finish_call_start = len(toolkit.mock_calls)
+    toolkit.jira_transition_to.side_effect = [ValueError("x"), {}]
+    assert await writer.finish("PROJ-7", ["Done", "Resolved"], "closed") == "Resolved"
+    toolkit.jira_add_comment.assert_awaited_once_with("PROJ-7", "closed")
+    assert [call[0] for call in toolkit.mock_calls[finish_call_start:]] == [
+        "jira_add_comment",
+        "jira_transition_to",
+        "jira_transition_to",
+    ]
+    assert [call.args for call in toolkit.jira_transition_to.await_args_list] == [
+        ("PROJ-7", "Done"),
+        ("PROJ-7", "Resolved"),
+    ]
+
+    toolkit.jira_add_comment.reset_mock()
+    toolkit.jira_transition_to.reset_mock(side_effect=True)
+    toolkit.jira_transition_to.side_effect = [ValueError("x"), ValueError("y")]
+    assert await writer.finish("PROJ-7", ["Done", "Resolved"], "closed again") is None
+    toolkit.jira_add_comment.assert_awaited_once_with("PROJ-7", "closed again")
+
+    toolkit.jira_search_issues.return_value = {"status": "error", "message": "search failed"}
+    with pytest.raises(RuntimeError, match="search failed"):
+        await writer.find_by_label("ledger-issue-abc")
+
+    toolkit.jira_search_issues.side_effect = JiraAuthenticationError("bad token")
+    with pytest.raises(JiraSyncUnavailable, match="bad token"):
+        await writer.find_by_label("ledger-issue-abc")
+
+    toolkit.jira_create_issue.side_effect = JiraAuthenticationError("create auth")
+    with pytest.raises(JiraSyncUnavailable, match="create auth"):
+        await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
+
+    toolkit.jira_add_comment.side_effect = JiraAuthenticationError("comment auth")
+    with pytest.raises(JiraSyncUnavailable, match="comment auth"):
+        await writer.finish("PROJ-7", ["Done"], "closed")
+
+    toolkit.jira_add_comment.side_effect = None
+    toolkit.jira_transition_to.side_effect = JiraAuthenticationError("transition auth")
+    with pytest.raises(JiraSyncUnavailable, match="transition auth"):
+        await writer.finish("PROJ-7", ["Done"], "closed")
+
+
+async def test_push_parent_field_custom() -> None:
+    settings = JiraSyncSettings(project="PROJ", parent_field="customfield_10014")
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    assert (
+        await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key="PROJ-1")
+        == "PROJ-7"
+    )
+    kwargs = toolkit.jira_create_issue.await_args.kwargs
+    assert kwargs["fields"] == {"customfield_10014": "PROJ-1"}
+    assert "parent" not in kwargs
+
+
+async def test_toolkit_writer_create_requires_key(settings: JiraSyncSettings) -> None:
+    toolkit = _stub_toolkit()
+    toolkit.jira_create_issue.return_value = {"ok": True}
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    with pytest.raises(RuntimeError, match="did not include a key"):
+        await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
+
+
+def test_build_writer_missing_tools(monkeypatch: pytest.MonkeyPatch, settings: JiraSyncSettings) -> None:
+    monkeypatch.setitem(sys.modules, "parrot_tools.jiratoolkit", None)
+    with pytest.raises(JiraSyncUnavailable, match="ai-parrot-tools"):
+        build_writer(settings)
+
+
+def test_build_writer_missing_credentials(monkeypatch: pytest.MonkeyPatch, settings: JiraSyncSettings) -> None:
+    import parrot_tools.jiratoolkit
+
+    class _MissingCredentialsToolkit:
+        jira = None
+        _auth_error = "no token"
+
+        def __init__(self, *, default_project: str) -> None:
+            assert default_project == "PROJ"
+
+    monkeypatch.setattr(parrot_tools.jiratoolkit, "JiraToolkit", _MissingCredentialsToolkit)
+    with pytest.raises(JiraSyncUnavailable, match="no token"):
+        build_writer(settings)
+
+
+def test_build_writer_rejected_credentials(monkeypatch: pytest.MonkeyPatch, settings: JiraSyncSettings) -> None:
+    import parrot_tools.jiratoolkit
+
+    def _reject_credentials(*, default_project: str) -> None:
+        assert default_project == "PROJ"
+        raise parrot_tools.jiratoolkit.JiraAuthenticationError("401 Unauthorized")
+
+    monkeypatch.setattr(parrot_tools.jiratoolkit, "JiraToolkit", _reject_credentials)
+    with pytest.raises(JiraSyncUnavailable, match="rejected.*401 Unauthorized"):
+        build_writer(settings)
 
 
 def test_import_does_not_load_parrot_tools_or_jira() -> None:
