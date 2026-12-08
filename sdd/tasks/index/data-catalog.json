@@ -131,7 +131,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -143,8 +143,9 @@
       "parallelism_notes": "Per-caller catalog resolution and SQL authorization: TASK-6218: consume packages/ai-parrot/src/parrot/datacatalog/models.py, packages/ai-parrot/src/parrot/datacatalog/__init__.py; TASK-6219: consume packages/ai-parrot/src/parrot/datacatalog/caller.py; TASK-6220: consume packages/ai-parrot/src/parrot/datacatalog/store.py, packages/ai-parrot/src/parrot/datacatalog/pg.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6221-catalog-resolution.md"
+      "completed_at": "2026-12-08T02:55:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6221-catalog-resolution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6222",

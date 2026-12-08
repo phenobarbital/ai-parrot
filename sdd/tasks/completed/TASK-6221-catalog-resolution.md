@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -415,4 +415,15 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+
+- Task: TASK-6221
+- Feature: data-catalog
+- Implementation SHA: 245e934c095d032119e8baed9ff2b0161f1e889e
+- Closed at (UTC): 2026-12-08T02:55:59+00:00
+- Fix commits: 245e934c095d032119e8baed9ff2b0161f1e889e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 510.9s · Tokens: n/a · feedback coder-feedback:64042a70fae7e7cac09bf20d (SQL gate bypasses fixed in 245e934c09; test_catalog 25 passed) |
