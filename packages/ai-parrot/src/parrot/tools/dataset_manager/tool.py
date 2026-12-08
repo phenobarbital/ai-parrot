@@ -2594,6 +2594,10 @@ class DatasetManager(AbstractToolkit):
                         is_active=ds.is_active,
                         **common,
                     )
+                if (ds.metadata or {}).get("catalog_entry_id") and ds.name in self._datasets:
+                    source = self._datasets[ds.name].source
+                    if hasattr(source, "catalog_confined"):
+                        source.catalog_confined = True
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
                 name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")

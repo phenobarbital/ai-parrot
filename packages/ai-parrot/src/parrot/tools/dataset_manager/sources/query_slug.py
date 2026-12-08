@@ -177,6 +177,9 @@ class QuerySlugSource(DataSource):
             self.logger.debug("prefetch_schema failed for slug '%s': %s", self.slug, e)
             return {}
 
+    #: Set for datasets registered from the data catalog (FEAT-988).
+    catalog_confined: bool = False
+
     async def fetch(self, **params) -> pd.DataFrame:
         """Execute the QuerySource (or MultiQS) and return a DataFrame.
 
@@ -198,6 +201,10 @@ class QuerySlugSource(DataSource):
             RuntimeError: If QS/MultiQS fails or returns no DataFrame.
         """
         force_refresh = params.pop("force_refresh", False)
+        if self.catalog_confined:
+            from parrot.datacatalog.confine import check_model_conditions
+
+            check_model_conditions(params, self._permanent_filter)
         if force_refresh:
             params["refresh"] = True
         # Merge: permanent filter overwrites runtime params

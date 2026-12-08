@@ -680,6 +680,9 @@ class TableSource(DataSource):
             )
         return ""
 
+    #: Set for datasets registered from the data catalog (FEAT-988).
+    catalog_confined: bool = False
+
     async def fetch(self, sql: Optional[str] = None, **params) -> pd.DataFrame:
         """Execute a SQL query against the registered table.
 
@@ -774,6 +777,12 @@ class TableSource(DataSource):
         # Inject permanent filter as WHERE/AND conditions
         if self._permanent_filter:
             sql = self._inject_permanent_filter(sql)
+
+        if self.catalog_confined:
+            # The checks above are heuristics; a catalog dataset needs a parsed guarantee.
+            from parrot.datacatalog.confine import confine_table_sql
+
+            sql = confine_table_sql(sql, table=self.table, driver=self.driver, filters=self._permanent_filter)
 
         logger.info("TableSource('%s') executing SQL: %s", self.table, sql)
         df = await self._run_query(sql)

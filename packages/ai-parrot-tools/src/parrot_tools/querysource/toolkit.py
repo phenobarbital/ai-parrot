@@ -19,6 +19,7 @@ import pandas as pd
 
 from parrot.datacatalog.caller import bind_caller
 from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.confine import check_model_conditions
 from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.tools.config_schema import ConfigOption
 from parrot.tools.toolkit import AbstractToolkit  # verified: packages/ai-parrot/src/parrot/tools/toolkit.py:206
@@ -80,43 +81,6 @@ _MAX_INLINE_ROWS = 500
 _UNSAFE_REQUEST_KEYS = ("slug", "query", "raw_query", "tenant", "remote", "worker", "pre-hook", "post-hook")
 # Step keys that run SQL or reach hosts the catalog never authorized.
 _UNSAFE_STEP_KEYS = ("remote", "worker", "pre-hook", "post-hook")
-
-
-# Parser options that rewrite the WHERE clause or the statement itself.
-_RAW_OPTION_KEYS = frozenset({"where_cond", "filter_options", "qry_options"})
-# Parser options copied into the statement text; under a catalog they may only name columns.
-_PROJECTION_KEYS = frozenset({"fields", "grouping", "group_by", "ordering", "order_by"})
-_COLUMN_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?( +(asc|desc))?$", re.IGNORECASE)
-
-
-def _bare_column(key: str) -> str:
-    """Reduce a filter key to the column it constrains (operator suffixes and qualifiers removed)."""
-    return re.sub(r"[^a-z0-9_]", "", key.lower().rsplit(".", 1)[-1])
-
-
-def _check_model_request(value: Any, columns: frozenset[str], *, top: bool) -> None:
-    """Refuse model input that could replace a tenant filter or put SQL into the statement.
-
-    At the top level an exact tenant column is tolerated, because the forced value overwrites it.
-    """
-    if isinstance(value, Mapping):
-        for key, nested in value.items():
-            name = str(key)
-            if name in _RAW_OPTION_KEYS and nested:
-                raise CatalogAccessDenied(f"Query slug denied by data catalog: '{name}' is not allowed")
-            if name in _PROJECTION_KEYS and nested:
-                items = nested.split(",") if isinstance(nested, str) else nested
-                if not isinstance(items, (list, tuple)) or not all(
-                    isinstance(item, str) and _COLUMN_RE.match(item.strip()) for item in items
-                ):
-                    raise CatalogAccessDenied(f"Query slug denied by data catalog: '{name}' accepts only column names")
-                continue
-            if _bare_column(name) in columns and not (top and name in columns):
-                raise CatalogAccessDenied("Query slug denied by data catalog: the tenant filter cannot be overridden")
-            _check_model_request(nested, columns, top=False)
-    elif isinstance(value, (list, tuple)):
-        for nested in value:
-            _check_model_request(nested, columns, top=False)
 
 
 def _merge_forced(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
@@ -919,9 +883,9 @@ class QuerysourceToolkit(AbstractToolkit):
         return {node: by_slug[referenced] for node, referenced in slug_nodes.items()}
 
     def _assert_model_request(self, request: Mapping[str, Any], forced: Iterable[str]) -> None:
-        """Apply :func:`_check_model_request` unless the instance is trusted internal code."""
+        """Apply :func:`check_model_conditions` unless the instance is trusted internal code."""
         if self.data_catalog is not TRUSTED_INTERNAL:
-            _check_model_request(request, frozenset(column.lower() for column in forced), top=True)
+            check_model_conditions(request, forced)
 
     def _assert_model_pipeline(self, pipeline: Mapping[str, Any], forced: Iterable[str]) -> None:
         """Check every query step of a model-supplied pipeline."""
