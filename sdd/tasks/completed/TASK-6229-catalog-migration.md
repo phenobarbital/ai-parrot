@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -314,4 +314,15 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+
+- Task: TASK-6229
+- Feature: data-catalog
+- Implementation SHA: 4b5aa29d666856fdc511afb68c9d33f89ccb6bea
+- Closed at (UTC): 2026-12-08T02:18:07+00:00
+- Fix commits: 4b5aa29d666856fdc511afb68c9d33f89ccb6bea
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 203.7s · Tokens: 912372/7484 · feedback coder-feedback:d1fd4199f4efd0ebda67149f (removed vacuous mock assertions in 4b5aa29d66; test module 2 passed) · packaging suite staleness: issue:f68859f15d43 |
