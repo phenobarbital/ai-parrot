@@ -484,27 +484,15 @@ class PostgresToolkit(SQLToolkit):
             )
         matches = available[real_key]
 
-        if any(item.entry.tenant_key is None for item in matches):
+        constraint = view.tenant_constraint(
+            driver=self._get_asyncdb_driver(),
+            connection_env=getattr(self, "catalog_connection", None),
+            table=real_key,
+            matches=matches,
+        )
+        if constraint is None:
             return schema, table_name, meta, None
-
-        tenant_keys = {item.entry.tenant_key for item in matches}
-        if len(tenant_keys) != 1:
-            raise CatalogAccessDenied(f"{type(self).__name__} denied: ambiguous tenant key for global template table")
-        tenant_key = tenant_keys.pop()
-        if tenant_key is None:
-            return schema, table_name, meta, None
-        try:
-            self._validate_identifier(tenant_key)
-        except ValueError as exc:
-            raise CatalogAccessDenied(f"{type(self).__name__} denied: invalid tenant key configured for table") from exc
-
-        tenants = tuple(sorted({item.tenant for item in matches if item.tenant is not None}))
-        if not tenants:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: effective tenant is required for global template table"
-            )
-
-        return schema, table_name, meta, (tenant_key, tenants)
+        return schema, table_name, meta, (constraint[0], tuple(constraint[1]))
 
     def _enforce_write_tenant(
         self,

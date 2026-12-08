@@ -6,7 +6,7 @@ import pytest
 
 from parrot.datacatalog.catalog import CatalogView, DataCatalog
 from parrot.datacatalog.caller import CallerScope
-from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentiality
+from parrot.datacatalog.models import CatalogAccessDenied, CatalogEntry, CatalogGrant, Confidentiality
 from parrot.datacatalog.store import InMemoryCatalogStore
 
 
@@ -391,3 +391,44 @@ async def test_cross_path_matrix() -> None:
     assert [item.exposed_name for item in epson.entries] == ["orders", "regions"]
     assert [item.exposed_name for item in multi_tenant.entries] == ["epson.orders", "regions"]
     assert [item.exposed_name for item in narrowed.entries] == ["orders", "regions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dialect", "query"),
+    [
+        ("mysql", "SELECT * FROM public.orders /*!UNION SELECT * FROM public.secret*/"),
+        ("duckdb", "SELECT * FROM public.orders, read_csv('/etc/passwd')"),
+        ("duckdb", "SELECT * FROM public.orders, read_parquet('/tmp/x')"),
+        ("clickhouse", "SELECT * FROM public.orders WHERE 1 IN public.secret"),
+        ("tsql", "SELECT * FROM public.orders SHUTDOWN"),
+        ("postgres", "SELECT * FROM public.orders FOR UPDATE"),
+        ("postgres", 'SELECT * FROM "public.orders"'),
+    ],
+)
+async def test_authorize_sql_denies_review_bypasses(dialect: str, query: str) -> None:
+    orders = _table_entry("orders", "public.orders", connection_env=None)
+    view = await DataCatalog(await _saved_store(orders)).resolve(CallerScope.anonymous_caller())
+
+    with pytest.raises(CatalogAccessDenied):
+        view.authorize_sql(query, driver="pg", dialect=dialect, connection_env=None)
+
+
+@pytest.mark.asyncio
+async def test_tenant_entry_never_drops_a_shared_table_filter() -> None:
+    """A tenant-owned entry without ``tenant_key`` only adds its owner to the filtered tenants."""
+    template = _table_entry("orders", "public.orders", connection_env=None, tenant_key="program_slug")
+    own = _table_entry(
+        "epson_orders",
+        "public.orders",
+        tenant="epson",
+        confidentiality=Confidentiality.INTERNAL,
+        connection_env=None,
+    )
+    catalog = DataCatalog(await _saved_store(template, own))
+
+    for tenants, absent in ((frozenset({"epson"}), "hisense"), (frozenset({"epson", "acme"}), "hisense")):
+        view = await catalog.resolve(CallerScope("user", tenants))
+        sql = view.authorize_sql("SELECT * FROM public.orders", driver="pg", dialect="postgres", connection_env=None)
+        assert "program_slug IN" in sql
+        assert absent not in sql
