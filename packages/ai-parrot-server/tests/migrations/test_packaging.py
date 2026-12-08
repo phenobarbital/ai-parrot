@@ -2,7 +2,7 @@
 
 Tests verify that:
 - Core+server wheels build and install together
-- All ten runtime SQL/check files load (5 bots + 5 server sets)
+- Every runtime SQL/check pair loads (6 bots + 6 server sets)
 - No checkout fallback/handler imports occur
 - Missing resources fail clearly with proper error messages
 """
@@ -72,7 +72,7 @@ def wheels(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
 
 
 def test_server_wheel_has_migration_entry_points(wheels: tuple[Path, Path]) -> None:
-    """Verify the server wheel contains all five migration entry points."""
+    """Verify the server wheel contains all six migration entry points."""
     _core_wheel, server_wheel = wheels
 
     with zipfile.ZipFile(server_wheel, "r") as whl:
@@ -82,11 +82,12 @@ def test_server_wheel_has_migration_entry_points(wheels: tuple[Path, Path]) -> N
         entry_points_content = whl.read(entry_points_files[0]).decode("utf-8")
         assert "[parrot.migrations]" in entry_points_content
 
-        # Check all five server sets
+        # Check all six server sets
         expected_sets = [
             "ui_surfaces",
             "crew_definitions",
             "metric_definitions",
+            "data_catalog",
             "recipes",
             "scheduler",
         ]
@@ -105,6 +106,8 @@ def test_server_wheel_contains_sql_files(wheels: tuple[Path, Path]) -> None:
         "parrot/server/migrations/sql/crew_definitions/001_baseline.check.sql",
         "parrot/server/migrations/sql/metric_definitions/001_baseline.sql",
         "parrot/server/migrations/sql/metric_definitions/001_baseline.check.sql",
+        "parrot/server/migrations/sql/data_catalog/001_baseline.sql",
+        "parrot/server/migrations/sql/data_catalog/001_baseline.check.sql",
         "parrot/server/migrations/sql/recipes/001_baseline.sql",
         "parrot/server/migrations/sql/recipes/001_baseline.check.sql",
         "parrot/server/migrations/sql/scheduler/001_baseline.sql",
@@ -119,18 +122,18 @@ def test_server_wheel_contains_sql_files(wheels: tuple[Path, Path]) -> None:
 
 
 def test_combined_environment_discovers_all_sets() -> None:
-    """Verify all six sets are discovered (bots + 5 server)."""
+    """Verify all seven sets are discovered (bots + 6 server)."""
     sets = discover_sets()
     set_names = sorted([s.name for s in sets])
 
-    expected_sets = ["bots", "crew_definitions", "metric_definitions", "recipes", "scheduler", "ui_surfaces"]
+    expected_sets = ["bots", "crew_definitions", "data_catalog", "metric_definitions", "recipes", "scheduler", "ui_surfaces"]
 
     assert set_names == expected_sets, f"Expected {expected_sets}, got {set_names}"
-    assert len(sets) == 6, f"Expected 6 sets, got {len(sets)}"
+    assert len(sets) == 7, f"Expected 7 sets, got {len(sets)}"
 
 
-def test_all_ten_migration_files_load() -> None:
-    """Verify all ten runtime SQL/check files load with correct checksums."""
+def test_all_migration_files_load() -> None:
+    """Verify every runtime SQL/check pair loads with correct checksums."""
     total_migrations = 0
 
     for migration_set in discover_sets():
@@ -146,8 +149,8 @@ def test_all_ten_migration_files_load() -> None:
             assert sql_checksum == m.checksum, f"SQL checksum mismatch for {m.migration_set}/{m.filename}"
             assert check_checksum == m.check_checksum, f"Check checksum mismatch for {m.migration_set}/{m.filename}"
 
-    # 5 bots + 5 server = 10 total
-    assert total_migrations == 10, f"Expected 10 migrations, got {total_migrations}"
+    # 6 bots + 6 server = 12 total
+    assert total_migrations == 12, f"Expected 12 migrations, got {total_migrations}"
 
 
 def test_server_sets_have_correct_packages() -> None:
@@ -172,6 +175,7 @@ def test_server_sets_have_expected_tables() -> None:
         "ui_surfaces": ("navigator.ui_surfaces", "navigator.ui_surface_shares"),
         "crew_definitions": ("navigator.crew_definitions",),
         "metric_definitions": ("navigator.metric_definitions",),
+        "data_catalog": ("navigator.data_catalog",),
         "recipes": ("navigator.infographic_recipes",),
         "scheduler": ("navigator.service_scheduler",),
     }
@@ -235,6 +239,7 @@ def test_server_sets_are_fixed_metadata() -> None:
         providers.ui_surfaces_set,
         providers.crew_definitions_set,
         providers.metric_definitions_set,
+        providers.data_catalog_set,
         providers.recipes_set,
         providers.scheduler_set,
     ]
