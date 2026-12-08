@@ -92,7 +92,7 @@ asking it sees Epson finance data and nothing else. Adding a dataset is a row, n
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c70fc5c245de5d35c1c54e0f6750c4e8045db62e4b537ad8d5ef080834e2464e evaluation_digest=sha256:43056e47d9c44ef78048637c93d366606da4eeaadd42438768d1b46825838cea rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ab7c9b32be42aede7faf801f2fd18d48782c669697f341bc9823b648bac06b7c evaluation_digest=sha256:bfaf49a133011becb90062c3e7ad5e3c7bb4c839a73f381266004995ea18f005 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -454,6 +454,12 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       from RESTRICTED down and returns the first allowed level. Returns PUBLIC for an anonymous
       caller, when no level is allowed, when navigator-auth cannot be imported, and on any
       evaluator error (logged at WARNING). Never fails open.
+
+      A ``DataCatalog`` built with NO resolver (a process without a PBAC runtime, such as a
+      logged-in ``parrot mcp-local``) does not use this class: an authenticated caller gets
+      ``DataCatalog.authenticated_clearance`` (default INTERNAL, ``DATA_CATALOG_DEFAULT_CLEARANCE``)
+      and an anonymous caller gets PUBLIC. A resolver that is configured and fails still
+      answers PUBLIC.
       """
       def __init__(self, evaluator: Any) -> None: ...
       async def clearance(self, caller: CallerScope) -> Confidentiality: ...
@@ -507,7 +513,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
       entries, never a decision about one caller.
       """
       def __init__(self, store: CatalogStore, *, grant: CatalogGrant | None = None,
-                   clearance: ClearanceResolver | None = None, ttl: float = 30.0) -> None: ...
+                   clearance: ClearanceResolver | None = None, ttl: float = 30.0,
+                   authenticated_clearance: Confidentiality = Confidentiality.INTERNAL) -> None: ...
 
       @classmethod
       def from_config(cls, value: "DataCatalog | CatalogGrant | dict | None") -> "DataCatalog | None":
@@ -592,11 +599,18 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
           """``get()``, ``guard.assert_allowed()``, then the view rule:
           - trusted: allowed.
           - no catalog: ``CatalogAccessDenied``.
-          - the view has an entry for ``(slug, source_tenant=tenant)``: allowed.
-          - no entry, slug not catalogued at all, ``allow_uncataloged``: allowed, logged at WARNING
-            with slug and program (never the caller's data).
+          - the view has an entry for ``(slug, source_tenant=tenant)``: allowed, provided the
+            slug's own tenant agrees — for an entry with a fixed tenant,
+            ``record.program_slug == entry.tenant``; a mismatch is denied and logged at WARNING
+            (the entry is misfiled).
+          - no entry, slug not catalogued at all, ``allow_uncataloged``: allowed only when
+            ``record.program_slug`` is in ``programs`` AND, for a caller with a session, in the
+            caller's effective tenants; logged at WARNING with slug and program (never data).
           - otherwise ``CatalogAccessDenied``.
-          A non-``None`` ``tenant`` must be in the caller's effective tenants."""
+          A non-``None`` ``tenant`` must be in the caller's effective tenants.
+          The tenant of a slug is its ``program_slug`` attribute (verified: catalog.py:65; equal
+          to the store schema for tenant stores, catalog.py:55). The tenant prefix some slug
+          names carry is a naming convention and is never read for authorization."""
 
       async def list(self, *, search: str | None, program: str | None, limit: int,
                      tenant: str | None = None) -> list[SlugRecord]:  # verified: catalog.py:208
@@ -812,6 +826,8 @@ Totals: 13 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single ch
 | `test_catalog_cache_is_not_per_caller` | M4 | two callers with different clearance share cached rows and get different views |
 | `test_slug_gate_matrix` | M5 | trusted / no catalog / visible / catalogued-not-visible / uncatalogued with and without the flag |
 | `test_slug_list_filtered` | M5 | listing shows only view slugs |
+| `test_slug_tenant_is_program_slug` | M5 | entry tenant ≠ `program_slug` denied; a slug named `epson_x` owned by another program is not granted to Epson; uncatalogued slug outside the caller's tenants denied even with the flag |
+| `test_clearance_without_resolver` | M2, M4 | no resolver: authenticated → `internal`, anonymous → `public`; failing resolver → `public` |
 | `test_allow_uncataloged_requires_programs` | M5 | constructor raises |
 | `test_model_tenant_argument_checked` | M5 | a `tenant` outside the caller's set is denied |
 | `test_pipeline_raw_nodes_refused_under_catalog` | M5 | raw SQL, external sources, files |
@@ -885,7 +901,8 @@ def analyst_caller() -> CallerScope:  # tenants {epson, hisense}
       YAML toolkit file or a JSON body.
 - [ ] AC 4. A missing permission context yields the anonymous caller, never an error and never full access.
 - [ ] AC 5. An active tenant outside the caller's tenants yields an empty view.
-- [ ] AC 6. Clearance is PUBLIC whenever PBAC cannot answer.
+- [ ] AC 6. Clearance is PUBLIC whenever a configured PBAC resolver cannot answer, and for every anonymous
+      caller. With no resolver configured, an authenticated caller gets the fixed level (default `internal`).
 - [ ] AC 7. Clearance uses `datasource:catalog:<level>`, not the `dataset` resource type.
 - [ ] AC 8. `(tenant, name)` is unique, and a global name is unique among global entries.
 - [ ] AC 9. The Pg store binds every value as a parameter.
@@ -903,6 +920,8 @@ def analyst_caller() -> CallerScope:  # tenants {epson, hisense}
 - [ ] AC 18. `allow_uncataloged` is off by default, requires `programs`, logs every use, and never admits a
       slug that is catalogued but not visible.
 - [ ] AC 19. A `tenant` argument written by the model is checked against the caller's tenants.
+- [ ] AC 19b. A slug's tenant is its `program_slug`; an entry whose fixed tenant differs from it is denied,
+      and the slug-name prefix is never used to authorize.
 - [ ] AC 20. Under a catalog, raw SQL nodes, external sources and files in pipelines are refused.
 - [ ] AC 21. `MetricsToolkit`'s internal QuerySource path is gated.
 - [ ] AC 22. The mcp-local template ships with `allow_write: false` and `allow_raw_sql: false`.
@@ -1187,7 +1206,7 @@ None. `sqlglot`, `asyncdb`, `navigator-auth` and `pydantic` are already used by 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
 | M4 | TTL cache instead of invalidation | a revocation takes up to 30 s per worker | revocation latency is reported as a problem |
-| M5 | a global template forces the tenant condition to the whole effective tenant set | a two-tenant caller gets both tenants' rows from one slug call | callers need per-tenant slug calls (then expose `<tenant>.<slug>` aliases) |
+| M5 | a global-template slug (entry tenant NULL with `tenant_key`) forces the tenant condition to the whole effective tenant set. Ordinary slugs are not affected: each belongs to one tenant through `program_slug` | a two-tenant caller gets both tenants' rows from one call of a template slug | callers need per-tenant calls of a template (then expose `<tenant>.<slug>` aliases) |
 | M6 | no migration flag for the SQL toolkits | every table must be catalogued before upgrade | a deployment cannot catalogue in one step |
 
 ---
@@ -1212,7 +1231,7 @@ None. `sqlglot`, `asyncdb`, `navigator-auth` and `pydantic` are already used by 
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c70fc5c245de5d35c1c54e0f6750c4e8045db62e4b537ad8d5ef080834e2464e evaluation_digest=sha256:43056e47d9c44ef78048637c93d366606da4eeaadd42438768d1b46825838cea rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ab7c9b32be42aede7faf801f2fd18d48782c669697f341bc9823b648bac06b7c evaluation_digest=sha256:bfaf49a133011becb90062c3e7ad5e3c7bb4c839a73f381266004995ea18f005 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1270,10 +1289,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/data-catalog.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:43056e47d9c44ef78048637c93d366606da4eeaadd42438768d1b46825838cea",
+  "evaluation_digest": "sha256:bfaf49a133011becb90062c3e7ad5e3c7bb4c839a73f381266004995ea18f005",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c70fc5c245de5d35c1c54e0f6750c4e8045db62e4b537ad8d5ef080834e2464e",
+  "input_digest": "sha256:ab7c9b32be42aede7faf801f2fd18d48782c669697f341bc9823b648bac06b7c",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1327,22 +1346,19 @@ Coverage:
 - [ ] Q1. Does `DatabaseAgent.create_system_prompt` inject table names outside `search_schema`? AC 29 requires
   the answer to be "none outside the view"; the M6 task reads `bots/database/agent.py:548` first and, if it
   does, filters that surface too. — *Owner: spec author (M6 task)*
-- [ ] Q2. Semantic layer: its two `Executor`s get `TRUSTED_INTERNAL`, because the semantic
-  `GovernancePipeline` already authorizes compiled SQL and is a non-goal here. Confirm, or require semantic
-  SQL to pass the catalog table check as well. — *Owner: Jesus Lara*
-- [ ] Q3. In QuerySource a global template forces the tenant condition to all of the caller's effective
-  tenants in one call (§7 Known Shortcuts), while DatasetManager exposes one dataset per tenant. Confirm, or
-  ask for `<tenant>.<slug>` aliases in QuerySource too. — *Owner: Jesus Lara*
-- [ ] Q4. The Postgres store is in core (`parrot/datacatalog/pg.py`), not in the server package as the
-  proposal listed, so that the toolkits and `parrot mcp-local` can read the catalog without the server.
-  Confirm. — *Owner: Jesus Lara*
-- [ ] Q5. A caller with a session in a process with no PBAC evaluator (for example a logged-in
-  `parrot mcp-local`) gets clearance `public`. Confirm, or name a default level for authenticated callers.
-  — *Owner: Jesus Lara*
-- [ ] Q6. `QuerysourceToolkit.config_options("programs")` (`toolkit.py:139`) lists every program slug to
-  Agent Studio authors through `SlugCatalog.list_programs`, which bypasses the guard. It is a configuration
-  surface, not a data path, and is not changed here. Decide whether it should be limited to the author's
-  tenants. — *Owner: Jesus Lara*
+- [x] Q2. Semantic layer executors — *Resolved by owner, 2026-12-08*: "por ahora la capa semántica con su
+  propio pipeline de gobierno". Its two `Executor`s get `TRUSTED_INTERNAL`.
+- [x] Q3. Tenant of a slug in QuerySource — *Resolved by owner, 2026-12-08, plus research*: a slug carries a
+  tenant attribute, and the tenant prefix in slug names is "más convención que norma". The attribute is
+  `SlugRecord.program_slug` (`querysource/catalog.py:65`); the gate authorizes on it and never on the name
+  prefix (§3 M5, AC 19b). Ordinary slugs are therefore per tenant already; only global-template slugs use the
+  forced tenant set (§7 Known Shortcuts).
+- [x] Q4. Postgres store placement — *Resolved by owner, 2026-12-08*: "correcto, en core".
+- [x] Q5. Clearance without a PBAC runtime — *Resolved by owner, 2026-12-08*: "fijar un nivel para usuario
+  autenticado en cli local (sin pbac)". The level is `internal` by default, `DATA_CATALOG_DEFAULT_CLEARANCE`
+  (§3 M2, AC 6). The default value `internal` is the spec author's choice.
+- [x] Q6. `config_options("programs")` lists every program to Agent Studio authors — *Resolved by owner,
+  2026-12-08*: "acepto" — not changed in this feature.
 
 ---
 
@@ -1393,3 +1409,4 @@ Summary: **11** confirmed (4 in part) · **1** rejected in part (S9) · **1** es
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Jesus Lara | Initial draft from the FEAT-988 proposal |
+| 0.2 | 2026-12-08 | Jesus Lara | Owner answers to Q2–Q6: semantic layer trusted, slug tenant = `program_slug`, Pg store in core, fixed clearance without PBAC |
