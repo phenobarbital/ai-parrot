@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, PbacClearanceResolver
-from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.catalog import DataCatalog, set_default_clearance_resolver
 from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentiality
 from parrot.datacatalog.pg import PgCatalogStore
 from parrot.datacatalog.refresh import refresh_metadata
@@ -47,6 +47,14 @@ def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
 
 @is_authenticated()
 @user_session()
+async def register_catalog_clearance(app: Any) -> None:
+    """On startup, make every agent-side data catalog use the server's PBAC clearance policy."""
+    pdp = app.get("abac")
+    evaluator = getattr(pdp, "_evaluator", None) or getattr(pdp, "evaluator", None)
+    if evaluator is not None:
+        set_default_clearance_resolver(PbacClearanceResolver(evaluator))
+
+
 class DataCatalogHandler(BaseView):
     """CRUD and refresh with scope checks on both existing and proposed namespaces."""
 

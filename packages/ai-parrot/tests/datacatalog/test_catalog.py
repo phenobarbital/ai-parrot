@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.catalog import CatalogView, DataCatalog, set_default_clearance_resolver
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.models import CatalogAccessDenied, CatalogEntry, CatalogGrant, Confidentiality
 from parrot.datacatalog.store import InMemoryCatalogStore
@@ -432,3 +432,21 @@ async def test_tenant_entry_never_drops_a_shared_table_filter() -> None:
         sql = view.authorize_sql("SELECT * FROM public.orders", driver="pg", dialect="postgres", connection_env=None)
         assert "program_slug IN" in sql
         assert absent not in sql
+
+
+@pytest.mark.asyncio
+async def test_default_clearance_resolver_applies_to_unconfigured_catalogs() -> None:
+    secret = _table_entry(
+        "pay", "public.pay", tenant="epson", confidentiality=Confidentiality.CONFIDENTIAL, connection_env=None
+    )
+    catalog = DataCatalog(await _saved_store(secret))
+    caller = CallerScope("user", frozenset({"epson"}))
+    resolver = AsyncMock()
+    resolver.clearance.return_value = Confidentiality.CONFIDENTIAL
+
+    assert not (await catalog.resolve(caller)).entries
+    set_default_clearance_resolver(resolver)
+    try:
+        assert [item.exposed_name for item in (await catalog.resolve(caller)).entries] == ["pay"]
+    finally:
+        set_default_clearance_resolver(None)

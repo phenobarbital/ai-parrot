@@ -33,6 +33,15 @@ _DRIVER_ALIASES = {
 }
 
 
+_default_clearance: ClearanceResolver | None = None
+
+
+def set_default_clearance_resolver(resolver: ClearanceResolver | None) -> None:
+    """Set the process-wide resolver used by catalogs built without one (the server's PBAC)."""
+    global _default_clearance  # noqa: PLW0603 - one policy runtime per process
+    _default_clearance = resolver
+
+
 def _normalize_driver(driver: str) -> str:
     """Return the canonical, case-insensitive driver identifier."""
     normalized = driver.strip().lower()
@@ -284,10 +293,11 @@ class DataCatalog:
         """Resolve clearance per call, failing closed for anonymous or resolver errors."""
         if caller.anonymous:
             return Confidentiality.PUBLIC
-        if self.clearance is None:
+        resolver = self.clearance or _default_clearance
+        if resolver is None:
             return self.authenticated_clearance
         try:
-            return Confidentiality(await self.clearance.clearance(caller))
+            return Confidentiality(await resolver.clearance(caller))
         except Exception as exc:  # noqa: BLE001 - a configured resolver must fail closed
             self.logger.warning("Catalog clearance defaulted to PUBLIC: resolver failed: %s", exc)
             return Confidentiality.PUBLIC
@@ -493,7 +503,7 @@ class CatalogView:
                 tenant_keys |= self._shared_keys(entry.payload.driver, entry.connection_env, entry.payload.table)
             if tenant_keys and resolved.tenant is not None and "permanent_filter" in type(payload).model_fields:
                 permanent_filter = dict(getattr(payload, "permanent_filter", None) or {})
-                permanent_filter.update({key: resolved.tenant for key in tenant_keys})
+                permanent_filter.update(dict.fromkeys(tenant_keys, resolved.tenant))
                 updates["permanent_filter"] = permanent_filter
 
             metadata = dict(payload.metadata or {})
