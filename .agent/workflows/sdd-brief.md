@@ -182,8 +182,8 @@ Do not push to or merge into the `hotfix_base` branch (`main` by default).
 Report the worktree path, brief path and materialized task IDs. Unless `--inline` was given, launch the
 worker yourself, detached:
 
-```text
-Open <wt> in agy and ask: Use the sdd-worker subagent to implement <KEY>.
+```bash
+parrot sdd launch worker <KEY> --host google --tmux --detach
 ```
 
 On success print the tmux session it names, `tmux attach -t <session>`, and `/sdd-done <KEY>` as the closing
@@ -205,5 +205,5 @@ Return:
 - Brief: `<wt>/sdd/briefs/<slug>.brief.md`
 - Tasks: `HOTFIX-<KEY>-<N>` list
 - Next step: the worker's tmux session — or, when the launch is pending,
-  open `<wt>` in agy and ask the `sdd-worker` subagent to implement `<KEY>`, or manual implementation with `--inline` —
+  `parrot sdd launch worker <KEY> --host google --tmux --detach`, or manual implementation with `--inline` —
   then `/sdd-done <KEY>`

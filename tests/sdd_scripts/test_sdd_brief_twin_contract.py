@@ -37,19 +37,22 @@ def test_twin_has_no_manual_worktree_or_id_reservation() -> None:
 
 
 def test_agy_preserves_full_procedure_with_native_handoff() -> None:
-    """Only metadata and the two Claude launch examples differ for agy."""
+    """Only metadata and the two launch commands (``--host google``, FEAT-991) differ for agy."""
     original = _CLAUDE.read_text(encoding="utf-8")
     expected = original.replace(
         "```bash\nparrot sdd launch worker <KEY> --tmux --detach\n```",
-        "```text\nOpen <wt> in agy and ask: Use the sdd-worker subagent to implement <KEY>.\n```",
+        "```bash\nparrot sdd launch worker <KEY> --host google --tmux --detach\n```",
     ).replace(
         "`parrot sdd launch worker <KEY> --tmux --detach`,",
-        "open `<wt>` in agy and ask the `sdd-worker` subagent to implement `<KEY>`,",
+        "`parrot sdd launch worker <KEY> --host google --tmux --detach`,",
     )
+    assert expected != original
     agy = _AGY.read_text(encoding="utf-8")
     assert agy.startswith("---\ndescription:")
     assert agy.split("---\n", 2)[2].lstrip("\n") == expected
     assert "claude --agent" not in agy
+    assert "Open <wt> in agy" not in agy
+    assert "parrot sdd launch worker <KEY> --host google --tmux --detach" in agy
 
 
 def test_codex_handoff_stays_in_codex() -> None:
