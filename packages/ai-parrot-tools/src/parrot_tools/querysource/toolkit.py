@@ -11,7 +11,7 @@ import asyncio
 import copy
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -80,6 +80,43 @@ _MAX_INLINE_ROWS = 500
 _UNSAFE_REQUEST_KEYS = ("slug", "query", "raw_query", "tenant", "remote", "worker", "pre-hook", "post-hook")
 # Step keys that run SQL or reach hosts the catalog never authorized.
 _UNSAFE_STEP_KEYS = ("remote", "worker", "pre-hook", "post-hook")
+
+
+# Parser options that rewrite the WHERE clause or the statement itself.
+_RAW_OPTION_KEYS = frozenset({"where_cond", "filter_options", "qry_options"})
+# Parser options copied into the statement text; under a catalog they may only name columns.
+_PROJECTION_KEYS = frozenset({"fields", "grouping", "group_by", "ordering", "order_by"})
+_COLUMN_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?( +(asc|desc))?$", re.IGNORECASE)
+
+
+def _bare_column(key: str) -> str:
+    """Reduce a filter key to the column it constrains (operator suffixes and qualifiers removed)."""
+    return re.sub(r"[^a-z0-9_]", "", key.lower().rsplit(".", 1)[-1])
+
+
+def _check_model_request(value: Any, columns: frozenset[str], *, top: bool) -> None:
+    """Refuse model input that could replace a tenant filter or put SQL into the statement.
+
+    At the top level an exact tenant column is tolerated, because the forced value overwrites it.
+    """
+    if isinstance(value, Mapping):
+        for key, nested in value.items():
+            name = str(key)
+            if name in _RAW_OPTION_KEYS and nested:
+                raise CatalogAccessDenied(f"Query slug denied by data catalog: '{name}' is not allowed")
+            if name in _PROJECTION_KEYS and nested:
+                items = nested.split(",") if isinstance(nested, str) else nested
+                if not isinstance(items, (list, tuple)) or not all(
+                    isinstance(item, str) and _COLUMN_RE.match(item.strip()) for item in items
+                ):
+                    raise CatalogAccessDenied(f"Query slug denied by data catalog: '{name}' accepts only column names")
+                continue
+            if _bare_column(name) in columns and not (top and name in columns):
+                raise CatalogAccessDenied("Query slug denied by data catalog: the tenant filter cannot be overridden")
+            _check_model_request(nested, columns, top=False)
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            _check_model_request(nested, columns, top=False)
 
 
 def _merge_forced(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
@@ -326,6 +363,11 @@ class QuerysourceToolkit(AbstractToolkit):
                 step_filters = await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant)
                 self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
         placeholders = dict(placeholders or {})
+        columns = {*self.forced_conditions, *catalog_forced, *(key for step in step_filters.values() for key in step)}
+        self._assert_model_request(
+            {**placeholders, "filter": filter or {}, "fields": fields, "ordering": ordering, "grouping": grouping},
+            columns,
+        )
         validate_placeholders(placeholders, set(rec.placeholder_names))
         rejected = validate_filter(dict(filter or {}))  # raises when strict (default)
         conditions = build_conditions(
@@ -687,6 +729,7 @@ class QuerysourceToolkit(AbstractToolkit):
             **self.forced_conditions,
             **self._catalog.forced_tenant_conditions(spec.slug, tenant=spec.tenant),
         }
+        self._assert_model_request(req.model_dump(exclude_none=True), forced)
         reject_variable_values({**req.placeholders, "filter": req.filter, **forced})
         params, locked = self._linked_params(detail, forced)
         transform = spec.transform if isinstance(spec, DashboardSource) else None
@@ -875,6 +918,18 @@ class QuerysourceToolkit(AbstractToolkit):
             by_slug[referenced_slug] = self._catalog.forced_tenant_conditions(referenced_slug, tenant=tenant)
         return {node: by_slug[referenced] for node, referenced in slug_nodes.items()}
 
+    def _assert_model_request(self, request: Mapping[str, Any], forced: Iterable[str]) -> None:
+        """Apply :func:`_check_model_request` unless the instance is trusted internal code."""
+        if self.data_catalog is not TRUSTED_INTERNAL:
+            _check_model_request(request, frozenset(column.lower() for column in forced), top=True)
+
+    def _assert_model_pipeline(self, pipeline: Mapping[str, Any], forced: Iterable[str]) -> None:
+        """Check every query step of a model-supplied pipeline."""
+        columns = tuple(forced)
+        for step in (pipeline.get("queries") or {}).values():
+            if isinstance(step, Mapping):
+                self._assert_model_request(step, columns)
+
     def _assert_pipeline_inspectable(self, pipeline: dict[str, Any] | None) -> None:
         """Refuse a stored multiquery whose steps cannot be authorized one by one."""
         if pipeline is None and self.data_catalog is not TRUSTED_INTERNAL:
@@ -947,6 +1002,8 @@ class QuerysourceToolkit(AbstractToolkit):
                 step_filters = await self._assert_pipeline_slugs_allowed(stored, tenant=tenant)
                 self._raise_for_issues(await self._policy_check(stored, tenant=tenant))
             self._assert_request_conditions(request, stored)
+            columns = {*self.forced_conditions, *catalog_forced, *(k for step in step_filters.values() for k in step)}
+            self._assert_model_request(request, columns)
             payload = {**request, **self.forced_conditions, **catalog_forced}
             if stored is not None:
                 payload = self._apply_step_filters(payload, stored, step_filters, catalog_forced)
@@ -955,6 +1012,9 @@ class QuerysourceToolkit(AbstractToolkit):
             step_filters = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)
             self._raise_for_issues(await self._policy_check(pipeline, tenant=tenant))
             self._assert_request_conditions(request, pipeline)
+            columns = {*self.forced_conditions, *(k for step in step_filters.values() for k in step)}
+            self._assert_model_request(request, columns)
+            self._assert_model_pipeline(pipeline, columns)
             payload = self._apply_step_filters({**request, **self.forced_conditions}, pipeline, step_filters, {})
             mq = _qs.get_multiqs()(
                 query=copy.deepcopy(pipeline), conditions=payload, tenant=tenant
@@ -983,7 +1043,10 @@ class QuerysourceToolkit(AbstractToolkit):
             raise WriteDisabledError("save_multiquery is disabled for this toolkit (allow_write=False)")
         program_slug = self.guard.resolve_write_program(program)
         await self._open()
-        await self._assert_pipeline_slugs_allowed(pipeline)
+        step_filters = await self._assert_pipeline_slugs_allowed(pipeline)
+        self._assert_model_pipeline(
+            pipeline, {*self.forced_conditions, *(key for step in step_filters.values() for key in step)}
+        )
         validation = await self.validate_pipeline(pipeline)
         self._raise_for_issues(validation)
         return await self._catalog.upsert(

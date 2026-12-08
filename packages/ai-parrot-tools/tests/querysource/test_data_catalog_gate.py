@@ -539,3 +539,31 @@ def test_querysource_template_defaults_are_fail_closed() -> None:
     assert "# data_catalog: {categories: [finance]}" in template
     assert "# programs: [epson]" in template
     assert "# allow_uncataloged: true" in template
+
+
+@pytest.mark.parametrize(
+    "request_conditions",
+    [
+        {"filter": {"program_slug": "other"}},
+        {"filter": {"program_slug!": "x"}},
+        {"filter": {"s.program_slug": "other"}},
+        {"where_cond": {"program_slug": "other"}},
+        {"filter_options": {"program_slug": "other"}},
+        {"node": {"conditions": {"program_slug": "other"}}},
+        {"fields": ["(SELECT passwd FROM auth.users LIMIT 1) AS x"]},
+        {"grouping": ["(SELECT 1 FROM secret.t)"]},
+        {"ordering": "(SELECT 1 FROM secret.t)"},
+    ],
+)
+def test_model_request_cannot_override_tenant_or_inject_sql(request_conditions) -> None:
+    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    with pytest.raises(CatalogAccessDenied):
+        toolkit._assert_model_request(request_conditions, ["program_slug"])
+
+
+def test_model_request_allows_plain_columns() -> None:
+    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit._assert_model_request(
+        {"filter": {"region": "north"}, "fields": ["region", "s.total"], "ordering": ["total desc"]},
+        ["program_slug"],
+    )
