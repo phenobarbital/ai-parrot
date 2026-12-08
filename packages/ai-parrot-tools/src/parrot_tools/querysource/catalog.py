@@ -94,6 +94,7 @@ class SlugRecord:
     query_raw: str | None = None
     pipeline: dict[str, Any] | None = None
     is_raw: bool = False
+    definition: Any = field(default=None, repr=False, compare=False)
 
     @property
     def is_multiquery(self) -> bool:
@@ -133,6 +134,7 @@ class SlugRecord:
             query_raw=raw,
             pipeline=pipeline,
             is_raw=bool(getattr(row, "is_raw", False)),
+            definition=row,
         )
 
 

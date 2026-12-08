@@ -122,19 +122,18 @@ class QuerySlugSource(DataSource):
         loaded = await repo.get(QueryIdentity(store=store, slug=self.slug))
         return loaded.runtime
 
-    async def _assert_filterable(self) -> None:
-        """Fail closed when a required filter would be ignored by this slug."""
+    async def _assert_filterable(self, conditions: Dict[str, Any]) -> None:
+        """Fail closed when the permanent filter would not restrict what ``conditions`` run."""
         if not self.require_filterable:
             return
-        from parrot.datacatalog.confine import applies_filters
+        from parrot.datacatalog.confine import assert_filters_applied
         from parrot.datacatalog.models import CatalogAccessDenied
 
         try:
-            filterable = applies_filters(await self._load_runtime_definition())
+            definition = await self._load_runtime_definition()
         except Exception:  # noqa: BLE001 - an unreadable definition cannot be shown to filter
-            filterable = False
-        if not filterable:
-            raise CatalogAccessDenied("Query slug denied by data catalog: it cannot apply the tenant filter")
+            raise CatalogAccessDenied("Query slug denied by data catalog: its definition is unreadable") from None
+        await assert_filters_applied(definition, conditions, self._permanent_filter)
 
     @property
     def has_builtin_cache(self) -> bool:
@@ -182,7 +181,7 @@ class QuerySlugSource(DataSource):
         if self.is_multiquery:
             return {}  # schema comes from the real fetch; a MultiQuery probe is too costly
 
-        await self._assert_filterable()
+        await self._assert_filterable({"querylimit": 1, **self._permanent_filter})
         try:
             qs_cls = _get_qs()
             if qs_cls is None:
@@ -234,7 +233,7 @@ class QuerySlugSource(DataSource):
             from parrot.datacatalog.confine import check_model_conditions
 
             check_model_conditions(params, self._permanent_filter)
-        await self._assert_filterable()
+        await self._assert_filterable({**params, **self._permanent_filter})
         if force_refresh:
             params["refresh"] = True
         # Merge: permanent filter overwrites runtime params

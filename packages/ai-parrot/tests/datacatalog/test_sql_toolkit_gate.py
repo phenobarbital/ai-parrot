@@ -1545,3 +1545,33 @@ async def test_search_schema_finds_visible_tables_behind_hidden_ones(monkeypatch
     found = await SQLToolkit.search_schema(toolkit, "s", limit=5)
 
     assert [m.tablename for m in found] == ["sales"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query_raw", "cond_definition", "allowed"),
+    [
+        ("SELECT * FROM s.t", None, True),
+        ("SELECT {fields} FROM s.t {where_cond}", None, True),
+        ("SELECT {fields} FROM s.t {where_cond}", {"company_id": "string"}, False),
+        ("SELECT * FROM s.t WHERE a=1 OR b=2", None, False),
+        ("SELECT * FROM s.t WHERE a=1", None, True),
+        ("SELECT a FROM s.t UNION SELECT a FROM s.u", None, False),
+        ("SELECT * FROM s.t -- note", None, False),
+    ],
+)
+async def test_forced_filter_must_survive_rendering(query_raw, cond_definition, allowed) -> None:
+    """A tenant filter that the rendered statement drops or narrows is refused."""
+    from querysource.models import QueryModel
+
+    from parrot.datacatalog.confine import assert_filters_applied
+
+    definition = QueryModel(
+        query_slug="s", program_slug="p", provider="db", query_raw=query_raw, cond_definition=cond_definition or {}
+    )
+    forced = {"company_id": "acme"}
+    if allowed:
+        await assert_filters_applied(definition, forced, forced)
+    else:
+        with pytest.raises(CatalogAccessDenied):
+            await assert_filters_applied(definition, forced, forced)

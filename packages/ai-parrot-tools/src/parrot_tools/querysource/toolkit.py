@@ -19,7 +19,7 @@ import pandas as pd
 
 from parrot.datacatalog.caller import bind_caller
 from parrot.datacatalog.catalog import DataCatalog
-from parrot.datacatalog.confine import applies_filters, check_model_conditions
+from parrot.datacatalog.confine import assert_filters_applied, check_model_conditions
 from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.tools.config_schema import ConfigOption
 from parrot.tools.toolkit import AbstractToolkit  # verified: packages/ai-parrot/src/parrot/tools/toolkit.py:206
@@ -321,9 +321,7 @@ class QuerysourceToolkit(AbstractToolkit):
         rec = await self._catalog.get_allowed(slug, tenant=tenant)  # tenant check first (spec §2)
         catalog_forced = self._catalog.forced_tenant_conditions(slug, tenant=tenant)
         step_filters: dict[str, dict[str, Any]] = {}
-        if not rec.is_multiquery:
-            self._assert_filterable(rec, self.forced_conditions)
-        else:
+        if rec.is_multiquery:
             self._assert_pipeline_inspectable(rec.pipeline)
             if rec.pipeline is not None:
                 step_filters = await self._assert_pipeline_slugs_allowed(
@@ -350,6 +348,8 @@ class QuerysourceToolkit(AbstractToolkit):
             max_rows=self.max_rows,
             forced={**self.forced_conditions, **catalog_forced},
         )
+        if not rec.is_multiquery:
+            await self._assert_filterable(rec, {**self.forced_conditions, **catalog_forced}, conditions)
         self.logger.info("qs_execute_slug %s querylimit=%s", slug, conditions.get("querylimit"))
         exc_mod = _qs.get_exceptions()
         if rec.is_multiquery:
@@ -691,7 +691,7 @@ class QuerysourceToolkit(AbstractToolkit):
         if forced and detail.is_multiquery:
             # A linked source sends one flat condition set, which never reaches multiquery steps.
             raise CatalogAccessDenied("Query slug denied by data catalog: a filtered multiquery cannot be linked")
-        self._assert_filterable(record, forced)
+        await self._assert_filterable(record, forced)
 
     def _build_linked_source(
         self, spec: DashboardSource | DashboardWidget, detail: SlugDetail, *, key: str
@@ -882,10 +882,12 @@ class QuerysourceToolkit(AbstractToolkit):
             raise WriteDisabledError(f"pipeline rejected: {msg}")
         raise QuerysourceToolkitError(f"pipeline rejected: {msg}")
 
-    def _assert_filterable(self, record: Any, forced: Mapping[str, Any]) -> None:
-        """Refuse a forced filter that the slug definition would silently ignore."""
-        if self.data_catalog is not TRUSTED_INTERNAL and forced and not applies_filters(record):
-            raise CatalogAccessDenied("Query slug denied by data catalog: it cannot apply the forced filter")
+    async def _assert_filterable(
+        self, record: Any, forced: Mapping[str, Any], conditions: Mapping[str, Any] | None = None
+    ) -> None:
+        """Refuse a forced filter that the rendered statement would not apply to every row."""
+        if self.data_catalog is not TRUSTED_INTERNAL and forced:
+            await assert_filters_applied(record, forced if conditions is None else conditions, forced)
 
     async def _assert_pipeline_slugs_allowed(
         self, pipeline: dict[str, Any], *, tenant: str | None = None, outer: Mapping[str, Any] | None = None
@@ -903,7 +905,7 @@ class QuerysourceToolkit(AbstractToolkit):
                 # The inner slugs of a nested multiquery would never be authorized.
                 raise CatalogAccessDenied("Query slug denied by data catalog: nested multiquery steps are not allowed")
             by_slug[referenced_slug] = self._catalog.forced_tenant_conditions(referenced_slug, tenant=tenant)
-            self._assert_filterable(
+            await self._assert_filterable(
                 record, {**self.forced_conditions, **(outer or {}), **by_slug[referenced_slug]}
             )
         return {node: by_slug[referenced] for node, referenced in slug_nodes.items()}
@@ -994,14 +996,14 @@ class QuerysourceToolkit(AbstractToolkit):
                     stored, tenant=tenant, outer=catalog_forced
                 )
                 self._raise_for_issues(await self._policy_check(stored, tenant=tenant))
-            else:
-                self._assert_filterable(rec, self.forced_conditions)
             self._assert_request_conditions(request, stored)
             columns = {*self.forced_conditions, *catalog_forced, *(k for step in step_filters.values() for k in step)}
             self._assert_model_request(request, columns)
             payload = {**request, **self.forced_conditions, **catalog_forced}
             if stored is not None:
                 payload = self._apply_step_filters(payload, stored, step_filters, catalog_forced)
+            else:
+                await self._assert_filterable(rec, {**self.forced_conditions, **catalog_forced}, payload)
             mq = _qs.get_multiqs()(slug=slug, conditions=payload, tenant=tenant)  # multi/__init__.py:106-121
         else:
             step_filters = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)

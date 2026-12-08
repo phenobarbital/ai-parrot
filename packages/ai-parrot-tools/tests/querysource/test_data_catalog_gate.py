@@ -25,6 +25,18 @@ from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.metrics.toolkit import MetricsToolkit
 
+def _use_real_definition(fake_rows: dict) -> None:
+    """Swap the stand-in row for a definition the real QuerySource parser can render."""
+    from querysource.models import QueryModel
+
+    fake_rows["epson_field_activity"] = QueryModel(
+        query_slug="epson_field_activity",
+        program_slug="epson",
+        provider="db",
+        query_raw="SELECT {fields} FROM epson.activity {where_cond}",
+    )
+
+
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
     caller = MagicMock()
     caller.anonymous = anonymous
@@ -285,8 +297,11 @@ async def test_no_catalog_denies_and_trusted_identity_passes(patched_qs) -> None
 
 
 @pytest.mark.asyncio
-async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(patched_qs, monkeypatch) -> None:
+async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
+    patched_qs, fake_rows, monkeypatch
+) -> None:
     """Catalog tenant conditions override configured values on direct and linked execution descriptors."""
+    _use_real_definition(fake_rows)
     state: dict[str, object] = {}
 
     class FakeQS:
@@ -338,8 +353,11 @@ async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(pat
 
 
 @pytest.mark.asyncio
-async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(patched_qs, monkeypatch) -> None:
+async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(
+    patched_qs, fake_rows, monkeypatch
+) -> None:
     """Nested slugs carry catalog conditions, while raw/file/external nodes require trusted construction."""
+    _use_real_definition(fake_rows)
     state: dict[str, object] = {}
 
     class FakeMultiQS:

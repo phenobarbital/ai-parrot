@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import importlib
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -67,17 +69,89 @@ def check_model_conditions(request: Mapping[str, Any], forced: Iterable[str]) ->
     _check(request, frozenset(column.lower() for column in forced), top=True)
 
 
-# Providers whose QuerySource parser turns conditions into WHERE clauses.
-_FILTERING_PROVIDERS = frozenset({"bigquery", "db", "pg", "postgres", "scylladb", "sql"})
+# Providers whose QuerySource SQL can be rendered and checked: parser module, class, sqlglot dialect.
+_PARSERS = {
+    "bigquery": ("querysource.parsers.bigquery", "BigQueryParser", "bigquery"),
+    "db": ("querysource.parsers.pgsql", "pgSQLParser", "postgres"),
+    "pg": ("querysource.parsers.pgsql", "pgSQLParser", "postgres"),
+    "postgres": ("querysource.parsers.pgsql", "pgSQLParser", "postgres"),
+    "sql": ("querysource.parsers.sql", "SQLParser", "postgres"),
+}
+# Parser options that shape the result but are not row predicates.
+_OPTION_KEYS = ("fields", "grouping", "group_by", "ordering", "order_by", "querylimit", "limit", "offset")
+_NON_PREDICATE_KEYS = frozenset({*_OPTION_KEYS, "refresh", "paged", "page"})
 
 
 def applies_filters(definition: Any) -> bool:
-    """Return True when QuerySource applies forced conditions to this slug definition.
+    """Return True when this slug definition is of a kind whose forced filters can be checked.
 
-    Raw definitions skip the parser, and non-SQL providers may ignore a condition silently.
+    Raw definitions skip the parser, and other providers may ignore a condition silently. Passing
+    this does not prove the filter applies: use :func:`assert_filters_applied` before running.
     """
     provider = str(getattr(definition, "provider", None) or "db").lower()
-    return not getattr(definition, "is_raw", False) and provider in _FILTERING_PROVIDERS
+    return not getattr(definition, "is_raw", False) and provider in _PARSERS
+
+
+def _is_value(node: exp.Expression, value: Any) -> bool:
+    """True when ``node`` is the literal form of ``value``."""
+    if isinstance(value, bool):
+        return isinstance(node, exp.Boolean) and node.this is value
+    return isinstance(node, exp.Literal) and str(node.this) == str(value)
+
+
+def _constrains(node: exp.Expression, column: str, value: Any) -> bool:
+    """True when ``node`` restricts ``column`` to the forced value (or one of the forced values)."""
+    allowed = list(value) if isinstance(value, (list, tuple, set)) else [value]
+    target = node.this
+    if not isinstance(target, exp.Column) or target.name.lower() != column.lower():
+        return False
+    if isinstance(node, exp.EQ):
+        return len(allowed) == 1 and _is_value(node.expression, allowed[0])
+    if isinstance(node, exp.In) and node.expressions and not node.args.get("query"):
+        return all(any(_is_value(item, entry) for entry in allowed) for item in node.expressions)
+    return False
+
+
+async def assert_filters_applied(definition: Any, conditions: Mapping[str, Any], forced: Mapping[str, Any]) -> None:
+    """Render the statement QuerySource would run and require every forced filter on all of its rows.
+
+    Args:
+        definition: The stored slug definition (or a record exposing it as ``definition``).
+        conditions: The conditions that will be sent to QuerySource.
+        forced: Column to value filters that must restrict the result.
+
+    Raises:
+        CatalogAccessDenied: The statement cannot be rendered and checked, or any forced filter is
+            missing, sits under ``OR``, covers only part of a set operation or was swallowed.
+    """
+    predicates = {key: value for key, value in forced.items() if key.lower() not in _NON_PREDICATE_KEYS}
+    if not predicates:
+        return
+    denied = CatalogAccessDenied("Query slug denied by data catalog: the forced filter would not apply")
+    source = getattr(definition, "definition", None) or definition
+    if not applies_filters(source):
+        raise denied
+    module, name, dialect = _PARSERS[str(getattr(source, "provider", None) or "db").lower()]
+    try:
+        parser = getattr(importlib.import_module(module), name)(
+            query=source.query_raw,
+            definition=copy.deepcopy(source),
+            conditions=copy.deepcopy(dict(conditions)),
+        )
+        await parser.set_options()
+        statements = sqlglot.parse(await parser.build_query(), dialect=dialect)
+    except Exception:  # noqa: BLE001 - what cannot be rendered cannot be shown to filter
+        raise denied from None
+    if len(statements) != 1 or not isinstance(statements[0], exp.Select):
+        raise denied
+    where = statements[0].args.get("where")
+    if where is None:
+        raise denied
+    clause = where.this.unnest()
+    conjuncts = list(clause.flatten()) if isinstance(clause, exp.And) else [clause]
+    for column, value in predicates.items():
+        if not any(_constrains(node, column, value) for node in conjuncts):
+            raise denied
 
 
 def confine_table_sql(sql: str, *, table: str, driver: str, filters: Mapping[str, Any] | None) -> str:
