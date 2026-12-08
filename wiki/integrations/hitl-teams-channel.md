@@ -413,9 +413,11 @@ record, the recipient does not match, or the update fails.
 - TTL: 7 days for both key forms (the `SentActivityStore` default).
 - Every send writes the latest-send key; sends with a `delivery_id` also write
   the delivery key.
-- A lookup with `delivery_id` falls back to the latest-send key when the delivery
-  key is absent. This supports records written before per-delivery storage. The
-  caller still verifies `recipient` before updating a card.
+- A lookup with `delivery_id` falls back to the latest-send key only when that
+  record names no delivery, which covers records written before per-delivery
+  storage. The caller still verifies `recipient` before updating a card.
+- Once `hitl:result:{interaction_id}` exists, `RECORDED` and `ESCALATED` never
+  replace a card, so a late update cannot overwrite the final outcome.
 - Redis provides cross-worker access; the process does not keep an in-memory sent-card map.
 
 ---

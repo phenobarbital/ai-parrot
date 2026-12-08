@@ -215,6 +215,8 @@ class SentActivityStore:
             }
             if question is not None:
                 payload["question"] = question
+            if delivery_id is not None:
+                payload["delivery_id"] = delivery_id
             serialized = json.dumps(payload)
             await self._redis.setex(self._key(interaction_id), self._ttl, serialized)
             if delivery_id is not None:
@@ -230,7 +232,8 @@ class SentActivityStore:
         Args:
             interaction_id: The HITL interaction UUID.
             delivery_id: Delivery to retrieve. A missing delivery falls back
-                to the legacy latest-send record.
+                to the latest-send record only when that record names no
+                delivery (written before per-delivery storage).
 
         Returns:
             Dict with keys ``conversation_reference`` (deserialized),
@@ -239,11 +242,15 @@ class SentActivityStore:
         """
         try:
             raw = await self._redis.get(self._key(interaction_id, delivery_id))
-            if raw is None and delivery_id is not None:
+            fallback = raw is None and delivery_id is not None
+            if fallback:
                 raw = await self._redis.get(self._key(interaction_id))
             if raw is None:
                 return None
             data = json.loads(raw)
+            if fallback and data.get("delivery_id") is not None:
+                # Another (or an already closed) delivery's card: never reuse it.
+                return None
             data["conversation_reference"] = ConversationReference.deserialize(
                 data["conversation_reference"]
             )

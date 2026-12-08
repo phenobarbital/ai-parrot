@@ -121,3 +121,15 @@ async def test_sent_store_invalid_json_and_failures_are_best_effort(redis: Magic
 
     redis.delete = AsyncMock(side_effect=RuntimeError("redis unavailable"))
     await store.delete("interaction", "delivery")
+
+
+@pytest.mark.asyncio
+async def test_sent_store_closed_delivery_does_not_fall_back(redis: MagicMock) -> None:
+    """A deleted delivery never resolves to the latest card of a per-delivery send."""
+    store = SentActivityStore(redis)
+    await store.set("interaction", _reference("ref-one"), "activity-one", "one@example.com", "delivery-one")
+
+    await store.delete("interaction", "delivery-one")
+
+    assert await store.get("interaction", "delivery-one") is None
+    assert await store.get("interaction") is not None

@@ -360,6 +360,8 @@ class TeamsHumanChannel(HumanChannel):
             return
 
         if self._response_callback is not None:
+            # Read the question first: a terminal pass may delete the record while the callback runs.
+            sent_before = await self._sent_store.get(interaction_id, delivery_id)
             verdict = await self._response_callback(human_response)
         else:
             self.logger.warning(
@@ -377,11 +379,27 @@ class TeamsHumanChannel(HumanChannel):
                 respondent,
                 respondent_name,
                 human_response.timestamp,
+                (sent_before or {}).get("question"),
             )
             if not replaced:
                 await turn_context.send_activity(self._renderer.text("reply_recorded"))
         else:
             await turn_context.send_activity(self._renderer.text("reply_not_recorded"))
+
+    async def _has_result(self, interaction_id: str) -> bool:
+        """Return whether the interaction already has a terminal result in Redis.
+
+        Args:
+            interaction_id: Interaction to look up.
+
+        Returns:
+            ``True`` when the result key exists; ``False`` when absent or unreadable.
+        """
+        try:
+            return bool(await self._redis.get(f"{_TOMBSTONE_PREFIX}{interaction_id}"))
+        except Exception:  # noqa: BLE001
+            self.logger.warning("Could not read the result of interaction %r.", interaction_id, exc_info=True)
+            return False
 
     async def _update_clicked_card(
         self,
@@ -392,6 +410,7 @@ class TeamsHumanChannel(HumanChannel):
         respondent: str,
         respondent_name: Optional[str],
         decided_at: datetime,
+        question: Optional[str] = None,
     ) -> bool:
         """Replace the clicked card in the same turn with the resolved card for ``verdict``.
 
@@ -403,6 +422,7 @@ class TeamsHumanChannel(HumanChannel):
             respondent: Authenticated respondent id (fallback display identity).
             respondent_name: Sender display name from the activity, when available.
             decided_at: Timestamp of the response being acknowledged.
+            question: Question read before the callback ran, used when the record is gone.
 
         Returns:
             ``True`` when the card was replaced (no text ack should be sent);
@@ -412,14 +432,14 @@ class TeamsHumanChannel(HumanChannel):
         if not (isinstance(reply_to_id, str) and reply_to_id):
             return False
         record = await self._sent_store.get(interaction_id, delivery_id)
-        if record is None and not verdict.is_terminal:
-            # A terminal update already removed the record: never overwrite the final card.
+        if not verdict.is_terminal and (record is None or await self._has_result(interaction_id)):
+            # The interaction is already closed: never overwrite the final card.
             return False
         try:
             card = self._renderer.render_resolved(
                 interaction_id,
                 verdict,
-                question=(record or {}).get("question"),
+                question=(record or {}).get("question") or question,
                 respondent=respondent_name or respondent,
                 decided_at=decided_at,
             )
@@ -743,6 +763,8 @@ class TeamsHumanChannel(HumanChannel):
         Returns:
             ``True`` when the sent card was found and replaced.
         """
+        if not state.is_terminal and await self._has_result(interaction_id):
+            return False
         record = await self._sent_store.get(interaction_id, delivery_id)
         if record is None:
             self.logger.debug(

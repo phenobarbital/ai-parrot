@@ -512,6 +512,35 @@ async def test_on_turn_terminal_without_record_still_closes_card() -> None:
 
 
 @pytest.mark.asyncio
+async def test_non_terminal_state_never_replaces_a_closed_card() -> None:
+    """Once a result exists, ESCALATED neither updates in the turn nor through the hook."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-closed", "del-1")
+    redis._store["hitl:result:itr-closed"] = "{}"
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.ESCALATED
+
+    await channel.register_response_handler(_callback)
+
+    value = {"hitl": True, "interaction_id": "itr-closed", "delivery_id": "del-1", "value": "approve"}
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_not_called()
+    with patch.object(channel, "_replace_card", new=AsyncMock(return_value=True)) as replace:
+        updated = await channel.update_interaction(
+            "itr-closed", "manager@contoso.com", delivery_id="del-1", state=PromptState.ESCALATED
+        )
+
+    assert updated is False
+    replace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_turn_ignored_response_leaves_card() -> None:
     """callback returns None: no `update_activity`, the "not recorded" text is sent."""
     redis = _make_redis()
