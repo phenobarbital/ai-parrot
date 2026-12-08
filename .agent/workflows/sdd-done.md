@@ -718,6 +718,12 @@ wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-
 ```
 (`<ledger_issue>` stands for each id.) After a confirmed `--merge` on a dev-based brief, run those commands.
 
+When `sdd/config.json` has a `jira` block, follow each close with the command below, so the issue's Jira Task is
+finished too (FEAT-986); a PR-only finish prints it next to the close command. A Jira failure never fails the finish.
+```bash
+wikitoolkit ledger jira push --close-only --issue <ledger_issue>
+```
+
 **Feature flow with `--merge` — direct merge (old behavior):**
 
 When `--merge` is explicitly passed, perform a direct merge instead of a PR.

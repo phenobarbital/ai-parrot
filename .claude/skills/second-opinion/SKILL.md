@@ -35,7 +35,7 @@ compound shell command. Set the Bash tool's `run_in_background` flag instead of 
 Write a neutral brief inside the launched feature worktree, then call:
 
 ```bash
-/absolute/launcher/path/review --brief /absolute/worktree/review-brief.md --base dev
+/absolute/launcher/path/review --brief /absolute/worktree/review-brief.md --base <base_branch>
 # Alternatives: --commit <revision> or --uncommitted, exactly one target.
 ```
 
