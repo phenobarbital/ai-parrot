@@ -1,6 +1,7 @@
 """Focused FEAT-988 acceptance tests for catalog models."""
 
 import pytest
+from pydantic import ValidationError
 
 from parrot.datacatalog.models import (
     CatalogAccessDenied,
@@ -146,3 +147,17 @@ def test_entry_rejects_api_tokens(payload: dict[str, str]) -> None:
     with pytest.raises(ValueError, match="cannot persist connection secrets") as raised:
         CatalogEntry.model_validate({"name": "sheet", "category": "ops", "payload": {"name": "sheet", **payload}})
     assert "s3cr3t" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [{"uri": "postgresql://user:pw@host/db"}, {"s3.secret-access-key": "x"}, {"nested": [{"password": "x"}]}],
+)
+def test_entry_rejects_secrets_hidden_in_free_form_values(metadata: dict) -> None:
+    with pytest.raises(ValidationError):
+        CatalogEntry(
+            name="orders",
+            category="finance",
+            payload={"kind": "table", "name": "orders", "table": "public.orders", "driver": "pg"},
+            metadata=metadata,
+        )

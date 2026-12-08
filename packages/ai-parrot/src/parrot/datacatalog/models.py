@@ -49,6 +49,25 @@ from parrot.tools.dataset_manager.config import DatasourceSpec  # noqa: E402
 
 # Every payload field that `dataset_manager.config` marks as secret.
 _SECRET_PAYLOAD_FIELDS = ("dsn", "credentials", "api_key", "access_token")
+# Secrets can also hide in free-form mappings such as an iceberg ``catalog_params``.
+_SECRET_KEY_RE = re.compile(
+    r"(^|[._-])(password|passwd|secret|secret[._-]access[._-]key|access[._-]key([._-]id)?"
+    r"|api[._-]?key|token|credentials?)$",
+    re.IGNORECASE,
+)
+_URL_PASSWORD_RE = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
+
+
+def _holds_secret(value: Any) -> bool:
+    """Return True when a nested value names a secret or embeds a password in a URL."""
+    if isinstance(value, dict):
+        return any(
+            (bool(item) and _SECRET_KEY_RE.search(str(key)) is not None) or _holds_secret(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(_holds_secret(item) for item in value)
+    return isinstance(value, str) and _URL_PASSWORD_RE.search(value) is not None
 
 
 class CatalogEntry(BaseModel):
@@ -83,7 +102,9 @@ class CatalogEntry(BaseModel):
         if self.connection_env is not None and re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", self.connection_env) is None:
             raise ValueError("connection_env must be an uppercase environment variable name")
 
-        if any(getattr(self.payload, field, None) is not None for field in _SECRET_PAYLOAD_FIELDS):
+        if any(getattr(self.payload, field, None) is not None for field in _SECRET_PAYLOAD_FIELDS) or _holds_secret(
+            [self.payload.model_dump(), self.metadata]
+        ):
             raise ValueError("Catalog payloads cannot persist connection secrets; use connection_env")
 
         if self.tenant_key is not None:
