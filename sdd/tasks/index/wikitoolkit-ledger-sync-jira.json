@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-07T22:44:38+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-08T02:17:59+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -186,7 +186,7 @@
       "feature_id": "FEAT-986",
       "feature": "wikitoolkit-ledger-sync-jira",
       "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -199,8 +199,9 @@
       "parallelism_notes": "documents symbols created by TASK-6202 (issue.linked, link_issue), TASK-6203 (jira block), TASK-6207 (ledger jira commands, and through it jira_export) and TASK-6208 (CloseReport.jira)",
       "assigned_to": null,
       "started_at": "2026-12-08T01:22:08+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6209-ledger-jira-sync-wiki-page.md"
+      "completed_at": "2026-12-08T02:17:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6209-ledger-jira-sync-wiki-page.md",
+      "verification": "verified"
     }
   ]
 }
