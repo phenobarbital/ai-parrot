@@ -144,7 +144,7 @@
       "feature_id": "FEAT-986",
       "feature": "wikitoolkit-ledger-sync-jira",
       "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -154,8 +154,9 @@
       "parallelism_notes": "imports push, plan_sync and build_writer from ledger/jira_export.py, complete only after TASK-6206 (build_writer)",
       "assigned_to": null,
       "started_at": "2026-12-08T01:22:08+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6207-ledger-jira-cli.md"
+      "completed_at": "2026-12-08T02:14:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6207-ledger-jira-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6208",
