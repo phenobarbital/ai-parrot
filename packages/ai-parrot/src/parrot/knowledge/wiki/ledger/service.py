@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from parrot.knowledge.wiki.ledger.events import (
     IssueKind,
+    IssueLinkedPayload,
     IssueSeverity,
     IssueOpenedPayload,
     LedgerEvent,
@@ -137,8 +138,11 @@ def normalize_issue_id(raw: str) -> str:
 
 
 def _issue_dict(issue_id: str, state: dict[str, Any]) -> dict[str, Any]:
-    """Project a decoded issue state into the public dict shape callers see."""
-    return {
+    """Project a decoded issue state into the public dict shape callers see.
+
+    Includes ``jira`` (the ``external`` link dict) only when the issue is linked.
+    """
+    row: dict[str, Any] = {
         "issue_id": issue_id,
         "title": state.get("title", ""),
         "status": state.get("status"),
@@ -152,6 +156,10 @@ def _issue_dict(issue_id: str, state: dict[str, Any]) -> dict[str, Any]:
         "closed_reason": state.get("closed_reason"),
         "resolved_by": state.get("resolved_by"),
     }
+    link = state.get("external")
+    if link:
+        row["jira"] = dict(link)
+    return row
 
 
 class LedgerService:
@@ -519,6 +527,26 @@ class LedgerService:
     async def unclaim(self, issue_id: str, reason: str, actor: str, force: bool = False) -> bool:
         """Delegate to :meth:`LedgerIndex.unclaim_issue` (atomic transaction; claimant-only unless ``force``)."""
         return await self.index.unclaim_issue(issue_id, actor, reason, force=force)
+
+    async def link_issue(self, issue_id: str, link: IssueLinkedPayload, actor: str) -> bool:
+        """Record ``issue.linked`` for an existing issue (FEAT-986).
+
+        Args:
+            issue_id: Canonical issue id, e.g. ``issue:3f8a1c9e0b12``.
+            link: The external-tracker link to record.
+            actor: Actor writing the link, e.g. ``agent:ledger-jira``.
+
+        Returns:
+            ``True`` when the event was appended; ``False``, appending nothing, when the issue does not exist.
+        """
+        await self._sync_best_effort()
+        if await self._issue_state(issue_id) is None:
+            logger.warning("Refusing issue.linked for unknown issue %s", issue_id)
+            return False
+        event = LedgerEvent(kind="issue.linked", subject=issue_id, actor=actor, payload=link.model_dump())
+        await append_durably(self.log, event)
+        await self._sync_best_effort()
+        return True
 
     async def get_context(self, file_paths: list[str], max_tokens: int = 3000) -> str:
         """Return a token-budgeted rendering of open issues touching ``file_paths``.
