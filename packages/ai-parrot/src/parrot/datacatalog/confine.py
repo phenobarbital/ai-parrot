@@ -67,6 +67,19 @@ def check_model_conditions(request: Mapping[str, Any], forced: Iterable[str]) ->
     _check(request, frozenset(column.lower() for column in forced), top=True)
 
 
+# Providers whose QuerySource parser turns conditions into WHERE clauses.
+_FILTERING_PROVIDERS = frozenset({"bigquery", "db", "pg", "postgres", "scylladb", "sql"})
+
+
+def applies_filters(definition: Any) -> bool:
+    """Return True when QuerySource applies forced conditions to this slug definition.
+
+    Raw definitions skip the parser, and non-SQL providers may ignore a condition silently.
+    """
+    provider = str(getattr(definition, "provider", None) or "db").lower()
+    return not getattr(definition, "is_raw", False) and provider in _FILTERING_PROVIDERS
+
+
 def confine_table_sql(sql: str, *, table: str, driver: str, filters: Mapping[str, Any] | None) -> str:
     """Return ``sql`` only if it reads ``table`` and nothing else, with ``filters`` enforced.
 

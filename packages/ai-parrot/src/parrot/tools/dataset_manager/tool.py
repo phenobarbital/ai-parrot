@@ -1268,6 +1268,7 @@ class DatasetManager(AbstractToolkit):
         computed_columns: Optional[List[Any]] = None,
         usage_guidance: Optional[Dict[str, List[str]]] = None,
         tenant: Optional[str] = None,
+        require_filterable: bool = False,
     ) -> str:
         """Fetch data from any source and register the result as an in-memory DataFrame.
 
@@ -1307,6 +1308,7 @@ class DatasetManager(AbstractToolkit):
                 merged into QS conditions. For ``table`` mode, injected as
                 a WHERE clause. Ignored for ``dataframe`` and ``query`` modes.
             tenant: QuerySource tenant that owns the slug (``query_slug`` mode only).
+            require_filterable: Refuse a slug that would ignore ``permanent_filter``.
 
         Returns:
             Confirmation message with shape.
@@ -1334,6 +1336,7 @@ class DatasetManager(AbstractToolkit):
                     slug=query_slug,
                     permanent_filter=permanent_filter,
                     tenant=tenant,
+                    require_filterable=require_filterable,
                 )
             )
             params = dict(conditions) if conditions else {}
@@ -2514,6 +2517,7 @@ class DatasetManager(AbstractToolkit):
                         permanent_filter=ds.permanent_filter,
                         is_active=ds.is_active,
                         tenant=(ds.metadata or {}).get("catalog_source_tenant"),
+                        require_filterable=bool((ds.metadata or {}).get("catalog_filtered")),
                         **common,
                     )
                 elif ds.kind == "sql":

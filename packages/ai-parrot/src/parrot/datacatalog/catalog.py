@@ -510,6 +510,7 @@ class CatalogView:
             metadata["catalog_entry_id"] = entry.entry_id
             metadata["catalog_tenant"] = resolved.tenant
             metadata["catalog_source_tenant"] = entry.source_tenant
+            metadata["catalog_filtered"] = bool(tenant_keys and resolved.tenant is not None)
             updates["metadata"] = metadata
             datasources.append(payload.model_copy(deep=True, update=updates))
 

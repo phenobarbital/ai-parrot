@@ -567,3 +567,37 @@ def test_model_request_allows_plain_columns() -> None:
         {"filter": {"region": "north"}, "fields": ["region", "s.total"], "ordering": ["total desc"]},
         ["program_slug"],
     )
+
+
+@pytest.mark.asyncio
+async def test_unfilterable_slug_never_runs_under_a_tenant_template(monkeypatch) -> None:
+    """Raw and non-SQL definitions ignore conditions, so a tenant template over them is denied."""
+    caller = _caller("epson")
+    monkeypatch.setattr("parrot_tools.querysource.catalog.current_caller", lambda _: caller)
+    template = _resolved(fixed_tenant=None, effective_tenant="epson", tenant_key="program_slug")
+    catalog = SlugCatalog(
+        "postgres://fake", TenantGuard(["epson"]), data_catalog=_data_catalog(_view(template, catalogued=True))
+    )
+
+    for record in (
+        MagicMock(slug="s", program_slug="epson", provider="db", is_raw=True, is_multiquery=False),
+        MagicMock(slug="s", program_slug="epson", provider="rest", is_raw=False, is_multiquery=False),
+    ):
+        catalog.get = AsyncMock(return_value=record)
+        with pytest.raises(CatalogAccessDenied):
+            await catalog.get_allowed("s")
+
+
+@pytest.mark.asyncio
+async def test_operator_forced_conditions_reach_every_multiquery_step(patched_qs) -> None:
+    """MultiQS reads conditions by step name, so operator filters are placed under each step."""
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL, forced_conditions={"region": "x"})
+    pipeline = {"queries": {"a": {"slug": "epson_field_activity"}, "b": {"slug": "epson_field_activity"}}}
+
+    payload = toolkit._apply_step_filters({"region": "x"}, pipeline, {}, {})
+    assert payload["a"] == {"region": "x"}
+    assert payload["b"] == {"region": "x"}
+
+    pipeline["queries"]["a"]["region"] = "y"
+    with pytest.raises(CatalogAccessDenied):
+        toolkit._apply_step_filters({"region": "x"}, pipeline, {}, {})

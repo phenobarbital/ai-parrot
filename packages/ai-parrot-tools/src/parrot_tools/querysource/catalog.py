@@ -13,6 +13,7 @@ from typing import Any
 from asyncdb import AsyncDB  # verified: parrot_tools/querytoolkit.py:18
 from asyncdb.exceptions import NoDataFound  # verified: real "no such row" signal from QueryModel.get/filter
 from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.confine import applies_filters
 from parrot.datacatalog.caller import current_caller
 from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 
@@ -92,6 +93,7 @@ class SlugRecord:
     grouping: list[str] = field(default_factory=list)
     query_raw: str | None = None
     pipeline: dict[str, Any] | None = None
+    is_raw: bool = False
 
     @property
     def is_multiquery(self) -> bool:
@@ -130,6 +132,7 @@ class SlugRecord:
             grouping=list(getattr(row, "grouping", None) or []),
             query_raw=raw,
             pipeline=pipeline,
+            is_raw=bool(getattr(row, "is_raw", False)),
         )
 
 
@@ -332,6 +335,9 @@ class SlugCatalog:
                 entry = resolved.entry
                 if entry.tenant is None and entry.tenant_key is not None and resolved.tenant is not None:
                     forced.setdefault(entry.tenant_key, set()).add(resolved.tenant)
+            if forced and not record.is_multiquery and not applies_filters(record):
+                logger.warning("Query slug cannot apply its tenant filter: slug=%s", record.slug)
+                return None
             return tuple((key, tuple(sorted(values))) for key, values in sorted(forced.items()))
 
         if matches:
