@@ -344,8 +344,7 @@ async def push(
                             outcome="error",
                             jira_key=task_key,
                             detail=(
-                                f"{task_key} exists in Jira but the link could not be recorded: "
-                                "unknown ledger issue"
+                                f"{task_key} exists in Jira but the link could not be recorded: " "unknown ledger issue"
                             )[:200],
                         )
                     )
