@@ -10,9 +10,11 @@
     # to override it, and never commit a secret — `env:` values below are copied
     # verbatim into .mcp.json / config.toml, which are tracked by git.
     kwargs:
-      allow_write: true       # exposes qs_save_multiquery (requires confirmation)
-      allow_raw_sql: true
-      # programs: [<tenant-slug>, ...]   # omit for unrestricted tenant access
+      allow_write: false
+      allow_raw_sql: false
+      # data_catalog: {categories: [finance]}  # Provision matching catalog entries first.
+      # programs: [epson]                     # Explicit migration scope.
+      # allow_uncataloged: true               # Temporary, logged fallback for uncatalogued slugs only.
       # max_rows: 200
       # multiquery_timeout: 600.0
     env: {}
