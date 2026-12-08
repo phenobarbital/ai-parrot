@@ -350,7 +350,7 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    fit the budget — read every required page before moving to step 2; never dispatch on a partial view. Roster line
    (`available N/M`, each dropped seat with its `reason`), one line per chunk
    (`TASK → seat_label (backend:model | native)`), all `blocked` ids with their `error_code` (distinguish `dependency_block`
-   from `complex_model_unavailable` routing blocks), and every `orphan_branches` entry
+   from `complex_model_unavailable` and `standard_seat_unavailable` routing blocks), and every `orphan_branches` entry
    (`TASK-NNN branch=… commits=N` — you decide: `coder_merge` to adopt, or `coder_cleanup` to drop; never both blindly).
    For each task in a chunk, also display: classification (complex/standard/unknown), assessment ID, and selected model.
    For blocked tasks, display reason and evidence status (e.g., "blocked: complex_model_unavailable (classification=complex, assessment_id=abc123def)").
@@ -434,13 +434,22 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    - `validation_failed` → the task's validation gate was red; `coder_run_validation(tier="task")` is available to iterate before merge. The engine re-dispatches the **same seat** once in a fresh session with the verdict under `## Validation verdict`; fix exactly those failures.
    - `failed` → attempt 3 is yours, but **only for a `standard` classification with confirmed evidence**: implement the
      task in THIS worktree with steps c)–f) of the Fallback loop, then (g). **DO NOT automatically implement a task
-     yourself** when it is blocked with `complex_model_unavailable` or its complexity assessment is unavailable — wait
-     and report the block instead of assuming `standard`. Report any `complex` or `unknown` classification that could
-     not find an available seat.
+     yourself** when it is blocked with `complex_model_unavailable` or `standard_seat_unavailable`, or its complexity
+     assessment is unavailable — wait and report the block instead of assuming `standard`. Report any `complex` or
+     `unknown` classification that could not find an available seat.
+   - Block `standard_seat_unavailable` (FEAT-987) → a `standard` task has no available *plain* seat. Strong seats
+     (`complexity.strong_models`) serve only `complex` and `unknown` tasks, so a roster left with only strong seats
+     blocks every standard task. It arrives as a `blocked` id in the plan, or as a `coder_prepare_native` error when
+     the native seat is a strong one. Wait and report: do not implement the task yourself, do not dispatch it on a
+     strong seat or under another model, and list it in the summary as needing an available plain seat. A later
+     `coder_plan` dispatches it once one is back. A `failed` result whose diagnostics end with
+     `standard_seat_unavailable: no eligible retry seat` is not this block: the plain-seat retry ladder ran out after
+     attempt 1, so the `failed` rule above applies.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
-   - `retry_native` → the task's attempt 2 was reserved on a NATIVE seat because no MCP strong seat was
-     left (FEAT-588). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+   - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its plain retry
+     seats run out it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `Agent(subagent_type="sdd-coder",
      model=<native_retry.model>, prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
