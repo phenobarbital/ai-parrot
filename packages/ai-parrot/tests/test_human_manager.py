@@ -3,9 +3,10 @@ import asyncio
 
 import pytest
 import pytz
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from parrot.human.channels.base import ESCALATE_OPTION_KEY
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.node import HumanDecisionNode
 from parrot.human.models import (
@@ -19,6 +20,7 @@ from parrot.human.models import (
     InteractionResult,
     InteractionStatus,
     InteractionType,
+    PromptState,
     Severity,
     TimeoutAction,
 )
@@ -1527,3 +1529,312 @@ class TestEscalateButtonInterception:
             "Escalate sentinel on APPROVAL interaction must reach "
             "advance_chain even when response_type is FREE_TEXT"
         )
+
+
+async def _prepare_prompt_verdict_test(
+    manager: HumanInteractionManager,
+    interaction: HumanInteraction,
+    responses: list[HumanResponse],
+) -> None:
+    """Seed one interaction and its delivery records in the recording journal."""
+    for response in responses:
+        await _seed_dispatch(manager, interaction, response)
+    _seed_interaction(manager, interaction)
+    manager._redis.get = AsyncMock(side_effect=lambda key: manager._redis._store.get(key))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(True, PromptState.APPROVED), (False, PromptState.REJECTED)],
+)
+@pytest.mark.asyncio
+async def test_receive_response_returns_state_on_first_response(
+    mgr_with_redis: HumanInteractionManager,
+    value: bool,
+    expected: PromptState,
+) -> None:
+    """An accepted approval returns the matching prompt state."""
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=value,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+
+    assert await mgr_with_redis.receive_response(response) == expected
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+
+@pytest.mark.asyncio
+async def test_receive_response_returns_recorded_on_partial_consensus(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """An accepted first vote in ALL_REQUIRED consensus returns RECORDED."""
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice", "bob"],
+        consensus_mode=ConsensusMode.ALL_REQUIRED,
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+
+    assert await mgr_with_redis.receive_response(response) == PromptState.RECORDED
+
+
+@pytest.mark.asyncio
+async def test_receive_response_returns_none_when_ignored(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """Unknown, duplicate, and late responses return no prompt verdict."""
+    unknown = HumanResponse(
+        interaction_id="unknown-interaction",
+        respondent="alice",
+        response_type=InteractionType.FREE_TEXT,
+        value="answer",
+    )
+    assert await mgr_with_redis.receive_response(unknown) is None
+
+    partial = HumanInteraction(
+        question="Need both answers",
+        target_humans=["alice", "bob"],
+        consensus_mode=ConsensusMode.ALL_REQUIRED,
+    )
+    duplicate = HumanResponse(
+        interaction_id=partial.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.FREE_TEXT,
+        value="first",
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, partial, [duplicate])
+    assert await mgr_with_redis.receive_response(duplicate) == PromptState.RECORDED
+    assert await mgr_with_redis.receive_response(duplicate) is None
+
+    terminal = HumanInteraction(
+        question="First answer wins",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice", "bob"],
+    )
+    winner = HumanResponse(
+        interaction_id=terminal.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+    )
+    late = HumanResponse(
+        interaction_id=terminal.interaction_id,
+        respondent="bob",
+        response_type=InteractionType.APPROVAL,
+        value=False,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, terminal, [winner, late])
+    assert await mgr_with_redis.receive_response(winner) == PromptState.APPROVED
+    assert await mgr_with_redis.receive_response(late) is None
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+
+@pytest.mark.asyncio
+async def test_receive_response_returns_escalated_on_escalate_click(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """A policy-bound escalate sentinel returns ESCALATED."""
+    policy = _make_policy(_interact_tier(1, ["alice"]), _interact_tier(2, ["bob"]))
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+        policy=policy,
+        policy_id=policy.policy_id,
+        current_tier_level=1,
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.FREE_TEXT,
+        value=ESCALATE_OPTION_KEY,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+    mgr_with_redis.advance_chain = AsyncMock()
+
+    assert await mgr_with_redis.receive_response(response) == PromptState.ESCALATED
+    mgr_with_redis.advance_chain.assert_awaited_once_with(
+        interaction.interaction_id,
+        cause="reject",
+        actor_id="alice",
+        response=response,
+    )
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_updates_every_delivery(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """A winning terminal claim updates every delivery without delaying the verdict."""
+    update_started = asyncio.Event()
+    release_update = asyncio.Event()
+
+    async def slow_update(*args: object, **kwargs: object) -> bool:
+        update_started.set()
+        await release_update.wait()
+        return True
+
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(side_effect=slow_update)
+    mgr_with_redis.channels["test"] = channel
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice", "bob"],
+    )
+    winner = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+        metadata={"respondent_name": "Alice Approver"},
+    )
+    other_delivery = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="bob",
+        response_type=InteractionType.APPROVAL,
+        value=False,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [winner, other_delivery])
+
+    verdict = await asyncio.wait_for(mgr_with_redis.receive_response(winner), timeout=1.0)
+    assert verdict == PromptState.APPROVED
+    await asyncio.wait_for(update_started.wait(), timeout=1.0)
+    release_update.set()
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+    assert channel.update_interaction.await_count == 2
+    assert {call.args[1] for call in channel.update_interaction.await_args_list} == {"alice", "bob"}
+    assert {call.kwargs["delivery_id"] for call in channel.update_interaction.await_args_list} == {
+        winner.delivery_id,
+        other_delivery.delivery_id,
+    }
+    assert all(call.kwargs["state"] == PromptState.APPROVED for call in channel.update_interaction.await_args_list)
+    assert all(call.kwargs["respondent"] == "Alice Approver" for call in channel.update_interaction.await_args_list)
+    assert all(call.kwargs["decided_at"].tzinfo == timezone.utc for call in channel.update_interaction.await_args_list)
+
+    losing_result = InteractionResult(
+        interaction_id=interaction.interaction_id,
+        status=InteractionStatus.CANCELLED,
+    )
+    losing_event = mgr_with_redis._terminal_event(interaction=interaction, result=losing_result)
+    assert await mgr_with_redis._persist_result(losing_result, interaction=interaction, events=[losing_event]) is False
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    assert channel.update_interaction.await_count == 2
+
+
+def test_cancel_and_timeout_states() -> None:
+    """Cancellation, timeout, exhaustion, and completion values map correctly."""
+    approval = HumanInteraction(question="Approve?", interaction_type=InteractionType.APPROVAL)
+    free_text = HumanInteraction(question="Answer?", interaction_type=InteractionType.FREE_TEXT)
+
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            approval,
+            InteractionResult(
+                interaction_id=approval.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                consolidated_value=True,
+            ),
+        )
+        == PromptState.APPROVED
+    )
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            approval,
+            InteractionResult(
+                interaction_id=approval.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                consolidated_value=False,
+            ),
+        )
+        == PromptState.REJECTED
+    )
+    for value in ({"conflict": True}, "approved"):
+        assert (
+            HumanInteractionManager._prompt_state_for(
+                approval,
+                InteractionResult(
+                    interaction_id=approval.interaction_id,
+                    status=InteractionStatus.COMPLETED,
+                    consolidated_value=value,
+                ),
+            )
+            == PromptState.COMPLETED
+        )
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            free_text,
+            InteractionResult(
+                interaction_id=free_text.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                consolidated_value=True,
+            ),
+        )
+        == PromptState.COMPLETED
+    )
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            approval,
+            InteractionResult(interaction_id=approval.interaction_id, status=InteractionStatus.CANCELLED),
+        )
+        == PromptState.CANCELLED
+    )
+    for status in (InteractionStatus.TIMEOUT, InteractionStatus.ESCALATED):
+        assert (
+            HumanInteractionManager._prompt_state_for(
+                approval,
+                InteractionResult(interaction_id=approval.interaction_id, status=status),
+            )
+            == PromptState.EXPIRED
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_prompts_swallows_channel_errors(
+    manager: HumanInteractionManager,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unreadable records and individual channel failures are isolated and logged."""
+    manager._delivery_records = AsyncMock(side_effect=RuntimeError("journal unavailable"))
+    await manager._update_prompts("interaction-errors", PromptState.EXPIRED)
+    assert "Failed to load prompt deliveries" in caplog.text
+
+    good = MagicMock()
+    good.update_interaction = AsyncMock(return_value=True)
+    raising = MagicMock()
+    raising.update_interaction = AsyncMock(side_effect=RuntimeError("transport unavailable"))
+    non_awaitable = MagicMock()
+    non_awaitable.update_interaction = MagicMock(return_value=True)
+    manager.channels = {"good": good, "raising": raising, "non-awaitable": non_awaitable}
+    manager._delivery_records = AsyncMock(
+        return_value=[
+            {"attempt": "a-1", "channel": "raising", "recipient": "alice", "tier_level": 1},
+            {"attempt": "a-2", "channel": "missing", "recipient": "bob", "tier_level": 1},
+            {"attempt": "a-3", "channel": "non-awaitable", "recipient": "carol", "tier_level": 1},
+            {"attempt": "a-4", "channel": "good", "recipient": "dave", "tier_level": 1},
+        ]
+    )
+
+    await manager._update_prompts("interaction-errors", PromptState.ESCALATED, tier_level=1)
+
+    raising.update_interaction.assert_awaited_once()
+    non_awaitable.update_interaction.assert_called_once()
+    good.update_interaction.assert_awaited_once()
+    assert "is not registered" in caplog.text
+    assert caplog.text.count("Failed to update prompt") >= 2
