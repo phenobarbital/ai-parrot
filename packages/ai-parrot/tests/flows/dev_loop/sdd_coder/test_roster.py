@@ -560,3 +560,20 @@ def test_shipped_template_has_two_retry_capable_strong_seats():
     retry_capable = [seat for seat in strong_seats if seat.kind != "native"]
 
     assert len(retry_capable) >= 2, f"expected >=2 non-native strong seats, got {[s.label for s in retry_capable]}"
+
+
+def test_shipped_template_strong_plain_split():
+    """FEAT-987 AC10: the shipped roster's strong seats are exactly the owner's list."""
+    template_path = files("parrot.mcp") / "_toolkit_templates" / "sdd-coder.yaml"
+    kwargs = yaml.safe_load(template_path.read_text())["sdd-coder"]["kwargs"]
+    seats = [RosterSeat(**seat) for seat in kwargs["roster"]]
+    policy = ComplexityPolicy(
+        strong_models=tuple(StrongModelIdentity(**sm) for sm in kwargs["complexity"]["strong_models"])
+    )
+
+    strong = {seat.label for seat in eligible_seats(_assessment("complex"), seats, policy)}
+    plain = {seat.label for seat in eligible_seats(_assessment("standard"), seats, policy)}
+
+    assert strong == {"gpt-5.6-sol", "opus", "kimi-k3", "agy"}
+    assert plain == {"qwen", "ergo", "minimax", "gemini", "codex-spark", "gpt-5.6-terra", "haiku", "sonnet"}
+    assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"
