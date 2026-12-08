@@ -53,6 +53,23 @@ Expected refusals include:
 - File operations outside the checkout boundary
 - Unapproved risky commands in interactive mode
 
+## Delegated briefs and fixes
+
+The agy `/sdd-brief` and `/sdd-fix` twins hand the implementation to a detached agy worker, the way the Claude
+twins hand it to a Claude worker:
+
+```bash
+parrot sdd launch worker <KEY> --host google --tmux --detach
+```
+
+`<KEY>` is the brief key, or `FEAT-<NNN>` for an SDD-lane fix group. The session prints the tmux session name and
+ends. When the worker is done, run `/sdd-done <KEY>`. Its Brief Lane opens the PR, and once the merge is
+confirmed it closes every issue in the brief's `ledger_issues` with the recorded `claim_actor`. The agy
+`/sdd-done` twin is generated from the Claude command: only the frontmatter and the closeout-hook subagent line
+differ, so both hosts run the same steps (FEAT-991).
+
+If the launch fails (for example when the snap `agy` is installed, Bubblewrap is missing, or `parrot sdd install --host google` was not run), the brief and the ledger claim stay in place, and the session prints the command and reports `launch pending`.
+
 ## Gotchas
 
 - Hook `allow` approves nothing; permission rules in `~/.gemini/antigravity-cli/settings.json` control actual approvals

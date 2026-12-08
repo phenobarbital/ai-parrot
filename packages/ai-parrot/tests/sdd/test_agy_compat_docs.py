@@ -28,3 +28,13 @@ def test_page_names_operator_facts() -> None:
     assert "install.sh" in content
     assert "snap" in content
     assert "docs/sdd/AGY.md" in content
+
+
+def test_page_names_delegated_handoff() -> None:
+    """FEAT-991 §10: the page explains how a delegated brief or fix runs and closes on agy."""
+    content = PAGE.read_text(encoding="utf-8")
+    assert "## Delegated briefs and fixes" in content
+    assert "--host google --tmux --detach" in content
+    assert "/sdd-done <KEY>" in content
+    assert "claim_actor" in content
+    assert "launch pending" in content
