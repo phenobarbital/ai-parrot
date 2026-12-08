@@ -35,6 +35,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
+from parrot.handlers.caller_context import with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -2244,6 +2245,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             client_message_id=None,
         )
 
+    @with_request_caller
     async def post(self):
         """
         POST handler for agent interaction. PBAC-guarded via requires_permission.
@@ -2510,6 +2512,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         session_id = user_session
         agent_name = agent.name
 
+        data.pop("permission_context", None)
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
         if "persist_turn" in data:

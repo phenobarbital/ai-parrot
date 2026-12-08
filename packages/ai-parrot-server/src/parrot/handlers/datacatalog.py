@@ -9,12 +9,9 @@ from typing import Any
 
 from aiohttp import web
 from navigator.views import BaseView
-from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_auth.decorators import is_authenticated, user_session
-from navigator_session import get_session
 from pydantic import ValidationError
 
-from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, PbacClearanceResolver
 from parrot.datacatalog.catalog import DataCatalog, set_default_clearance_resolver
 from parrot.datacatalog.confine import check_model_conditions
@@ -22,18 +19,11 @@ from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentialit
 from parrot.datacatalog.pg import PgCatalogStore
 from parrot.datacatalog.refresh import refresh_metadata
 from parrot.datacatalog.store import CatalogStore, CatalogVersionConflict
+from parrot.handlers.caller_context import permission_context_for
 from parrot.handlers.scope import RequestScope, get_scope_resolver
 
-_COLLECTION_TYPES = (list, tuple, set, frozenset)
 # What an entry reads. A tenant administrator may keep these, but not choose them freely.
 _SOURCE_FIELDS = ("tenant", "payload", "connection_env", "tenant_key", "source_tenant")
-
-
-def _extract_string_collection(raw: Any) -> frozenset[str]:
-    """Return non-empty strings from a list/tuple/set/frozenset; ignore any other type."""
-    if not isinstance(raw, _COLLECTION_TYPES):
-        return frozenset()
-    return frozenset(item for item in raw if isinstance(item, str) and item)
 
 
 def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
@@ -107,48 +97,9 @@ class DataCatalogHandler(BaseView):
             return None
         return PbacClearanceResolver(evaluator)
 
-    async def _permission_context(self, scope: RequestScope) -> PermissionContext | None:
-        """Build a ``PermissionContext`` from server-resolved request/session claims."""
-        if not scope.user_id:
-            return None
-
-        roles: set[str] = set()
-        user = getattr(self.request, "user", None)
-        if user is not None:
-            roles.update(_extract_string_collection(getattr(user, "roles", None)))
-
-        try:
-            session = await get_session(self.request)
-        except Exception:  # noqa: BLE001 - fail closed without leaking session backend errors
-            session = None
-
-        if session is not None:
-            try:
-                roles.update(_extract_string_collection(session.get("roles")))
-                userinfo = session.get(AUTH_SESSION_OBJECT)
-                if isinstance(userinfo, dict):
-                    roles.update(_extract_string_collection(userinfo.get("roles")))
-            except Exception:  # noqa: BLE001
-                pass
-
-        tenant_id = scope.tenant or (next(iter(sorted(scope.tenants))) if scope.tenants else scope.user_id)
-        metadata: dict[str, Any] = {
-            "groups": sorted(scope.groups),
-            "programs": sorted(scope.tenants),
-        }
-        return PermissionContext(
-            session=UserSession(
-                user_id=scope.user_id,
-                tenant_id=tenant_id,
-                roles=frozenset(roles),
-                metadata=metadata,
-            ),
-            channel="http",
-        )
-
     async def _caller_scope(self, scope: RequestScope) -> CallerScope:
         """Adapt ``RequestScope`` and server-resolved claims into ``CallerScope``."""
-        pctx = await self._permission_context(scope)
+        pctx = await permission_context_for(self.request, scope)
         return CallerScope.from_request_scope(scope, pctx=pctx)
 
     async def _effective_clearance(

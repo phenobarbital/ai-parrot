@@ -31,6 +31,7 @@ import contextlib
 import asyncio
 from aiohttp import web
 from navconfig.logging import logging
+from parrot.datacatalog.caller import request_caller
 from parrot.models.outputs import OutputMode
 from parrot.outputs.formats.text import markdown_to_plain
 from parrot.a2a.models import (
@@ -1149,7 +1150,11 @@ class A2AServer:
             NotImplementedError: If the tool has no known executable method.
         """
         if hasattr(tool, "_execute"):
-            return await tool._execute(**params)
+            # A direct call carries no authenticated end user: drop any identity left on the tool.
+            if hasattr(tool, "_current_pctx"):
+                tool._current_pctx = None
+            with request_caller(None):
+                return await tool._execute(**params)
         elif hasattr(tool, "run"):
             return await tool.run(**params)
         elif hasattr(tool, "_arun"):

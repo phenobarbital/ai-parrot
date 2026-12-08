@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -111,22 +113,60 @@ class CallerScope:
 
 
 _caller: ContextVar[CallerScope | None] = ContextVar("catalog_caller", default=None)
+# The authenticated identity of the current request; only ``request_caller`` sets it.
+_request_context: ContextVar[PermissionContext | None] = ContextVar("catalog_request_context", default=None)
+
+
+def _preferred_context(pctx: PermissionContext | None) -> PermissionContext | None:
+    """Prefer the request's server-resolved claims over a missing or thinner context of the same user."""
+    request_context = _request_context.get()
+    if request_context is None:
+        return pctx
+    if pctx is None or (pctx.session is not None and pctx.session.user_id == request_context.session.user_id):
+        return request_context
+    return pctx
+
+
+@contextmanager
+def request_caller(pctx: PermissionContext | None) -> Iterator[None]:
+    """Scope the catalog caller to one request; nothing bound inside survives it.
+
+    ``None`` keeps an enclosing request identity and only discards a previously bound caller.
+    """
+    context_token = _request_context.set(pctx if pctx is not None else _request_context.get())
+    caller_token = _caller.set(None)
+    try:
+        yield
+    finally:
+        _caller.reset(caller_token)
+        _request_context.reset(context_token)
+
+
+def with_call_caller(method: Any) -> Any:
+    """Run an async method under ``request_caller``, using its ``permission_context`` argument."""
+
+    @wraps(method)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with request_caller(kwargs.get("permission_context")):
+            return await method(*args, **kwargs)
+
+    return wrapper
 
 
 def bind_caller(pctx: PermissionContext | None) -> None:
     """Replace caller state on every tool call, including anonymous calls."""
-    _caller.set(CallerScope.from_permission_context(pctx))
+    _caller.set(CallerScope.from_permission_context(_preferred_context(pctx)))
 
 
 def current_caller(anonymous_tenants: Iterable[str] = ()) -> CallerScope:
-    """Resolve bound caller, permission ContextVar, then configured anonymous scope.
+    """Resolve bound caller, request or permission ContextVar, then configured anonymous scope.
 
     A caller bound or derived without any permission context is a missing caller: it takes the
     tenants the toolkit configuration declares.
     """
     caller = _caller.get()
     if caller is None:
-        pctx = _pctx_var.get()
+        pctx = _request_context.get() or _pctx_var.get()
         if pctx is not None:
             caller = CallerScope.from_permission_context(pctx)
 

@@ -9,6 +9,7 @@ import inspect
 from pathlib import Path
 from aiohttp import web
 from asyncdb.exceptions.exceptions import NoDataFound  # pylint: disable=E0611  # noqa
+from parrot.handlers.caller_context import with_request_caller
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource imports
 from datamodel.exceptions import ValidationError  # pylint: disable=E0611  # noqa
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
@@ -214,6 +215,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
             )
         return method
 
+    @with_request_caller
     async def post(self, *args, **kwargs):
         """
         Interactuar con un chatbot
@@ -453,6 +455,7 @@ class ChatHandler(SafeUploadMixin, BaseView):
         stream = data.pop('stream', False)
         if isinstance(stream, str):
             stream = stream.lower() == 'true'
+        data.pop('permission_context', None)
         if data.pop('tenant', None) is not None:
             self.logger.warning(
                 "Ignoring client-supplied 'tenant' for chatbot %s (FEAT-707)", getattr(chatbot, 'name', chatbot)
