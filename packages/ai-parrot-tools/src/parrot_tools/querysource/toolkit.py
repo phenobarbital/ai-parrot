@@ -19,7 +19,7 @@ import pandas as pd
 
 from parrot.datacatalog.caller import bind_caller
 from parrot.datacatalog.catalog import DataCatalog
-from parrot.datacatalog.models import TRUSTED_INTERNAL
+from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.tools.config_schema import ConfigOption
 from parrot.tools.toolkit import AbstractToolkit  # verified: packages/ai-parrot/src/parrot/tools/toolkit.py:206
 
@@ -74,6 +74,29 @@ _WIDGET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RESERVED_LAYOUT_IDS = frozenset({"root", "title", "row_kpis", "row_charts"})
 _DASHBOARD_COMPONENTS = frozenset({"Chart", "DataTable", "KPICard"})
 _MAX_INLINE_ROWS = 500
+
+
+# MultiQS merges ``{**request_conditions, **step}``, so request conditions can add any key a step omits.
+_UNSAFE_REQUEST_KEYS = ("slug", "query", "raw_query", "tenant", "remote", "worker", "pre-hook", "post-hook")
+# Step keys that run SQL or reach hosts the catalog never authorized.
+_UNSAFE_STEP_KEYS = ("remote", "worker", "pre-hook", "post-hook")
+
+
+def _merge_forced(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Combine two tenant filters, intersecting the values of a shared key."""
+    merged = dict(first)
+    for key, values in second.items():
+        if key in merged:
+            values = [value for value in merged[key] if value in values]
+            if not values:
+                raise CatalogAccessDenied("Query slug denied by data catalog: conflicting tenant filters")
+        merged[key] = values
+    return merged
+
+
+def _names_filter_column(mapping: Mapping[str, Any], key: str) -> bool:
+    """Return True when ``mapping`` constrains ``key`` through ``filter`` or ``where_cond``."""
+    return any(key in (mapping.get(clause) or {}) for clause in ("filter", "where_cond"))
 
 
 class QuerysourceToolkit(AbstractToolkit):
@@ -296,9 +319,12 @@ class QuerysourceToolkit(AbstractToolkit):
         await self._open()
         rec = await self._catalog.get_allowed(slug, tenant=tenant)  # tenant check first (spec §2)
         catalog_forced = self._catalog.forced_tenant_conditions(slug, tenant=tenant)
-        if rec.is_multiquery and rec.pipeline is not None:
-            catalog_forced.update(await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant))
-            self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
+        step_filters: dict[str, dict[str, Any]] = {}
+        if rec.is_multiquery:
+            self._assert_pipeline_inspectable(rec.pipeline)
+            if rec.pipeline is not None:
+                step_filters = await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant)
+                self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
         placeholders = dict(placeholders or {})
         validate_placeholders(placeholders, set(rec.placeholder_names))
         rejected = validate_filter(dict(filter or {}))  # raises when strict (default)
@@ -317,6 +343,9 @@ class QuerysourceToolkit(AbstractToolkit):
         self.logger.info("qs_execute_slug %s querylimit=%s", slug, conditions.get("querylimit"))
         exc_mod = _qs.get_exceptions()
         if rec.is_multiquery:
+            if rec.pipeline is not None:
+                self._assert_request_conditions(conditions, rec.pipeline)
+                conditions = self._apply_step_filters(conditions, rec.pipeline, step_filters, catalog_forced)
             return await self._execute_multi(
                 slug, conditions=conditions, tenant=tenant, rejected=rejected, started=started, exc_mod=exc_mod
             )
@@ -753,6 +782,15 @@ class QuerysourceToolkit(AbstractToolkit):
                 issues.append(PipelineIssue(step=node, field="slug", message=str(exc)))
         destinations = sorted(set(norm.output_steps) & await self._destination_names())
         catalog_enforced = self.data_catalog is not TRUSTED_INTERNAL
+        if catalog_enforced:
+            for node, step in pipeline.get("queries", {}).items():
+                unsafe = [key for key in _UNSAFE_STEP_KEYS if key in step]
+                if "tenant" in step and step["tenant"] != tenant:
+                    unsafe.append("tenant")
+                issues.extend(
+                    PipelineIssue(step=node, field=key, message=f"step key '{key}' is not allowed under a data catalog")
+                    for key in unsafe
+                )
         if norm.raw_nodes and (catalog_enforced or self.restricted or not self.allow_raw_sql):
             for node in norm.raw_nodes:
                 issues.append(
@@ -821,17 +859,65 @@ class QuerysourceToolkit(AbstractToolkit):
 
     async def _assert_pipeline_slugs_allowed(
         self, pipeline: dict[str, Any], *, tenant: str | None = None
-    ) -> dict[str, Any]:
+    ) -> dict[str, dict[str, Any]]:
         """Re-verify every queries[*] slug node directly against the tenant guard, letting `TenantDeniedError`
         / `SlugNotFoundError` propagate with their real type — `_policy_check` collapses both into a single
         `PipelineIssue(field="slug")` for `validate_pipeline`'s report-only contract, which would otherwise
         surface a generic `QuerysourceToolkitError` from `run_multiquery`/`save_multiquery` (spec §5 AC5:
         a foreign slug must raise `TenantDeniedError`, the same as the top-level `slug=` argument)."""
-        forced: dict[str, Any] = {}
-        for referenced_slug in sorted(set(normalize_pipeline(pipeline).slug_nodes.values())):
-            await self._catalog.get_allowed(referenced_slug, tenant=tenant)
-            forced.update(self._catalog.forced_tenant_conditions(referenced_slug, tenant=tenant))
-        return forced
+        slug_nodes = normalize_pipeline(pipeline).slug_nodes
+        by_slug: dict[str, dict[str, Any]] = {}
+        for referenced_slug in sorted(set(slug_nodes.values())):
+            record = await self._catalog.get_allowed(referenced_slug, tenant=tenant)
+            if self.data_catalog is not TRUSTED_INTERNAL and getattr(record, "is_multiquery", False) is True:
+                # The inner slugs of a nested multiquery would never be authorized.
+                raise CatalogAccessDenied("Query slug denied by data catalog: nested multiquery steps are not allowed")
+            by_slug[referenced_slug] = self._catalog.forced_tenant_conditions(referenced_slug, tenant=tenant)
+        return {node: by_slug[referenced] for node, referenced in slug_nodes.items()}
+
+    def _assert_pipeline_inspectable(self, pipeline: dict[str, Any] | None) -> None:
+        """Refuse a stored multiquery whose steps cannot be authorized one by one."""
+        if pipeline is None and self.data_catalog is not TRUSTED_INTERNAL:
+            raise CatalogAccessDenied("Query slug denied by data catalog: multiquery steps cannot be inspected")
+
+    def _assert_request_conditions(self, conditions: dict[str, Any], pipeline: dict[str, Any] | None) -> None:
+        """Refuse request conditions that would redirect or rewrite an authorized step."""
+        if self.data_catalog is TRUSTED_INTERNAL:
+            return
+        scopes: list[dict[str, Any]] = [conditions]
+        if pipeline is not None:
+            nodes = normalize_pipeline(pipeline).slug_nodes
+            scopes.extend(conditions[node] for node in nodes if isinstance(conditions.get(node), dict))
+        if any(key in scope for scope in scopes for key in _UNSAFE_REQUEST_KEYS):
+            raise CatalogAccessDenied("Query slug denied by data catalog: conditions cannot override a query step")
+
+    def _apply_step_filters(
+        self,
+        conditions: dict[str, Any],
+        pipeline: dict[str, Any],
+        step_filters: dict[str, dict[str, Any]],
+        outer: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Put each tenant filter under its step name, the only place MultiQS reads it from.
+
+        Raises:
+            CatalogAccessDenied: The step or its conditions already constrain the tenant column,
+                which would win over (or compete with) the catalog filter.
+        """
+        payload = dict(conditions)
+        queries = pipeline.get("queries", {})
+        for node in normalize_pipeline(pipeline).slug_nodes:
+            forced = _merge_forced(outer, step_filters.get(node, {}))
+            if not forced:
+                continue
+            step = queries[node]
+            extra = payload.get(node, {})
+            if not isinstance(extra, dict) or any(
+                key in step or _names_filter_column(step, key) or _names_filter_column(extra, key) for key in forced
+            ):
+                raise CatalogAccessDenied("Query slug denied by data catalog: a step overrides the tenant filter")
+            payload[node] = {**extra, **forced}
+        return payload
 
     async def run_multiquery(
         self,
@@ -849,24 +935,29 @@ class QuerysourceToolkit(AbstractToolkit):
         if (pipeline is None) == (slug is None):
             raise QuerysourceToolkitError("pass exactly one of `pipeline` or `slug`")
         await self._open()
+        request = dict(conditions or {})
         if slug is not None:
             rec = await self._catalog.get_allowed(slug, tenant=tenant)
             catalog_forced = self._catalog.forced_tenant_conditions(slug, tenant=tenant)
+            stored: dict[str, Any] | None = None
+            step_filters: dict[str, dict[str, Any]] = {}
             if rec.is_multiquery:
-                catalog_forced.update(await self._assert_pipeline_slugs_allowed(rec.pipeline, tenant=tenant))
-                self._raise_for_issues(await self._policy_check(rec.pipeline, tenant=tenant))
-            mq = _qs.get_multiqs()(
-                slug=slug,
-                conditions={**dict(conditions or {}), **self.forced_conditions, **catalog_forced},
-                tenant=tenant,
-            )  # multi/__init__.py:106-121
+                self._assert_pipeline_inspectable(rec.pipeline)
+                stored = rec.pipeline
+                step_filters = await self._assert_pipeline_slugs_allowed(stored, tenant=tenant)
+                self._raise_for_issues(await self._policy_check(stored, tenant=tenant))
+            self._assert_request_conditions(request, stored)
+            payload = {**request, **self.forced_conditions, **catalog_forced}
+            if stored is not None:
+                payload = self._apply_step_filters(payload, stored, step_filters, catalog_forced)
+            mq = _qs.get_multiqs()(slug=slug, conditions=payload, tenant=tenant)  # multi/__init__.py:106-121
         else:
-            catalog_forced = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)
+            step_filters = await self._assert_pipeline_slugs_allowed(pipeline, tenant=tenant)
             self._raise_for_issues(await self._policy_check(pipeline, tenant=tenant))
+            self._assert_request_conditions(request, pipeline)
+            payload = self._apply_step_filters({**request, **self.forced_conditions}, pipeline, step_filters, {})
             mq = _qs.get_multiqs()(
-                query=copy.deepcopy(pipeline),
-                conditions={**dict(conditions or {}), **self.forced_conditions, **catalog_forced},
-                tenant=tenant,
+                query=copy.deepcopy(pipeline), conditions=payload, tenant=tenant
             )  # deepcopy: __init__ pops keys (:95-97)
         exc_mod = _qs.get_exceptions()
         self.logger.info("qs_run_multiquery slug=%s inline=%s", slug, pipeline is not None)

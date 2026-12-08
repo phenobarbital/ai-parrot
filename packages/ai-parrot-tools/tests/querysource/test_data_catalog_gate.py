@@ -23,6 +23,7 @@ from parrot_tools.querysource.errors import TenantDeniedError
 from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
+
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
     caller = MagicMock()
     caller.anonymous = anonymous
@@ -363,7 +364,26 @@ async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(patched
 
     await toolkit.run_multiquery(pipeline={"queries": {"activity": {"slug": "epson_field_activity"}}})
 
-    assert state["conditions"]["program_slug"] == ["epson"]
+    # MultiQS reads conditions by step name, so the tenant filter must sit under the step.
+    assert state["conditions"]["activity"] == {"program_slug": ["epson"]}
+
+    step = {"slug": "epson_field_activity"}
+    for pipeline, conditions in (
+        ({"queries": {"activity": {**step, "program_slug": "hisense"}}}, None),
+        ({"queries": {"activity": {**step, "filter": {"program_slug": "hisense"}}}}, None),
+        ({"queries": {"activity": step}}, {"activity": {"filter": {"program_slug": "hisense"}}}),
+        ({"queries": {"activity": step}}, {"activity": {"query": "select * from secrets"}}),
+        ({"queries": {"epson_field_activity": {}}}, {"epson_field_activity": {"slug": "secret_slug"}}),
+        ({"queries": {"activity": step}}, {"activity": {"remote": True, "worker": "evil:8888"}}),
+    ):
+        state.clear()
+        with pytest.raises(CatalogAccessDenied):
+            await toolkit.run_multiquery(pipeline=pipeline, conditions=conditions)
+        assert not state
+
+    for key, value in (("pre-hook", "delete from x"), ("remote", True), ("worker", "h:1"), ("tenant", "hisense")):
+        validation = await toolkit._policy_check({"queries": {"activity": {**step, key: value}}})
+        assert key in {issue.field for issue in validation.issues}
 
     denied = QuerysourceToolkit(
         dsn="postgres://fake",
