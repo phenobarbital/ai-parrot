@@ -117,6 +117,8 @@ def test_grant_matches() -> None:
     ):
         assert not grant.matches(entry)
 
+    assert CatalogGrant(tenant="hisense").matches(_entry(tenant=None))
+
 
 def test_no_catalog_denies_trusted_passes() -> None:
     """Resolved entries retain their effective identity and trust is singleton identity."""

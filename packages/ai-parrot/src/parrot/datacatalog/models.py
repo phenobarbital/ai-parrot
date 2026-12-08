@@ -31,13 +31,16 @@ class CatalogGrant(BaseModel):
     tenant: str | None = None
 
     def matches(self, entry: CatalogEntry) -> bool:
-        """Check every configured filter against an entry."""
+        """Check every configured filter against an entry.
+
+        ``tenant`` pins the active tenant; global entries (``entry.tenant is None``) stay eligible.
+        """
         return (
             (self.categories is None or entry.category in self.categories)
             and (self.data_types is None or entry.data_type in self.data_types)
             and (self.products is None or entry.product in self.products)
             and (self.names is None or entry.name in self.names)
-            and (self.tenant is None or entry.tenant == self.tenant)
+            and (self.tenant is None or entry.tenant is None or entry.tenant == self.tenant)
         )
 
 
