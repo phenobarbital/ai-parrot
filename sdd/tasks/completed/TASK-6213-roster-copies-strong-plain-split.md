@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-987 — Strong models are strong-only in the sdd-coder roster
 **Spec**: `sdd/specs/strong-only-seats.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6211
@@ -263,10 +263,11 @@ The test in the blueprint is the full specification.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (seat gpt-5.6-sol, backend codex, 1 attempt, 297.9s, tokens n/a)
+**Date**: 2026-12-08
+**Notes**: Implementation commit 126d86cfc2 (merge b9f32b7732) touches only the three declared files.
+Merge-tier validation 272 passed (log artifact 463aa391be4b). Review artifact b645b9b35960, no corrections.
+Closed with `close_task.sh`, not `task finalize`: the review was recorded after the TASK-6212 fix commit
+c0cba4df39 reached HEAD, so finalize could not tie it to this task's own commit.
 
 **Deviations from spec**: none

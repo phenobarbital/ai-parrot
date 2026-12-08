@@ -105,7 +105,7 @@
       "feature_id": "FEAT-987",
       "feature": "strong-only-seats",
       "spec": "sdd/specs/strong-only-seats.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -115,8 +115,9 @@
       "parallelism_notes": "Its template test relies on the standard-task rule of eligible_seats from TASK-6211 (sdd_coder/roster.py) and modifies test_roster.py after it.",
       "assigned_to": null,
       "started_at": "2026-12-08T00:52:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6213-roster-copies-strong-plain-split.md"
+      "completed_at": "2026-12-08T01:17:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6213-roster-copies-strong-plain-split.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6214",
