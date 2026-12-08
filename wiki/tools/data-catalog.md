@@ -94,11 +94,16 @@ widen it.
 
 - **Who may publish what.** A superuser may publish anything. A tenant administrator (`may_administer`) writes
   only to their own `scope.tenant`, and may publish only a `query_slug` entry whose `source_tenant` is that
-  tenant, with no `connection_env`. They can still edit descriptive fields of entries a superuser published.
-- **Filters need a slug that applies them.** A raw (`is_raw`) or non-SQL slug is refused when a tenant or
-  operator filter applies to it.
+  tenant, with no `connection_env`. On an entry they could not have published, they may edit only the description.
+- **Filters must survive rendering.** When a tenant or operator filter applies, the slug's SQL is rendered with
+  the QuerySource parser and refused unless the filter is on every row. Refused shapes include raw or non-SQL
+  slugs (and `mysql`, `sqlserver`, `scylladb`), a filter column listed in `cond_definition`, a stored `WHERE`
+  joined with `OR`, set operations, a `{where_cond}` placed only inside a subquery or CTE, and filter keys with
+  operator suffixes.
+- **File datasets.** Catalog Delta and Iceberg datasets accept column selection only, never `sql` or `filter`.
 - **Shared tables stay filtered.** A table covered by a global entry with `tenant_key` is filtered by tenant
-  for every entry over it, including a tenant-owned one that declares no `tenant_key`.
+  for every entry over it, including a tenant-owned one that declares no `tenant_key`. The same holds for query
+  slugs; a global entry without `tenant_key` over such data is not registered as a dataset.
 - **Model input is restricted.** Under a catalog, SQL with comments, row locks or file-reading table functions
   is denied; QuerySource `fields`, `grouping` and `ordering` accept column names only, and `where_cond`,
   `filter_options` and `qry_options` are refused.
