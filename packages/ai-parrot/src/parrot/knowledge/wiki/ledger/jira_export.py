@@ -415,6 +415,11 @@ def _auth_errors() -> tuple[type[BaseException], ...]:
     return (JiraAuthenticationError,)
 
 
+def _is_auth_failure(exc: BaseException) -> bool:
+    """True for a rejected credential: the toolkit's error, or a raw client error carrying HTTP 401."""
+    return isinstance(exc, _auth_errors()) or getattr(exc, "status_code", None) == 401
+
+
 class JiraToolkitWriter:
     """``JiraWriter`` backed by ``parrot_tools.jiratoolkit.JiraToolkit`` (service-account JIRA_* settings)."""
 
@@ -432,10 +437,16 @@ class JiraToolkitWriter:
         jql = f'project = "{self._settings.project}" AND labels = "{label}"'
         try:
             envelope = await self._toolkit.jira_search_issues(jql=jql, fields="key", max_results=5)
-        except _auth_errors() as exc:
-            raise JiraSyncUnavailable(str(exc)) from exc
+        except Exception as exc:
+            if _is_auth_failure(exc):
+                raise JiraSyncUnavailable(str(exc)) from exc
+            raise
         if envelope.get("status") == "error":
-            raise RuntimeError(envelope.get("message") or "Jira issue search failed")
+            message = envelope.get("message") or "Jira issue search failed"
+            # The search envelope keeps only the text of the client error, so the status is read from it.
+            if "HTTP 401" in message:
+                raise JiraSyncUnavailable(message)
+            raise RuntimeError(message)
         return [item["key"] for item in (envelope.get("data") or {}).get("issues", [])]
 
     async def create(
@@ -456,8 +467,10 @@ class JiraToolkitWriter:
                 kwargs["fields"] = {self._settings.parent_field: parent_key}
         try:
             result = await self._toolkit.jira_create_issue(**kwargs)
-        except _auth_errors() as exc:
-            raise JiraSyncUnavailable(str(exc)) from exc
+        except Exception as exc:
+            if _is_auth_failure(exc):
+                raise JiraSyncUnavailable(str(exc)) from exc
+            raise
         key = result.get("key")
         if not key:
             raise RuntimeError("Jira create_issue response did not include a key")
@@ -473,8 +486,10 @@ class JiraToolkitWriter:
                 except ValueError:
                     continue
                 return status
-        except _auth_errors() as exc:
-            raise JiraSyncUnavailable(str(exc)) from exc
+        except Exception as exc:
+            if _is_auth_failure(exc):
+                raise JiraSyncUnavailable(str(exc)) from exc
+            raise
         return None
 
 
@@ -483,7 +498,7 @@ def build_writer(settings: JiraSyncSettings) -> JiraWriter:
 
     Raises:
         JiraSyncUnavailable: ai-parrot-tools or the ``jira`` package is missing, the JIRA_* credentials
-            are missing, or Jira rejected them. The message names the cause.
+            are missing or rejected, or the Jira client cannot be built. The message names the cause.
     """
     try:
         from parrot_tools.jiratoolkit import JiraAuthenticationError, JiraToolkit
@@ -495,6 +510,8 @@ def build_writer(settings: JiraSyncSettings) -> JiraWriter:
         toolkit = JiraToolkit(default_project=settings.project)
     except JiraAuthenticationError as exc:
         raise JiraSyncUnavailable(f"Jira rejected the JIRA_* credentials: {exc}") from exc
+    except Exception as exc:  # the client contacts the server while it is built
+        raise JiraSyncUnavailable(f"Could not connect to Jira: {exc}") from exc
     if getattr(toolkit, "jira", None) is None:
         detail = getattr(toolkit, "_auth_error", None) or "JIRA_INSTANCE / JIRA_USERNAME / JIRA_API_TOKEN are not set"
         raise JiraSyncUnavailable(f"Jira credentials are not configured: {detail}")

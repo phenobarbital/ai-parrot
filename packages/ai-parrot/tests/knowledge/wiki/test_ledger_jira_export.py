@@ -29,6 +29,7 @@ from parrot.knowledge.wiki.ledger.store import LedgerStore
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
 from parrot.sdd.config import JiraSyncSettings
 
+
 class FakeJira:
     """In-memory JiraWriter: records calls, hands out PROJ-<n> keys, searchable by label."""
 
@@ -664,6 +665,46 @@ def test_build_writer_rejected_credentials(monkeypatch: pytest.MonkeyPatch, sett
 
     monkeypatch.setattr(parrot_tools.jiratoolkit, "JiraToolkit", _reject_credentials)
     with pytest.raises(JiraSyncUnavailable, match="rejected.*401 Unauthorized"):
+        build_writer(settings)
+
+
+class _ClientError(Exception):
+    """Stand-in for pycontribs ``JIRAError``: a raw client error carrying the HTTP status."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"JiraError HTTP {status_code}")
+        self.status_code = status_code
+
+
+async def test_toolkit_writer_raw_401_is_unavailable(settings: JiraSyncSettings) -> None:
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    toolkit.jira_search_issues.return_value = {"status": "error", "message": "JiraError HTTP 401 url: x"}
+    with pytest.raises(JiraSyncUnavailable, match="HTTP 401"):
+        await writer.find_by_label("ledger-issue-abc")
+
+    toolkit.jira_create_issue.side_effect = _ClientError(401)
+    with pytest.raises(JiraSyncUnavailable, match="HTTP 401"):
+        await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
+
+    toolkit.jira_add_comment.side_effect = _ClientError(401)
+    with pytest.raises(JiraSyncUnavailable, match="HTTP 401"):
+        await writer.finish("PROJ-7", ["Done"], "closed")
+
+    toolkit.jira_create_issue.side_effect = _ClientError(400)
+    with pytest.raises(_ClientError):
+        await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
+
+
+def test_build_writer_client_construction_failure(monkeypatch: pytest.MonkeyPatch, settings: JiraSyncSettings) -> None:
+    import parrot_tools.jiratoolkit
+
+    def _unreachable(*, default_project: str) -> None:
+        raise ConnectionError("host unreachable")
+
+    monkeypatch.setattr(parrot_tools.jiratoolkit, "JiraToolkit", _unreachable)
+    with pytest.raises(JiraSyncUnavailable, match="host unreachable"):
         build_writer(settings)
 
 
