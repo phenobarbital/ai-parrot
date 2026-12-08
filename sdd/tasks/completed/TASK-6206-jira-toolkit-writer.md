@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-986 — Ledger → Jira sync (Epic per feature, Task per ledger issue)
 **Spec**: `sdd/specs/wikitoolkit-ledger-sync-jira.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6205
@@ -315,10 +315,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6206
+- Feature: wikitoolkit-ledger-sync-jira
+- Implementation SHA: 685425b60103549c6f0d9f5e5aa90194e16464fc
+- Closed at (UTC): 2026-12-08T02:03:41+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (1 = kimi-k3, nova 404 model not found) · Duration: 362.0s · Tokens: n/a |
