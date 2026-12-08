@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, PbacClearanceResolver
 from parrot.datacatalog.catalog import DataCatalog, set_default_clearance_resolver
+from parrot.datacatalog.confine import check_model_conditions
 from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentiality
 from parrot.datacatalog.pg import PgCatalogStore
 from parrot.datacatalog.refresh import refresh_metadata
@@ -24,6 +25,8 @@ from parrot.datacatalog.store import CatalogStore, CatalogVersionConflict
 from parrot.handlers.scope import RequestScope, get_scope_resolver
 
 _COLLECTION_TYPES = (list, tuple, set, frozenset)
+# What an entry reads. A tenant administrator may keep these, but not choose them freely.
+_SOURCE_FIELDS = ("tenant", "payload", "connection_env", "tenant_key", "source_tenant")
 
 
 def _extract_string_collection(raw: Any) -> frozenset[str]:
@@ -166,16 +169,50 @@ class DataCatalogHandler(BaseView):
             return Confidentiality.PUBLIC
 
     def _authorize_namespace(self, tenant: str | None, scope: RequestScope) -> web.Response | None:
-        """Enforce tenant-membership and global-superuser write rules; return 403 or ``None``."""
+        """Enforce administered-tenant and global-superuser write rules; return 403 or ``None``."""
         if tenant is None:
             if not scope.is_superuser:
                 return self._error("Global catalog entries require a superuser", status=403)
             return None
         if scope.is_superuser:
             return None
-        if tenant not in scope.tenants:
+        # ``may_administer`` covers ``scope.tenant`` only, not every membership.
+        if tenant != scope.tenant:
             return self._error("Tenant is outside the caller's authorized scope", status=403)
         return None
+
+    def _authorize_source(
+        self, entry: CatalogEntry, scope: RequestScope, existing: CatalogEntry | None = None
+    ) -> web.Response | None:
+        """Limit the data a non-superuser can point an entry at; return 403 or ``None``.
+
+        A tenant administrator may publish only a query slug owned by their own tenant, with no
+        connection override. Anything else (connections, SQL, tables, files) needs a superuser,
+        although descriptive fields of an existing entry stay editable.
+        """
+        if scope.is_superuser:
+            return None
+        if existing is not None and all(
+            getattr(entry, name) == getattr(existing, name) for name in _SOURCE_FIELDS
+        ):
+            return None
+        allowed = (
+            entry.payload.kind == "query_slug"
+            and entry.source_tenant == entry.tenant
+            and entry.connection_env is None
+        )
+        if allowed:
+            try:
+                check_model_conditions(entry.payload.permanent_filter or {}, ())
+            except PermissionError:
+                allowed = False
+        if allowed:
+            return None
+        return self._error(
+            "Only a superuser may publish this data source; tenant administrators may publish "
+            "query slugs of their own tenant",
+            status=403,
+        )
 
     async def _write_gate(self) -> RequestScope | web.Response:
         """Run the ordered 401/403 authentication and administrator gates."""
@@ -422,7 +459,7 @@ class DataCatalogHandler(BaseView):
         if isinstance(validated, web.Response):
             return validated
 
-        denied = self._authorize_namespace(validated.tenant, scope)
+        denied = self._authorize_namespace(validated.tenant, scope) or self._authorize_source(validated, scope)
         if denied is not None:
             return denied
 
@@ -482,7 +519,9 @@ class DataCatalogHandler(BaseView):
         if isinstance(validated, web.Response):
             return validated
 
-        denied_validated = self._authorize_namespace(validated.tenant, scope)
+        denied_validated = self._authorize_namespace(validated.tenant, scope) or self._authorize_source(
+            validated, scope, existing
+        )
         if denied_validated is not None:
             return denied_validated
 

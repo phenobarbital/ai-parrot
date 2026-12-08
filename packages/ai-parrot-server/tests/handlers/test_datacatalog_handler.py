@@ -346,20 +346,51 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
         assert (await client.post("/api/v1/datacatalog", json=_entry_body(connection_env="lower_dsn"))).status == 422
         assert store.save_calls == []
 
-        # 201: tenant admin creates entry inside scope.tenants; response returns connection_env name only.
-        create_resp = await client.post("/api/v1/datacatalog", json=_entry_body(name="sales", tenant="epson"))
+        # 403: a tenant admin cannot choose connections, SQL, tables, files or another tenant's slugs.
+        own = {
+            "connection_env": None,
+            "source_tenant": "epson",
+            "payload": {"kind": "query_slug", "name": "sales", "slug": "epson_sales"},
+        }
+        for forbidden in (
+            _entry_body(),
+            _entry_body(payload={"kind": "sql", "name": "sales", "sql": "SELECT 1", "driver": "pg"}),
+            _entry_body(payload={"kind": "file", "name": "sales", "path": "/srv/private/payroll.csv"}),
+            _entry_body(**{**own, "connection_env": "CATALOG_TEST_DSN"}),
+            _entry_body(**{**own, "source_tenant": None}),
+            _entry_body(**{**own, "source_tenant": "hisense"}),
+            _entry_body(
+                **{**own, "payload": {**own["payload"], "permanent_filter": {"where_cond": "1=1"}}}
+            ),
+        ):
+            assert (await client.post("/api/v1/datacatalog", json=forbidden)).status == 403
+        # 403: membership in a tenant is not administration of it.
+        scope_box["scope"] = RequestScope(
+            user_id="admin-epson",
+            tenant="epson",
+            groups=frozenset(),
+            tenants=frozenset({"epson", "hisense"}),
+            may_administer=True,
+        )
+        member_only = _entry_body(tenant="hisense", **{**own, "source_tenant": "hisense"})
+        assert (await client.post("/api/v1/datacatalog", json=member_only)).status == 403
+        scope_box["scope"] = epson_admin
+        assert store.save_calls == []
+
+        # 201: tenant admin publishes a query slug of their own tenant.
+        create_resp = await client.post("/api/v1/datacatalog", json=_entry_body(**own))
         assert create_resp.status == 201
         created = await create_resp.json()
         epson_id = created["entry_id"]
         assert created["tenant"] == "epson"
         assert created["version"] == 1
         assert created["owner"] == "admin-epson"
-        assert created["connection_env"] == "CATALOG_TEST_DSN"
+        assert created["connection_env"] is None
         assert created["payload"].get("dsn") is None
         assert created["payload"].get("credentials") is None
 
         # 409: duplicate (tenant, name).
-        dup_resp = await client.post("/api/v1/datacatalog", json=_entry_body(name="sales", tenant="epson"))
+        dup_resp = await client.post("/api/v1/datacatalog", json=_entry_body(**own))
         assert dup_resp.status == 409
 
         # 201: superuser creates a global entry (tenant: null) and a hisense entry.
@@ -414,7 +445,7 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
         # PUT 200 bumps version, 409 on stale version.
         put_ok = await client.put(
             f"/api/v1/datacatalog/{epson_id}",
-            json=_entry_body(name="sales", tenant="epson", description="Updated", version=1),
+            json=_entry_body(description="Updated", version=1, **own),
         )
         assert put_ok.status == 200
         updated = await put_ok.json()
@@ -423,7 +454,7 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
 
         put_stale = await client.put(
             f"/api/v1/datacatalog/{epson_id}",
-            json=_entry_body(name="sales", tenant="epson", description="Stale", version=1),
+            json=_entry_body(description="Stale", version=1, **own),
         )
         assert put_stale.status == 409
 
@@ -439,10 +470,16 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
         store.on_before_save = _concurrent_bump
         race_resp = await client.put(
             f"/api/v1/datacatalog/{epson_id}",
-            json=_entry_body(name="sales", tenant="epson", description="Loser", version=2),
+            json=_entry_body(description="Loser", version=2, **own),
         )
         assert race_resp.status == 409
         assert (await store.inner.get(epson_id)).description == "Concurrent winner"  # type: ignore[union-attr]
+
+        # 403: a tenant admin cannot re-point their entry at other data.
+        repoint = await client.put(
+            f"/api/v1/datacatalog/{epson_id}", json=_entry_body(name="sales", tenant="epson", version=3)
+        )
+        assert repoint.status == 403
 
         # DELETE: 403 on foreign/global row without calling store.delete; 204 on own row; 404 on absent.
         assert (await client.delete(f"/api/v1/datacatalog/{hisense_id}")).status == 403

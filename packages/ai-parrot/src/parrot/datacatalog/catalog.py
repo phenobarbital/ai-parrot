@@ -509,6 +509,7 @@ class CatalogView:
             metadata = dict(payload.metadata or {})
             metadata["catalog_entry_id"] = entry.entry_id
             metadata["catalog_tenant"] = resolved.tenant
+            metadata["catalog_source_tenant"] = entry.source_tenant
             updates["metadata"] = metadata
             datasources.append(payload.model_copy(deep=True, update=updates))
 

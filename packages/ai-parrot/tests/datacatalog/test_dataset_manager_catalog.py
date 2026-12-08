@@ -442,3 +442,32 @@ def test_bidirectional_fresh_process_imports_and_schemas(import_script: str) -> 
         check=False,
     )
     assert result.returncode == 0, f"Fresh subprocess failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+
+
+@pytest.mark.asyncio
+async def test_replay_reads_the_slug_of_the_source_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A catalog entry's ``source_tenant`` selects the QuerySource schema that owns the slug."""
+    import pandas as pd
+
+    from parrot.datacatalog.catalog import CatalogView
+    from parrot.datacatalog.models import CatalogEntry, ResolvedEntry
+    from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    seen: list[str | None] = []
+
+    async def _fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
+        seen.append(self.tenant)
+        return pd.DataFrame({"amount": [1]})
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fetch)
+    entry = CatalogEntry(
+        name="sales",
+        tenant="epson",
+        category="finance",
+        source_tenant="epson",
+        payload={"kind": "query_slug", "name": "sales", "slug": "epson_sales"},
+    )
+    view = CatalogView((ResolvedEntry(entry=entry, tenant="epson", exposed_name="sales"),))
+    assert await DatasetManager().replay_datasources(view.datasources()) == ["sales"]
+    assert seen == ["epson"]
