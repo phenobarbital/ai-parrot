@@ -107,11 +107,7 @@ class DataCatalog:
             return self._slug_key_cache[1]
 
         rows = await self.store.list(tenants=None, grant=None, include_inactive=True)
-        keys = frozenset(
-            (row.source_tenant, row.payload.slug)
-            for row in rows
-            if row.payload.kind == "query_slug"
-        )
+        keys = frozenset((row.source_tenant, row.payload.slug) for row in rows if row.payload.kind == "query_slug")
         self._slug_key_cache = (now + self.ttl, keys)
         return keys
 
@@ -175,7 +171,9 @@ class DataCatalog:
             for row in tenant_rows:
                 if row.confidentiality <= clearance:
                     exposed_name = f"{tenant}.{row.name}" if multiple_tenants else row.name
-                    resolved.append(ResolvedEntry(entry=row.model_copy(deep=True), tenant=tenant, exposed_name=exposed_name))
+                    resolved.append(
+                        ResolvedEntry(entry=row.model_copy(deep=True), tenant=tenant, exposed_name=exposed_name)
+                    )
 
         for row in globals_:
             if row.tenant_key is not None:
@@ -326,7 +324,11 @@ class CatalogView:
                 if "dsn" in type(payload).model_fields:
                     updates["dsn"] = dsn
 
-            if entry.tenant_key is not None and resolved.tenant is not None and "permanent_filter" in type(payload).model_fields:
+            if (
+                entry.tenant_key is not None
+                and resolved.tenant is not None
+                and "permanent_filter" in type(payload).model_fields
+            ):
                 permanent_filter = dict(getattr(payload, "permanent_filter", None) or {})
                 permanent_filter[entry.tenant_key] = resolved.tenant
                 updates["permanent_filter"] = permanent_filter
