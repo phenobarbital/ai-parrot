@@ -811,6 +811,9 @@ class DatasetManager(AbstractToolkit):
             normalized_catalog = DataCatalog.from_config(data_catalog)
         if expose_admin_tools and normalized_catalog is not None:
             raise ValueError("expose_admin_tools=True cannot be combined with data_catalog")
+        if normalized_catalog is not None and contexts:
+            # Context profiles are not catalog-governed, so one of the two would be silently ignored.
+            raise ValueError("contexts cannot be combined with data_catalog")
         self.data_catalog: Optional["DataCatalog"] = normalized_catalog
         # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
         # default stays trimmed. Must be set before tools are generated.
@@ -2492,6 +2495,23 @@ class DatasetManager(AbstractToolkit):
         view = await self.data_catalog.resolve(resolved_caller)
         return await self.replay_datasources(view.datasources())
 
+    def bind_catalog_source(self, name: str, metadata: Optional[Dict[str, Any]]) -> None:
+        """Apply a catalog entry's restrictions to the source registered under ``name``.
+
+        A no-op for datasources that did not come from the data catalog.
+        """
+        if not (metadata or {}).get("catalog_entry_id") or name not in self._datasets:
+            return
+        from .sources.query_slug import QuerySlugSource
+
+        source = self._datasets[name].source
+        source = getattr(source, "_inner", source)  # look through the data-plane guard wrapper
+        if hasattr(source, "catalog_confined"):
+            source.catalog_confined = True
+        if isinstance(source, QuerySlugSource):
+            source.tenant = metadata.get("catalog_source_tenant")
+            source.require_filterable = bool(metadata.get("catalog_filtered"))
+
     async def replay_datasources(self, datasources: Sequence[Any]) -> list[str]:
         """Register agent-level datasource descriptors (FEAT-593). Returns registered names.
 
@@ -2602,10 +2622,7 @@ class DatasetManager(AbstractToolkit):
                         is_active=ds.is_active,
                         **common,
                     )
-                if (ds.metadata or {}).get("catalog_entry_id") and ds.name in self._datasets:
-                    source = self._datasets[ds.name].source
-                    if hasattr(source, "catalog_confined"):
-                        source.catalog_confined = True
+                self.bind_catalog_source(ds.name, ds.metadata)
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
                 name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")

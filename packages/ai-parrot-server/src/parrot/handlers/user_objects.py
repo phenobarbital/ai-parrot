@@ -729,32 +729,41 @@ class UserObjectsHandler:
         context_label = context or "data_catalog"
         session_key = self._catalog_session_key(name, context, caller, effective_tenants)
 
-        if request_session is not None:
-            existing = request_session.get(session_key)
-            if isinstance(existing, DatasetManager):
-                if existing._pending_descriptors:
-                    # Retry only failed catalog descriptors, keeping user changes in this manager.
-                    pending = [d for d in existing._pending_descriptors if d.name not in existing._datasets]
-                    failed: List[Any] = []
-                    await self._register_context_datasources(existing, pending, context_label, failed)
-                    existing._pending_descriptors = failed
-                return existing
-
         view = await catalog.resolve(caller)
         descriptors = view.datasources()
-        user_dm = self.new_session_dataset_manager(agent_dm)
-        registered = await self._register_context_datasources(
-            user_dm, descriptors, context_label, user_dm._pending_descriptors
-        )
-        self.logger.debug(
-            "Built catalog DatasetManager for '%s' (%d datasets): %s",
-            context_label,
-            len(registered),
-            session_key,
-        )
+
+        user_dm = request_session.get(session_key) if request_session is not None else None
+        if not isinstance(user_dm, DatasetManager):
+            user_dm = self.new_session_dataset_manager(agent_dm)
+        await self._sync_catalog_datasources(user_dm, descriptors, context_label)
         if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
+
+    async def _sync_catalog_datasources(
+        self, dataset_manager: DatasetManager, descriptors: Sequence[Any], context: str
+    ) -> None:
+        """Make a session manager match the caller's current catalog view.
+
+        Datasets whose entry was revoked or changed are dropped, new and previously failed ones are
+        registered, and a dataset the user removed or added under the same name is left alone.
+        """
+        current = {descriptor.name: descriptor.model_dump_json() for descriptor in descriptors}
+        applied: Dict[str, str] = getattr(dataset_manager, "_catalog_applied", {})
+        for name, fingerprint in list(applied.items()):
+            if current.get(name) != fingerprint:
+                dataset_manager._datasets.pop(name, None)
+                dataset_manager._policy_hidden.pop(name, None)
+                del applied[name]
+
+        pending = [d for d in descriptors if d.name not in applied and d.name not in dataset_manager._datasets]
+        failed: List[Any] = []
+        if pending:
+            registered = await self._register_context_datasources(dataset_manager, pending, context, failed)
+            applied.update({name: current[name] for name in registered if name in current})
+            self.logger.debug("Catalog datasets registered for '%s': %s", context, registered)
+        dataset_manager._catalog_applied = applied
+        dataset_manager._pending_descriptors = failed
 
     async def _configure_context_dataset_manager(
         self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str
@@ -826,6 +835,7 @@ class UserObjectsHandler:
                         is_active=descriptor.is_active,
                         permanent_filter=descriptor.permanent_filter,
                     )
+                    dataset_manager.bind_catalog_source(descriptor.name, descriptor.metadata)
                     registered.append(descriptor.name)
                 else:
                     replayed = await dataset_manager.replay_datasources([descriptor])

@@ -1089,6 +1089,17 @@ async def test_session_catalog_from_data_catalog(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(UnknownDatasetContextError):
         await handler.configure_dataset_manager({}, plain_agent, context="nope")
 
+    # 5. A cached session manager follows revocations: the removed override stops being served.
+    await catalog.store.delete(sales_entry.metadata["catalog_entry_id"])
+    catalog._row_cache.clear()
+    again = await handler.configure_dataset_manager(epson_session, agent, request=epson_req)
+    assert again is epson_dm
+    assert again.get_dataset_entry("sales").source.slug == "global_sales"
+
+    # A catalog cannot be combined with context profiles, which it would silently ignore.
+    with pytest.raises(ValueError, match="contexts"):
+        DatasetManager(data_catalog=catalog, contexts={"finance": []})
+
 
 @pytest.mark.asyncio
 async def test_session_catalog_independent_callers_and_active_tenant_narrowing(

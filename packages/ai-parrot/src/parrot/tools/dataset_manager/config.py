@@ -159,6 +159,13 @@ class DatasetManagerConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _validate_catalog_without_contexts(self) -> "DatasetManagerConfig":
+        """Context profiles are not catalog-governed, so they cannot accompany a ``data_catalog``."""
+        if self.data_catalog is not None and self.contexts:
+            raise ValueError("contexts cannot be combined with data_catalog")
+        return self
+
+    @model_validator(mode="after")
     def _validate_contexts(self) -> "DatasetManagerConfig":
         """Reject invalid context names and duplicate datasource names within a context.
 
