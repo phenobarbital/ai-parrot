@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: medium
 
@@ -389,4 +389,15 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+
+- Task: TASK-6238
+- Feature: data-catalog
+- Implementation SHA: c222121abf40fb5565e2d562a053171f85041c1a
+- Closed at (UTC): 2026-12-08T05:44:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 388.4s · merge validation green · examples/benchmarks/agent_factory.py is gitignored and was dropped from the task |
