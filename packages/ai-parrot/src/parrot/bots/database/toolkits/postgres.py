@@ -876,6 +876,13 @@ class PostgresToolkit(SQLToolkit):
                 f"Cannot upsert into {table!r}: no conflict_cols provided "
                 "and the table has no primary_keys in metadata."
             )
+        # DO UPDATE carries no tenant predicate: unless the tenant column is part of the
+        # conflict target, a row owned by another tenant could be overwritten.
+        if enforced_tenant is not None and enforced_tenant[0] not in effective_conflict:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: upsert on a tenant-shared table requires the tenant column "
+                "in conflict_cols"
+            )
 
         columns = list(validated.keys())
         effective_update = update_cols

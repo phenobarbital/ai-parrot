@@ -916,9 +916,14 @@ async def test_postgres_crud_global_template_tenant_enforcement() -> None:
     # Upsert fallback SELECT also enforces tenant when RETURNING yields empty row.
     tx_conn.fetchrow = AsyncMock(return_value=None)
     tx_conn.fetch = AsyncMock(return_value=[{"id": 1, "program_slug": "epson"}])
+    # A conflict target without the tenant column could overwrite another tenant's row.
+    with pytest.raises(CatalogAccessDenied, match="conflict_cols"):
+        await toolkit.upsert_row("public.sales", {"id": 1, "amount": 120}, conn=tx_conn)
+    tx_conn.fetchrow.assert_not_awaited()
     ups_res = await toolkit.upsert_row(
         "public.sales",
         {"id": 1, "amount": 120},
+        conflict_cols=["id", "program_slug"],
         returning=["id", "program_slug"],
         conn=tx_conn,
     )
