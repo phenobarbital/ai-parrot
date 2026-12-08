@@ -37,14 +37,14 @@
       "feature_id": "FEAT-990",
       "feature": "scripts-close-resolved-issues-fixes",
       "spec": "sdd/specs/scripts-close-resolved-issues-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; touches only close_resolved_issues.py and its repo-root test file",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-08T01:28:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6215-refuse-unreadable-index.md"
     }
