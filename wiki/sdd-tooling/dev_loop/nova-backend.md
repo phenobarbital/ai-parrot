@@ -120,7 +120,7 @@ no tool call. With 32,768 it passed 109/109 with clean lint, and the blind judge
 ranked it second of four. That is one task and one repetition: enough to qualify a
 plain seat, not to make it a strong one. Operators with an existing
 `.parrot/mcp-toolkits.yaml` add the seat line by hand. See the
-[comparison report](../../../benchmarks/coder_seat_compare/results/report.md).
+[comparison report](https://github.com/phenobarbital/ai-parrot/blob/2d4e890f3bb0f1f27c1c22a15852485024e8f2d3/benchmarks/coder_seat_compare/results/report.md).
 Its token and cost figures for the `agy` arm are double the real ones (a parsing
 bug, since fixed): the run used 40,018 input and 9,409 output tokens, about $0.13.
 The Converse path (public id `ergo-1.0`) was not verified live: the test account

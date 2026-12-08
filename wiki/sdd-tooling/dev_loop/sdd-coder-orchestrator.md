@@ -152,7 +152,7 @@ id, backend, or provider key appears in Python or in either the
 
 `ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
 FEAT-964 comparison with a 32,768-token output budget; see the
-[comparison report](../../../benchmarks/coder_seat_compare/results/report.md) and
+[comparison report](https://github.com/phenobarbital/ai-parrot/blob/2d4e890f3bb0f1f27c1c22a15852485024e8f2d3/benchmarks/coder_seat_compare/results/report.md) and
 [nova-backend.md § Two surfaces](nova-backend.md#two-surfaces-bedrock-mantle-and-bedrock-runtime-feat-964).
 
 A **probe** runs on the very first tool call (`coder_plan` — there is no

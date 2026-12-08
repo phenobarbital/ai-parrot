@@ -21,8 +21,8 @@ A request uses the **shared** instance instead (previous behaviour) when:
 
 ## Public API
 
-- [`ScopedBotCache`](ref:parrot.manager.scoped.ScopedBotCache) — lease bookkeeping (lookup, single-flight reservation, per-user cap, idle/retired reclaim)
-- [`BotScope`](ref:parrot.manager.scoped.BotScope) — scope identity
+- [`ScopedBotCache`](ref:parrot.manager.scoped) — lease bookkeeping (lookup, single-flight reservation, per-user cap, idle/retired reclaim)
+- [`BotScope`](ref:parrot.manager.scoped) — scope identity
 - `BotManager.lease_scoped_bot(base, user_context)` / `release_scoped_bot(entry)` — what `AgentTalk._run_agent_request` calls around every request
 
 ## Configuration & Parameters

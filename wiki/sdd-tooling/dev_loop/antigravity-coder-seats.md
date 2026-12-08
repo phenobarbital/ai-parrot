@@ -21,11 +21,11 @@ two-seat roster, and the Tier 2 script merged both backends.
 
 ## Public API
 
-- [`GoogleAntigravityDispatcher`](ref:parrot.flows.dev_loop.dispatchers.google_antigravity.GoogleAntigravityDispatcher) — the API seat
-- [`build_baseline`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote.build_baseline) — hash the files uploaded to the sandbox
-- [`diff_manifests`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote.diff_manifests) — compare the remote tree with the baseline
-- [`validate_remote_diff`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote.validate_remote_diff) — return the paths safe to apply, or raise
-- [`AgyUsageCodec`](ref:parrot.flows.dev_loop.dispatchers.agy_usage.AgyUsageCodec) — decode `agy` stream-json usage
+- [`GoogleAntigravityDispatcher`](ref:parrot.flows.dev_loop.dispatchers.google_antigravity) — the API seat
+- [`build_baseline`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote) — hash the files uploaded to the sandbox
+- [`diff_manifests`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote) — compare the remote tree with the baseline
+- [`validate_remote_diff`](ref:parrot.flows.dev_loop.dispatchers.antigravity_remote) — return the paths safe to apply, or raise
+- [`AgyUsageCodec`](ref:parrot.flows.dev_loop.dispatchers.agy_usage) — decode `agy` stream-json usage
 
 ## Configuration & Parameters
 

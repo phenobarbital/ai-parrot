@@ -42,11 +42,11 @@ their previous payloads and stay best-effort; they are not audit evidence.
 
 ## Public API
 
-- [HitlLifecycleEvent](ref:parrot.human.events.HitlLifecycleEvent): frozen version-1 evidence; `HitlEventName` lists the 25 topics.
-- [HitlEventJournal](ref:parrot.human.journal.HitlEventJournal): `HitlEventJournal(redis, *, stream="parrot:hitl:events")`, with `append()`, `commit_progress()` and `commit_terminal()`. Errors: `HitlAuditUnavailable`, `HitlTransitionConflict`, and `ValueError` for a reused ID with different content.
-- [PostgresHitlAuditSubscriber](ref:parrot.human.audit.PostgresHitlAuditSubscriber): `PostgresHitlAuditSubscriber(dsn)`, with `initialize()`, `start(redis, *, stream=...)`, `history(*, interaction_id, after_sequence=0, limit=100)` and `close()`.
-- [hitl_message_scope](ref:parrot.human.ingress.hitl_message_scope): async context manager for original-message identity; also `HitlMessageContext` and `current_hitl_message()`.
-- [HumanInteractionManager](ref:parrot.human.manager.HumanInteractionManager): accepts `event_journal=`; `get_event_journal()` returns the journal; `advance_chain(interaction_id, cause="timeout", *, actor_id=None, response=None)`.
+- [HitlLifecycleEvent](ref:parrot.human.events): frozen version-1 evidence; `HitlEventName` lists the 25 topics.
+- [HitlEventJournal](ref:parrot.human.journal): `HitlEventJournal(redis, *, stream="parrot:hitl:events")`, with `append()`, `commit_progress()` and `commit_terminal()`. Errors: `HitlAuditUnavailable`, `HitlTransitionConflict`, and `ValueError` for a reused ID with different content.
+- [PostgresHitlAuditSubscriber](ref:parrot.human.audit): `PostgresHitlAuditSubscriber(dsn)`, with `initialize()`, `start(redis, *, stream=...)`, `history(*, interaction_id, after_sequence=0, limit=100)` and `close()`.
+- [hitl_message_scope](ref:parrot.human.ingress): async context manager for original-message identity; also `HitlMessageContext` and `current_hitl_message()`.
+- [HumanInteractionManager](ref:parrot.human.manager): accepts `event_journal=`; `get_event_journal()` returns the journal; `advance_chain(interaction_id, cause="timeout", *, actor_id=None, response=None)`.
 
 All of these, plus `setup_hitl_policy`, are lazy exports of `parrot.human`. Importing
 them opens no connection and starts no task. `BaseBot.bind_hitl_journal(journal)` binds

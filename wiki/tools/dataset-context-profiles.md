@@ -21,11 +21,11 @@ session `DatasetManager`, so query slugs added under one context do not leak int
 
 ## Public API
 
-- [`DatasetManagerConfig`](ref:parrot.tools.dataset_manager.config.DatasetManagerConfig) — the `contexts` field, next to `datasources`
-- [`UserObjectsHandler`](ref:parrot.handlers.user_objects.UserObjectsHandler) — builds and stores the per-context session `DatasetManager`
-- [`UnknownDatasetContextError`](ref:parrot.handlers.user_objects.UnknownDatasetContextError) — raised when the agent declares no such context (HTTP 404)
-- [`DatasetContextRequest`](ref:parrot.models.datasets.DatasetContextRequest) — validated body of the `PATCH` dataset-context branch
-- [`ExtraQuerySlug`](ref:parrot.models.datasets.ExtraQuerySlug) — one client-supplied query slug added to the active catalog
+- [`DatasetManagerConfig`](ref:parrot.tools.dataset_manager.config) — the `contexts` field, next to `datasources`
+- [`UserObjectsHandler`](ref:parrot.handlers.user_objects) — builds and stores the per-context session `DatasetManager`
+- [`UnknownDatasetContextError`](ref:parrot.handlers.user_objects) — raised when the agent declares no such context (HTTP 404)
+- [`DatasetContextRequest`](ref:parrot.models.datasets) — validated body of the `PATCH` dataset-context branch
+- [`ExtraQuerySlug`](ref:parrot.models.datasets) — one client-supplied query slug added to the active catalog
 
 ## Configuration & Parameters
 

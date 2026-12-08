@@ -19,10 +19,10 @@ only placed in the context of a later request. There is no code link between the
 
 ## Public API
 
-- [`IntentionStore`](ref:parrot.memory.user.intentions.IntentionStore) — open intentions of one user
-- [`ProspectiveIntention`](ref:parrot.memory.user.intentions.ProspectiveIntention) — one open intention
-- [`IntentionReceipt`](ref:parrot.memory.user.intentions.IntentionReceipt) — outcome of one mutation
-- [`UserMemoryToolkit`](ref:parrot.memory.user.tools.UserMemoryToolkit) — agent tools that create and manage them
+- [`IntentionStore`](ref:parrot.memory.user.intentions) — open intentions of one user
+- [`ProspectiveIntention`](ref:parrot.memory.user.intentions) — one open intention
+- [`IntentionReceipt`](ref:parrot.memory.user.intentions) — outcome of one mutation
+- [`UserMemoryToolkit`](ref:parrot.memory.user.tools) — agent tools that create and manage them
 
 ## Configuration & Parameters
 

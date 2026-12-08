@@ -25,11 +25,11 @@ shipped the renderer interaction tests; the AC18 first-shot measurement was miss
   vocabulary, the gate and the seven reaction `FunctionDefinition`s.
 - [`parrot.outputs.a2ui.catalog._conformance`](ref:parrot.outputs.a2ui.catalog._conformance) — `validate_components`,
   `strip_unknown_props`, `overlay_chain_issues`.
-- [`parrot.models.outputs.MapLayerAggregate`](ref:parrot.models.outputs.MapLayerAggregate) — the `MapLayer.aggregate` model
+- [`parrot.models.outputs.MapLayerAggregate`](ref:parrot.models.outputs) — the `MapLayer.aggregate` model
   (FEAT-985), with `MapAggregateHue`, `MapAggregateMeasure` and `MapSplitField`.
-- [`parrot.outputs.a2ui.catalog.parrot._interactions.component_offered`](ref:parrot.outputs.a2ui.catalog.parrot._interactions.component_offered)
+- [`parrot.outputs.a2ui.catalog.parrot._interactions.component_offered`](ref:parrot.outputs.a2ui.catalog.parrot._interactions)
   — the component-level gate (`GATED_COMPONENTS`).
-- [`parrot.outputs.a2ui.catalog.parrot.narrative.NarrativeComponent`](ref:parrot.outputs.a2ui.catalog.parrot.narrative.NarrativeComponent)
+- [`parrot.outputs.a2ui.catalog.parrot.narrative.NarrativeComponent`](ref:parrot.outputs.a2ui.catalog.parrot.narrative)
   — the `Narrative` component (FEAT-985, `dashboard-parity`).
 
 ### Vocabulary and phases
