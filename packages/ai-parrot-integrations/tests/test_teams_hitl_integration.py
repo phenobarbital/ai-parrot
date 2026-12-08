@@ -22,11 +22,13 @@ from botbuilder.schema import (
 
 from parrot.human.channels.teams import TeamsHitlConfig, TeamsHumanChannel
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
     ChoiceOption,
     HumanInteraction,
     HumanResponse,
     InteractionType,
+    PromptState,
 )
 from parrot.integrations.msteams.graph import GraphClient, ResolvedTeamsUser
 from parrot.integrations.msteams.proactive import (
@@ -466,3 +468,352 @@ async def test_webhook_success_and_invalid_json() -> None:
     channel._adapter.process_activity.reset_mock()
     assert (await channel.messages_handler(_webhook_request(json_error=True))).status == 400
     channel._adapter.process_activity.assert_not_called()
+
+
+# ── FEAT-993: end-to-end verdict wiring with the real manager ─────────────────
+
+
+class _LocalHitlJournal:
+    """Minimal in-memory journal double implementing the interface the manager uses.
+
+    Defined locally so these integration tests stay free of cross-package fixtures.
+    """
+
+    def __init__(self, redis: Any) -> None:
+        self.redis = redis
+        self.stream = "test:hitl:events"
+        self.events: list = []
+        self.interactions: dict = {}
+        self.results: dict = {}
+        self.responses: dict = {}
+        self._event_by_id: dict = {}
+        self._sequences: dict = {}
+
+    async def get(self, event_id: str):
+        """Return previously recorded evidence."""
+        return self._event_by_id.get(event_id)
+
+    async def deliveries(self, interaction_id: str) -> list[dict]:
+        """Return recorded delivery attempts, oldest first."""
+        return [
+            {
+                "attempt": event.delivery_id,
+                "channel": event.channel,
+                "interaction_id": event.interaction_id,
+                "recipient": event.recipient,
+                "tier_level": event.tier_level,
+            }
+            for event in self.events
+            if event.event_name == "hitl.dispatch.before" and event.interaction_id == interaction_id
+        ]
+
+    async def append(self, event):
+        """Record immutable evidence once and assign an aggregate-local sequence."""
+        existing = self._event_by_id.get(event.event_id)
+        if existing is not None:
+            return existing
+        aggregate = event.interaction_id or f"correlation:{event.correlation_id}"
+        sequence = self._sequences.get(aggregate, 0) + 1
+        self._sequences[aggregate] = sequence
+        stored = event.model_copy(update={"sequence": sequence})
+        self.events.append(stored)
+        self._event_by_id[stored.event_id] = stored
+        return stored
+
+    async def commit_progress(self, *, before, after, responses, events, ttl: int) -> None:
+        """Record one deterministic progress transition."""
+        for event in events:
+            await self.append(event)
+        after.revision = (before.revision + 1) if before is not None else after.revision
+        snapshot = after.model_copy(deep=True)
+        self.interactions[after.interaction_id] = snapshot
+        self.redis._store[f"hitl:interaction:{after.interaction_id}"] = snapshot.model_dump_json()
+        if responses is not None:
+            self.responses[after.interaction_id] = [r.model_copy(deep=True) for r in responses]
+            import json as _json
+
+            self.redis._store[f"hitl:responses:{after.interaction_id}"] = _json.dumps(
+                [r.model_dump(mode="json") for r in responses]
+            )
+
+    async def commit_terminal(self, *, interaction, result, events) -> bool:
+        """Record exactly one terminal result; False when one already exists."""
+        if interaction.interaction_id in self.results:
+            return False
+        for event in events:
+            await self.append(event)
+        self.results[interaction.interaction_id] = result.model_copy(deep=True)
+        self.redis._store[f"hitl:result:{interaction.interaction_id}"] = result.model_dump_json()
+        return True
+
+
+def _make_manager_redis() -> Any:
+    """AsyncMock redis with a real backing dict for the manager integration tests."""
+    redis = AsyncMock()
+    redis._store = {}
+    redis.get = AsyncMock(side_effect=lambda key: redis._store.get(key))
+    redis.setex = AsyncMock(side_effect=lambda key, ttl, value: redis._store.update({key: value}))
+    redis.publish = AsyncMock()
+    redis.close = AsyncMock()
+    return redis
+
+
+def _make_manager(channel: TeamsHumanChannel, redis: Any) -> HumanInteractionManager:
+    """Build a real manager wired to the Teams channel and the local journal."""
+    mgr = HumanInteractionManager(
+        channels={"teams": channel},
+        event_journal=_LocalHitlJournal(redis),
+    )
+    mgr._redis = redis
+    return mgr
+
+
+async def _seed_manager_interaction(
+    mgr: HumanInteractionManager,
+    interaction: HumanInteraction,
+    deliveries: list[tuple[str, str]],
+) -> None:
+    """Seed the interaction snapshot and one dispatch record per (recipient, delivery_id)."""
+    interaction.correlation_id = interaction.correlation_id or interaction.interaction_id
+    mgr._event_journal.interactions[interaction.interaction_id] = interaction.model_copy(deep=True)
+    mgr._redis._store[f"hitl:interaction:{interaction.interaction_id}"] = interaction.model_dump_json()
+    for recipient, delivery_id in deliveries:
+        event = mgr._dispatch_event(
+            event_name="hitl.dispatch.before",
+            interaction=interaction,
+            channel="teams",
+            recipient=recipient,
+            delivery_id=delivery_id,
+        )
+        await mgr._event_journal.append(event)
+
+
+def _make_click_turn_context(
+    *,
+    aad_object_id: str,
+    interaction_id: str,
+    delivery_id: str,
+    value: Any,
+    reply_to_id: str,
+    from_name: str | None = None,
+) -> MagicMock:
+    """Build a TurnContext mock for one card click."""
+    activity = Activity(
+        type=ActivityTypes.message,
+        channel_id="msteams",
+        service_url="https://smba.trafficmanager.net/",
+        from_property=ChannelAccount(id=aad_object_id, aad_object_id=aad_object_id, name=from_name),
+        conversation=ConversationAccount(id="conv-1", is_group=False),
+        value={
+            "hitl": True,
+            "interaction_id": interaction_id,
+            "delivery_id": delivery_id,
+            "value": value,
+        },
+        reply_to_id=reply_to_id,
+    )
+    turn_ctx = MagicMock()
+    turn_ctx.activity = activity
+    turn_ctx.send_activity = AsyncMock()
+    turn_ctx.update_activity = AsyncMock()
+    return turn_ctx
+
+
+@pytest.mark.asyncio
+async def test_first_response_closes_all_cards() -> None:
+    """manager with a Teams channel (mocked messenger) and two targets: one approves; both cards end with the approved card and no actions."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    mgr_redis = _make_manager_redis()
+    mgr = _make_manager(channel, mgr_redis)
+    await channel.register_response_handler(mgr.receive_response)
+
+    interaction = HumanInteraction(
+        interaction_id="itr-e2e-1",
+        question="¿Aprobar el gasto?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice@contoso.com", "bob@contoso.com"],
+        channel="teams",
+    )
+    await _seed_manager_interaction(
+        mgr,
+        interaction,
+        [("alice@contoso.com", "del-alice"), ("bob@contoso.com", "del-bob")],
+    )
+
+    # Seed the channel-side sent records (one per delivery) and convrefs.
+    from botbuilder.schema import ConversationReference
+
+    for recipient, delivery_id in (("alice@contoso.com", "del-alice"), ("bob@contoso.com", "del-bob")):
+        ref = ConversationReference(
+            channel_id="msteams",
+            service_url="https://smba.trafficmanager.net/",
+            user=ChannelAccount(id=f"aad-{recipient}"),
+            bot=ChannelAccount(id="bot-id"),
+            conversation=ConversationAccount(id=f"conv-{recipient}", is_group=False),
+        )
+        await channel._sent_store.set(
+            interaction.interaction_id,
+            ref,
+            f"activity-{delivery_id}",
+            recipient,
+            delivery_id=delivery_id,
+            question=interaction.question,
+        )
+        await channel._convref_store.set(recipient, ref)
+
+    # Mock the proactive transport used by the manager's update_interaction pass.
+    updated_activities: list[Any] = []
+
+    async def _fake_send(recipient, build_fn):
+        turn_ctx = MagicMock()
+
+        async def _update(activity):
+            updated_activities.append(activity)
+
+        turn_ctx.update_activity = AsyncMock(side_effect=_update)
+        await build_fn(turn_ctx)
+        return ""
+
+    # Alice clicks Approve on her card. Graph resolves each recipient email to
+    # the AAD id the corresponding click carries, so the manager's recipient
+    # identity check passes.
+    turn_ctx = _make_click_turn_context(
+        aad_object_id="aad-alice",
+        interaction_id=interaction.interaction_id,
+        delivery_id="del-alice",
+        value="approve",
+        reply_to_id="activity-del-alice",
+        from_name="Alice Approver",
+    )
+
+    def _resolve(email: str) -> ResolvedTeamsUser:
+        user = _make_resolved_user(email)
+        user.aad_object_id = f"aad-{email.split('@')[0]}"
+        return user
+
+    channel._graph_client.get_user_by_email = AsyncMock(side_effect=_resolve)
+
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        await channel.on_turn(turn_ctx)
+        await mgr._drain_detached_tasks(1.0)
+
+    # The clicked card was replaced in the same turn; no text ack was sent.
+    turn_ctx.update_activity.assert_awaited_once()
+    in_turn_update = turn_ctx.update_activity.await_args.args[0]
+    assert in_turn_update.id == "activity-del-alice"
+    turn_ctx.send_activity.assert_not_called()
+
+    # The manager's terminal pass replaced both deliveries' cards with the
+    # approved card (no actions).
+    assert {activity.id for activity in updated_activities} == {
+        "activity-del-alice",
+        "activity-del-bob",
+    }
+    for activity in updated_activities:
+        card = activity.attachments[0].content
+        assert card.get("actions") == []
+        rendered = str(card)
+        assert "Approved" in rendered
+        assert "Alice Approver" in rendered
+
+    # Both per-delivery records are gone after the terminal state.
+    assert await channel._sent_store.get(interaction.interaction_id, "del-alice") is None
+    assert await channel._sent_store.get(interaction.interaction_id, "del-bob") is None
+
+
+@pytest.mark.asyncio
+async def test_second_click_after_decision_is_not_recorded() -> None:
+    """a click on the other approver's card after the decision gets the "not recorded" text and no card update."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    mgr_redis = _make_manager_redis()
+    mgr = _make_manager(channel, mgr_redis)
+    await channel.register_response_handler(mgr.receive_response)
+
+    interaction = HumanInteraction(
+        interaction_id="itr-e2e-2",
+        question="¿Aprobar el gasto?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice@contoso.com", "bob@contoso.com"],
+        channel="teams",
+    )
+    await _seed_manager_interaction(
+        mgr,
+        interaction,
+        [("alice@contoso.com", "del-alice"), ("bob@contoso.com", "del-bob")],
+    )
+
+    from botbuilder.schema import ConversationReference
+
+    for recipient, delivery_id in (("alice@contoso.com", "del-alice"), ("bob@contoso.com", "del-bob")):
+        ref = ConversationReference(
+            channel_id="msteams",
+            service_url="https://smba.trafficmanager.net/",
+            user=ChannelAccount(id=f"aad-{recipient}"),
+            bot=ChannelAccount(id="bot-id"),
+            conversation=ConversationAccount(id=f"conv-{recipient}", is_group=False),
+        )
+        await channel._sent_store.set(
+            interaction.interaction_id,
+            ref,
+            f"activity-{delivery_id}",
+            recipient,
+            delivery_id=delivery_id,
+            question=interaction.question,
+        )
+        await channel._convref_store.set(recipient, ref)
+
+    async def _fake_send(recipient, build_fn):
+        turn_ctx = MagicMock()
+        turn_ctx.update_activity = AsyncMock()
+        await build_fn(turn_ctx)
+        return ""
+
+    def _resolve(email: str) -> ResolvedTeamsUser:
+        user = _make_resolved_user(email)
+        user.aad_object_id = f"aad-{email.split('@')[0]}"
+        return user
+
+    channel._graph_client.get_user_by_email = AsyncMock(side_effect=_resolve)
+
+    # Alice decides first.
+    first_click = _make_click_turn_context(
+        aad_object_id="aad-alice",
+        interaction_id=interaction.interaction_id,
+        delivery_id="del-alice",
+        value="approve",
+        reply_to_id="activity-del-alice",
+        from_name="Alice Approver",
+    )
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        await channel.on_turn(first_click)
+        await mgr._drain_detached_tasks(1.0)
+
+    # Bob clicks his (now stale) card after the decision.
+    second_click = _make_click_turn_context(
+        aad_object_id="aad-bob",
+        interaction_id=interaction.interaction_id,
+        delivery_id="del-bob",
+        value="reject",
+        reply_to_id="activity-del-bob",
+        from_name="Bob Reviewer",
+    )
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        await channel.on_turn(second_click)
+        await mgr._drain_detached_tasks(1.0)
+
+    # The late click is ignored: no card update, "not recorded" text.
+    second_click.update_activity.assert_not_called()
+    second_click.send_activity.assert_awaited_once_with(
+        channel._renderer.text("reply_not_recorded")
+    )
