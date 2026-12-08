@@ -25,6 +25,7 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import traverse_scope
 
 from parrot.bots.database.toolkits.postgres import PostgresToolkit
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
     ColumnFact,
@@ -277,6 +278,7 @@ class PgGraphAdapter:
             allowed_schemas=list(connection.schemas),
             primary_schema=connection.schemas[0],
             read_only=True,
+            data_catalog=TRUSTED_INTERNAL,
         )
         # The unpooled asyncdb connection is replaced on every acquire, so sessions must not overlap.
         self._lock = asyncio.Lock()

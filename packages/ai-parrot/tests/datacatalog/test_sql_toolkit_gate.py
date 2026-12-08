@@ -1198,3 +1198,289 @@ async def test_non_sql_toolkits_denied() -> None:
     trusted_docdb._connection = _fake_nonsql_connection([{"name": "events"}])
     assert (await trusted_docdb.execute_query('{"find": "events"}')).success is True
     assert len(await trusted_docdb.search_schema("events")) == 1
+
+
+@pytest.mark.asyncio
+async def test_trusted_internal_construction_sites() -> None:
+    """AC 44: declared trusted construction sites pass TRUSTED_INTERNAL and preserve caller-supplied toolkits."""
+    import asyncio
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    from parrot.bots.database.toolkits.bigquery import BigQueryToolkit
+    from parrot.knowledge.wiki.schema.graph_adapters import PgGraphAdapter
+    from parrot.knowledge.wiki.schema.graph_models import ConnectionSpec, GraphLimits
+    from parrot.knowledge.wiki.schema.models import SchemaSourceConfig
+    from parrot.knowledge.wiki.schema.producers.live import introspect, toolkit_for
+    from parrot.semantic.accounting.toolkit import AccountingToolkit
+    from parrot.semantic.errors import SemanticAccessError
+    from parrot.semantic.toolkit import SemanticLayerToolkit
+    from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+    from parrot_tools.navigator.toolkit import NavigatorToolkit
+
+    # 1. PgGraphAdapter builds a read-only PostgresToolkit exempted via TRUSTED_INTERNAL.
+    limits = GraphLimits(
+        max_tables=10,
+        max_columns_per_table=50,
+        max_candidates_per_table=5,
+        max_context_tables=5,
+        max_hops=2,
+        max_context_chars=4096,
+        max_rows=100,
+        max_result_bytes=65536,
+        timeout_seconds=5,
+        max_concurrency=2,
+        max_llm_calls=4,
+        max_llm_output_tokens=1024,
+    )
+    conn_spec = ConnectionSpec(
+        connection_id="graph-pg",
+        driver="pg",
+        database="appdb",
+        schemas=("public", "analytics"),
+        credentials_env="TEST_PG_GRAPH_DSN",
+        generation=1,
+    )
+    with patch.dict(os.environ, {"TEST_PG_GRAPH_DSN": "postgresql://unused@localhost/appdb"}):
+        adapter = PgGraphAdapter(conn_spec, limits)
+    assert isinstance(adapter._toolkit, PostgresToolkit)
+    assert adapter._toolkit.data_catalog is TRUSTED_INTERNAL
+    assert adapter._toolkit.read_only is True
+    assert adapter._toolkit.allowed_schemas == ["public", "analytics"]
+    assert adapter._toolkit.primary_schema == "public"
+    assert await adapter._toolkit._catalog_view() is None
+
+    # 2. Schema producer toolkit_for passes TRUSTED_INTERNAL for every dialect and preserves kwargs.
+    for dialect, expected_cls in (
+        ("postgres", PostgresToolkit),
+        ("postgresql", PostgresToolkit),
+        ("bigquery", BigQueryToolkit),
+        ("mysql", SQLToolkit),
+    ):
+        cfg = SchemaSourceConfig(
+            alias=f"src-{dialect}",
+            dialect=dialect,
+            dsn_env="TEST_SCHEMA_DSN",
+            allowed_schemas=["public", "reporting"],
+            tables=["public.orders"],
+        )
+        schema_tk = toolkit_for(cfg, "postgresql://unused@localhost/appdb")
+        assert isinstance(schema_tk, expected_cls)
+        assert schema_tk.data_catalog is TRUSTED_INTERNAL
+        assert schema_tk.read_only is True
+        assert schema_tk.allowed_schemas == ["public", "reporting"]
+        assert schema_tk.primary_schema == "public"
+        assert schema_tk.tables == ["public.orders"]
+        assert await schema_tk._catalog_view() is None
+
+    # introspect preserves a caller-injected toolkit unchanged (a default-deny toolkit stays denied without DB I/O).
+    denied_injected_sql = SQLToolkit(dsn="postgresql://unused", allowed_schemas=["public"], primary_schema="public")
+    search_spy = AsyncMock(return_value=[_meta("public", "orders")])
+    introspect_spy = AsyncMock(return_value=_meta("public", "orders"))
+    denied_injected_sql._search_in_database = search_spy  # type: ignore[method-assign]
+    denied_injected_sql._introspect_table_full = introspect_spy  # type: ignore[method-assign]
+    pg_cfg = SchemaSourceConfig(
+        alias="src-pg",
+        dialect="postgres",
+        dsn_env="TEST_SCHEMA_DSN",
+        allowed_schemas=["public"],
+        tables=["public.orders"],
+    )
+    records, failed = await introspect(pg_cfg, "postgresql://unused", toolkit=denied_injected_sql)
+    assert records == []
+    assert "public.orders" in failed
+    assert "CatalogAccessDenied" in failed["public.orders"]
+    search_spy.assert_not_awaited()
+    introspect_spy.assert_not_awaited()
+
+    # 3. NavigatorToolkit passes TRUSTED_INTERNAL to PostgresToolkit and preserves read_only=False + tables.
+    nav_cache = CachePartition("nav-trusted-test")
+    await nav_cache.store_table_metadata(
+        _crud_meta(
+            "auth",
+            "programs",
+            columns=[
+                {"name": "program_id", "type": "integer", "nullable": False},
+                {"name": "program_slug", "type": "text", "nullable": False},
+            ],
+            primary_keys=["program_id"],
+        )
+    )
+    nav = NavigatorToolkit(dsn="postgresql://unused", user_id=1, cache_partition=nav_cache)
+    assert isinstance(nav, PostgresToolkit)
+    assert nav.data_catalog is TRUSTED_INTERNAL
+    assert nav.read_only is False
+    assert nav.tables == NavigatorToolkit._NAVIGATOR_TABLES
+    assert await nav._catalog_view() is None
+
+    nav_conn = _fake_pg_conn(fetch_return=[{"program_id": 1, "program_slug": "epson"}])
+    nav_rows = await nav.select_rows("auth.programs", where={"program_slug": "epson"}, conn=nav_conn)
+    assert nav_rows == [{"program_id": 1, "program_slug": "epson"}]
+    nav_conn.fetch.assert_awaited_once()
+    nav_sql_rows = await nav.execute_sql("SELECT 1", conn=nav_conn, returning=True)
+    assert nav_sql_rows == [{"program_id": 1, "program_slug": "epson"}]
+
+    # 4 & 5. SemanticLayerToolkit and AccountingToolkit pass TRUSTED_INTERNAL only to default DatabaseQueryToolkit,
+    # preserve caller-injected toolkits unchanged, and retain their existing governance pipeline.
+    catalog = await _make_catalog(
+        _table_entry("orders", "public.orders", tenant="epson", confidentiality=Confidentiality.INTERNAL),
+    )
+    injected_denied_dq = DatabaseQueryToolkit()
+    injected_gated_dq = DatabaseQueryToolkit(data_catalog=catalog)
+    denied_source_spy = MagicMock()
+    injected_denied_dq.get_source = denied_source_spy  # type: ignore[method-assign]
+
+    with TemporaryDirectory() as tmp_dir:
+        models_dir = Path(tmp_dir)
+        (models_dir / "orders.yml").write_text(
+            (
+                "models:\n"
+                "  - name: orders\n"
+                "    table: public.orders\n"
+                "    columns: {id: INTEGER, amount: DECIMAL}\n"
+                "    primary_key: [id]\n"
+                "    dimensions:\n"
+                "      - {name: order_id, kind: categorical, column: id}\n"
+                "    metrics:\n"
+                "      - {name: revenue, agg: sum, column: amount}\n"
+                "    relationships: []\n"
+            ),
+            encoding="utf-8",
+        )
+        (models_dir / "orders.policy.yaml").write_text(
+            "governed: true\n"
+            "connection: semantic_test\n"
+            "roles:\n"
+            "  analyst: {metrics: [revenue], dimensions: [order_id], usage: [public.orders.id]}\n",
+            encoding="utf-8",
+        )
+        fake_dataplane_guard = MagicMock()
+
+        sl_default = SemanticLayerToolkit(
+            models_dir=models_dir,
+            dialect="duckdb",
+            dataplane_guard=fake_dataplane_guard,
+        )
+        assert isinstance(sl_default._executor.toolkit, DatabaseQueryToolkit)
+        assert sl_default._executor.toolkit.data_catalog is TRUSTED_INTERNAL
+        assert await sl_default._executor.toolkit._gate("pg", "SELECT 1", None) == ("SELECT 1", None)
+        # Existing governance pipeline stays intact and fails closed without a trusted semantic context.
+        assert sl_default._pipeline is not None
+        with pytest.raises(SemanticAccessError) as sl_err:
+            await sl_default.list_models()
+        assert sl_err.value.code == "context_required"
+
+        sl_injected = SemanticLayerToolkit(
+            models_dir=models_dir,
+            dialect="duckdb",
+            dataplane_guard=fake_dataplane_guard,
+            database_toolkit=injected_denied_dq,
+        )
+        assert sl_injected._executor.toolkit is injected_denied_dq
+        assert sl_injected._executor.toolkit.data_catalog is None
+        with pytest.raises(CatalogAccessDenied):
+            await sl_injected._executor.toolkit.execute_database_query("pg", "SELECT * FROM public.orders")
+        denied_source_spy.assert_not_called()
+
+        sl_gated = SemanticLayerToolkit(
+            models_dir=models_dir,
+            dialect="duckdb",
+            dataplane_guard=fake_dataplane_guard,
+            database_toolkit=injected_gated_dq,
+        )
+        assert sl_gated._executor.toolkit is injected_gated_dq
+        assert sl_gated._executor.toolkit.data_catalog is catalog
+
+        acct_default = AccountingToolkit(models_dir=models_dir, snapshot_manifests={})
+        assert isinstance(acct_default._database.executor.toolkit, DatabaseQueryToolkit)
+        assert acct_default._database.executor.toolkit.data_catalog is TRUSTED_INTERNAL
+        assert await acct_default._database.executor.toolkit._gate("pg", "SELECT 1", None) == ("SELECT 1", None)
+
+        acct_injected = AccountingToolkit(
+            models_dir=models_dir,
+            snapshot_manifests={},
+            database_toolkit=injected_denied_dq,
+        )
+        assert acct_injected._database.executor.toolkit is injected_denied_dq
+        assert acct_injected._database.executor.toolkit.data_catalog is None
+        with pytest.raises(CatalogAccessDenied):
+            await acct_injected._database.executor.toolkit.execute_database_query("pg", "SELECT * FROM public.orders")
+        denied_source_spy.assert_not_called()
+
+        acct_gated = AccountingToolkit(
+            models_dir=models_dir,
+            snapshot_manifests={},
+            database_toolkit=injected_gated_dq,
+        )
+        assert acct_gated._database.executor.toolkit is injected_gated_dq
+        assert acct_gated._database.executor.toolkit.data_catalog is catalog
+
+    # Concurrent trusted and catalog-gated checks remain isolated.
+    gated_sql = SQLToolkit(dsn="postgresql://unused", allowed_schemas=["public"], primary_schema="public", data_catalog=catalog)
+    bind_caller(_pctx("alice", "epson"))
+    trusted_view_a, trusted_view_b, gated_view = await asyncio.gather(
+        adapter._toolkit._catalog_view(),
+        nav._catalog_view(),
+        gated_sql._catalog_view(),
+    )
+    assert trusted_view_a is None
+    assert trusted_view_b is None
+    assert gated_view is not None
+    assert "public.orders" in gated_view.tables(driver="pg", connection_env=None)
+
+
+def test_trusted_internal_exemption_sites_and_no_config_deserialization() -> None:
+    """AC 44-45: only the 5 declared production sites pass TRUSTED_INTERNAL; config cannot deserialize it."""
+    import ast
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from parrot.tools.dataset_manager.config import DatasetManagerConfig
+    from parrot_tools.querysource.config import QuerysourceToolkitConfig
+
+    # Configuration models and DataCatalog.from_config never accept or deserialize TRUSTED_INTERNAL.
+    for bad_value in (TRUSTED_INTERNAL, "TRUSTED_INTERNAL", {"trusted_internal": True}):
+        with pytest.raises((ValidationError, ValueError, TypeError)):
+            DataCatalog.from_config(bad_value)  # type: ignore[arg-type]
+        with pytest.raises(ValidationError):
+            DatasetManagerConfig.model_validate({"data_catalog": bad_value})
+        with pytest.raises(ValidationError):
+            QuerysourceToolkitConfig.model_validate({"data_catalog": bad_value})
+
+    # AC 45: AST scan across every production source file under packages/*/src.
+    repo_root = Path(__file__).resolve().parents[4]
+    assert (repo_root / "packages").is_dir()
+
+    def _is_trusted_name(node: ast.AST) -> bool:
+        return (isinstance(node, ast.Name) and node.id == "TRUSTED_INTERNAL") or (
+            isinstance(node, ast.Attribute) and node.attr == "TRUSTED_INTERNAL"
+        )
+
+    construction_sites: set[str] = set()
+    for py_file in sorted(repo_root.glob("packages/*/src/**/*.py")):
+        source = py_file.read_text(encoding="utf-8")
+        if "TRUSTED_INTERNAL" not in source:
+            continue
+        tree = ast.parse(source, filename=str(py_file))
+        rel = py_file.relative_to(repo_root).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if any(_is_trusted_name(kw.value) for kw in node.keywords) or any(
+                    _is_trusted_name(arg) for arg in node.args
+                ):
+                    construction_sites.add(rel)
+            elif isinstance(node, ast.Dict):
+                for key, val in zip(node.keys, node.values, strict=True):
+                    if isinstance(key, ast.Constant) and key.value == "data_catalog" and _is_trusted_name(val):
+                        construction_sites.add(rel)
+
+    assert construction_sites == {
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py",
+        "packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py",
+        "packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py",
+        "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+        "packages/ai-parrot-semantic/src/parrot/semantic/accounting/toolkit.py",
+    }

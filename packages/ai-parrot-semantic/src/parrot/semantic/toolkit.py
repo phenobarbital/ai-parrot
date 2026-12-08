@@ -14,6 +14,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from parrot.auth import RlsRegistry, RlsRule
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
 from parrot.tools.toolkit import AbstractToolkit
 
@@ -93,7 +94,10 @@ class SemanticLayerToolkit(AbstractToolkit):
         self.logger.info("semantic audit_required=%s (durable sink=%s)", self._audit_required, self._ledger.durable)
         self._cache = CompileCache()
         self._handles = ResultHandleStore(ttl_s=result_ttl_s, max_entries=result_store_max)
-        self._executor = Executor(database_toolkit or DatabaseQueryToolkit(), ConnectionResolver())
+        self._executor = Executor(
+            database_toolkit or DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL),
+            ConnectionResolver(),
+        )
         self._allow_raw_sql: bool = allow_raw_sql
         self._sink_factory: Callable[[SemanticRequestIdentity], Awaitable[GovernedDatasetSink]] | None = (
             dataset_manager_factory

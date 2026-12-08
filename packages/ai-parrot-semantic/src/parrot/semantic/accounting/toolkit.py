@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from parrot.auth.context import _pctx_var
 from parrot.auth.exceptions import AuthorizationRequired
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.interfaces.duckdb_engine import DuckDBEngine
 from parrot.semantic.audit import SemanticAuditLedger
 from parrot.semantic.cache import CompileCache
@@ -170,7 +171,8 @@ class AccountingToolkit(AbstractToolkit):
         self._audit_mode: AuditMode = audit_mode or audit_mode_from_env()
         self._cache = CompileCache()
         self._database = DatabaseRuntime(
-            Executor(database_toolkit or DatabaseQueryToolkit(), ConnectionResolver()), result_limit=result_limit
+            Executor(database_toolkit or DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL), ConnectionResolver()),
+            result_limit=result_limit,
         )
         self._default_tenant = default_tenant
         self._require_context = require_context
