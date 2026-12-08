@@ -124,6 +124,11 @@ sequentially, outside any ledger transaction:
 The link event is the primary mapping; the label search is the second guard for two machines pushing before the
 shared log is synced (U4, U5).
 
+*Amended 2026-12-08 (review follow-ups):* the writer does not post a close comment the Task already carries
+(`issue:1b2bd45d3145`); the `/sdd-done` Jira call has a 300 s limit (`issue:9547ecaa0a80`); a brief's close, which
+happens outside `close_resolved_issues`, is followed by its own close-only push (`issue:ee9dd2728fbb`), so the
+non-goal about unchanged `/sdd-done` text no longer applies to the brief lane.
+
 Every Jira failure is reported per issue and never raised. The one exception is an authentication failure: it
 stops the run, and the remaining actions are reported as `skipped`.
 
@@ -227,6 +232,7 @@ class PushReport(BaseModel):
     project: str
     dry_run: bool
     epics: dict[str, str] = {}    # group -> Epic key resolved or created in this run
+    epics_to_create: list[str] = []  # dry run: groups with no recorded Epic (amended 2026-12-08, issue:c1b0085619cb)
     outcomes: list[PushOutcome] = []
 ```
 

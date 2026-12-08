@@ -17,6 +17,7 @@ from parrot.knowledge.wiki.ledger.jira_export import (
     UNASSIGNED_GROUP,
     JiraSyncUnavailable,
     JiraToolkitWriter,
+    _finish_comment,
     _task_description,
     _task_summary,
     build_writer,
@@ -556,6 +557,7 @@ def _stub_toolkit() -> MagicMock:
     toolkit.jira_create_issue = AsyncMock(return_value={"ok": True, "key": "PROJ-7"})
     toolkit.jira_add_comment = AsyncMock(return_value={})
     toolkit.jira_transition_to = AsyncMock(return_value={})
+    toolkit.jira_get_issue = AsyncMock(return_value={"status": "ok", "data": {"fields": {}}})
     return toolkit
 
 
@@ -579,6 +581,7 @@ async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
     assert [call[0] for call in toolkit.mock_calls[finish_call_start:]] == [
         "jira_transition_to",
         "jira_transition_to",
+        "jira_get_issue",
         "jira_add_comment",
     ]
     assert [call.args for call in toolkit.jira_transition_to.await_args_list] == [
@@ -870,3 +873,63 @@ async def test_toolkit_writer_epic_suppresses_defaults(settings: JiraSyncSetting
     assert "components" not in task_kwargs
     assert "due_date" not in task_kwargs
     assert "original_estimate" not in task_kwargs
+
+
+async def test_toolkit_writer_finish_does_not_repeat_comment(settings: JiraSyncSettings) -> None:
+    """A comment the Task already carries is not posted again; a failed read posts it (issue 1b2b)."""
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+    toolkit.jira_get_issue.return_value = {
+        "status": "ok",
+        "data": {"fields": {"comment": {"comments": [{"body": "line one\r\nline two"}]}}},
+    }
+    assert await writer.finish("PROJ-7", ["Done"], "line one\nline two") == "Done"
+    toolkit.jira_add_comment.assert_not_awaited()
+
+    toolkit.jira_get_issue.side_effect = RuntimeError("read failed")
+    assert await writer.finish("PROJ-7", ["Done"], "line one\nline two") == "Done"
+    toolkit.jira_add_comment.assert_awaited_once()
+
+    toolkit.jira_get_issue.side_effect = _ClientError(401)
+    with pytest.raises(JiraSyncUnavailable):
+        await writer.finish("PROJ-7", ["Done"], "other")
+
+
+async def test_push_reports_epic_when_task_create_fails(service: LedgerService, settings: JiraSyncSettings) -> None:
+    """The Epic created in a run is reported even though its Task could not be created (issue 40ac)."""
+    await _open(service, "task-fails")
+
+    class _NoTasks(FakeJira):
+        async def create(self, **kwargs: Any) -> str:
+            if kwargs["issue_type"] == settings.task_issue_type:
+                raise RuntimeError("task refused")
+            return await super().create(**kwargs)
+
+    report = await push(service, _NoTasks(), settings)
+    assert [outcome.outcome for outcome in report.outcomes] == ["error"]
+    assert len(report.epics) == 1
+
+
+async def test_push_dry_run_lists_epics_to_create(service: LedgerService, settings: JiraSyncSettings) -> None:
+    """A dry run names each group needing an Epic once, and none once a sibling records it (issue c1b0)."""
+    await _open(service, "dry-one")
+    await _open(service, "dry-two")
+    first = await push(service, None, settings, dry_run=True)
+    assert len(first.outcomes) == 2
+    assert len(first.epics_to_create) == len({outcome.group for outcome in first.outcomes})
+
+    await push(service, FakeJira(), settings)
+    await _open(service, "dry-three")
+    later = await push(service, None, settings, dry_run=True)
+    assert [outcome.outcome for outcome in later.outcomes] == ["would-create"]
+    assert later.epics_to_create == []
+
+
+def test_finish_comment_caps_long_reason() -> None:
+    """An over-long reason is cut; the lines after it survive and the cap holds (issue b476)."""
+    comment = _finish_comment(
+        {"status": "closed", "closed_reason": "r" * 100_000, "resolved_by": "commit:abc", "closed_by": "agent:x"}
+    )
+    assert len(comment) <= 32000
+    assert "[… truncated]" in comment
+    assert comment.endswith("Resolved by: commit:abc\nClosed by: agent:x")

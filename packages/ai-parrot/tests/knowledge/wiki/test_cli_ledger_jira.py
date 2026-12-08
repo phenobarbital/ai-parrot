@@ -198,6 +198,7 @@ def test_cli_push_nothing_pending_json_is_a_report(service: LedgerService, monke
         "project": "PROJ",
         "dry_run": False,
         "epics": {},
+        "epics_to_create": [],
         "outcomes": [],
     }
 
@@ -308,3 +309,28 @@ def test_cli_status_counts(service: LedgerService, monkeypatch: pytest.MonkeyPat
     assert "FEAT-900  linked 1  unlinked 0  pending-finish 1" in text_result.output
     assert "unassigned  linked 0  unlinked 1  pending-finish 0" in text_result.output
     assert "Totals: linked 1, unlinked 1, pending-finish 1" in text_result.output
+
+
+def test_cli_status_feature_is_case_insensitive(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``status --feature feat-<n>`` counts the same group as the upper-case spelling (issue 6bc2)."""
+    _seed(service)
+    _local_cli(monkeypatch, service, None)
+    runner = CliRunner()
+
+    lower = runner.invoke(wiki, ["ledger", "jira", "status", "--feature", "feat-900", "--json"])
+    canonical = runner.invoke(wiki, ["ledger", "jira", "status", "--feature", "FEAT-900", "--json"])
+
+    assert lower.exit_code == 0, lower.output
+    assert json.loads(lower.output) == json.loads(canonical.output)
+    assert json.loads(lower.output)["groups"]["FEAT-900"]["unlinked"] == 1
+
+
+def test_cli_push_dry_run_shows_epics_to_create(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The text dry run names the Epic a push would create (issue c1b0)."""
+    _seed(service)
+    _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
+
+    result = CliRunner().invoke(wiki, ["ledger", "jira", "push", "--dry-run", "--feature", "FEAT-900"])
+
+    assert result.exit_code == 0, result.output
+    assert "new-epic  FEAT-900" in result.output

@@ -65,6 +65,8 @@ _CLOSABLE = frozenset({"open", "claimed"})
 #: stderr fragments meaning the shared ledger is not writable from this sandbox.
 _READ_ONLY_MARKERS = ("read-only file system", "permission denied", "readonly database")
 
+#: Whole-run limit for the Jira reconciliation, so an unresponsive Jira cannot stall /sdd-done.
+_JIRA_TIMEOUT_SECONDS = 300
 LedgerRunner = Callable[[list[str]], subprocess.CompletedProcess]
 
 
@@ -173,7 +175,11 @@ def _parse_json(stdout: str) -> dict:
 
 
 def _default_runner(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(["wikitoolkit", "ledger", *args], capture_output=True, text=True, check=False)
+    """Run ``wikitoolkit ledger <args>``; only the network-bound ``jira`` call has a time limit."""
+    timeout = _JIRA_TIMEOUT_SECONDS if args[:1] == ["jira"] else None
+    return subprocess.run(
+        ["wikitoolkit", "ledger", *args], capture_output=True, text=True, check=False, timeout=timeout
+    )
 
 
 def _reconcile_jira(worktree: Path, closed: list[str], actor: str, ledger: LedgerRunner) -> tuple[dict | None, str]:
@@ -201,6 +207,9 @@ def _reconcile_jira(worktree: Path, closed: list[str], actor: str, ledger: Ledge
         except ValueError:
             detail = (done.stderr or done.stdout or "no output").strip()[-200:]
             return None, detail
+    except subprocess.TimeoutExpired as exc:
+        # str(exc) starts with the whole command line, which would push the cause out of the 200 characters.
+        return None, f"jira push timed out after {exc.timeout:g}s; run `wikitoolkit ledger jira push --close-only`"
     except Exception as exc:  # noqa: BLE001 — /sdd-done must never fail on the Jira step
         return None, str(exc)[:200]
 

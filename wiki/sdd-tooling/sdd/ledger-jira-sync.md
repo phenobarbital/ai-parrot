@@ -109,7 +109,13 @@ The `/sdd-done` command runs this automatically after closing its issues:
 wikitoolkit ledger jira push --close-only --json --issue issue:0a1b2c3d4e5f...
 ```
 
-The result appears in the `/sdd-done` report under `jira` and `jira_detail`.
+The result appears in the `/sdd-done` report under `jira` and `jira_detail`. The step is limited to 300 seconds.
+
+A brief (hotfix or fast-lane fix) closes its ledger issue after the merge, outside that script. Finish its Task with the same command after the close:
+
+```bash
+wikitoolkit ledger jira push --close-only --issue <ledger_issue>
+```
 
 ## Gotchas
 
@@ -118,6 +124,9 @@ The result appears in the `/sdd-done` report under `jira` and `jira_detail`.
 - **`/sdd-done` without Jira access**: a Jira failure never fails `/sdd-done` and does not change a `closed` outcome. The report shows it in `jira_detail`, or as `error` outcomes under `jira`. Run `wikitoolkit ledger jira push --close-only` later from a host that can reach Jira.
 - **Remote ledgers**: `ledger jira push` and `ledger jira status` refuse a remote ledger ("not supported with a remote ledger", non-zero exit).
 - **First-run volume**: A full push of ~450 creates runs sequentially. Upgrade to concurrent calls when it becomes routine.
+- **Upgrading `wikitoolkit`**: an older version skips `issue.linked` events but still moves past them. After upgrading, restart long-running MCP servers and run `wikitoolkit ledger rebuild`, or a closed issue can look unlinked and its Task is never finished.
+- **Dry run and Epics**: a dry run lists `new-epic` for each group with no recorded Epic. It does not call Jira, so an Epic that Jira already has is still listed.
+- **Repeated pushes**: an identical close comment is not posted twice.
 - **Epic stability**: An issue keeps the Epic it was created under, even when its `feature_id` changes later.
 
 ## Related

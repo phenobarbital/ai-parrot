@@ -3860,7 +3860,8 @@ def _render_jira_push(report: Any) -> str:
         "error",
     )
     counts = Counter(outcome.outcome for outcome in report.outcomes)
-    lines = [
+    lines = [f"new-epic  {group}  (unless Jira already has it)" for group in report.epics_to_create]
+    lines += [
         (
             f"{outcome.outcome}  {outcome.issue_id}  {outcome.group}  " f"{outcome.jira_key or '-'}  {outcome.detail}"
         ).rstrip()
@@ -3948,7 +3949,7 @@ def ledger_jira_status(features: tuple[str, ...], as_json: bool) -> None:
     service = _ledger_jira_local_service()
     rows = _run(service.list_issues(("open", "claimed", "closed", "superseded")))
     groups: dict[str, dict[str, int]] = {}
-    for action in plan_sync(rows, features=features):
+    for action in plan_sync(rows, features=tuple(_jira_feature_arg(feature) for feature in features)):
         counts = groups.setdefault(action.group, {"linked": 0, "unlinked": 0, "pending_finish": 0})
         counts["linked"] += int(action.jira_key is not None)
         counts["unlinked"] += int(action.action == "create")

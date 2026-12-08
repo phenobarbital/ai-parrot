@@ -8,7 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts.sdd.close_resolved_issues import IndexReadError, _task_file, close_resolved_issues, collect_links, main
+from scripts.sdd.close_resolved_issues import (
+    IndexReadError,
+    _default_runner,
+    _task_file,
+    close_resolved_issues,
+    collect_links,
+    main,
+)
 
 ISSUE_A = "issue:aaaaaaaaaaaa"
 ISSUE_B = "issue:bbbbbbbbbbbb"
@@ -434,3 +441,40 @@ def test_close_resolved_issues_raises_index_read_error(tmp_path: Path) -> None:
     assert isinstance(error.value, ValueError)
     assert error.value.path == tmp_path / "sdd/missing.json"
     assert isinstance(error.value.__cause__, FileNotFoundError)
+
+
+def test_close_jira_timeout_is_reported(worktree: Path) -> None:
+    """A Jira push that exceeds its limit leaves the close in place and says why (issue 9547)."""
+    _with_jira_block(worktree)
+
+    class _Hanging(FakeLedger):
+        def __call__(self, args: list[str]) -> subprocess.CompletedProcess:
+            if args[0] == "jira":
+                raise subprocess.TimeoutExpired(["wikitoolkit", "ledger", *args], 300)
+            return super().__call__(args)
+
+    report = close_resolved_issues(
+        worktree=worktree,
+        index_path=Path(INDEX),
+        base="origin/dev",
+        changed_files={"pkg/a.py"},
+        ledger=_Hanging({ISSUE_A: _issue("claimed", "pkg/a.py")}),
+    )
+    assert {outcome.issue_id: outcome.outcome for outcome in report.issues}[ISSUE_A] == "closed"
+    assert report.jira is None
+    assert report.jira_detail.startswith("jira push timed out after 300s")
+
+
+@pytest.mark.parametrize(("args", "timeout"), [(["jira", "push"], 300), (["show", ISSUE_A], None)])
+def test_default_runner_limits_only_the_jira_call(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], timeout: int | None
+) -> None:
+    seen: dict = {}
+
+    def _run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+    _default_runner(args)
+    assert seen["timeout"] == timeout
