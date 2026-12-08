@@ -69,3 +69,37 @@ def test_catalog_file_sources_refuse_model_expressions(params) -> None:
 
 def test_catalog_file_sources_allow_column_selection() -> None:
     check_file_source_params({"columns": ["a", "b"]})
+
+
+def _definition(**fields):
+    from querysource.models import QueryModel
+
+    return QueryModel(query_slug="s", program_slug="p", provider="db", **fields)
+
+
+@pytest.mark.asyncio
+async def test_stored_conditions_cannot_replace_the_tenant_filter() -> None:
+    """QuerySource merges stored conditions under the request's, so the check must too."""
+    from parrot.datacatalog.confine import assert_filters_applied
+
+    definition = _definition(
+        query_raw="SELECT * FROM s.t {where_cond}",
+        conditions={"filter": {"company_id": "globex"}},
+        cond_definition={"filter": "string"},
+    )
+    forced = {"company_id": "acme"}
+    with pytest.raises(CatalogAccessDenied):
+        await assert_filters_applied(definition, forced, forced, tenant_keys=forced)
+
+
+@pytest.mark.asyncio
+async def test_operator_value_may_fill_a_placeholder_but_a_tenant_column_may_not() -> None:
+    from parrot.datacatalog.confine import assert_filters_applied
+
+    definition = _definition(
+        query_raw="SELECT * FROM s.t WHERE d >= {since} {and_cond}", cond_definition={"since": "string"}
+    )
+    forced = {"since": "2026-01-01", "company_id": "acme"}
+    await assert_filters_applied(definition, forced, forced, tenant_keys={"company_id"})
+    with pytest.raises(CatalogAccessDenied):
+        await assert_filters_applied(definition, forced, forced, tenant_keys={"company_id", "since"})

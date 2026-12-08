@@ -374,6 +374,8 @@ class DataCatalogHandler(BaseView):
             saved = await self.store.save(candidate, expected_version=existing.version)
         except CatalogVersionConflict as exc:
             return self._error(str(exc), status=409)
+        except ValidationError:
+            return self._error("Refreshed metadata is not storable", status=422)
         except ValueError as exc:
             return self._error(str(exc), status=404)
 
@@ -522,7 +524,7 @@ class DataCatalogHandler(BaseView):
         if existing is None:
             return self._error("Catalog entry not found", status=404)
 
-        denied = self._authorize_namespace(existing.tenant, scope)
+        denied = self._authorize_namespace(existing.tenant, scope) or self._authorize_source(existing, scope)
         if denied is not None:
             return denied
 

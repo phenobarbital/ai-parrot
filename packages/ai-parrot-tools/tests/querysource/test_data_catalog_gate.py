@@ -619,3 +619,72 @@ async def test_operator_forced_conditions_reach_every_multiquery_step(patched_qs
     pipeline["queries"]["a"]["region"] = "y"
     with pytest.raises(CatalogAccessDenied):
         toolkit._apply_step_filters({"region": "x"}, pipeline, {}, {})
+
+
+async def _pipeline_toolkit(fake_rows, monkeypatch, **toolkit_args):
+    """A tenant-filtered slug with a ``{since}`` placeholder, and the conditions MultiQS receives."""
+    from querysource.models import QueryModel
+
+    fake_rows["epson_field_activity"] = QueryModel(
+        query_slug="epson_field_activity",
+        program_slug="epson",
+        provider="db",
+        query_raw="SELECT * FROM epson.activity WHERE d >= {since} {and_cond}",
+        cond_definition={"since": "literal"},
+    )
+    state: dict[str, object] = {}
+
+    class FakeMultiQS:
+        def __init__(self, **kwargs: object) -> None:
+            state.update(kwargs)
+
+        async def query(self) -> tuple[dict[str, pd.DataFrame], dict[str, object]]:
+            return {"result": pd.DataFrame({"visits": [1]})}, {}
+
+    monkeypatch.setattr(_qs, "MultiQS", FakeMultiQS)
+    monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
+    bind_caller(None)
+    catalog = await _catalog_with(_slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug"))
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", programs=["epson"], data_catalog=catalog, **toolkit_args)
+    toolkit._destination_names = AsyncMock(return_value=set())
+    return toolkit, state
+
+
+@pytest.mark.asyncio
+async def test_step_placeholder_cannot_widen_the_tenant_filter(patched_qs, fake_rows, monkeypatch) -> None:
+    toolkit, state = await _pipeline_toolkit(fake_rows, monkeypatch)
+    step = {"slug": "epson_field_activity", "since": "'a' OR 1=1"}
+
+    with pytest.raises(CatalogAccessDenied):
+        await toolkit.run_multiquery(pipeline={"queries": {"a": step}})
+
+    assert not state
+
+
+@pytest.mark.asyncio
+async def test_step_with_a_required_placeholder_still_runs(patched_qs, fake_rows, monkeypatch) -> None:
+    toolkit, state = await _pipeline_toolkit(fake_rows, monkeypatch)
+
+    await toolkit.run_multiquery(pipeline={"queries": {"a": {"slug": "epson_field_activity", "since": "2026"}}})
+
+    assert state["conditions"]["a"] == {"program_slug": ["epson"]}
+
+
+@pytest.mark.parametrize(("since", "allowed"), [("2026", True), ("'a' OR 1=1", False)])
+@pytest.mark.asyncio
+async def test_linked_source_is_checked_with_its_own_request(
+    patched_qs, fake_rows, monkeypatch, since, allowed
+) -> None:
+    from types import SimpleNamespace
+
+    toolkit, _ = await _pipeline_toolkit(fake_rows, monkeypatch)
+    await toolkit._open()
+    spec = SimpleNamespace(slug="epson_field_activity", tenant=None, request={"placeholders": {"since": since}})
+    detail = SimpleNamespace(is_multiquery=False)
+    await toolkit._catalog.get_allowed(spec.slug, tenant=None)
+
+    if allowed:
+        await toolkit._assert_linkable(spec, detail)
+    else:
+        with pytest.raises(CatalogAccessDenied):
+            await toolkit._assert_linkable(spec, detail)

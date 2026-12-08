@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import importlib
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 import sqlglot
@@ -112,23 +112,52 @@ def _constrains(node: exp.Expression, column: str, value: Any) -> bool:
     return False
 
 
-async def assert_filters_applied(definition: Any, conditions: Mapping[str, Any], forced: Mapping[str, Any]) -> None:
+def _required_predicates(source: Any, forced: Mapping[str, Any], tenant_keys: Collection[str] | None) -> dict:
+    """Return the forced entries that must appear as predicates in the rendered statement.
+
+    Tenant columns always must. Other entries are exempt when they are parser options or fill a
+    ``{placeholder}`` of the stored SQL. ``tenant_keys=None`` means the tenant columns are unknown,
+    so only parser options are exempt.
+    """
+    template = str(getattr(source, "query_raw", None) or "")
+    required: dict = {}
+    for key, value in forced.items():
+        if tenant_keys is None or key not in tenant_keys:
+            if key.lower() in _NON_PREDICATE_KEYS:
+                continue
+            if tenant_keys is not None and f"{{{key}}}" in template:
+                continue
+            if key in ("filter", "where_cond") and isinstance(value, Mapping):
+                required.update(value)
+                continue
+        required[key] = value
+    return required
+
+
+async def assert_filters_applied(
+    definition: Any,
+    conditions: Mapping[str, Any],
+    forced: Mapping[str, Any],
+    *,
+    tenant_keys: Collection[str] | None = None,
+) -> None:
     """Render the statement QuerySource would run and require every forced filter on all of its rows.
 
     Args:
         definition: The stored slug definition (or a record exposing it as ``definition``).
         conditions: The conditions that will be sent to QuerySource.
         forced: Column to value filters that must restrict the result.
+        tenant_keys: The tenant columns within ``forced``, when known.
 
     Raises:
         CatalogAccessDenied: The statement cannot be rendered and checked, or any forced filter is
             missing, sits under ``OR``, covers only part of a set operation or was swallowed.
     """
-    predicates = {key: value for key, value in forced.items() if key.lower() not in _NON_PREDICATE_KEYS}
+    source = getattr(definition, "definition", None) or definition
+    predicates = _required_predicates(source, forced, tenant_keys)
     if not predicates:
         return
     denied = CatalogAccessDenied("Query slug denied by data catalog: the forced filter would not apply")
-    source = getattr(definition, "definition", None) or definition
     if not applies_filters(source):
         raise denied
     module, name, dialect = _PARSERS[str(getattr(source, "provider", None) or "db").lower()]
@@ -136,7 +165,8 @@ async def assert_filters_applied(definition: Any, conditions: Mapping[str, Any],
         parser = getattr(importlib.import_module(module), name)(
             query=source.query_raw,
             definition=copy.deepcopy(source),
-            conditions=copy.deepcopy(dict(conditions)),
+            # QuerySource runs the stored conditions underneath the request's.
+            conditions=copy.deepcopy({**(getattr(source, "conditions", None) or {}), **conditions}),
         )
         await parser.set_options()
         statements = sqlglot.parse(await parser.build_query(), dialect=dialect)

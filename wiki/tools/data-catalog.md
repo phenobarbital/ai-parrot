@@ -99,7 +99,9 @@ widen it.
   the QuerySource parser and refused unless the filter is on every row. Refused shapes include raw or non-SQL
   slugs (and `mysql`, `sqlserver`, `scylladb`), a filter column listed in `cond_definition`, a stored `WHERE`
   joined with `OR`, set operations, a `{where_cond}` placed only inside a subquery or CTE, and filter keys with
-  operator suffixes.
+  operator suffixes. The check uses the stored conditions plus the request's, step by step for multiqueries.
+  An operator `forced_conditions` value that fills a `{placeholder}` is accepted; a tenant column never is.
+- **Deleting.** A tenant administrator can delete only entries they could have published.
 - **File datasets.** Catalog Delta and Iceberg datasets accept column selection only, never `sql` or `filter`.
 - **Shared tables stay filtered.** A table covered by a global entry with `tenant_key` is filtered by tenant
   for every entry over it, including a tenant-owned one that declares no `tenant_key`. The same holds for query

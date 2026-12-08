@@ -181,7 +181,12 @@ class QuerySlugSource(DataSource):
         if self.is_multiquery:
             return {}  # schema comes from the real fetch; a MultiQuery probe is too costly
 
-        await self._assert_filterable({"querylimit": 1, **self._permanent_filter})
+        from parrot.datacatalog.models import CatalogAccessDenied
+
+        try:
+            await self._assert_filterable({"querylimit": 1, **self._permanent_filter})
+        except CatalogAccessDenied:
+            return {}  # a required placeholder may be missing here; fetch() checks the real request
         try:
             qs_cls = _get_qs()
             if qs_cls is None:

@@ -104,7 +104,13 @@ class CatalogEntry(BaseModel):
 
         if any(getattr(self.payload, field, None) is not None for field in _SECRET_PAYLOAD_FIELDS) or _holds_secret(
             # "columns" maps column names to types, so a column called "token" is not a secret.
-            [self.payload.model_dump(), {k: v for k, v in (self.metadata or {}).items() if k != "columns"}]
+            [
+                self.payload.model_dump(),
+                {k: v for k, v in (self.metadata or {}).items() if k != "columns"},
+                list(((self.metadata or {}).get("columns") or {}).values())
+                if isinstance((self.metadata or {}).get("columns"), dict)
+                else (self.metadata or {}).get("columns"),
+            ]
         ):
             raise ValueError("Catalog payloads cannot persist connection secrets; use connection_env")
 
