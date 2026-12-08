@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: medium
 
@@ -210,4 +210,7 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 232.4s · Tokens: 126753/12311.
+Reviewed with no corrections. The guard-call count change (3 to 4) comes from a44cf79608, already on `dev`.
+Merge validation green.
+Closed with `close_task.sh`: the task merge was no longer HEAD, so `finalize` could not run.
