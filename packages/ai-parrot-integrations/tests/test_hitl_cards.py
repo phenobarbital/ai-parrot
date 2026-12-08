@@ -110,11 +110,7 @@ def _body_text_blocks(card: dict) -> list[dict]:
     Returns:
         Top-level TextBlock dictionaries from the card body.
     """
-    return [
-        element
-        for element in card.get("body", [])
-        if element.get("type") == "TextBlock"
-    ]
+    return [element for element in card.get("body", []) if element.get("type") == "TextBlock"]
 
 
 # ── Parametrised: all InteractionTypes embed interaction_id ───────────────────
@@ -317,9 +313,7 @@ def test_render_resolved_treats_naive_time_as_utc(
         decided_at=datetime(2026, 12, 8, 13, 30),
     )
 
-    assert _body_text_blocks(card)[1]["text"] == (
-        "Decided at 2026-12-08T13:30:00+00:00"
-    )
+    assert _body_text_blocks(card)[1]["text"] == ("Decided at 2026-12-08T13:30:00+00:00")
 
 
 def test_default_texts_are_english_and_overridable() -> None:
@@ -369,24 +363,14 @@ def test_configured_live_texts_cover_placeholder_disabled_and_escalate() -> None
     )
 
     free_text = renderer.render(_make_interaction(InteractionType.FREE_TEXT))
-    free_text_input = next(
-        element
-        for element in free_text["body"]
-        if element.get("type") == "Input.Text"
-    )
+    free_text_input = next(element for element in free_text["body"] if element.get("type") == "Input.Text")
     assert free_text_input["placeholder"] == "Write here"
 
     disabled = renderer.render_disabled("disabled-id", reason="withdrawn")
     assert _body_text_blocks(disabled)[0]["text"] == "Closed: withdrawn"
 
-    policy_bound = renderer.render(
-        _make_interaction(InteractionType.APPROVAL, policy="tier-1")
-    )
-    escalate = next(
-        action
-        for action in policy_bound["actions"]
-        if action["data"].get("value") == ESCALATE_OPTION_KEY
-    )
+    policy_bound = renderer.render(_make_interaction(InteractionType.APPROVAL, policy="tier-1"))
+    escalate = next(action for action in policy_bound["actions"] if action["data"].get("value") == ESCALATE_OPTION_KEY)
     assert escalate["title"] == "Raise"
 
 

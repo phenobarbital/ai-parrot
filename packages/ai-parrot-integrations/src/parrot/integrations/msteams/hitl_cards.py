@@ -138,11 +138,7 @@ class TeamsCardRenderer:
         self._render_reject_button = render_reject_button
         self._texts = {
             **DEFAULT_TEXTS,
-            **{
-                key: value
-                for key, value in (texts or {}).items()
-                if key in DEFAULT_TEXTS
-            },
+            **{key: value for key, value in (texts or {}).items() if key in DEFAULT_TEXTS},
         }
 
     # -- Public API ---------------------------------------------------------
@@ -234,20 +230,12 @@ class TeamsCardRenderer:
             )
         )
         if respondent is not None:
-            elements.append(
-                TextBlock(
-                    text=self.text("decided_by").format(
-                        respondent=respondent
-                    )
-                )
-            )
+            elements.append(TextBlock(text=self.text("decided_by").format(respondent=respondent)))
         if decided_at is not None:
             if decided_at.tzinfo is None:
                 decided_at = decided_at.replace(tzinfo=timezone.utc)
             when = decided_at.astimezone(timezone.utc).isoformat()
-            elements.append(
-                TextBlock(text=self.text("decided_at").format(when=when))
-            )
+            elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
         elements.append(
             TextBlock(
                 text=f"ID: {interaction_id}",
@@ -285,18 +273,20 @@ class TeamsCardRenderer:
         """
         spec = CardSpec(
             sections=[
-                RawElementsSection(elements=[
-                    TextBlock(
-                        text=self.text("disabled").format(reason=reason),
-                        is_subtle=True,
-                        color="Warning",
-                    ),
-                    TextBlock(
-                        text=f"ID: {interaction_id}",
-                        is_subtle=True,
-                        size="Small",
-                    ),
-                ]),
+                RawElementsSection(
+                    elements=[
+                        TextBlock(
+                            text=self.text("disabled").format(reason=reason),
+                            is_subtle=True,
+                            color="Warning",
+                        ),
+                        TextBlock(
+                            text=f"ID: {interaction_id}",
+                            is_subtle=True,
+                            size="Small",
+                        ),
+                    ]
+                ),
             ],
         )
         card = render_card(spec)
@@ -401,14 +391,16 @@ class TeamsCardRenderer:
             ``(card_sections, actions)``.
         """
         sections: List[CardSection] = [
-            RawElementsSection(elements=[
-                self._header_block(interaction.question),
-                InputText(
-                    id="response_text",
-                    placeholder=self.text("free_text_placeholder"),
-                    is_multiline=True,
-                ),
-            ]),
+            RawElementsSection(
+                elements=[
+                    self._header_block(interaction.question),
+                    InputText(
+                        id="response_text",
+                        placeholder=self.text("free_text_placeholder"),
+                        is_multiline=True,
+                    ),
+                ]
+            ),
         ]
         actions = [
             self._submit_action(
