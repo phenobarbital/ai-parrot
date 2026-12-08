@@ -3822,6 +3822,14 @@ def ledger_export_log(repo_root: str | None, stage: bool, quiet: bool) -> None:
 
 
 _OUTBOX_EXIT = {"delivered": 0, "already_delivered": 0, "pending": 2, "conflict": 3, "unsupported": 4}
+# Recovery guidance for the delivery error codes whose cause is not the network.
+_DELIVERY_HINTS = {
+    "sandbox-host-only": "ledger delivery pushes to the remote, a host-only act: run it from a host shell, "
+    "never from an SDD worker sandbox.",
+    "push-guarded": "the delivery checkout still carries the sandbox push guard (remote.origin.pushurl=no_push) "
+    "from the shared git config or the primary checkout's config.worktree. On the host, "
+    "`git -C {repo_root} config --show-origin --get-all remote.origin.pushurl` shows where it is set.",
+}
 
 
 @ledger.group("outbox")
@@ -3870,6 +3878,8 @@ def _emit_delivery_reports(reports: list[LedgerDeliveryReport], json_output: boo
         )
         if report.error_code:
             click.echo(f"  error: {report.error_code}")
+            if report.error_code in _DELIVERY_HINTS:
+                click.echo(f"  hint: {_DELIVERY_HINTS[report.error_code].format(repo_root=repo_root)}")
         for conflict in report.conflicts:
             click.echo(f"  conflict: {conflict.event_id} on {conflict.subject} ({conflict.reason})")
         if report.skipped:

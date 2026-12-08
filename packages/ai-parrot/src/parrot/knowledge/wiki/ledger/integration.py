@@ -243,6 +243,16 @@ class IntegrationError(RuntimeError):
 
 ALLOWLIST: tuple[str, ...] = (str(SHARED_LOG_REL_PATH), "sdd/ledger/issues.jsonl")
 _NON_FF_MARKERS: tuple[str, ...] = ("non-fast-forward", "fetch first", "[rejected]")
+# The FEAT-813 sandbox push guard value (``parrot.sdd.scripts.worktree_push_protection.NO_PUSH``).
+_GUARD_PUSHURL = "no_push"
+
+
+def _sandboxed() -> bool:
+    """Return whether this process runs in an SDD worker sandbox, where a ledger push must never start."""
+    # Imported here: worktree_sync pulls in the worktree tooling, which every other ``wikitoolkit`` command skips.
+    from parrot.sdd.scripts.worktree_sync import in_sandbox
+
+    return in_sandbox()
 
 
 class LedgerIntegrator:
@@ -296,6 +306,18 @@ class LedgerIntegrator:
 
     async def integrate(self, batch: LedgerBatch, *, max_attempts: int = 3) -> LedgerDeliveryReport:
         """Recompute after rejected pushes; acknowledge only matching remote event content."""
+        if _sandboxed():
+            # Delivery pushes to the remote: a host-only act. The batch stays sealed for the host to deliver.
+            return LedgerDeliveryReport(
+                status="pending",
+                batch_id=batch.batch_id,
+                attempts=0,
+                remote_head=None,
+                commit_sha=None,
+                added=0,
+                remaining=len(batch.event_ids),
+                error_code="sandbox-host-only",
+            )
         if batch.remote != self.remote or batch.branch != self.branch:
             return LedgerDeliveryReport(
                 status="unsupported",
@@ -393,7 +415,10 @@ class LedgerIntegrator:
         primary = await self._primary_root()
         tmp = worktree_root(primary) / f"_ledger-outbox-{uuid.uuid4()}"
         tmp.parent.mkdir(parents=True, exist_ok=True)
-        added = await _git("worktree", "add", "--detach", str(tmp), base_sha, cwd=self.repo_root)
+        # Created from the primary checkout, never from ``repo_root``: ``git worktree add`` copies the calling
+        # worktree's ``config.worktree``, so a feature worktree a sandboxed worker used would hand its
+        # ``remote.origin.pushurl=no_push`` guard to this host-only push checkout.
+        added = await _git("worktree", "add", "--detach", str(tmp), base_sha, cwd=primary)
         if added.returncode != 0:
             return LedgerDeliveryReport(
                 status="pending",
@@ -404,6 +429,21 @@ class LedgerIntegrator:
                 added=0,
                 remaining=len(batch.event_ids),
                 error_code="push-failed",
+            )
+        push_urls = await _git("config", "--get-all", f"remote.{self.remote}.pushurl", cwd=tmp)
+        if _GUARD_PUSHURL in push_urls.stdout.split():
+            # Still guarded: the guard sits in the shared config or the primary checkout's config.worktree.
+            recovery = await self._remove_if_clean(tmp)
+            return LedgerDeliveryReport(
+                status="pending",
+                batch_id=batch.batch_id,
+                attempts=attempt,
+                remote_head=None,
+                commit_sha=None,
+                added=0,
+                remaining=len(batch.event_ids),
+                error_code="push-guarded",
+                recovery_path=recovery,
             )
         try:
             try:
