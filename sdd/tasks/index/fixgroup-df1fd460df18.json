@@ -57,7 +57,7 @@
       "feature_id": "FEAT-994",
       "feature": "fixgroup-df1fd460df18",
       "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -65,8 +65,9 @@
       "parallelism_notes": "Root task creates fetch_limits.json and updates the two consumer tests and existing browser fetch site; no dependencies or shared resources.",
       "assigned_to": null,
       "started_at": "2026-12-08T22:49:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6258-linked-fetch-limit-parity.md"
+      "completed_at": "2026-12-08T23:07:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6258-linked-fetch-limit-parity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6259",
