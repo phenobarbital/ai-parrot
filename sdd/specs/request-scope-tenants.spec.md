@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-989
 **Date**: 2026-12-08
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.4.0
 
 ---
@@ -471,7 +471,7 @@ Coverage:
 - [x] Does `may_administer` bypass visibility across the whole set? — *Resolved here*: no, only for
   `scope.tenant`.
 - [ ] Should a superuser read tenants outside `scope.tenants`? This spec says no (a superuser sees every record
-  of the tenants in the set, as `scope_grants` does for one tenant). — *Owner: Jesus Lara*
+  of the tenants in the set, as `scope_grants` does for one tenant). — *Owner: Jesus Lara*: agree with recommendation
 
 ---
 

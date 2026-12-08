@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-988
 **Date**: 2026-12-08
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.4.0
 
 ---
