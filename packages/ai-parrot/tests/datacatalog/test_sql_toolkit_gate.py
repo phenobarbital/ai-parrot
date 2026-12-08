@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -10,6 +11,10 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.database.agent import DatabaseAgent
 from parrot.bots.database.cache import CachePartition
 from parrot.bots.database.models import Completeness, QueryExecutionResponse, TableMetadata
+from parrot.bots.database.toolkits.documentdb import DocumentDBToolkit
+from parrot.bots.database.toolkits.elastic import ElasticToolkit
+from parrot.bots.database.toolkits.influx import InfluxDBToolkit
+from parrot.bots.database.toolkits.postgres import PostgresToolkit
 from parrot.bots.database.toolkits.sql import SQLToolkit
 from parrot.datacatalog.caller import bind_caller
 from parrot.datacatalog.catalog import DataCatalog
@@ -642,3 +647,549 @@ async def test_discovery_does_not_match_case_variant_relations() -> None:
     assert await toolkit.describe_table("public", '"Orders"') is None
     introspect_mock.assert_not_awaited()
     assert await toolkit.search_schema("orders") == []
+
+
+def _crud_meta(
+    schema: str,
+    table: str,
+    *,
+    columns: list[dict[str, object]] | None = None,
+    primary_keys: list[str] | None = None,
+) -> TableMetadata:
+    """Build FULL-completeness TableMetadata with PKs for PostgresToolkit CRUD tests."""
+    return TableMetadata(
+        schema=schema,
+        tablename=table,
+        table_type="BASE TABLE",
+        full_name=f"{schema}.{table}",
+        completeness=Completeness.FULL,
+        columns=columns
+        or [
+            {"name": "id", "type": "integer", "nullable": False},
+            {"name": "amount", "type": "integer", "nullable": True},
+        ],
+        primary_keys=primary_keys if primary_keys is not None else ["id"],
+        foreign_keys=[],
+        source="pg_catalog",
+    )
+
+
+def _fake_pg_conn(
+    *,
+    fetch_return: list[dict[str, object]] | None = None,
+    fetchrow_return: dict[str, object] | None = None,
+) -> MagicMock:
+    """Build a mock asyncpg connection recording execute/fetch/fetchrow calls."""
+    conn = MagicMock()
+    conn.execute = AsyncMock(return_value="OK")
+    conn.fetch = AsyncMock(return_value=fetch_return if fetch_return is not None else [{"id": 1}])
+    conn.fetchrow = AsyncMock(return_value=fetchrow_return if fetchrow_return is not None else {"id": 1})
+    return conn
+
+
+def _fake_nonsql_connection(query_result: object) -> MagicMock:
+    """Build an asyncdb-shaped mock connection whose context manager returns a query spy."""
+    driver_conn = MagicMock()
+    driver_conn.query = AsyncMock(return_value=(query_result, None))
+
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=driver_conn)
+    cm.__aexit__ = AsyncMock(return_value=None)
+
+    wrapper = MagicMock()
+    wrapper.connection = AsyncMock(return_value=cm)
+    wrapper._driver_conn = driver_conn
+    return wrapper
+
+
+@pytest.mark.asyncio
+async def test_crud_tools_respect_view() -> None:
+    """AC 26, 28: Postgres CRUD tools intersect whitelist and catalog view and never call DB on denial."""
+    assert not inspect.iscoroutinefunction(PostgresToolkit._resolve_table)
+
+    catalog = await _make_catalog(
+        _table_entry(
+            "orders",
+            "public.orders",
+            tenant="epson",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="PRIMARY_DSN",
+        ),
+        _table_entry(
+            "secret",
+            "public.secret",
+            tenant="hisense",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="PRIMARY_DSN",
+        ),
+        _table_entry(
+            "other_conn",
+            "public.other_conn",
+            tenant="epson",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="ANALYTICS_DSN",
+        ),
+        _table_entry(
+            "regions",
+            "public.regions",
+            tenant=None,
+            confidentiality=Confidentiality.PUBLIC,
+            connection_env="PRIMARY_DSN",
+        ),
+    )
+
+    cache = CachePartition("pg-crud-view")
+    await cache.store_table_metadata(_crud_meta("public", "orders"))
+    await cache.store_table_metadata(_crud_meta("public", "secret"))
+    await cache.store_table_metadata(_crud_meta("public", "other_conn"))
+    await cache.store_table_metadata(_crud_meta("public", "regions"))
+
+    toolkit = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.orders", "public.secret", "public.other_conn"],
+        read_only=False,
+        cache_partition=cache,
+        data_catalog=catalog,
+        catalog_connection="PRIMARY_DSN",
+    )
+    tx_conn = _fake_pg_conn()
+    acquire_spy = MagicMock(side_effect=AssertionError("Pool acquire must not run when conn is supplied or denied"))
+    toolkit._acquire_asyncdb_connection = acquire_spy  # type: ignore[method-assign]
+
+    bind_caller(_pctx("alice", "epson"))
+
+    # Allowed table succeeds across all 5 CRUD primitives, preserving identifiers, bound args, and conn.
+    ins = await toolkit.insert_row("public.orders", {"id": 1, "amount": 50}, returning=["id"], conn=tx_conn)
+    assert ins == {"id": 1}
+    ins_sql, *ins_args = tx_conn.fetchrow.call_args.args
+    assert ins_sql == 'INSERT INTO "public"."orders" ("id", "amount") VALUES ($1, $2) RETURNING "id"'
+    assert ins_args == [1, 50]
+
+    ups = await toolkit.upsert_row("orders", {"id": 1, "amount": 60}, returning=["id"], conn=tx_conn)
+    assert ups == {"id": 1}
+    ups_sql, *ups_args = tx_conn.fetchrow.call_args.args
+    assert 'INSERT INTO "public"."orders"' in ups_sql
+    assert 'ON CONFLICT ("id") DO UPDATE SET "amount" = EXCLUDED."amount"' in ups_sql
+    assert ups_args == [1, 60]
+
+    upd = await toolkit.update_row("public.orders", {"amount": 75}, where={"id": 1}, returning=["id"], conn=tx_conn)
+    assert upd == {"id": 1}
+    upd_sql, *upd_args = tx_conn.fetchrow.call_args.args
+    assert upd_sql == 'UPDATE "public"."orders" SET "amount" = $1 WHERE "id" = $2 RETURNING "id"'
+    assert upd_args == [75, 1]
+
+    dele = await toolkit.delete_row("public.orders", where={"id": 1}, returning=["id"], conn=tx_conn)
+    assert dele == {"id": 1}
+    del_sql, *del_args = tx_conn.fetchrow.call_args.args
+    assert del_sql == 'DELETE FROM "public"."orders" WHERE "id" = $1 RETURNING "id"'
+    assert del_args == [1]
+
+    rows = await toolkit.select_rows("public.orders", where={"id": 1}, conn=tx_conn)
+    assert rows == [{"id": 1}]
+    sel_sql, *sel_args = tx_conn.fetch.call_args.args
+    assert sel_sql == 'SELECT * FROM "public"."orders" WHERE "id" = $1'
+    assert sel_args == [1]
+
+    # Wrapped ToolkitTool call binds caller via _pre_execute and enforces the same gate.
+    pg_tools = {tool.name: tool for tool in toolkit.get_tools()}
+    denied_tool_res = await pg_tools["db_select_rows"].execute(
+        table="public.orders",
+        _permission_context=None,
+    )
+    assert denied_tool_res.status == "error"
+    bind_caller(_pctx("alice", "epson"))
+
+    # Reset call counts before verifying denials never touch the DB client.
+    tx_conn.execute.reset_mock()
+    tx_conn.fetch.reset_mock()
+    tx_conn.fetchrow.reset_mock()
+
+    # Tables outside the view (other tenant, other connection, unknown, quoted mixed-case, 3-part) are denied.
+    for denied_table, forbidden_token in (
+        ("public.secret", "secret"),
+        ("public.other_conn", "other_conn"),
+        ("public.unknown_tbl", "unknown_tbl"),
+        ('public."Orders"', "Orders"),
+        ('"Orders"', "Orders"),
+        ("mydb.public.orders", "mydb"),
+    ):
+        for call in (
+            toolkit.insert_row(denied_table, {"id": 1, "amount": 10}, conn=tx_conn),
+            toolkit.upsert_row(denied_table, {"id": 1, "amount": 10}, conn=tx_conn),
+            toolkit.update_row(denied_table, {"amount": 10}, where={"id": 1}, conn=tx_conn),
+            toolkit.delete_row(denied_table, where={"id": 1}, conn=tx_conn),
+            toolkit.select_rows(denied_table, where={"id": 1}, conn=tx_conn),
+        ):
+            with pytest.raises(CatalogAccessDenied) as exc_info:
+                await call
+            assert forbidden_token not in str(exc_info.value)
+
+    # Whitelist intersection: table is in view (public.regions) but NOT in self.tables -> ValueError
+    # without disclosing hidden whitelist entries like public.secret.
+    with pytest.raises(ValueError) as wl_exc:
+        await toolkit.select_rows("public.regions", conn=tx_conn)
+    assert "public.secret" not in str(wl_exc.value)
+    assert "public.other_conn" not in str(wl_exc.value)
+
+    # Real metadata name case-variant mismatch is denied even if _resolve_table returns it.
+    toolkit._resolve_table = MagicMock(return_value=("public", "orders", _crud_meta("public", "Orders")))  # type: ignore[method-assign]
+    with pytest.raises(CatalogAccessDenied):
+        await toolkit.select_rows("public.orders", conn=tx_conn)
+
+    tx_conn.execute.assert_not_awaited()
+    tx_conn.fetch.assert_not_awaited()
+    tx_conn.fetchrow.assert_not_awaited()
+
+    # Default data_catalog=None denies all 5 CRUD tools and execute_sql before touching DB.
+    no_cat_tk = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.orders"],
+        read_only=False,
+        cache_partition=cache,
+    )
+    for call in (
+        no_cat_tk.insert_row("public.orders", {"id": 1, "amount": 10}, conn=tx_conn),
+        no_cat_tk.upsert_row("public.orders", {"id": 1, "amount": 10}, conn=tx_conn),
+        no_cat_tk.update_row("public.orders", {"amount": 10}, where={"id": 1}, conn=tx_conn),
+        no_cat_tk.delete_row("public.orders", where={"id": 1}, conn=tx_conn),
+        no_cat_tk.select_rows("public.orders", conn=tx_conn),
+        no_cat_tk.execute_sql("SELECT * FROM public.orders", conn=tx_conn),
+    ):
+        with pytest.raises(CatalogAccessDenied):
+            await call
+
+    tx_conn.execute.assert_not_awaited()
+    tx_conn.fetch.assert_not_awaited()
+    tx_conn.fetchrow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_crud_global_template_tenant_enforcement() -> None:
+    """Global-template CRUD forces effective tenant on data/predicates and denies conflicting values."""
+    sales_entry = _table_entry(
+        "sales",
+        "public.sales",
+        tenant=None,
+        tenant_key="program_slug",
+        confidentiality=Confidentiality.INTERNAL,
+    )
+    catalog = await _make_catalog(sales_entry)
+
+    sales_meta = _crud_meta(
+        "public",
+        "sales",
+        columns=[
+            {"name": "id", "type": "integer", "nullable": False},
+            {"name": "amount", "type": "integer", "nullable": True},
+            {"name": "program_slug", "type": "text", "nullable": False},
+        ],
+        primary_keys=["id"],
+    )
+    cache = CachePartition("pg-crud-template")
+    await cache.store_table_metadata(sales_meta)
+
+    toolkit = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.sales"],
+        read_only=False,
+        cache_partition=cache,
+        data_catalog=catalog,
+    )
+    tx_conn = _fake_pg_conn()
+
+    # Single effective tenant (epson): tenant is enforced on every CRUD operation.
+    bind_caller(_pctx("alice", "epson"))
+
+    caller_payload = {"id": 1, "amount": 100}
+    await toolkit.insert_row("public.sales", caller_payload, returning=["id", "program_slug"], conn=tx_conn)
+    assert "program_slug" not in caller_payload  # caller dict not mutated
+    ins_sql, *ins_args = tx_conn.fetchrow.call_args.args
+    assert '"program_slug"' in ins_sql
+    assert ins_args == [1, 100, "epson"]
+
+    # Upsert fallback SELECT also enforces tenant when RETURNING yields empty row.
+    tx_conn.fetchrow = AsyncMock(return_value=None)
+    tx_conn.fetch = AsyncMock(return_value=[{"id": 1, "program_slug": "epson"}])
+    ups_res = await toolkit.upsert_row(
+        "public.sales",
+        {"id": 1, "amount": 120},
+        returning=["id", "program_slug"],
+        conn=tx_conn,
+    )
+    assert ups_res == {"id": 1, "program_slug": "epson"}
+    ups_sql, *ups_args = tx_conn.fetchrow.call_args.args
+    assert '"program_slug"' in ups_sql
+    assert ups_args == [1, 120, "epson"]
+    fb_sql, *fb_args = tx_conn.fetch.call_args.args
+    assert fb_sql == 'SELECT "id", "program_slug" FROM "public"."sales" WHERE "id" = $1 AND "program_slug" = $2 LIMIT 1'
+    assert fb_args == [1, "epson"]
+
+    tx_conn.fetchrow = AsyncMock(return_value={"id": 1})
+    await toolkit.update_row("public.sales", {"amount": 200}, where={"id": 1}, returning=["id"], conn=tx_conn)
+    upd_sql, *upd_args = tx_conn.fetchrow.call_args.args
+    assert upd_sql == 'UPDATE "public"."sales" SET "amount" = $1 WHERE "id" = $2 AND "program_slug" = $3 RETURNING "id"'
+    assert upd_args == [200, 1, "epson"]
+
+    await toolkit.delete_row("public.sales", where={"id": 1}, returning=["id"], conn=tx_conn)
+    del_sql, *del_args = tx_conn.fetchrow.call_args.args
+    assert del_sql == 'DELETE FROM "public"."sales" WHERE "id" = $1 AND "program_slug" = $2 RETURNING "id"'
+    assert del_args == [1, "epson"]
+
+    await toolkit.select_rows("public.sales", where={"id": 1}, conn=tx_conn)
+    sel_sql, *sel_args = tx_conn.fetch.call_args.args
+    assert sel_sql == 'SELECT * FROM "public"."sales" WHERE "id" = $1 AND "program_slug" = $2'
+    assert sel_args == [1, "epson"]
+
+    # Conflicting supplied tenant values (including None) are denied across all 5 CRUD operations.
+    tx_conn.execute.reset_mock()
+    tx_conn.fetch.reset_mock()
+    tx_conn.fetchrow.reset_mock()
+    for bad_call in (
+        toolkit.insert_row("public.sales", {"id": 2, "amount": 10, "program_slug": "hisense"}, conn=tx_conn),
+        toolkit.insert_row("public.sales", {"id": 2, "amount": 10, "program_slug": None}, conn=tx_conn),
+        toolkit.upsert_row("public.sales", {"id": 2, "amount": 10, "program_slug": "hisense"}, conn=tx_conn),
+        toolkit.update_row("public.sales", {"amount": 10, "program_slug": "hisense"}, where={"id": 1}, conn=tx_conn),
+        toolkit.update_row("public.sales", {"amount": 10}, where={"id": 1, "program_slug": "hisense"}, conn=tx_conn),
+        toolkit.delete_row("public.sales", where={"id": 1, "program_slug": "hisense"}, conn=tx_conn),
+        toolkit.select_rows("public.sales", where={"program_slug": "hisense"}, conn=tx_conn),
+        toolkit.select_rows("public.sales", where={"program_slug": None}, conn=tx_conn),
+    ):
+        with pytest.raises(CatalogAccessDenied):
+            await bad_call
+    tx_conn.execute.assert_not_awaited()
+    tx_conn.fetch.assert_not_awaited()
+    tx_conn.fetchrow.assert_not_awaited()
+
+    # Multi-tenant caller without active tenant: writes are denied; select_rows filters with ANY($N).
+    bind_caller(_pctx("bob", "epson", "hisense"))
+    for write_call in (
+        toolkit.insert_row("public.sales", {"id": 3, "amount": 10}, conn=tx_conn),
+        toolkit.upsert_row("public.sales", {"id": 3, "amount": 10}, conn=tx_conn),
+        toolkit.update_row("public.sales", {"amount": 10}, where={"id": 3}, conn=tx_conn),
+        toolkit.delete_row("public.sales", where={"id": 3}, conn=tx_conn),
+    ):
+        with pytest.raises(CatalogAccessDenied):
+            await write_call
+    tx_conn.execute.assert_not_awaited()
+    tx_conn.fetchrow.assert_not_awaited()
+
+    await toolkit.select_rows("public.sales", where={"amount": 10}, order_by=["id DESC"], limit=5, conn=tx_conn)
+    mt_sql, *mt_args = tx_conn.fetch.call_args.args
+    assert (
+        mt_sql
+        == 'SELECT * FROM "public"."sales" WHERE "amount" = $1 AND "program_slug" = ANY($2) ORDER BY "id" DESC LIMIT 5'
+    )
+    assert mt_args == [10, ["epson", "hisense"]]
+
+    await toolkit.select_rows("public.sales", conn=tx_conn)
+    mt_all_sql, *mt_all_args = tx_conn.fetch.call_args.args
+    assert mt_all_sql == 'SELECT * FROM "public"."sales" WHERE "program_slug" = ANY($1)'
+    assert mt_all_args == [["epson", "hisense"]]
+
+    with pytest.raises(CatalogAccessDenied):
+        await toolkit.select_rows("public.sales", where={"program_slug": "other"}, conn=tx_conn)
+
+    # Narrowing bob via CatalogGrant(tenant="epson") enables single-tenant writes and blocks hisense.
+    narrow_catalog = await _make_catalog(sales_entry, grant=CatalogGrant(tenant="epson"))
+    narrow_tk = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.sales"],
+        read_only=False,
+        cache_partition=cache,
+        data_catalog=narrow_catalog,
+    )
+    await narrow_tk.insert_row("public.sales", {"id": 4, "amount": 40}, returning=["id"], conn=tx_conn)
+    _, *narrow_args = tx_conn.fetchrow.call_args.args
+    assert narrow_args == [4, 40, "epson"]
+    with pytest.raises(CatalogAccessDenied):
+        await narrow_tk.select_rows("public.sales", where={"program_slug": "hisense"}, conn=tx_conn)
+
+
+@pytest.mark.asyncio
+async def test_postgres_execute_sql_gate_and_trusted_transaction() -> None:
+    """AC 23: execute_sql uses read-only _gate_sql while CRUD uses table auth; TRUSTED_INTERNAL preserves DML/tx."""
+    catalog = await _make_catalog(
+        _table_entry(
+            "orders",
+            "public.orders",
+            tenant="epson",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="PRIMARY_DSN",
+        ),
+        _table_entry(
+            "sales",
+            "public.sales",
+            tenant=None,
+            tenant_key="program_slug",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="PRIMARY_DSN",
+        ),
+        _table_entry(
+            "secret",
+            "public.secret",
+            tenant="hisense",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="PRIMARY_DSN",
+        ),
+    )
+    cache = CachePartition("pg-exec-sql")
+    await cache.store_table_metadata(_crud_meta("public", "orders"))
+
+    toolkit = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.orders"],
+        read_only=False,
+        cache_partition=cache,
+        data_catalog=catalog,
+        catalog_connection="PRIMARY_DSN",
+    )
+    tx_conn = _fake_pg_conn(fetch_return=[{"id": 7}], fetchrow_return={"id": 7})
+    bind_caller(_pctx("alice", "epson"))
+
+    # Parameterized SELECT preserves params, conn, returning, and single_row.
+    rows = await toolkit.execute_sql(
+        "SELECT id FROM orders WHERE id = $1",
+        params=(7,),
+        conn=tx_conn,
+        returning=True,
+        single_row=False,
+    )
+    assert rows == [{"id": 7}]
+    assert tx_conn.fetch.call_args.args == ("SELECT id FROM public.orders WHERE id = $1", 7)
+
+    row = await toolkit.execute_sql(
+        "SELECT id FROM public.orders WHERE id = $1",
+        params=(7,),
+        conn=tx_conn,
+        returning=True,
+        single_row=True,
+    )
+    assert row == {"id": 7}
+    assert tx_conn.fetchrow.call_args.args == ("SELECT id FROM public.orders WHERE id = $1", 7)
+
+    # Global template SELECT through execute_sql gets tenant predicate injected.
+    await toolkit.execute_sql("SELECT * FROM sales", conn=tx_conn)
+    tpl_sql = tx_conn.fetch.call_args.args[0]
+    assert "public.sales" in tpl_sql
+    assert "program_slug IN ('epson')" in tpl_sql
+
+    # Read-only SQL gate denies hidden tables, unparseable SQL, AND DML in execute_sql without calling conn.
+    tx_conn.execute.reset_mock()
+    tx_conn.fetch.reset_mock()
+    tx_conn.fetchrow.reset_mock()
+    for bad_sql in (
+        "SELECT * FROM public.secret",
+        "SELECT * FROM [",
+        "INSERT INTO public.orders (id, amount) VALUES ($1, $2)",
+        "UPDATE public.orders SET amount = $1 WHERE id = $2",
+        "DELETE FROM public.orders WHERE id = $1",
+    ):
+        with pytest.raises(CatalogAccessDenied):
+            await toolkit.execute_sql(bad_sql, params=(1, 10), conn=tx_conn, returning=False)
+
+    tx_conn.execute.assert_not_awaited()
+    tx_conn.fetch.assert_not_awaited()
+    tx_conn.fetchrow.assert_not_awaited()
+
+    # Contrast: explicit CRUD insert_row on the SAME catalog-gated toolkit succeeds via table authorization.
+    crud_res = await toolkit.insert_row("public.orders", {"id": 7, "amount": 99}, returning=["id"], conn=tx_conn)
+    assert crud_res == {"id": 7}
+
+    # TRUSTED_INTERNAL preserves raw DML execute_sql and transaction conn unchanged.
+    trusted_tk = PostgresToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        tables=["public.orders"],
+        read_only=False,
+        cache_partition=cache,
+        data_catalog=TRUSTED_INTERNAL,
+    )
+    tx_conn.execute.reset_mock()
+    dml_res = await trusted_tk.execute_sql(
+        "INSERT INTO public.orders (id, amount) VALUES ($1, $2)",
+        params=(9, 42),
+        conn=tx_conn,
+        returning=False,
+    )
+    assert dml_res == {"status": "ok"}
+    assert tx_conn.execute.call_args.args == ("INSERT INTO public.orders (id, amount) VALUES ($1, $2)", 9, 42)
+
+
+@pytest.mark.asyncio
+async def test_non_sql_toolkits_denied() -> None:
+    """AC 27: InfluxDB, Elastic, and DocumentDB deny unless TRUSTED_INTERNAL and never touch DB/cache."""
+    catalog = await _make_catalog(
+        _table_entry("orders", "public.orders", tenant="epson", confidentiality=Confidentiality.PUBLIC),
+    )
+    bind_caller(_pctx("alice", "epson"))
+
+    for label, catalog_arg in (("none", None), ("catalog", catalog)):
+        cache = CachePartition(f"nonsql-{label}")
+        cache_spy = AsyncMock(return_value=[_meta("default", "leaked")])
+        cache.search_similar_tables = cache_spy  # type: ignore[method-assign]
+
+        influx = InfluxDBToolkit(dsn="http://unused", cache_partition=cache, data_catalog=catalog_arg)
+        influx._connection = _fake_nonsql_connection([{"_value": "cpu"}])
+
+        elastic = ElasticToolkit(dsn="http://unused", cache_partition=cache, data_catalog=catalog_arg)
+        elastic._connection = _fake_nonsql_connection({"hits": {"hits": [{"_source": {"a": 1}}]}})
+
+        docdb = DocumentDBToolkit(dsn="mongodb://unused", cache_partition=cache, data_catalog=catalog_arg)
+        docdb._connection = _fake_nonsql_connection([{"name": "events"}])
+
+        calls = [
+            influx.execute_query('from(bucket: "b")'),
+            influx.search_schema("cpu"),
+            influx.search_measurements("cpu"),
+            influx.execute_flux_query('from(bucket: "b")'),
+            influx.explore_buckets(),
+            influx.generate_flux_query("cpu load"),
+            elastic.execute_query('{"query": {"match_all": {}}}'),
+            elastic.search_schema("logs"),
+            elastic.search_indices("logs"),
+            elastic.run_aggregation("logs", '{"aggs": {}}'),
+            elastic.generate_dsl_query("error logs"),
+            docdb.execute_query('{"find": "events"}'),
+            docdb.search_schema("events"),
+            docdb.search_collections("events"),
+            docdb.explore_collection("events"),
+            docdb.generate_mql_query("recent events"),
+        ]
+        for coro in calls:
+            with pytest.raises(CatalogAccessDenied) as exc_info:
+                await coro
+            if catalog_arg is not None:
+                assert "not yet a catalogued source" in str(exc_info.value)
+
+        cache_spy.assert_not_awaited()
+        influx._connection.connection.assert_not_awaited()
+        elastic._connection.connection.assert_not_awaited()
+        docdb._connection.connection.assert_not_awaited()
+
+    # TRUSTED_INTERNAL passes through to driver normally on all three toolkits.
+    trusted_influx = InfluxDBToolkit(dsn="http://unused", data_catalog=TRUSTED_INTERNAL)
+    trusted_influx._connection = _fake_nonsql_connection([{"_value": "cpu"}])
+    assert (await trusted_influx.execute_query('from(bucket: "b")')).success is True
+    assert len(await trusted_influx.search_schema("cpu")) == 1
+
+    trusted_elastic = ElasticToolkit(dsn="http://unused", data_catalog=TRUSTED_INTERNAL)
+    trusted_elastic._connection = _fake_nonsql_connection({"hits": {"hits": [{"_source": {"a": 1}}]}})
+    assert (await trusted_elastic.execute_query('{"query": {"match_all": {}}}')).success is True
+    trusted_elastic._connection = _fake_nonsql_connection([{"index": "logs-1"}])
+    assert len(await trusted_elastic.search_schema("logs")) == 1
+
+    trusted_docdb = DocumentDBToolkit(dsn="mongodb://unused", data_catalog=TRUSTED_INTERNAL)
+    trusted_docdb._connection = _fake_nonsql_connection([{"name": "events"}])
+    assert (await trusted_docdb.execute_query('{"find": "events"}')).success is True
+    assert len(await trusted_docdb.search_schema("events")) == 1

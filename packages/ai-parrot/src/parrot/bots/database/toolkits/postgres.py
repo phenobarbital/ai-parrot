@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from ..models import TableMetadata
 from .sql import SQLToolkit
 from . import _crud
+from parrot.datacatalog.models import CatalogAccessDenied
 
 
 class PostgresToolkit(SQLToolkit):
@@ -33,9 +34,10 @@ class PostgresToolkit(SQLToolkit):
     exposed: ``db_insert_row``, ``db_upsert_row``, ``db_update_row``,
     ``db_delete_row``, and ``db_select_rows``.
 
-    All write tools enforce a table whitelist (``self.tables``), validate
-    input via a per-table dynamic Pydantic model, and cache parameterized
-    SQL templates per instance.
+    All CRUD tools authorize target tables against the caller's data catalog
+    view intersected with the ``self.tables`` whitelist, enforce global
+    template tenant constraints, validate input via a per-table dynamic
+    Pydantic model, and cache parameterized SQL templates per instance.
     """
 
     _metadata_source: str = "pg_catalog"
@@ -396,6 +398,188 @@ class PostgresToolkit(SQLToolkit):
 
         return schema, table_name, meta
 
+    @staticmethod
+    def _parse_crud_identifier(raw: str) -> str:
+        """Fold case only for unquoted SQL identifiers; preserve quoted case."""
+        stripped = raw.strip()
+        if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
+            return stripped[1:-1]
+        return stripped.lower()
+
+    def _crud_lookup_key(self, table: str) -> str:
+        """Resolve a CRUD table argument into a ``schema.table`` lookup key."""
+        if not isinstance(table, str) or not table.strip():
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: target table is not in the caller's data catalog view"
+            )
+        if "." in table:
+            parts = table.split(".")
+            if len(parts) > 2:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: database-qualified tables are not allowed"
+                )
+            schema = self._parse_crud_identifier(parts[0])
+            table_name = self._parse_crud_identifier(parts[1])
+        else:
+            primary = (self.primary_schema or "public").strip()
+            schema = primary[1:-1] if len(primary) >= 2 and primary[0] == '"' and primary[-1] == '"' else primary
+            table_name = self._parse_crud_identifier(table)
+        if not schema or not table_name:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: target table is not in the caller's data catalog view"
+            )
+        return f"{schema}.{table_name}"
+
+    async def _resolve_authorized_table(
+        self,
+        table: str,
+    ) -> tuple[str, str, TableMetadata, Optional[tuple[str, tuple[str, ...]]]]:
+        """Authorize *table* against the catalog view, then resolve via :meth:`_resolve_table`.
+
+        Intersects the caller's catalog view with ``self.tables`` when configured
+        (without exposing hidden whitelist entries on denial), compares real object
+        names from ``TableMetadata`` exactly, and returns any global-template
+        ``(tenant_key, effective_tenants)`` constraint for CRUD enforcement.
+
+        Args:
+            table: Target table as ``"schema.table"`` or bare name.
+
+        Returns:
+            ``(schema, table_name, meta, tenant_constraint)`` where
+            ``tenant_constraint`` is ``(tenant_key, sorted_tenants)`` for a
+            global template table or ``None`` otherwise.
+
+        Raises:
+            CatalogAccessDenied: If no catalog is configured, the table is outside
+                the caller's view for this connection, or template tenant settings
+                are invalid or ambiguous.
+            ValueError: If the table is outside ``self.tables``.
+            RuntimeError: If cached metadata is not available.
+        """
+        view = await self._catalog_view()
+        if view is None:
+            schema, table_name, meta = self._resolve_table(table)
+            return schema, table_name, meta, None
+
+        lookup_key = self._crud_lookup_key(table)
+        available = view.tables(
+            driver=self._get_asyncdb_driver(),
+            connection_env=getattr(self, "catalog_connection", None),
+        )
+        if lookup_key not in available:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: target table is not in the caller's data catalog view"
+            )
+
+        if self.tables:
+            whitelist = {
+                entry.lower().replace('"', "").replace(" ", "")
+                for entry in self.tables
+            }
+            if lookup_key not in whitelist:
+                visible_allowed = sorted(whitelist & set(available))
+                raise ValueError(
+                    f"Table {lookup_key!r} is not in the allowed table list. "
+                    f"Allowed: {visible_allowed}"
+                )
+
+        schema, table_name, meta = self._resolve_table(table)
+        real_key = f"{meta.schema}.{meta.tablename}"
+        if real_key not in available:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: target table is not in the caller's data catalog view"
+            )
+        matches = available[real_key]
+
+        if any(item.entry.tenant_key is None for item in matches):
+            return schema, table_name, meta, None
+
+        tenant_keys = {item.entry.tenant_key for item in matches}
+        if len(tenant_keys) != 1:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: ambiguous tenant key for global template table"
+            )
+        tenant_key = tenant_keys.pop()
+        if tenant_key is None:
+            return schema, table_name, meta, None
+        try:
+            self._validate_identifier(tenant_key)
+        except ValueError as exc:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: invalid tenant key configured for table"
+            ) from exc
+
+        tenants = tuple(sorted({item.tenant for item in matches if item.tenant is not None}))
+        if not tenants:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: effective tenant is required for global template table"
+            )
+
+        return schema, table_name, meta, (tenant_key, tenants)
+
+    def _enforce_write_tenant(
+        self,
+        tenant_constraint: Optional[tuple[str, tuple[str, ...]]],
+        *,
+        data: Optional[Dict[str, Any]] = None,
+        where: Optional[Dict[str, Any]] = None,
+        inject_into_data: bool = False,
+        inject_into_where: bool = False,
+    ) -> tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[tuple[str, str]]]:
+        """Enforce single-tenant global-template constraints on CRUD write inputs.
+
+        Never mutates caller-supplied dictionaries. Raises ``CatalogAccessDenied``
+        when a write targets a global template without a single effective tenant
+        or when a supplied tenant column value conflicts with the effective tenant.
+        """
+        eff_data = dict(data) if data is not None else None
+        eff_where = dict(where) if where is not None else None
+        if tenant_constraint is None:
+            return eff_data, eff_where, None
+
+        tenant_key, tenants = tenant_constraint
+        if len(tenants) != 1:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: write operations on global template tables "
+                "require a single effective tenant"
+            )
+        effective_tenant = tenants[0]
+
+        if eff_data is not None:
+            if tenant_key in eff_data and eff_data[tenant_key] != effective_tenant:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: supplied tenant value conflicts with effective tenant"
+                )
+            if inject_into_data:
+                eff_data[tenant_key] = effective_tenant
+
+        if eff_where is not None:
+            if tenant_key in eff_where and eff_where[tenant_key] != effective_tenant:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: supplied tenant filter conflicts with effective tenant"
+                )
+            if inject_into_where:
+                eff_where[tenant_key] = effective_tenant
+
+        return eff_data, eff_where, (tenant_key, effective_tenant)
+
+    def _append_select_tenant_any(
+        self,
+        sql: str,
+        tenant_key: str,
+        param_index: int,
+        has_where: bool,
+    ) -> str:
+        """Append a parameterized ``"tenant_key" = ANY($N)`` clause before ORDER BY / LIMIT."""
+        col = self._validate_identifier(tenant_key)
+        clause = f' AND "{col}" = ANY(${param_index})' if has_where else f' WHERE "{col}" = ANY(${param_index})'
+        insert_at = len(sql)
+        for marker in (" ORDER BY ", " LIMIT "):
+            pos = sql.find(marker)
+            if pos != -1 and pos < insert_at:
+                insert_at = pos
+        return sql[:insert_at] + clause + sql[insert_at:]
+
     def _json_cols_for(self, meta: TableMetadata) -> FrozenSet[str]:
         """Return the set of JSON/JSONB column names for *meta*, cached.
 
@@ -584,8 +768,10 @@ class PostgresToolkit(SQLToolkit):
     ) -> Dict[str, Any]:
         """Insert a single row into *table*.
 
-        Validates *data* against the table's dynamic Pydantic model
-        (``extra="forbid"`` — unknown fields raise ``ValidationError``),
+        Authorizes *table* against the caller's data catalog view and
+        ``self.tables`` whitelist, enforces effective-tenant binding on global
+        template tables, validates *data* against the table's dynamic Pydantic
+        model (``extra="forbid"`` — unknown fields raise ``ValidationError``),
         builds and caches the INSERT SQL, then executes via asyncdb.
 
         Args:
@@ -602,12 +788,31 @@ class PostgresToolkit(SQLToolkit):
             RETURNING clause was requested.
 
         Raises:
+            CatalogAccessDenied: Table is outside the caller's catalog view,
+                no catalog is configured, or supplied tenant data conflicts
+                with the effective tenant.
             ValueError: Table not in whitelist.
             pydantic.ValidationError: Unknown or invalid field in *data*.
         """
-        schema, table_name, meta = self._resolve_table(table)
+        schema, table_name, meta, tenant_constraint = await self._resolve_authorized_table(table)
+        effective_data, _, enforced_tenant = self._enforce_write_tenant(
+            tenant_constraint,
+            data=data,
+            inject_into_data=True,
+        )
+        assert effective_data is not None
         Model = self._get_or_build_pydantic_model(meta)
-        validated = Model(**data).model_dump(exclude_none=True)
+        if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
+            )
+        validated = Model(**effective_data).model_dump(exclude_none=True)
+        if enforced_tenant is not None:
+            tk, eff_tenant = enforced_tenant
+            if validated.get(tk) != eff_tenant:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: effective tenant could not be enforced on row data"
+                )
 
         columns = list(validated.keys())
         sql, param_order = self._get_or_build_template(
@@ -632,6 +837,9 @@ class PostgresToolkit(SQLToolkit):
     ) -> Dict[str, Any]:
         """Upsert a single row into *table* using ``ON CONFLICT``.
 
+        Authorizes *table* against the caller's data catalog view and
+        ``self.tables`` whitelist, and enforces effective-tenant binding on
+        global template tables (including on the idempotent fallback SELECT).
         Defaults ``conflict_cols`` to ``meta.primary_keys`` when ``None``.
         Defaults ``update_cols`` to all non-conflict data keys when ``None``.
 
@@ -651,12 +859,31 @@ class PostgresToolkit(SQLToolkit):
             The upserted / existing row as dict, or ``{"status": "ok"}``.
 
         Raises:
+            CatalogAccessDenied: Table is outside the caller's catalog view,
+                no catalog is configured, or supplied tenant data conflicts
+                with the effective tenant.
             ValueError: Table not in whitelist or conflict_cols is empty.
             pydantic.ValidationError: Invalid field in *data*.
         """
-        schema, table_name, meta = self._resolve_table(table)
+        schema, table_name, meta, tenant_constraint = await self._resolve_authorized_table(table)
+        effective_data, _, enforced_tenant = self._enforce_write_tenant(
+            tenant_constraint,
+            data=data,
+            inject_into_data=True,
+        )
+        assert effective_data is not None
         Model = self._get_or_build_pydantic_model(meta)
-        validated = Model(**data).model_dump(exclude_none=True)
+        if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
+            )
+        validated = Model(**effective_data).model_dump(exclude_none=True)
+        if enforced_tenant is not None:
+            tk, eff_tenant = enforced_tenant
+            if validated.get(tk) != eff_tenant:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: effective tenant could not be enforced on row data"
+                )
 
         effective_conflict = conflict_cols or meta.primary_keys
         if not effective_conflict:
@@ -689,6 +916,9 @@ class PostgresToolkit(SQLToolkit):
         # a follow-up SELECT using conflict_cols.
         if returning and not result:
             where = {c: validated[c] for c in effective_conflict if c in validated}
+            if enforced_tenant is not None:
+                tk, eff_tenant = enforced_tenant
+                where[tk] = eff_tenant
             if where:
                 fallback_sql, fallback_params = self._get_or_build_template(
                     "select", schema, table_name, meta,
@@ -716,7 +946,10 @@ class PostgresToolkit(SQLToolkit):
     ) -> Dict[str, Any]:
         """Update columns in *table* matching *where*.
 
-        Enforces ``require_pk_in_where=True`` via
+        Authorizes *table* against the caller's data catalog view and
+        ``self.tables`` whitelist, enforces effective-tenant constraints on
+        *data* and *where* for global template tables, and enforces
+        ``require_pk_in_where=True`` via
         :meth:`parrot.security.QueryValidator.validate_sql_ast`.
 
         Args:
@@ -730,16 +963,37 @@ class PostgresToolkit(SQLToolkit):
             Updated row dict, or ``{"status": "ok"}``.
 
         Raises:
+            CatalogAccessDenied: Table is outside the caller's catalog view,
+                no catalog is configured, or supplied tenant values conflict
+                with the effective tenant.
             ValueError: Table not in whitelist or WHERE lacks a PK column.
             pydantic.ValidationError: Invalid field in *data*.
             RuntimeError: QueryValidator rejects the generated SQL.
         """
         from parrot.security import QueryValidator
 
-        schema, table_name, meta = self._resolve_table(table)
+        schema, table_name, meta, tenant_constraint = await self._resolve_authorized_table(table)
+        effective_data, effective_where, enforced_tenant = self._enforce_write_tenant(
+            tenant_constraint,
+            data=data,
+            where=where,
+            inject_into_data=False,
+            inject_into_where=True,
+        )
+        assert effective_data is not None and effective_where is not None
         Model = self._get_or_build_pydantic_model(meta)
-        validated_data = Model(**data).model_dump(exclude_none=True)
-        validated_where = Model(**where).model_dump(exclude_none=True)
+        if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
+            )
+        validated_data = Model(**effective_data).model_dump(exclude_none=True)
+        validated_where = Model(**effective_where).model_dump(exclude_none=True)
+        if enforced_tenant is not None:
+            tk, eff_tenant = enforced_tenant
+            if validated_where.get(tk) != eff_tenant or (tk in validated_data and validated_data[tk] != eff_tenant):
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: effective tenant could not be enforced on update"
+                )
 
         set_columns = list(validated_data.keys())
         where_columns = list(validated_where.keys())
@@ -780,7 +1034,9 @@ class PostgresToolkit(SQLToolkit):
     ) -> Dict[str, Any]:
         """Delete rows from *table* matching *where*.
 
-        Enforces ``require_pk_in_where=True`` via
+        Authorizes *table* against the caller's data catalog view and
+        ``self.tables`` whitelist, enforces effective-tenant predicates on
+        global template tables, and enforces ``require_pk_in_where=True`` via
         :meth:`parrot.security.QueryValidator.validate_sql_ast`.
 
         Args:
@@ -793,14 +1049,33 @@ class PostgresToolkit(SQLToolkit):
             Deleted row dict, or ``{"status": "ok"}``.
 
         Raises:
+            CatalogAccessDenied: Table is outside the caller's catalog view,
+                no catalog is configured, or supplied tenant filter conflicts
+                with the effective tenant.
             ValueError: Table not in whitelist or WHERE lacks a PK column.
             RuntimeError: QueryValidator rejects the generated SQL.
         """
         from parrot.security import QueryValidator
 
-        schema, table_name, meta = self._resolve_table(table)
+        schema, table_name, meta, tenant_constraint = await self._resolve_authorized_table(table)
+        _, effective_where, enforced_tenant = self._enforce_write_tenant(
+            tenant_constraint,
+            where=where,
+            inject_into_where=True,
+        )
+        assert effective_where is not None
         Model = self._get_or_build_pydantic_model(meta)
-        validated_where = Model(**where).model_dump(exclude_none=True)
+        if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
+            )
+        validated_where = Model(**effective_where).model_dump(exclude_none=True)
+        if enforced_tenant is not None:
+            tk, eff_tenant = enforced_tenant
+            if validated_where.get(tk) != eff_tenant:
+                raise CatalogAccessDenied(
+                    f"{type(self).__name__} denied: effective tenant could not be enforced on delete"
+                )
 
         where_columns = list(validated_where.keys())
         sql, param_order = self._get_or_build_template(
@@ -839,6 +1114,10 @@ class PostgresToolkit(SQLToolkit):
     ) -> List[Dict[str, Any]]:
         """Select rows from *table*.
 
+        Authorizes *table* against the caller's data catalog view and
+        ``self.tables`` whitelist, and constrains global template reads to
+        the caller's effective tenant(s).
+
         Args:
             table: Target table.
             where: Optional equality filter (``AND``-joined).
@@ -858,11 +1137,38 @@ class PostgresToolkit(SQLToolkit):
             List of row dicts.
 
         Raises:
+            CatalogAccessDenied: Table is outside the caller's catalog view,
+                no catalog is configured, or supplied tenant filter conflicts
+                with the caller's effective tenants.
             ValueError: Table not in whitelist, unsupported cast type, or
                 cast column not present in *columns*.
         """
-        schema, table_name, meta = self._resolve_table(table)
-        where = where or {}
+        schema, table_name, meta, tenant_constraint = await self._resolve_authorized_table(table)
+        effective_where: Dict[str, Any] = dict(where) if where else {}
+        multi_tenant_filter: Optional[tuple[str, List[str]]] = None
+
+        if tenant_constraint is not None:
+            tenant_key, tenants = tenant_constraint
+            if meta.columns:
+                col_names = {
+                    col["name"]
+                    for col in meta.columns
+                    if isinstance(col, dict) and isinstance(col.get("name"), str)
+                }
+                if col_names and tenant_key not in col_names:
+                    raise CatalogAccessDenied(
+                        f"{type(self).__name__} denied: table schema is missing catalog tenant column"
+                    )
+            if tenant_key in effective_where:
+                supplied = effective_where[tenant_key]
+                if not isinstance(supplied, str) or supplied not in tenants:
+                    raise CatalogAccessDenied(
+                        f"{type(self).__name__} denied: supplied tenant filter conflicts with effective tenant"
+                    )
+            elif len(tenants) == 1:
+                effective_where[tenant_key] = tenants[0]
+            else:
+                multi_tenant_filter = (tenant_key, list(tenants))
 
         # Expand columns from metadata when column_casts is set but columns
         # was not provided — required so cast keys can be validated.
@@ -870,7 +1176,7 @@ class PostgresToolkit(SQLToolkit):
         if column_casts and effective_columns is None:
             effective_columns = list(meta.columns)
 
-        where_columns = list(where.keys()) if where else None
+        where_columns = list(effective_where.keys()) if effective_where else None
         # Encode column_casts as a sorted tuple for a deterministic cache key.
         casts_key = tuple(sorted(column_casts.items())) if column_casts else None
         sql, param_order = self._get_or_build_template(
@@ -883,7 +1189,16 @@ class PostgresToolkit(SQLToolkit):
             column_casts=casts_key,
         )
         json_cols = self._json_cols_for(meta)
-        args = self._prepare_args(where, param_order, json_cols) if where else ()
+        args = self._prepare_args(effective_where, param_order, json_cols) if effective_where else ()
+        if multi_tenant_filter is not None:
+            tk, tenant_list = multi_tenant_filter
+            sql = self._append_select_tenant_any(
+                sql,
+                tk,
+                param_index=len(param_order) + 1,
+                has_where=bool(where_columns),
+            )
+            args = (*args, tenant_list)
 
         result = await self._execute_crud(
             sql, args, effective_columns or ["*"], conn, single_row=False
@@ -902,14 +1217,21 @@ class PostgresToolkit(SQLToolkit):
     ) -> Any:
         """Execute a parameterized SQL statement, optionally within a transaction.
 
+        Authorizes *sql* via :meth:`_gate_sql` before driver execution: under a
+        data catalog only read-only statements referencing catalogued tables
+        for this connection pass; DML requires ``TRUSTED_INTERNAL`` or the
+        explicit table-authorized CRUD methods. Preserves *params*, *conn*,
+        *returning*, and *single_row*.
+
         Unlike :meth:`execute_query` (which wraps results in a
         ``QueryExecutionResponse`` and always acquires its own connection),
         this method accepts positional *params*, honours *conn* for transaction
         reuse, and returns raw row dicts.
 
         Use this as the escape hatch for SQL that cannot be expressed through
-        the CRUD primitives — e.g. ``INSERT … ON CONFLICT … DO UPDATE``,
-        ``SELECT … = ANY($1::int[])``, or scalar sub-queries.
+        the CRUD primitives — e.g. ``SELECT … = ANY($1::int[])``, scalar
+        sub-queries, or (for ``TRUSTED_INTERNAL`` consumers) ``INSERT … ON
+        CONFLICT … DO UPDATE``.
 
         Args:
             sql: Parameterized SQL string with ``$1``, ``$2``, …
@@ -934,6 +1256,10 @@ class PostgresToolkit(SQLToolkit):
               and *single_row=True*.
             * ``{"status": "ok"}`` — when *returning=False*.
 
+        Raises:
+            CatalogAccessDenied: If no data catalog is configured or
+                :meth:`_gate_sql` denies the statement.
+
         Example::
 
             # Parameterised SELECT sharing the caller's transaction
@@ -945,7 +1271,7 @@ class PostgresToolkit(SQLToolkit):
                     conn=tx,
                 )
 
-            # DML without returning (INSERT … ON CONFLICT … DO UPDATE)
+            # DML without returning (TRUSTED_INTERNAL consumers)
             async with self.transaction() as tx:
                 await self.execute_sql(
                     "INSERT INTO auth.program_clients "
@@ -959,6 +1285,7 @@ class PostgresToolkit(SQLToolkit):
                     returning=False,
                 )
         """
+        sql = await self._gate_sql(sql)
         returning_cols: Optional[List[str]] = ["*"] if returning else None
         return await self._execute_crud(sql, params, returning_cols, conn, single_row)
 

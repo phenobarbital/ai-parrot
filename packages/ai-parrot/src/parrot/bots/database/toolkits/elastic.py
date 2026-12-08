@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
+from parrot.datacatalog.models import CatalogAccessDenied
 
 
 class ElasticToolkit(DatabaseToolkit):
@@ -29,6 +30,12 @@ class ElasticToolkit(DatabaseToolkit):
     def _get_asyncdb_driver(self) -> str:
         return "elasticsearch"
 
+    async def _require_trusted(self) -> None:
+        """Deny data and discovery access unless ``TRUSTED_INTERNAL`` is configured."""
+        view = await self._catalog_view()
+        if view is not None:
+            raise CatalogAccessDenied("This toolkit is not yet a catalogued source")
+
     # ------------------------------------------------------------------
     # Abstract method implementations
     # ------------------------------------------------------------------
@@ -39,7 +46,12 @@ class ElasticToolkit(DatabaseToolkit):
         schema_name: Optional[str] = None,
         limit: int = 10,
     ) -> List[TableMetadata]:
-        """Search for Elasticsearch indices matching the search term."""
+        """Search for Elasticsearch indices matching the search term.
+
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+        """
+        await self._require_trusted()
         return await self.search_indices(search_term, limit=limit)
 
     async def execute_query(
@@ -48,7 +60,12 @@ class ElasticToolkit(DatabaseToolkit):
         limit: int = 1000,
         timeout: int = 30,
     ) -> QueryExecutionResponse:
-        """Execute an Elasticsearch DSL query (as JSON string)."""
+        """Execute an Elasticsearch DSL query (as JSON string).
+
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+        """
+        await self._require_trusted()
         import json
         try:
             dsl = json.loads(query) if isinstance(query, str) else query
@@ -71,13 +88,20 @@ class ElasticToolkit(DatabaseToolkit):
     ) -> List[TableMetadata]:
         """Search for Elasticsearch indices matching *search_term*.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             search_term: Pattern to match index names.
             limit: Maximum results.
 
         Returns:
             List of ``TableMetadata`` representing indices.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         if self.cache_partition:
             cached = await self.cache_partition.search_similar_tables(
                 self.allowed_schemas, search_term, limit=limit
@@ -123,13 +147,20 @@ class ElasticToolkit(DatabaseToolkit):
     ) -> str:
         """Generate context for Elasticsearch DSL query generation.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             natural_language: User's question.
             index: Target index name.
 
         Returns:
             Context string for DSL generation.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         context = f"Generate an Elasticsearch DSL query (JSON) for: {natural_language}"
         if index:
             context += f"\nTarget index: {index}"
@@ -142,13 +173,20 @@ class ElasticToolkit(DatabaseToolkit):
     ) -> QueryExecutionResponse:
         """Run an Elasticsearch aggregation.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             index: Target index.
             agg_body: Aggregation JSON body.
 
         Returns:
             ``QueryExecutionResponse`` with aggregation results.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         import json
         try:
             body = json.loads(agg_body) if isinstance(agg_body, str) else agg_body

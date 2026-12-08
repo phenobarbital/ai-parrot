@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
+from parrot.datacatalog.models import CatalogAccessDenied
 
 
 class DocumentDBToolkit(DatabaseToolkit):
@@ -30,6 +31,12 @@ class DocumentDBToolkit(DatabaseToolkit):
     def _get_asyncdb_driver(self) -> str:
         return "motor"
 
+    async def _require_trusted(self) -> None:
+        """Deny data and discovery access unless ``TRUSTED_INTERNAL`` is configured."""
+        view = await self._catalog_view()
+        if view is not None:
+            raise CatalogAccessDenied("This toolkit is not yet a catalogued source")
+
     # ------------------------------------------------------------------
     # Abstract method implementations
     # ------------------------------------------------------------------
@@ -40,7 +47,12 @@ class DocumentDBToolkit(DatabaseToolkit):
         schema_name: Optional[str] = None,
         limit: int = 10,
     ) -> List[TableMetadata]:
-        """Search for collections matching the search term."""
+        """Search for collections matching the search term.
+
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+        """
+        await self._require_trusted()
         return await self.search_collections(search_term, database=schema_name, limit=limit)
 
     async def execute_query(
@@ -49,7 +61,12 @@ class DocumentDBToolkit(DatabaseToolkit):
         limit: int = 1000,
         timeout: int = 30,
     ) -> QueryExecutionResponse:
-        """Execute a MongoDB query (JSON string)."""
+        """Execute a MongoDB query (JSON string).
+
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+        """
+        await self._require_trusted()
         import json
         start = time.monotonic()
         try:
@@ -102,6 +119,9 @@ class DocumentDBToolkit(DatabaseToolkit):
     ) -> List[TableMetadata]:
         """Search for MongoDB/DocumentDB collections matching *search_term*.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             search_term: Pattern to match collection names.
             database: Restrict to a specific database.
@@ -109,7 +129,11 @@ class DocumentDBToolkit(DatabaseToolkit):
 
         Returns:
             List of ``TableMetadata`` representing collections.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         if self.cache_partition:
             target = [database] if database else self.allowed_schemas
             cached = await self.cache_partition.search_similar_tables(
@@ -158,13 +182,20 @@ class DocumentDBToolkit(DatabaseToolkit):
     ) -> str:
         """Generate context for MongoDB query generation.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             natural_language: User's question.
             collection: Target collection name.
 
         Returns:
             Context string for MQL generation.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         context = f"Generate a MongoDB query (JSON) for: {natural_language}"
         if collection:
             context += f"\nTarget collection: {collection}"
@@ -178,13 +209,20 @@ class DocumentDBToolkit(DatabaseToolkit):
     ) -> str:
         """Explore a collection's structure by sampling documents.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             collection: Collection name.
             sample_size: Number of documents to sample.
 
         Returns:
             String describing the collection's field structure.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         import json
         try:
             if self._connection is None:
