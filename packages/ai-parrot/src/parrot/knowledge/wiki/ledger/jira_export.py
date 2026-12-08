@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 UNASSIGNED_GROUP: Final[str] = "unassigned"
 _OPEN_STATUSES: Final[frozenset[str]] = frozenset({"open", "claimed"})
 _CLOSED_STATUSES: Final[frozenset[str]] = frozenset({"closed", "superseded"})
+_DESCRIPTION_LIMIT: Final[int] = 32000  # Jira rejects descriptions over 32,767 characters
 
 
 class JiraSyncUnavailable(RuntimeError):
@@ -37,7 +38,7 @@ class JiraWriter(Protocol):
         """Create an issue and return its key."""
 
     async def finish(self, key: str, statuses: Sequence[str], comment: str) -> str | None:
-        """Comment, then try each status in order. Return the status reached, or ``None`` when none applied."""
+        """Try each status in order; comment once one is reached. Return that status, or ``None``."""
 
 
 class SyncAction(BaseModel):
@@ -137,9 +138,9 @@ _ALL_STATUSES: Final[tuple[str, ...]] = ("open", "claimed", "closed", "supersede
 
 
 def _task_summary(row: Mapping[str, Any]) -> str:
-    """Return ``[<12 hex>] <title>`` cut to 255 characters."""
+    """Return ``[<12 hex>] <title>`` on one line, cut to 255 characters (Jira rejects multi-line summaries)."""
     short_id = str(row["issue_id"]).removeprefix("issue:")
-    title = str(row.get("title") or "")
+    title = " ".join(str(row.get("title") or "").split())
     return f"[{short_id}] {title}"[:255]
 
 
@@ -156,6 +157,9 @@ def _task_description(row: Mapping[str, Any], body: str) -> str:
         ]
     )
     stripped_body = body.strip()
+    if stripped_body and len(stripped_body) + len(meta) + 2 > _DESCRIPTION_LIMIT:
+        marker = "\n[… truncated; the full text is in the ledger issue]"
+        stripped_body = stripped_body[: _DESCRIPTION_LIMIT - len(meta) - 2 - len(marker)] + marker
     return f"{stripped_body}\n\n{meta}" if stripped_body else meta
 
 
@@ -271,6 +275,7 @@ async def push(
         if writer is None:
             raise ValueError("writer is required when dry_run is False")
         row = by_id[action.issue_id]
+        task_key: str | None = None
         try:
             if action.action == "create":
                 if action.group in failed_groups:
@@ -326,11 +331,24 @@ async def push(
                         parent_key=epic_key,
                     )
                     outcome_kind = "created"
-                await service.link_issue(
+                linked = await service.link_issue(
                     action.issue_id,
                     IssueLinkedPayload(key=task_key, parent_key=epic_key, group=action.group),
                     actor,
                 )
+                if not linked:
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="error",
+                            jira_key=task_key,
+                            detail=(
+                                f"{task_key} exists in Jira but the link could not be recorded: " "unknown ledger issue"
+                            )[:200],
+                        )
+                    )
+                    continue
                 report.epics[action.group] = epic_key
                 report.outcomes.append(
                     PushOutcome(
@@ -359,7 +377,7 @@ async def push(
                     )
                 else:
                     link_group = (row.get("jira") or {}).get("group") or action.group
-                    await service.link_issue(
+                    linked = await service.link_issue(
                         action.issue_id,
                         IssueLinkedPayload(
                             key=action.jira_key,
@@ -369,6 +387,20 @@ async def push(
                         ),
                         actor,
                     )
+                    if not linked:
+                        report.outcomes.append(
+                            PushOutcome(
+                                issue_id=action.issue_id,
+                                group=action.group,
+                                outcome="error",
+                                jira_key=action.jira_key,
+                                detail=(
+                                    f"{action.jira_key} reached {reached} but the link could not be recorded: "
+                                    "unknown ledger issue"
+                                )[:200],
+                            )
+                        )
+                        continue
                     report.outcomes.append(
                         PushOutcome(
                             issue_id=action.issue_id,
@@ -399,7 +431,7 @@ async def push(
                     issue_id=action.issue_id,
                     group=action.group,
                     outcome="error",
-                    jira_key=action.jira_key,
+                    jira_key=action.jira_key or task_key,
                     detail=detail,
                 )
             )
@@ -460,6 +492,9 @@ class JiraToolkitWriter:
             "description": description,
             "labels": labels,
         }
+        if issue_type == self._settings.epic_issue_type:
+            # The toolkit applies JIRA_DEFAULT_COMPONENTS / _DUE_DATE_OFFSET / _ESTIMATE only to None arguments.
+            kwargs.update(components=[], due_date="", original_estimate="")
         if parent_key is not None:
             if self._settings.parent_field == "parent":
                 kwargs["parent"] = parent_key
@@ -477,14 +512,27 @@ class JiraToolkitWriter:
         return key
 
     async def finish(self, key: str, statuses: Sequence[str], comment: str) -> str | None:
-        """Comment the issue, then try each status in order; return the one reached, or ``None``."""
+        """Try each status in order; comment the issue only once one is reached. Return that status, or ``None``.
+
+        A ``ValueError`` (no path to the status) or a client error with HTTP 400 (e.g. the transition screen
+        requires a field) moves on to the next status. Nothing is commented when no status is reached, so a Task
+        that cannot be finished is not commented again on every push.
+
+        Raises:
+            JiraSyncUnavailable: Jira rejected the credentials.
+        """
         try:
-            await self._toolkit.jira_add_comment(key, comment)
             for status in statuses:
                 try:
                     await self._toolkit.jira_transition_to(key, status)
                 except ValueError:
                     continue
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) != 400:
+                        raise
+                    logger.info("Transition of %s to %r refused (HTTP 400): %s", key, status, exc)
+                    continue
+                await self._toolkit.jira_add_comment(key, comment)
                 return status
         except Exception as exc:
             if _is_auth_failure(exc):

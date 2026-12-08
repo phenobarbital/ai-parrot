@@ -17,6 +17,8 @@ from parrot.knowledge.wiki.ledger.jira_export import (
     UNASSIGNED_GROUP,
     JiraSyncUnavailable,
     JiraToolkitWriter,
+    _task_description,
+    _task_summary,
     build_writer,
     group_label,
     issue_label,
@@ -70,9 +72,9 @@ class FakeJira:
     async def finish(self, key: str, statuses: Sequence[str], comment: str) -> str | None:
         self.calls.append(("finish", key))
         issue = self.issues.setdefault(key, {"status": "To Do", "comments": [], "labels": []})
-        issue["comments"].append(comment)
         if self.finishable and statuses:
             issue["status"] = statuses[0]
+            issue["comments"].append(comment)
             return statuses[0]
         return None
 
@@ -575,9 +577,9 @@ async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
     assert await writer.finish("PROJ-7", ["Done", "Resolved"], "closed") == "Resolved"
     toolkit.jira_add_comment.assert_awaited_once_with("PROJ-7", "closed")
     assert [call[0] for call in toolkit.mock_calls[finish_call_start:]] == [
+        "jira_transition_to",
+        "jira_transition_to",
         "jira_add_comment",
-        "jira_transition_to",
-        "jira_transition_to",
     ]
     assert [call.args for call in toolkit.jira_transition_to.await_args_list] == [
         ("PROJ-7", "Done"),
@@ -588,7 +590,7 @@ async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
     toolkit.jira_transition_to.reset_mock(side_effect=True)
     toolkit.jira_transition_to.side_effect = [ValueError("x"), ValueError("y")]
     assert await writer.finish("PROJ-7", ["Done", "Resolved"], "closed again") is None
-    toolkit.jira_add_comment.assert_awaited_once_with("PROJ-7", "closed again")
+    toolkit.jira_add_comment.assert_not_awaited()
 
     toolkit.jira_search_issues.return_value = {"status": "error", "message": "search failed"}
     with pytest.raises(RuntimeError, match="search failed"):
@@ -603,6 +605,8 @@ async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
         await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
 
     toolkit.jira_add_comment.side_effect = JiraAuthenticationError("comment auth")
+    toolkit.jira_transition_to.side_effect = None
+    toolkit.jira_transition_to.return_value = {}
     with pytest.raises(JiraSyncUnavailable, match="comment auth"):
         await writer.finish("PROJ-7", ["Done"], "closed")
 
@@ -689,6 +693,7 @@ async def test_toolkit_writer_raw_401_is_unavailable(settings: JiraSyncSettings)
         await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key=None)
 
     toolkit.jira_add_comment.side_effect = _ClientError(401)
+    toolkit.jira_transition_to.return_value = {}
     with pytest.raises(JiraSyncUnavailable, match="HTTP 401"):
         await writer.finish("PROJ-7", ["Done"], "closed")
 
@@ -731,3 +736,137 @@ def test_import_does_not_load_parrot_tools_or_jira() -> None:
         timeout=15,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+async def test_finish_without_reachable_status_never_comments(
+    service: LedgerService, settings: JiraSyncSettings
+) -> None:
+    """A Task that cannot reach any status is never commented, however often the push runs (issue 6c33)."""
+    issue_id = await _open(service, "stuck-task")
+    jira = FakeJira()
+    first = await push(service, jira, settings)
+    task_key = first.outcomes[0].jira_key
+    assert task_key is not None
+
+    assert await service.close_issue(issue_id, "done", "agent:test")
+    jira.finishable = False
+
+    for _ in range(3):
+        report = await push(service, jira, settings)
+        assert len(report.outcomes) == 1
+        assert report.outcomes[0].outcome == "error"
+        assert report.outcomes[0].jira_key == task_key
+    assert jira.issues[task_key]["comments"] == []
+
+
+async def test_toolkit_writer_finish_400_tries_next_status(settings: JiraSyncSettings) -> None:
+    """A transition refused with HTTP 400 moves on to the next status; the comment follows the reached one."""
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    toolkit.jira_transition_to.side_effect = [_ClientError(400), {}]
+    assert await writer.finish("PROJ-7", ["Done", "Resolved"], "closed") == "Resolved"
+    assert [call.args for call in toolkit.jira_transition_to.await_args_list] == [
+        ("PROJ-7", "Done"),
+        ("PROJ-7", "Resolved"),
+    ]
+    toolkit.jira_add_comment.assert_awaited_once_with("PROJ-7", "closed")
+
+
+async def test_toolkit_writer_finish_other_client_error_propagates(settings: JiraSyncSettings) -> None:
+    """A non-400, non-auth client error is raised as-is (not JiraSyncUnavailable) and nothing is commented."""
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    toolkit.jira_transition_to.side_effect = _ClientError(500)
+    with pytest.raises(_ClientError):
+        await writer.finish("PROJ-7", ["Done"], "closed")
+    toolkit.jira_add_comment.assert_not_awaited()
+
+
+async def test_push_link_failure_keeps_created_key(
+    service: LedgerService, settings: JiraSyncSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When link_issue raises after the create, the error outcome names the created Jira key (issue 50ac)."""
+    issue_id = await _open(service, "link-raises")
+
+    async def _raise_link(self: LedgerService, *args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("ledger write failed")
+
+    monkeypatch.setattr(LedgerService, "link_issue", _raise_link)
+    jira = FakeJira()
+    report = await push(service, jira, settings)
+    assert len(report.outcomes) == 1
+    outcome = report.outcomes[0]
+    assert outcome.issue_id == issue_id
+    assert outcome.outcome == "error"
+    assert outcome.jira_key is not None
+    assert outcome.jira_key.startswith("PROJ-")
+    assert outcome.jira_key in jira.issues
+    assert "ledger write failed" in outcome.detail
+
+
+async def test_push_link_false_is_error(
+    service: LedgerService, settings: JiraSyncSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A False return from link_issue is an error outcome carrying the key, never 'created' (issue 50ac)."""
+    issue_id = await _open(service, "link-false")
+
+    async def _false_link(self: LedgerService, *args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(LedgerService, "link_issue", _false_link)
+    jira = FakeJira()
+    report = await push(service, jira, settings)
+    assert len(report.outcomes) == 1
+    outcome = report.outcomes[0]
+    assert outcome.issue_id == issue_id
+    assert outcome.outcome == "error"
+    assert outcome.jira_key is not None
+    assert outcome.jira_key.startswith("PROJ-")
+    assert outcome.jira_key in jira.issues
+    assert "link could not be recorded" in outcome.detail
+
+
+def test_task_summary_single_line() -> None:
+    """Newlines and other whitespace runs in the title collapse into one space (Jira rejects multi-line summaries)."""
+    row = {"issue_id": "issue:aaaaaaaaaaaa", "title": "first line\nsecond   line\tthird"}
+    summary = _task_summary(row)
+    assert "\n" not in summary
+    assert summary == "[aaaaaaaaaaaa] first line second line third"
+
+
+def test_task_description_capped_keeps_meta() -> None:
+    """A huge body is truncated with a marker; the metadata block is never cut and the cap holds."""
+    row = {
+        "issue_id": "issue:bbbbbbbbbbbb",
+        "kind": "bug",
+        "severity": "major",
+        "discovered_from": "spec:FEAT-986",
+        "about": ["sym:a.py#x"],
+    }
+    description = _task_description(row, "x" * 100_000)
+    assert len(description) <= 32000
+    assert description.endswith("Issue ID: issue:bbbbbbbbbbbb")
+    assert "Kind: bug" in description
+    assert "[… truncated; the full text is in the ledger issue]" in description
+
+
+async def test_toolkit_writer_epic_suppresses_defaults(settings: JiraSyncSettings) -> None:
+    """Epic creation passes empty components/due_date/original_estimate; Task creation passes none of them."""
+    toolkit = _stub_toolkit()
+    writer = JiraToolkitWriter(toolkit, settings)
+
+    await writer.create(
+        issue_type=settings.epic_issue_type, summary="epic", description="d", labels=["l"], parent_key=None
+    )
+    epic_kwargs = toolkit.jira_create_issue.await_args.kwargs
+    assert epic_kwargs["components"] == []
+    assert epic_kwargs["due_date"] == ""
+    assert epic_kwargs["original_estimate"] == ""
+
+    await writer.create(issue_type="Task", summary="task", description="d", labels=["l"], parent_key=None)
+    task_kwargs = toolkit.jira_create_issue.await_args.kwargs
+    assert "components" not in task_kwargs
+    assert "due_date" not in task_kwargs
+    assert "original_estimate" not in task_kwargs
