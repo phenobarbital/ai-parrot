@@ -30,6 +30,11 @@ Gate get_allowed and both public/tenant listing paths with the same per-call Cat
 
 **NOT in scope**: other tasks’ implementation files, clients/base.py, new dependencies, changing RequestScope, or broad refactoring.
 
+**Existing tests that go red (expected — do NOT edit them)**: `packages/ai-parrot-tools/tests/querysource/test_catalog.py` and
+`test_catalog_tenant.py` build `SlugCatalog` without `data_catalog`, so default deny fails them. TASK-6234 migrates
+them. Leave both files untouched: editing any undeclared file rejects the whole delivery. Run only the Validation
+Commands below.
+
 **Parallelism**: SlugCatalog authorization and migration exception: TASK-6221: consume packages/ai-parrot/src/parrot/datacatalog/catalog.py.
 
 
