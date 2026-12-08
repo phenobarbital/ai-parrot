@@ -11,13 +11,25 @@ same payload worked on Claude Haiku 4.5, so the suppression has to be
 per-model, not global.
 """
 
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import patch
+
 import pytest
 
 from parrot.clients.amazon.bedrock import (
     NO_SAMPLING_MODEL_FAMILIES,
     BedrockConverseClient,
+    _requires_adaptive_thinking,
     rejects_sampling_params,
 )
+
+ERGO_IDS = [
+    "amazon.ergo-1.0",
+    "us.amazon.ergo-1.0",
+    "global.amazon.ergo-1.0",
+    "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.amazon.ergo-1.0",
+]
 
 NO_SAMPLING_IDS = [
     "us.anthropic.claude-opus-5",
@@ -26,6 +38,7 @@ NO_SAMPLING_IDS = [
     "us.anthropic.claude-opus-4-7",
     "anthropic.claude-sonnet-5",
     "anthropic.claude-mythos-5",
+    *ERGO_IDS,
 ]
 
 SAMPLING_IDS = [
@@ -39,8 +52,9 @@ SAMPLING_IDS = [
 
 
 @pytest.fixture
-def client():
-    return BedrockConverseClient(model="claude-opus-5")
+def client() -> BedrockConverseClient:
+    """Use an explicit output cap independent of changing provider defaults."""
+    return BedrockConverseClient(model="claude-opus-5", max_tokens=1024)
 
 
 @pytest.mark.parametrize("model_id", NO_SAMPLING_IDS)
@@ -69,7 +83,7 @@ def test_empty_model_id_is_safe():
 def test_inference_config_omits_temperature_for_opus5(client):
     config = client._inference_config("us.anthropic.claude-opus-5")
     assert "temperature" not in config
-    assert config["maxTokens"] == (client.max_tokens or 4096)
+    assert config["maxTokens"] == 1024
 
 
 def test_inference_config_omits_explicit_temperature_too(client):
@@ -85,5 +99,65 @@ def test_inference_config_keeps_temperature_for_haiku(client):
 
 def test_inference_config_falls_back_to_instance_values(client):
     config = client._inference_config("us.anthropic.claude-haiku-4-5-20251001-v1:0")
-    assert config["maxTokens"] == (client.max_tokens or 4096)
+    assert config["maxTokens"] == 1024
     assert config["temperature"] == client.temperature
+
+
+@pytest.mark.parametrize("model_id", ERGO_IDS)
+@pytest.mark.parametrize("temperature", [None, 0.0, 0.7, 1.0])
+def test_ergo_omits_default_and_explicit_temperature(model_id: str, temperature: float | None) -> None:
+    """Ergo rejects even temperature=1; omitting it must preserve the token cap."""
+    client = BedrockConverseClient(temperature=0.3)
+    assert client._inference_config(model_id, 256, temperature) == {"maxTokens": 256}
+    assert _requires_adaptive_thinking(model_id) is False
+
+
+def test_nova_preserves_explicit_temperature() -> None:
+    """Ergo's restriction must not suppress sampling on Amazon Nova."""
+    client = BedrockConverseClient()
+    assert client._inference_config("us.amazon.nova-2-lite-v1:0", 256, 0.7) == {
+        "maxTokens": 256,
+        "temperature": 0.7,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_ergo_request_omits_temperature(stream: bool) -> None:
+    """Both public chat routes must drop temperature after translating an alias."""
+    client = BedrockConverseClient(model="ergo-1.0", region_prefix="us", fallback_model=None)
+    captured: list[dict[str, Any]] = []
+
+    async def create(payload: dict[str, Any], handle: Any = None) -> dict[str, Any]:
+        captured.append(payload)
+        return {
+            "output": {"message": {"role": "assistant", "content": [{"text": "PONG"}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 10, "outputTokens": 1},
+        }
+
+    async def create_stream(payload: dict[str, Any], handle: Any = None) -> AsyncIterator[dict[str, Any]]:
+        captured.append(payload)
+
+        async def events() -> AsyncIterator[dict[str, Any]]:
+            yield {"contentBlockDelta": {"delta": {"text": "PONG"}}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 1}}}
+
+        return events()
+
+    with (
+        patch.object(client, "_ensure_client"),
+        patch.object(client, "_sdk_create", side_effect=create),
+        patch.object(client, "_sdk_stream", side_effect=create_stream),
+    ):
+        if stream:
+            async for _ in client.ask_stream("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False):
+                pass
+        else:
+            response = await client.ask("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False)
+            assert response.output == "PONG"
+
+    assert len(captured) == 1
+    assert captured[0]["modelId"] == "us.amazon.ergo-1.0"
+    assert captured[0]["inferenceConfig"] == {"maxTokens": 256}
