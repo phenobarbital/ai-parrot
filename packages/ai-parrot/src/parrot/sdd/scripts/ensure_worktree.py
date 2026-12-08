@@ -447,6 +447,33 @@ def _discard_new_worktree(plan: WorktreePlan, target_path: Path, start_sha: str,
         logger.warning("Failed to clean up worktree/branch after verification failure: %s", cleanup_err)
 
 
+def _primary_checkout(cwd: Path) -> Path:
+    """Return the primary checkout that owns ``cwd``, so the result never depends on the caller's directory.
+
+    The worktree root is relative to the primary checkout. Resolving it from a linked worktree (or a
+    subdirectory) planned a nested target and refused the worktree that already existed, so an agent
+    started inside its feature worktree could not re-run the command it is told is idempotent.
+
+    Args:
+        cwd: Directory the command was invoked from.
+
+    Returns:
+        The primary checkout, or ``cwd`` unchanged outside a repository and for layouts whose common git
+        directory is not ``<checkout>/.git`` (a bare repository, a submodule).
+    """
+    probe = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    common_dir = Path(probe.stdout.strip()) if probe.returncode == 0 and probe.stdout.strip() else None
+    if common_dir is None or common_dir.name != ".git":
+        return cwd
+    return common_dir.parent
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Prints the worktree path to stdout; 0 on success.
 
@@ -490,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     try:
-        repo_root = Path.cwd()
+        repo_root = _primary_checkout(Path.cwd())
         cfg = load_sdd_config(repo_root)
         if args.brief_key:
             if args.feature_id or args.jira_key or args.type:
