@@ -372,3 +372,37 @@ async def test_sample_catalog_clearance_policy(caplog: pytest.LogCaptureFixture)
     assert failing_evaluator.check_access.call_count == 1
     assert failing_evaluator.check_access.call_args.kwargs["resource_name"] == "catalog:restricted"
     assert "defaulted to PUBLIC" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_concurrent_calls_on_a_shared_tool_keep_their_own_caller() -> None:
+    """A toolkit hook that runs after an await must still see its own call's context."""
+    import asyncio
+
+    from parrot.auth.permission import PermissionContext, UserSession
+    from parrot.tools.toolkit import AbstractToolkit
+
+    seen: dict[str, str] = {}
+
+    class _Slow(AbstractToolkit):
+        auto_open = True
+
+        async def _ensure_open(self) -> None:
+            await asyncio.sleep(0.02)
+
+        async def _pre_execute(self, tool_name: str, **kwargs) -> None:
+            seen[kwargs["label"]] = kwargs["_permission_context"].session.user_id
+
+        async def ping(self, label: str) -> str:
+            """Return the label."""
+            return label
+
+    tool = _Slow().get_tools()[0]
+
+    async def _call(user: str) -> None:
+        pctx = PermissionContext(session=UserSession(user_id=user, tenant_id=user, roles=frozenset()))
+        await tool.execute(label=user, _permission_context=pctx)
+
+    await asyncio.gather(_call("alice"), _call("bob"))
+
+    assert seen == {"alice": "alice", "bob": "bob"}

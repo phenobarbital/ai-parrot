@@ -78,6 +78,11 @@ def current_credential() -> Optional[Any]:
 # extend that pattern to new state without the same review).
 _A2UI_SURFACE_STATE_VAR: ContextVar[Optional[Any]] = ContextVar("_parrot_a2ui_surface_state", default=None)
 
+# The PermissionContext of the call running in this task. ``_current_pctx`` is shared by every caller of a
+# tool instance, so identity checks read this instead; ``NO_CALL_CONTEXT`` means no ``execute()`` is active.
+NO_CALL_CONTEXT: Any = object()
+CALL_PCTX_VAR: ContextVar[Any] = ContextVar("_parrot_call_pctx", default=NO_CALL_CONTEXT)
+
 
 def current_a2ui_surface_state() -> Optional[Any]:
     """Return the per-call A2UI ``SurfaceState`` for this turn, or ``None``.
@@ -1212,6 +1217,7 @@ class AbstractTool(EventEmitterMixin, ABC):
             # (the vast majority) are unaffected — this branch is never entered.
             _cred_token = _CREDENTIAL_VAR.set(None)  # establish reset point
             _pctx_token = None
+            _call_pctx_token = CALL_PCTX_VAR.set(pctx)
             _a2ui_token = (
                 _A2UI_SURFACE_STATE_VAR.set(_a2ui_surface_state_explicit)
                 if _a2ui_surface_state_explicit is not None
@@ -1280,6 +1286,7 @@ class AbstractTool(EventEmitterMixin, ABC):
                 # Always reset the ContextVar so the credential never leaks
                 # to other concurrent tasks sharing the same context.
                 _CREDENTIAL_VAR.reset(_cred_token)
+                CALL_PCTX_VAR.reset(_call_pctx_token)
                 if _pctx_token is not None:
                     _pctx_var.reset(_pctx_token)
                 if _a2ui_token is not None:

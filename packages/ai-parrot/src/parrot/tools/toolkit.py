@@ -27,7 +27,7 @@ from navconfig.logging import logging
 from pydantic import BaseModel, Field, create_model
 
 from ..conf import BASE_STATIC_URL
-from .abstract import AbstractTool, AbstractToolArgsSchema
+from .abstract import CALL_PCTX_VAR, NO_CALL_CONTEXT, AbstractTool, AbstractToolArgsSchema
 from .execution_gates import ServerManagedToolkit, checked_args_schema, checked_executor, toolkit_server_params
 
 if TYPE_CHECKING:
@@ -180,7 +180,9 @@ class ToolkitTool(AbstractTool):
             # AbstractTool.execute() popped from kwargs before validation.
             # Always inject _permission_context (even when None) so that
             # _pre_execute implementations can rely on the kwarg being present.
-            pctx = getattr(self, "_current_pctx", None)
+            pctx = CALL_PCTX_VAR.get()
+            if pctx is NO_CALL_CONTEXT:
+                pctx = getattr(self, "_current_pctx", None)
             hook_kwargs = dict(kwargs)
             hook_kwargs["_permission_context"] = pctx
             await toolkit._pre_execute(self.name, **hook_kwargs)

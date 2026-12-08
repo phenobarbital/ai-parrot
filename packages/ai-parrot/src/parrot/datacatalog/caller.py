@@ -118,13 +118,9 @@ _request_context: ContextVar[PermissionContext | None] = ContextVar("catalog_req
 
 
 def _preferred_context(pctx: PermissionContext | None) -> PermissionContext | None:
-    """Prefer the request's server-resolved claims over a missing or thinner context of the same user."""
+    """The request's server-resolved identity wins over whatever a tool call carries."""
     request_context = _request_context.get()
-    if request_context is None:
-        return pctx
-    if pctx is None or (pctx.session is not None and pctx.session.user_id == request_context.session.user_id):
-        return request_context
-    return pctx
+    return pctx if request_context is None else request_context
 
 
 @contextmanager
