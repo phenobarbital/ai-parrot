@@ -6,11 +6,11 @@ InfluxDB uses Flux query language, not SQL.
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
-
+from parrot.datacatalog.models import CatalogAccessDenied
 
 class InfluxDBToolkit(DatabaseToolkit):
     """InfluxDB toolkit with Flux query language support.
@@ -41,6 +41,12 @@ class InfluxDBToolkit(DatabaseToolkit):
     def _get_asyncdb_driver(self) -> str:
         return "influx"
 
+    async def _require_trusted(self) -> None:
+        """Deny data and discovery access unless ``TRUSTED_INTERNAL`` is configured."""
+        view = await self._catalog_view()
+        if view is not None:
+            raise CatalogAccessDenied("This toolkit is not yet a catalogued source")
+
     # ------------------------------------------------------------------
     # Abstract method implementations
     # ------------------------------------------------------------------
@@ -53,6 +59,9 @@ class InfluxDBToolkit(DatabaseToolkit):
     ) -> List[TableMetadata]:
         """Search for InfluxDB measurements matching the search term.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             search_term: Measurement name pattern.
             schema_name: Bucket name (optional).
@@ -60,7 +69,11 @@ class InfluxDBToolkit(DatabaseToolkit):
 
         Returns:
             List of ``TableMetadata`` representing measurements.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         return await self.search_measurements(search_term, bucket=schema_name, limit=limit)
 
     async def execute_query(
@@ -71,6 +84,9 @@ class InfluxDBToolkit(DatabaseToolkit):
     ) -> QueryExecutionResponse:
         """Execute a Flux query.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             query: Flux query string.
             limit: Maximum rows.
@@ -78,7 +94,11 @@ class InfluxDBToolkit(DatabaseToolkit):
 
         Returns:
             ``QueryExecutionResponse`` with results.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         return await self.execute_flux_query(query, limit=limit, timeout=timeout)
 
     # ------------------------------------------------------------------
@@ -93,6 +113,9 @@ class InfluxDBToolkit(DatabaseToolkit):
     ) -> List[TableMetadata]:
         """Search for InfluxDB measurements matching *search_term*.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             search_term: Pattern to match measurement names.
             bucket: Restrict to a specific bucket.
@@ -100,7 +123,11 @@ class InfluxDBToolkit(DatabaseToolkit):
 
         Returns:
             List of ``TableMetadata`` representing measurements.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         # Cache-first
         if self.cache_partition:
             target = [bucket] if bucket else self.allowed_schemas
@@ -156,6 +183,9 @@ class InfluxDBToolkit(DatabaseToolkit):
     ) -> str:
         """Generate context for Flux query generation.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             natural_language: User's question in plain English.
             bucket: Target bucket.
@@ -163,7 +193,11 @@ class InfluxDBToolkit(DatabaseToolkit):
 
         Returns:
             Context string for Flux query generation.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         target_bucket = bucket or (self.allowed_schemas[0] if self.allowed_schemas else "default")
         context = f'Generate a Flux query for: {natural_language}\n\nBucket: "{target_bucket}"'
         if measurement:
@@ -178,6 +212,9 @@ class InfluxDBToolkit(DatabaseToolkit):
     ) -> QueryExecutionResponse:
         """Execute a Flux query and return results.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Args:
             query: Flux query string.
             limit: Max rows.
@@ -185,7 +222,11 @@ class InfluxDBToolkit(DatabaseToolkit):
 
         Returns:
             ``QueryExecutionResponse``.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         start = time.monotonic()
         try:
             if self._connection is None:
@@ -220,9 +261,16 @@ class InfluxDBToolkit(DatabaseToolkit):
     async def explore_buckets(self) -> List[str]:
         """List available InfluxDB buckets.
 
+        Denied with :class:`CatalogAccessDenied` unless ``data_catalog`` is
+        ``TRUSTED_INTERNAL``.
+
         Returns:
             List of bucket names.
+
+        Raises:
+            CatalogAccessDenied: If ``data_catalog`` is not ``TRUSTED_INTERNAL``.
         """
+        await self._require_trusted()
         flux = 'buckets()'
         try:
             if self._connection is None:
