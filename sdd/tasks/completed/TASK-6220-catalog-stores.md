@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -380,4 +380,8 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+- Implementation SHA: e781f48b44acff81daa82fa00f5b4ae23f737b23 (merged in 8ae9e2f85a)
+- Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 384.2s · Tokens: 149687/38884
+- Review: coder-review:25df54c22b4cc171fa6cb4f5, no corrections. Merge-tier validation 6d481c49:W2:merge completed.
+- Closed with close_task.sh, not `task finalize`: the review was recorded after the TASK-6219 fix commit, so its head is not an ancestor of this task's commit.
+- No live Postgres was exercised for PgCatalogStore.

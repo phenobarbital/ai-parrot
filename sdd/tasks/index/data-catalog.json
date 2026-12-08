@@ -110,7 +110,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -120,8 +120,9 @@
       "parallelism_notes": "Catalog protocol and in-memory/Postgres stores: TASK-6218: consume packages/ai-parrot/src/parrot/datacatalog/models.py, packages/ai-parrot/src/parrot/datacatalog/__init__.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6220-catalog-stores.md"
+      "completed_at": "2026-12-08T02:43:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6220-catalog-stores.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6221",
