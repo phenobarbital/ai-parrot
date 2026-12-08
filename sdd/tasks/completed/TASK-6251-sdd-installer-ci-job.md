@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-992 — SDD installer asset gates in PR CI
 **Spec**: `sdd/specs/sdd-test-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6249
@@ -208,8 +208,15 @@ See the blueprint test module (three tests).
 
 ## Completion Note
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-6251
+- Feature: sdd-test-installer-fixes
+- Implementation SHA: c2b12c0ad0985b103102c5a7737bfe6d34b2f3b2
+- Closed at (UTC): 2026-12-08T16:21:32+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 89.9s · Tokens: 435204 in / 2484 out |

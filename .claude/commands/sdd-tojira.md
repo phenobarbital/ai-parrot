@@ -417,7 +417,7 @@ Next steps:
 ## Reverse Linking
 
 The `jira:` metadata in the spec enables:
-- `/pr-review` to auto-detect the Jira key from the spec
+- `/pr-review` (optional; `parrot sdd install` does not ship it) to auto-detect the Jira key from the spec
 - `sdd-autopilot` to post completion comments back to Jira
 - `/sdd-done` to optionally transition the Jira ticket to "Done"
 - `/sdd-tojira` itself to detect UPDATE mode on re-runs (idempotent)

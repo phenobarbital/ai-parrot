@@ -6,7 +6,8 @@ report any shipped line naming a monorepo source path (C16) or other monorepo-sp
 guard-hook line baked to one machine's venv. ``--write`` and ``--check`` restore a baked guard hook in a repo
 source to the bare form before copying or comparing, so a local ``parrot sdd install`` never leaks into _assets/;
 ``--check`` still reports the baked source itself (``baked-source``), because that tracked file reaches every
-collaborator through git (use ``parrot sdd install --portable`` on this repo).
+collaborator through git (use ``parrot sdd install --portable`` on this repo). It also reports a present
+``PACKAGED_ONLY`` repo twin that differs from its packaged copy as ``packaged-twin-diverged``.
 Stdlib only — never import parrot.
 """
 
@@ -51,9 +52,9 @@ ASSET_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sdd/procedures/sdd-workflow.yaml", HOST_ORDER),  # FEAT-891 — the SDD procedure graph; overlays never ship
     ("sdd/CONVENTIONS.md", HOST_ORDER),  # C10 — seed, see SEED_TARGETS
 )
-#: Hand-maintained, repo-neutral assets that exist ONLY in the wheel (their repo-side originals name monorepo paths,
-#: so they cannot be copied): (install target, asset source under ``_assets/``, hosts). The asset file is the source of
-#: truth — ``--write`` never copies over or deletes them; the monorepo-path gates still scan their bytes.
+#: Hand-maintained, repo-neutral assets whose packaged copy is the source of truth: (install target, asset source
+#: under ``_assets/``, hosts). ``--write`` never copies over or deletes them; ``--check`` scans their bytes and compares
+#: any non-exempt repo-side twin in :func:`packaged_bytes` form.
 PACKAGED_ONLY: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (".claude/agents/code-reviewer.md", "claude/agents/code-reviewer.md", ("claude",)),
     (".claude/agents/qa-runner.md", "claude/agents/qa-runner.md", ("claude",)),
@@ -61,6 +62,9 @@ PACKAGED_ONLY: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("docs/sdd/AGY.md", "sdd/AGY.md", ("codex", "google")),  # FEAT-847 — linked by the shared .agents/skills
 )
 PACKAGED_SOURCES: frozenset[str] = frozenset(source for _target, source, _hosts in PACKAGED_ONLY)
+#: Install targets whose repo-side twin may legitimately differ from the packaged copy (FEAT-992). Every other
+#: PACKAGED_ONLY target that also exists in the repo must stay byte-identical (``packaged-twin-diverged``).
+PACKAGED_TWIN_EXEMPT: frozenset[str] = frozenset()
 #: rev 0.5 C22 — `/sdd-insight` does not ship on any host (it depends on unshipped `reference/sdd-insight/`
 #: and `.claude/workflows/sdd-insight.js`); these targets match the globs above and are dropped.
 EXCLUDED_TARGETS: frozenset[str] = frozenset(
@@ -231,8 +235,9 @@ def find_problems(root: Path, assets_dir: Path) -> list[str]:
     source), ``extra`` (file under ``assets_dir`` not in the expected set), ``manifest`` (committed
     ``manifest.json`` differs from ``build_manifest``), ``monorepo-path`` (C16/C22, a shipped source line
     names a monorepo source path or other monorepo-specific text), ``baked-hook`` (an asset ships a guard hook
-    baked to one machine's venv), ``baked-source`` (a tracked repo source carries such a hook). Sources are
-    compared in their :func:`packaged_bytes` form, so a baked source is reported once, not also as ``diverged``.
+    baked to one machine's venv), ``baked-source`` (a tracked repo source carries such a hook),
+    ``packaged-twin-diverged`` (a repo twin of a packaged-only asset differs). Sources are compared in their
+    :func:`packaged_bytes` form, so a baked source is reported once, not also as ``diverged``.
     """
     problems: list[str] = []
     entries = expected_entries(root)
@@ -244,8 +249,15 @@ def find_problems(root: Path, assets_dir: Path) -> list[str]:
             if not asset.is_file():
                 problems.append(f"missing: {entry.source} (packaged-only asset)")
             else:
-                problems.extend(monorepo_path_problems(entry.target, asset.read_bytes()))
-                problems.extend(baked_hook_problems(entry.target, asset.read_bytes()))
+                asset_bytes = asset.read_bytes()
+                problems.extend(monorepo_path_problems(entry.target, asset_bytes))
+                problems.extend(baked_hook_problems(entry.target, asset_bytes))
+                twin = root / entry.target
+                if twin.is_file() and entry.target not in PACKAGED_TWIN_EXEMPT:
+                    raw_twin = twin.read_bytes()
+                    problems.extend(baked_hook_problems(entry.target, raw_twin, kind="baked-source"))
+                    if packaged_bytes(raw_twin) != asset_bytes:
+                        problems.append(f"packaged-twin-diverged: {entry.source} differs from {entry.target}")
             continue
         raw_source = (root / entry.target).read_bytes()
         problems.extend(baked_hook_problems(entry.target, raw_source, kind="baked-source"))
@@ -350,7 +362,12 @@ def main(argv: list[str] | None = None) -> int:
             "Guard hook baked to one machine's venv in a tracked file — re-run: parrot sdd install --portable "
             f"(or restore the line to: {GUARD_HOOK_LINE})\n"
         )
-    if any(not problem.startswith("baked-source:") for problem in problems):
+    if any(problem.startswith("packaged-twin-diverged:") for problem in problems):
+        sys.stderr.write(
+            "Packaged-only twin diverged: make the repo copy and its _assets/ copy byte-identical "
+            "(--write never touches packaged-only assets)\n"
+        )
+    if any(not problem.startswith(("baked-source:", "packaged-twin-diverged:")) for problem in problems):
         sys.stderr.write("SDD assets out of sync — run: python scripts/sdd/check_asset_sync.py --write\n")
     return 1 if problems else 0
 

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-992 — SDD installer asset gates in PR CI
 **Spec**: `sdd/specs/sdd-test-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -287,8 +287,19 @@ See the blueprint test module.
 
 ## Completion Note
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: host session `/sdd-fix issue:0faa53a0bf7b` (`agent:sdd-fix:895676cf`), applied before the worker
+launch because `.claude/agents/` is on the native worker's write-deny list.
+**Date**: 2026-12-08
+**Notes**: Code commit `7fbec78271`. Both autopilots guard Stage 5 with `-f .claude/commands/pr-review.md` /
+`-f .agent/workflows/pr-review.md`, record `$PR_REVIEW` (no Jira key / not installed / ✅) and print it in Stage 6;
+`JIRA_KEY` keeps its value for the later Jira-comment block. The manual `/pr-review` line and the Files-table row are
+marked optional. Both `/sdd-tojira` twins call `/pr-review` optional. `parrot.sdd.audit` gained
+`SHIPPED_COMMANDS = ("remove-worktree",)`; the regex join was split over lines to stay within 120 columns.
+`check_asset_sync.py --write` rewrote exactly the four packaged copies; `manifest.json` unchanged; `--check` exits 0.
+Validation: 148 passed (`test_optional_command_refs.py`, `test_audit.py`, `test_agy_agents.py`,
+`test_check_asset_sync.py`, `test_command_contracts.py`) plus 12 passed (`test_no_repo_script_refs.py`,
+`test_installer.py::test_agents_dispatched_by_packaged_autopilot_are_installed`); ruff and black clean. The
+guard test fails against the `origin/dev` text (checked), so it is not vacuous. Added
+`test_pr_review_is_not_shipped`, which pins the premise of the guards.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none.
