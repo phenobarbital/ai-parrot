@@ -792,3 +792,454 @@ def test_manager_registers_datacatalog_routes() -> None:
     refresh_pos = source.index('router.add_view("/api/v1/datacatalog/{entry_id}/refresh", DataCatalogHandler)')
     item_pos = source.index('router.add_view("/api/v1/datacatalog/{entry_id}", DataCatalogHandler)')
     assert list_pos < refresh_pos < item_pos
+
+
+import asyncio  # noqa: E402
+
+import pandas as pd  # noqa: E402
+from aiohttp.test_utils import make_mocked_request  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+from parrot.datacatalog.caller import PbacClearanceResolver  # noqa: E402
+from parrot.datacatalog.catalog import DataCatalog  # noqa: E402
+from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler  # noqa: E402
+from parrot.tools.dataset_manager import DatasetManager  # noqa: E402
+from parrot.tools.dataset_manager.config import DatasetManagerConfig  # noqa: E402
+
+
+async def _build_session_catalog_store() -> InMemoryCatalogStore:
+    """Populate a local store with public, template, shadowed, confidential and inactive rows."""
+    store = InMemoryCatalogStore()
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "regions",
+                "tenant": None,
+                "category": "reference",
+                "confidentiality": Confidentiality.PUBLIC,
+                "connection_env": "TEST_SESSION_PG_DSN",
+                "payload": {
+                    "kind": "table",
+                    "name": "regions",
+                    "table": "public.regions",
+                    "driver": "pg",
+                },
+            }
+        )
+    )
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "sales",
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "tenant_key": "program_slug",
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "sales",
+                    "slug": "global_sales",
+                },
+            }
+        )
+    )
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "sales",
+                "tenant": "epson",
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "sales",
+                    "slug": "epson_sales_override",
+                },
+            }
+        )
+    )
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "ledger",
+                "tenant": "hisense",
+                "category": "finance",
+                "confidentiality": Confidentiality.CONFIDENTIAL,
+                "connection_env": "TEST_SESSION_FIN_DSN",
+                "payload": {
+                    "kind": "table",
+                    "name": "ledger",
+                    "table": "finance.ledger",
+                    "driver": "pg",
+                },
+            }
+        )
+    )
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "archived",
+                "tenant": None,
+                "category": "reference",
+                "confidentiality": Confidentiality.PUBLIC,
+                "is_active": False,
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "archived",
+                    "slug": "archived_slug",
+                },
+            }
+        )
+    )
+    return store
+
+
+def _make_scoped_request(
+    scope: RequestScope,
+    *,
+    roles: tuple[str, ...] = (),
+    resolver: Any = None,
+) -> web.Request:
+    """Build an aiohttp request carrying a server ScopeResolver and session roles."""
+    app = web.Application()
+
+    class _StaticResolver:
+        async def resolve(self, request: web.Request) -> RequestScope:
+            return scope
+
+    app["scope_resolver"] = resolver if resolver is not None else _StaticResolver()
+    request = make_mocked_request("POST", "/api/v1/agents/chat/sales_agent", app=app)
+    if scope.user_id is not None:
+        request.user = SimpleNamespace(user_id=scope.user_id, id=scope.user_id, roles=list(roles))
+    request["NAV_SESSION"] = SessionData(
+        data={
+            "user_id": scope.user_id,
+            "roles": list(roles),
+            "session": {
+                "user_id": scope.user_id,
+                "roles": list(roles),
+                "groups": sorted(scope.groups),
+                "programs": sorted(scope.tenants),
+            },
+        }
+    )
+    return request
+
+
+def _install_recording_table_source(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_names: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Patch ``DatasetManager.add_table_source`` so replay_datasources runs without DB I/O."""
+    recorded: list[dict[str, Any]] = []
+    failing = fail_names if fail_names is not None else set()
+
+    async def _fake_add_table_source(
+        self: DatasetManager,
+        name: str,
+        table: str,
+        driver: str,
+        dsn: str | None = None,
+        credentials: dict[str, Any] | None = None,
+        strict_schema: bool = False,
+        permanent_filter: dict[str, Any] | None = None,
+        allowed_columns: list[str] | None = None,
+        description: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> str:
+        recorded.append(
+            {
+                "manager": self,
+                "name": name,
+                "table": table,
+                "driver": driver,
+                "dsn": dsn,
+                "permanent_filter": permanent_filter,
+                "metadata": dict(metadata or {}),
+            }
+        )
+        if name in failing:
+            raise RuntimeError(f"table backend unavailable for {name}")
+        self.add_dataframe(name, pd.DataFrame({"stub": [1]}), description=description or "", metadata=metadata)
+        return name
+
+    monkeypatch.setattr(DatasetManager, "add_table_source", _fake_add_table_source)
+    return recorded
+
+
+@pytest.mark.asyncio
+async def test_session_catalog_from_data_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify AC 34-35: contextless catalog hydration via RequestScope, PBAC clearance and lazy slugs."""
+    monkeypatch.setenv("TEST_SESSION_PG_DSN", "postgresql://ro@db.local/ref")
+    monkeypatch.setenv("TEST_SESSION_FIN_DSN", "postgresql://ro@db.local/fin")
+    table_calls = _install_recording_table_source(monkeypatch)
+
+    store = await _build_session_catalog_store()
+    evaluator = _load_clearance_evaluator()
+    catalog = DataCatalog(store, clearance=PbacClearanceResolver(evaluator))
+
+    # Contextless agent: no datasources and no contexts declared on the agent manager.
+    agent_dm = DatasetManager(generate_guide=False, data_catalog=catalog)
+    agent = SimpleNamespace(name="finance_agent", _dataset_manager=agent_dm)
+    handler = UserObjectsHandler()
+
+    # 1. Single-tenant Epson caller with INTERNAL clearance -> public regions + Epson shadow sales.
+    epson_scope = RequestScope(
+        user_id="user-epson",
+        tenant="epson",
+        groups=frozenset({"analysts"}),
+        tenants=frozenset({"epson"}),
+    )
+    epson_req = _make_scoped_request(epson_scope, roles=("catalog-internal",))
+    epson_session: dict[str, Any] = {}
+    epson_dm = await handler.configure_dataset_manager(epson_session, agent, request=epson_req)
+
+    assert set(epson_dm._datasets) == {"regions", "sales"}
+    sales_entry = epson_dm.get_dataset_entry("sales")
+    assert sales_entry is not None
+    assert not sales_entry.loaded  # query slugs stay lazy via _register_context_datasources
+    assert sales_entry.source.slug == "epson_sales_override"
+    assert sales_entry.metadata["catalog_tenant"] == "epson"
+    assert sales_entry.metadata["catalog_entry_id"] is not None
+
+    # Table descriptor passed through replay_datasources with env-resolved DSN and provenance metadata.
+    epson_table_calls = [c for c in table_calls if c["manager"] is epson_dm]
+    assert len(epson_table_calls) == 1
+    assert epson_table_calls[0]["name"] == "regions"
+    assert epson_table_calls[0]["dsn"] == "postgresql://ro@db.local/ref"
+    assert epson_table_calls[0]["metadata"]["catalog_tenant"] is None
+    assert "ledger" not in epson_dm._datasets
+    assert "archived" not in epson_dm._datasets
+    # Shared agent manager is never mutated with a caller's view.
+    assert agent_dm._datasets == {}
+
+    # 2. Multi-tenant caller with CONFIDENTIAL clearance -> prefixed tenant entries + agnostic once.
+    analyst_scope = RequestScope(
+        user_id="user-analyst",
+        tenant=None,
+        groups=frozenset({"analysts"}),
+        tenants=frozenset({"epson", "hisense"}),
+    )
+    analyst_req = _make_scoped_request(analyst_scope, roles=("catalog-confidential",))
+    analyst_dm = await handler.configure_dataset_manager({}, agent, request=analyst_req)
+
+    assert set(analyst_dm._datasets) == {"epson.sales", "hisense.ledger", "hisense.sales", "regions"}
+    hisense_sales = analyst_dm.get_dataset_entry("hisense.sales")
+    assert hisense_sales is not None
+    assert not hisense_sales.loaded
+    assert hisense_sales.source.slug == "global_sales"
+    assert hisense_sales.source._permanent_filter == {"program_slug": "hisense"}
+    analyst_tables = {c["name"]: c for c in table_calls if c["manager"] is analyst_dm}
+    assert set(analyst_tables) == {"regions", "hisense.ledger"}
+    assert analyst_tables["hisense.ledger"]["dsn"] == "postgresql://ro@db.local/fin"
+    assert analyst_tables["hisense.ledger"]["metadata"]["catalog_tenant"] == "hisense"
+
+    # 3. Anonymous caller -> PUBLIC entries only; zero calls for confidential/internal entries.
+    anon_scope = RequestScope(user_id=None, tenant=None, groups=frozenset())
+    anon_req = _make_scoped_request(anon_scope)
+    anon_dm = await handler.configure_dataset_manager({}, agent, request=anon_req)
+    assert set(anon_dm._datasets) == {"regions"}
+    assert [c["name"] for c in table_calls if c["manager"] is anon_dm] == ["regions"]
+
+    # 4. Context argument passed on a catalog-backed agent with no declared contexts succeeds
+    # BEFORE context-profile rejection, while non-catalog agents still raise UnknownDatasetContextError.
+    ctx_dm = await handler.configure_dataset_manager({}, agent, context="finance", request=epson_req)
+    assert set(ctx_dm._datasets) == {"regions", "sales"}
+    assert agent_dm._datasets == {}
+
+    plain_agent = SimpleNamespace(name="plain_agent", _dataset_manager=DatasetManager(generate_guide=False))
+    with pytest.raises(UnknownDatasetContextError):
+        await handler.configure_dataset_manager({}, plain_agent, context="nope")
+
+
+@pytest.mark.asyncio
+async def test_session_catalog_independent_callers_and_active_tenant_narrowing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify independent callers, active-tenant narrowing, session reuse, fallbacks, and concurrency."""
+    monkeypatch.setenv("TEST_SESSION_PG_DSN", "postgresql://ro@db.local/ref")
+    monkeypatch.setenv("TEST_SESSION_FIN_DSN", "postgresql://ro@db.local/fin")
+    table_calls = _install_recording_table_source(monkeypatch)
+
+    store = await _build_session_catalog_store()
+    # Add a distinct mixed-case tenant entry to ensure tenant/session keys never fold case.
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "sales",
+                "tenant": "Epson",
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "sales",
+                    "slug": "upper_epson_sales",
+                },
+            }
+        )
+    )
+    catalog = DataCatalog(store)
+    agent_dm = DatasetManager(generate_guide=False, data_catalog=catalog)
+    agent = SimpleNamespace(name="finance_agent", _dataset_manager=agent_dm)
+    handler = UserObjectsHandler()
+
+    # Same request_session switching active tenant receives independent DatasetManagers.
+    shared_session: dict[str, Any] = {}
+    scope_epson = RequestScope(
+        user_id="analyst-1",
+        tenant="epson",
+        groups=frozenset(),
+        tenants=frozenset({"epson", "hisense"}),
+    )
+    scope_hisense = RequestScope(
+        user_id="analyst-1",
+        tenant="hisense",
+        groups=frozenset(),
+        tenants=frozenset({"epson", "hisense"}),
+    )
+    scope_both = RequestScope(
+        user_id="analyst-1",
+        tenant=None,
+        groups=frozenset(),
+        tenants=frozenset({"epson", "hisense"}),
+    )
+    scope_upper = RequestScope(
+        user_id="analyst-1",
+        tenant="Epson",
+        groups=frozenset(),
+        tenants=frozenset({"Epson"}),
+    )
+
+    dm_epson = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_epson))
+    dm_hisense = await handler.configure_dataset_manager(
+        shared_session, agent, request=_make_scoped_request(scope_hisense)
+    )
+    dm_both = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_both))
+    dm_upper = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_upper))
+
+    assert len({id(dm_epson), id(dm_hisense), id(dm_both), id(dm_upper)}) == 4
+    assert dm_epson.get_dataset_entry("sales").source.slug == "epson_sales_override"  # type: ignore[union-attr]
+    assert dm_hisense.get_dataset_entry("sales").source.slug == "global_sales"  # type: ignore[union-attr]
+    assert dm_hisense.get_dataset_entry("sales").source._permanent_filter == {"program_slug": "hisense"}  # type: ignore[union-attr]
+    assert set(dm_both._datasets) == {"epson.sales", "hisense.sales", "regions"}
+    assert dm_upper.get_dataset_entry("sales").source.slug == "upper_epson_sales"  # type: ignore[union-attr]
+
+    # Re-calling with the exact same scope reuses the cached manager without replaying tables.
+    calls_before = len(table_calls)
+    reused_epson = await handler.configure_dataset_manager(
+        shared_session, agent, request=_make_scoped_request(scope_epson)
+    )
+    assert reused_epson is dm_epson
+    assert len(table_calls) == calls_before
+
+    # Grant active tenant outside caller's tenants -> empty view and zero table replays.
+    fixed_epson_catalog = DataCatalog(store, grant=CatalogGrant(categories=["finance"], tenant="epson"))
+    fixed_agent = SimpleNamespace(
+        name="epson_only_agent",
+        _dataset_manager=DatasetManager(generate_guide=False, data_catalog=fixed_epson_catalog),
+    )
+    hisense_only_scope = RequestScope(
+        user_id="user-hisense",
+        tenant="hisense",
+        groups=frozenset(),
+        tenants=frozenset({"hisense"}),
+    )
+    calls_before_denied = len(table_calls)
+    denied_dm = await handler.configure_dataset_manager({}, fixed_agent, scope=hisense_only_scope)
+    assert denied_dm._datasets == {}
+    assert len(table_calls) == calls_before_denied
+
+    # Default SessionScopeResolver path (no custom app["scope_resolver"]) + session-only fallback.
+    plain_app = web.Application()
+    plain_req = make_mocked_request("POST", "/api/v1/agents/chat/finance_agent", app=plain_app)
+    plain_req["NAV_SESSION"] = SessionData(
+        data={"user_id": "session-user", "session": {"programs": ["epson"], "groups": []}}
+    )
+    from_default_resolver = await handler.configure_dataset_manager({}, agent, request=plain_req)
+    assert set(from_default_resolver._datasets) == {"regions", "sales"}
+
+    session_only = SessionData(
+        data={"user_id": "session-user-2", "session": {"programs": ["epson", "hisense"], "groups": []}}
+    )
+    from_session_only = await handler.configure_dataset_manager(session_only, agent)
+    assert set(from_session_only._datasets) == {"epson.sales", "hisense.sales", "regions"}
+
+    # Broken scope resolver fails closed to anonymous (PUBLIC only).
+    class _BrokenResolver:
+        async def resolve(self, request: web.Request) -> RequestScope:
+            raise RuntimeError("scope backend unavailable")
+
+    broken_req = _make_scoped_request(scope_epson, resolver=_BrokenResolver())
+    broken_dm = await handler.configure_dataset_manager({}, agent, request=broken_req)
+    assert set(broken_dm._datasets) == {"regions"}
+
+    # Concurrent callers against the same shared agent get isolated session managers.
+    concurrent_a, concurrent_b = await asyncio.gather(
+        handler.configure_dataset_manager({}, agent, scope=scope_epson),
+        handler.configure_dataset_manager({}, agent, scope=scope_hisense),
+    )
+    assert concurrent_a is not concurrent_b
+    assert concurrent_a.get_dataset_entry("sales").source.slug == "epson_sales_override"  # type: ignore[union-attr]
+    assert concurrent_b.get_dataset_entry("sales").source.slug == "global_sales"  # type: ignore[union-attr]
+    assert agent_dm._datasets == {}
+
+
+@pytest.mark.asyncio
+async def test_session_catalog_failed_source_isolation_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify failed catalog sources are isolated, retried on next call, and keep user changes."""
+    monkeypatch.setenv("TEST_SESSION_PG_DSN", "postgresql://ro@db.local/ref")
+    fail_names = {"regions"}
+    table_calls = _install_recording_table_source(monkeypatch, fail_names=fail_names)
+
+    store = await _build_session_catalog_store()
+    catalog = DataCatalog(store)
+    agent_dm = DatasetManager(generate_guide=False, data_catalog=catalog)
+    agent = SimpleNamespace(name="retry_agent", _dataset_manager=agent_dm)
+    handler = UserObjectsHandler()
+
+    epson_scope = RequestScope(
+        user_id="user-epson",
+        tenant="epson",
+        groups=frozenset(),
+        tenants=frozenset({"epson"}),
+    )
+    session: dict[str, Any] = {}
+
+    # First call: table 'regions' fails, lazy slug 'sales' still registers, failed descriptor is queued.
+    first_dm = await handler.configure_dataset_manager(session, agent, scope=epson_scope)
+    assert set(first_dm._datasets) == {"sales"}
+    assert not first_dm.get_dataset_entry("sales").loaded  # type: ignore[union-attr]
+    assert [d.name for d in first_dm._pending_descriptors] == ["regions"]
+    assert len(table_calls) == 1
+
+    # User adds a session upload; backend recovers before second call.
+    first_dm.add_dataframe("user_upload", pd.DataFrame({"x": [42]}))
+    fail_names.clear()
+
+    # Second call: reuses the same session manager, retries ONLY 'regions', keeps 'user_upload' and 'sales'.
+    second_dm = await handler.configure_dataset_manager(session, agent, scope=epson_scope)
+    assert second_dm is first_dm
+    assert set(second_dm._datasets) == {"regions", "sales", "user_upload"}
+    assert second_dm._pending_descriptors == []
+    assert len(table_calls) == 2
+
+    # Third call: nothing pending, no further table replay calls.
+    third_dm = await handler.configure_dataset_manager(session, agent, scope=epson_scope)
+    assert third_dm is first_dm
+    assert len(table_calls) == 2
+
+    # Unset connection_env skips only the affected entry without blocking other entries.
+    monkeypatch.delenv("TEST_SESSION_PG_DSN")
+    unset_dm = await handler.configure_dataset_manager({}, agent, scope=epson_scope)
+    assert set(unset_dm._datasets) == {"sales"}
+    assert unset_dm._pending_descriptors == []
+
+    # TRUSTED_INTERNAL is rejected by DatasetManager and DatasetManagerConfig.
+    with pytest.raises(ValidationError):
+        DatasetManager(data_catalog=TRUSTED_INTERNAL)
+    with pytest.raises(ValidationError):
+        DatasetManagerConfig.model_validate({"data_catalog": TRUSTED_INTERNAL})
+    assert agent_dm._datasets == {}
