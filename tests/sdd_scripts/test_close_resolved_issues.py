@@ -59,6 +59,7 @@ class FakeLedger:
         self.jira_calls: list[list[str]] = []
         self.jira_rc = 0
         self.jira_out = 'banner\n{"project": "NAV", "dry_run": false, "epics": {}, "outcomes": []}'
+        self.jira_err: str | None = None
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess:
         if args[0] == "show":
@@ -69,7 +70,8 @@ class FakeLedger:
             return subprocess.CompletedProcess(args, 0, "banner line\n" + json.dumps({"issue": issue}), "")
         if args[0] == "jira":
             self.jira_calls.append(args)
-            return subprocess.CompletedProcess(args, self.jira_rc, self.jira_out, "jira boom" if self.jira_rc else "")
+            stderr = self.jira_err if self.jira_err is not None else ("jira boom" if self.jira_rc else "")
+            return subprocess.CompletedProcess(args, self.jira_rc, self.jira_out, stderr)
         self.closed.append(args)
         return subprocess.CompletedProcess(args, self.close_rc, "", self.close_err)
 
@@ -244,6 +246,29 @@ def test_close_jira_failure_never_raises(worktree: Path) -> None:
     assert invalid_config_ledger.jira_calls == []
 
 
+def test_close_jira_detail_keeps_stderr_tail(worktree: Path) -> None:
+    """Failed push whose stderr is 'x' * 300 + 'RealCause: boom' → jira_detail ends with 'RealCause: boom'."""
+    _with_jira_block(worktree)
+    ledger = FakeLedger({ISSUE_A: _issue("claimed", "pkg/a.py")})
+    ledger.jira_rc = 1
+    ledger.jira_out = ""
+    stderr = "x" * 300 + "RealCause: boom"
+    ledger.jira_err = stderr
+
+    report = close_resolved_issues(
+        worktree=worktree,
+        index_path=Path(INDEX),
+        base="origin/dev",
+        changed_files={"pkg/a.py"},
+        ledger=ledger,
+    )
+    assert {outcome.issue_id: outcome.outcome for outcome in report.issues}[ISSUE_A] == "closed"
+    assert report.jira is None
+    assert len(report.jira_detail) == 200
+    assert report.jira_detail == stderr[-200:]
+    assert report.jira_detail.endswith("RealCause: boom")
+
+
 def test_feature_without_links_is_a_no_op(tmp_path: Path) -> None:
     _write(tmp_path / INDEX, json.dumps({"feature_id": "FEAT-1", "tasks": [{"id": "TASK-1", "status": "done"}]}))
     ledger = FakeLedger({})
@@ -355,6 +380,28 @@ def test_main_refuses_missing_index(tmp_path: Path, capsys: pytest.CaptureFixtur
 
 def test_main_refuses_malformed_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write(tmp_path / INDEX, '{"tasks": [')
+    rc = _run_main(tmp_path, INDEX)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("close_resolved_issues: cannot read index ")
+
+
+def test_main_refuses_deeply_nested_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path / INDEX, "[" * 100000)
+    rc = _run_main(tmp_path, INDEX)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("close_resolved_issues: cannot read index ")
+
+
+def test_main_refuses_oversized_integer_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path / INDEX, "1" + "0" * 5000)
     rc = _run_main(tmp_path, INDEX)
     captured = capsys.readouterr()
     assert rc == 2

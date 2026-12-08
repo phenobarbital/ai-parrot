@@ -199,7 +199,7 @@ def _reconcile_jira(worktree: Path, closed: list[str], actor: str, ledger: Ledge
         try:
             return _parse_json(done.stdout), ""
         except ValueError:
-            detail = (done.stderr or done.stdout or "no output").strip()[:200]
+            detail = (done.stderr or done.stdout or "no output").strip()[-200:]
             return None, detail
     except Exception as exc:  # noqa: BLE001 — /sdd-done must never fail on the Jira step
         return None, str(exc)[:200]
@@ -225,7 +225,7 @@ def _load_index(index_file: Path) -> dict:
         raise IndexReadError(index_file, exc.strerror or str(exc)) from exc
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # JSONDecodeError, int-digits limit, deep nesting
         raise IndexReadError(index_file, str(exc)) from exc
     if not isinstance(data, dict):
         raise IndexReadError(index_file, f"expected a JSON object, got {type(data).__name__}")
