@@ -415,7 +415,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -425,8 +425,9 @@
       "parallelism_notes": "QuerySource regression fixtures — batch 1: TASK-6223: consume packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py, packages/ai-parrot-tools/src/parrot_tools/querysource/config.py, packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6234-catalog-querysource-regressions-1.md"
+      "completed_at": "2026-12-08T05:24:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6234-catalog-querysource-regressions-1.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6235",

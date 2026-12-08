@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: medium
 
@@ -409,4 +409,7 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 165.5s.
+Reviewed with no corrections: no assertions or tests removed. Its querysource files are green; the remaining 12
+querysource failures belong to TASK-6235.
+Closed with `close_task.sh`: the task merge was no longer HEAD after TASK-6231, so `finalize` could not run.
