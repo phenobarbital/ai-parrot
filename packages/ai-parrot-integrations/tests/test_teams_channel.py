@@ -25,6 +25,7 @@ from parrot.human.models import (
     HumanInteraction,
     HumanResponse,
     InteractionType,
+    PromptState,
 )
 from parrot.integrations.msteams.graph import GraphClient, ResolvedTeamsUser
 from parrot.integrations.msteams.proactive import (
@@ -58,6 +59,7 @@ def _make_redis() -> MagicMock:
     redis.get = AsyncMock(side_effect=lambda key: store.get(key))
     redis.setex = AsyncMock(side_effect=lambda key, ttl, value: store.update({key: value}))
     redis.delete = AsyncMock(side_effect=lambda key: store.pop(key, None))
+    redis._store = store
     return redis
 
 
@@ -162,10 +164,13 @@ async def test_send_interaction_true_on_success() -> None:
 
 # ── on_turn / inbound demux ───────────────────────────────────────────────────
 
+
 def _make_turn_context(
     aad_object_id: str = "sender-aad-001",
     value: dict | None = None,
     activity_type: str = ActivityTypes.message,
+    reply_to_id: str | None = None,
+    from_name: str | None = None,
 ) -> MagicMock:
     """Build a minimal TurnContext mock for on_turn tests."""
     activity = Activity(
@@ -175,15 +180,50 @@ def _make_turn_context(
         from_property=ChannelAccount(
             id=aad_object_id,
             aad_object_id=aad_object_id,
+            name=from_name,
         ),
         conversation=ConversationAccount(id="conv-001", is_group=False),
         value=value or {},
+        reply_to_id=reply_to_id,
     )
     turn_ctx = MagicMock()
     turn_ctx.activity = activity
     turn_ctx.send_activity = AsyncMock()
     turn_ctx.update_activity = AsyncMock()
     return turn_ctx
+
+
+async def _seed_sent_record(
+    channel: TeamsHumanChannel,
+    interaction_id: str,
+    delivery_id: str | None,
+    *,
+    recipient: str = "manager@contoso.com",
+    activity_id: str = "sent-activity-1",
+    question: str = "¿Confirmas?",
+) -> None:
+    """Seed the sent-activity store with one delivery record."""
+    from botbuilder.schema import (
+        ChannelAccount as CA,
+        ConversationAccount,
+        ConversationReference,
+    )
+
+    ref = ConversationReference(
+        channel_id="msteams",
+        service_url="https://smba.trafficmanager.net/",
+        user=CA(id="user-aad"),
+        bot=CA(id="bot-id"),
+        conversation=ConversationAccount(id="conv-1", is_group=False),
+    )
+    await channel._sent_store.set(
+        interaction_id,
+        ref,
+        activity_id,
+        recipient,
+        delivery_id=delivery_id,
+        question=question,
+    )
 
 
 @pytest.mark.asyncio
@@ -413,3 +453,309 @@ async def test_start_without_app_cors_only_registers_post() -> None:
 
     methods = {route.method for route in app.router.routes()}
     assert methods == {"POST"}
+
+
+# ── FEAT-993: card replacement on verdict ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_on_turn_replaces_clicked_card() -> None:
+    """callback returns APPROVED: `update_activity` is called with `reply_to_id`, no text is sent, the per-delivery record is deleted."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-replace", "del-1")
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    value = {
+        "hitl": True,
+        "interaction_id": "itr-replace",
+        "delivery_id": "del-1",
+        "value": "approve",
+    }
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_awaited_once()
+    update = turn_ctx.update_activity.await_args.args[0]
+    assert update.id == "clicked-activity-1"
+    turn_ctx.send_activity.assert_not_called()
+    # Terminal state: the per-delivery record is deleted (the legacy latest-send
+    # record is intentionally kept for other lifecycle calls).
+    assert "hitl:teams:sent:itr-replace:del-1" not in redis._store
+
+
+@pytest.mark.asyncio
+async def test_on_turn_terminal_without_record_still_closes_card() -> None:
+    """A terminal verdict replaces the clicked card even when no sent record exists."""
+    channel = _make_channel(redis=_make_redis())
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    value = {"hitl": True, "interaction_id": "itr-norecord", "delivery_id": "del-1", "value": "approve"}
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_awaited_once()
+    assert turn_ctx.update_activity.await_args.args[0].id == "clicked-activity-1"
+    turn_ctx.send_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_non_terminal_state_never_replaces_a_closed_card() -> None:
+    """Once a result exists, ESCALATED neither updates in the turn nor through the hook."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-closed", "del-1")
+    redis._store["hitl:result:itr-closed"] = "{}"
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.ESCALATED
+
+    await channel.register_response_handler(_callback)
+
+    value = {"hitl": True, "interaction_id": "itr-closed", "delivery_id": "del-1", "value": "approve"}
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_not_called()
+    with patch.object(channel, "_replace_card", new=AsyncMock(return_value=True)) as replace:
+        updated = await channel.update_interaction(
+            "itr-closed", "manager@contoso.com", delivery_id="del-1", state=PromptState.ESCALATED
+        )
+
+    assert updated is False
+    replace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_turn_ignored_response_leaves_card() -> None:
+    """callback returns None: no `update_activity`, the "not recorded" text is sent."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-ignored", "del-1")
+
+    async def _callback(response: HumanResponse) -> None:
+        return None
+
+    await channel.register_response_handler(_callback)
+
+    value = {
+        "hitl": True,
+        "interaction_id": "itr-ignored",
+        "delivery_id": "del-1",
+        "value": "approve",
+    }
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_not_called()
+    turn_ctx.send_activity.assert_awaited_once_with(channel._renderer.text("reply_not_recorded"))
+    # Card record untouched.
+    assert await channel._sent_store.get("itr-ignored", "del-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_on_turn_update_failure_falls_back_to_text() -> None:
+    """`update_activity` raises: the "recorded" text is sent, no exception escapes."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-fail", "del-1")
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    value = {
+        "hitl": True,
+        "interaction_id": "itr-fail",
+        "delivery_id": "del-1",
+        "value": "approve",
+    }
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+    turn_ctx.update_activity = AsyncMock(side_effect=RuntimeError("card gone"))
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.send_activity.assert_awaited_once_with(channel._renderer.text("reply_recorded"))
+    # Failed replacement keeps the record so lifecycle calls can retry.
+    assert await channel._sent_store.get("itr-fail", "del-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_on_turn_recorded_keeps_record() -> None:
+    """RECORDED updates the card and keeps the per-delivery record."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-recorded", "del-1")
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.RECORDED
+
+    await channel.register_response_handler(_callback)
+
+    value = {
+        "hitl": True,
+        "interaction_id": "itr-recorded",
+        "delivery_id": "del-1",
+        "value": "approve",
+    }
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_awaited_once()
+    turn_ctx.send_activity.assert_not_called()
+    # Non-terminal state: the record is kept for the final outcome.
+    assert await channel._sent_store.get("itr-recorded", "del-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_on_turn_sets_respondent_name() -> None:
+    """`from_property.name` reaches `HumanResponse.metadata`."""
+    channel = _make_channel()
+    received: list[HumanResponse] = []
+
+    async def _callback(response: HumanResponse) -> None:
+        received.append(response)
+        return None
+
+    await channel.register_response_handler(_callback)
+
+    value = {
+        "hitl": True,
+        "interaction_id": "itr-name",
+        "value": "approve",
+    }
+    turn_ctx = _make_turn_context(value=value, from_name="Alice Approver")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    assert len(received) == 1
+    assert received[0].metadata["respondent_name"] == "Alice Approver"
+    assert received[0].respondent == "sender-aad-001"
+
+
+@pytest.mark.asyncio
+async def test_update_interaction_updates_one_delivery() -> None:
+    """the card of the given delivery is replaced; a recipient mismatch or missing convref returns False."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-update", "del-1")
+
+    from botbuilder.schema import (
+        ChannelAccount as CA,
+        ConversationAccount,
+        ConversationReference,
+    )
+
+    ref = ConversationReference(
+        channel_id="msteams",
+        service_url="https://smba.trafficmanager.net/",
+        user=CA(id="user-aad"),
+        bot=CA(id="bot-id"),
+        conversation=ConversationAccount(id="conv-1", is_group=False),
+    )
+    await channel._convref_store.set("manager@contoso.com", ref)
+
+    updated: list[str] = []
+
+    async def _fake_send(recipient, build_fn):
+        turn_ctx = MagicMock()
+
+        async def _update(activity):
+            updated.append(activity.id)
+
+        turn_ctx.update_activity = AsyncMock(side_effect=_update)
+        await build_fn(turn_ctx)
+        return ""
+
+    with patch.object(channel._messenger, "send", side_effect=_fake_send):
+        result = await channel.update_interaction(
+            "itr-update",
+            "manager@contoso.com",
+            delivery_id="del-1",
+            state=PromptState.APPROVED,
+            respondent="Alice Approver",
+        )
+
+    assert result is True
+    assert updated == ["sent-activity-1"]
+    # Terminal state deletes the per-delivery record.
+    assert "hitl:teams:sent:itr-update:del-1" not in redis._store
+
+    # Recipient mismatch returns False without sending.
+    await _seed_sent_record(channel, "itr-update-2", "del-2")
+    result = await channel.update_interaction(
+        "itr-update-2",
+        "other@contoso.com",
+        delivery_id="del-2",
+        state=PromptState.APPROVED,
+    )
+    assert result is False
+
+    # Missing convref returns False without sending.
+    await _seed_sent_record(channel, "itr-update-3", "del-3", recipient="noconv@contoso.com")
+    result = await channel.update_interaction(
+        "itr-update-3",
+        "noconv@contoso.com",
+        delivery_id="del-3",
+        state=PromptState.APPROVED,
+    )
+    assert result is False
+
+
+@pytest.mark.asyncio
+async def test_cancel_interaction_recipient_guard() -> None:
+    """a record of another recipient is not updated."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_sent_record(channel, "itr-guard", None, recipient="owner@contoso.com")
+
+    from botbuilder.schema import (
+        ChannelAccount as CA,
+        ConversationAccount,
+        ConversationReference,
+    )
+
+    ref = ConversationReference(
+        channel_id="msteams",
+        service_url="https://smba.trafficmanager.net/",
+        user=CA(id="user-aad"),
+        bot=CA(id="bot-id"),
+        conversation=ConversationAccount(id="conv-1", is_group=False),
+    )
+    await channel._convref_store.set("intruder@contoso.com", ref)
+
+    send_called = False
+
+    async def _fake_send(recipient, build_fn):
+        nonlocal send_called
+        send_called = True
+        return ""
+
+    with patch.object(channel._messenger, "send", side_effect=_fake_send):
+        result = await channel.cancel_interaction("itr-guard", "intruder@contoso.com")
+
+    assert result is False
+    assert send_called is False
+    # The record survives the refused cancel.
+    assert await channel._sent_store.get("itr-guard") is not None

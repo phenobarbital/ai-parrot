@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-993 — Update Sent HITL Adaptive Cards in Teams
 **Spec**: `sdd/specs/hitl-update-adaptive-cards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6252, TASK-6253, TASK-6254, TASK-6255, TASK-6256
@@ -206,4 +206,15 @@ Validate the single updated page against the spec's docs contract. Verify refere
 
 ## Completion Note
 
-Pending; written by the finalization command after implementation and validation.
+
+- Task: TASK-6257
+- Feature: hitl-update-adaptive-cards
+- Implementation SHA: 1e0f8a5d5062e65e7c646d25042ccbbf56fda518
+- Closed at (UTC): 2026-12-08T20:05:08+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 346.6s · Tokens: n/a |

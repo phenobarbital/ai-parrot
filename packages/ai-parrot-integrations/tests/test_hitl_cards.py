@@ -9,6 +9,8 @@ Covers:
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
@@ -17,6 +19,7 @@ from parrot.human.models import (
     EscalationPolicy,
     HumanInteraction,
     InteractionType,
+    PromptState,
 )
 from parrot.integrations.msteams.hitl_cards import TeamsCardRenderer
 
@@ -96,6 +99,18 @@ def _collect_all_submit_data(card: dict) -> list[dict]:
 
     _walk(card)
     return results
+
+
+def _body_text_blocks(card: dict) -> list[dict]:
+    """Return top-level body TextBlock elements in render order.
+
+    Args:
+        card: The Adaptive Card dict.
+
+    Returns:
+        Top-level TextBlock dictionaries from the card body.
+    """
+    return [element for element in card.get("body", []) if element.get("type") == "TextBlock"]
 
 
 # ── Parametrised: all InteractionTypes embed interaction_id ───────────────────
@@ -242,7 +257,121 @@ def test_disabled_card_variant(renderer: TeamsCardRenderer) -> None:
         el.get("text", "") for el in card.get("body", []) if el.get("type") == "TextBlock"
     )
     assert interaction_id in body_text, "interaction_id not found in disabled card body"
-    assert "timeout" in body_text.lower() or "expirado" in body_text.lower() or "expir" in body_text.lower()
+    assert "This request is no longer active (timeout)." in body_text
+
+
+@pytest.mark.parametrize("state", list(PromptState))
+def test_render_resolved_has_no_actions(
+    renderer: TeamsCardRenderer,
+    state: PromptState,
+) -> None:
+    """Every PromptState renders without actions and with its headline."""
+    card = renderer.render_resolved("resolved-id", state)
+
+    assert card["actions"] == []
+    body = _body_text_blocks(card)
+    assert [element["text"] for element in body] == [
+        renderer.text(f"state_{state.value}"),
+        "ID: resolved-id",
+    ]
+    assert body[-1]["size"] == "Small"
+    assert body[-1]["isSubtle"] is True
+
+
+def test_render_resolved_shows_question_respondent_time(
+    renderer: TeamsCardRenderer,
+) -> None:
+    """Optional resolution details appear in order and the time is UTC."""
+    decided_at = datetime.fromisoformat("2026-12-08T15:30:00+02:00")
+    card = renderer.render_resolved(
+        "resolved-id",
+        PromptState.APPROVED,
+        question="Approve this request?",
+        respondent="Ada Lovelace",
+        decided_at=decided_at,
+    )
+
+    body = _body_text_blocks(card)
+    assert [element["text"] for element in body] == [
+        "Approve this request?",
+        "Approved",
+        "Decided by Ada Lovelace",
+        "Decided at 2026-12-08T13:30:00+00:00",
+        "ID: resolved-id",
+    ]
+    assert body[0]["weight"] == "Bolder"
+    assert body[0]["size"] == "Medium"
+
+
+def test_render_resolved_treats_naive_time_as_utc(
+    renderer: TeamsCardRenderer,
+) -> None:
+    """Naive resolution times are rendered deterministically as UTC."""
+    card = renderer.render_resolved(
+        "resolved-id",
+        PromptState.COMPLETED,
+        decided_at=datetime(2026, 12, 8, 13, 30),
+    )
+
+    assert _body_text_blocks(card)[1]["text"] == ("Decided at 2026-12-08T13:30:00+00:00")
+
+
+def test_default_texts_are_english_and_overridable() -> None:
+    """Live labels are English, known overrides apply, and unknown keys fail."""
+    expected_titles = {
+        InteractionType.FREE_TEXT: ["Submit"],
+        InteractionType.APPROVAL: ["Approve", "Reject"],
+        InteractionType.SINGLE_CHOICE: ["Confirm"],
+        InteractionType.MULTI_CHOICE: ["Confirm selection"],
+        InteractionType.FORM: ["Submit form"],
+        InteractionType.POLL: ["Vote"],
+    }
+    renderer = TeamsCardRenderer()
+    for interaction_type, extras, _ in INTERACTION_TYPES_AND_EXTRAS:
+        card = renderer.render(_make_interaction(interaction_type, **extras))
+        assert [action["title"] for action in card["actions"]] == expected_titles[interaction_type]
+
+    overridden = TeamsCardRenderer(
+        texts={
+            "approve": "Accept",
+            "reply_recorded": "Saved.",
+            "unknown": "Ignored",
+        }
+    )
+    approval = overridden.render(_make_interaction(InteractionType.APPROVAL))
+    assert [action["title"] for action in approval["actions"]] == [
+        "Accept",
+        "Reject",
+    ]
+    assert overridden.text("reply_recorded") == "Saved."
+    assert overridden.text("reply_not_recorded") == "Response not recorded."
+    with pytest.raises(KeyError):
+        overridden.text("unknown")
+
+    assert renderer.text("approve") == "Approve"
+    assert TeamsCardRenderer().text("approve") == "Approve"
+
+
+def test_configured_live_texts_cover_placeholder_disabled_and_escalate() -> None:
+    """Placeholder, disabled text, and escalation title use configured values."""
+    renderer = TeamsCardRenderer(
+        texts={
+            "free_text_placeholder": "Write here",
+            "disabled": "Closed: {reason}",
+            "escalate": "Raise",
+        }
+    )
+
+    free_text = renderer.render(_make_interaction(InteractionType.FREE_TEXT))
+    free_text_input = next(element for element in free_text["body"] if element.get("type") == "Input.Text")
+    assert free_text_input["placeholder"] == "Write here"
+
+    disabled = renderer.render_disabled("disabled-id", reason="withdrawn")
+    assert _body_text_blocks(disabled)[0]["text"] == "Closed: withdrawn"
+
+    policy_bound = renderer.render(_make_interaction(InteractionType.APPROVAL, policy="tier-1"))
+    escalate = next(action for action in policy_bound["actions"] if action["data"].get("value") == ESCALATE_OPTION_KEY)
+    assert escalate["title"] == "Raise"
 
 
 # ── APPROVAL card details ─────────────────────────────────────────────────────

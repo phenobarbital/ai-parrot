@@ -17,6 +17,7 @@ __all__ = [
     "WaitStrategy",
     "InteractionType",
     "InteractionStatus",
+    "PromptState",
     "TimeoutAction",
     "ConsensusMode",
     "ChoiceOption",
@@ -81,6 +82,27 @@ class InteractionStatus(str, Enum):
     TIMEOUT = "timeout"
     ESCALATED = "escalated"
     CANCELLED = "cancelled"
+
+
+class PromptState(str, Enum):
+    """What a prompt already sent to a human should now show.
+
+    APPROVED / REJECTED / COMPLETED / EXPIRED / CANCELLED are terminal;
+    RECORDED and ESCALATED may later be replaced by a terminal state.
+    """
+
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    COMPLETED = "completed"
+    RECORDED = "recorded"
+    ESCALATED = "escalated"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+    @property
+    def is_terminal(self) -> bool:
+        """Return whether this state ends the prompt lifecycle."""
+        return self not in (PromptState.RECORDED, PromptState.ESCALATED)
 
 
 class TimeoutAction(str, Enum):

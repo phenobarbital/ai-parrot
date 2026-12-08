@@ -35,6 +35,7 @@ from parrot.human.models import (
     HumanResponse,
     InteractionStatus,
     InteractionType,
+    PromptState,
     TimeoutAction,
 )
 from .conftest import InMemoryRedis, _RecordingHitlJournal
@@ -920,3 +921,82 @@ async def test_close_drains_detached_tasks(hitl_manager) -> None:
     await hitl_manager.close()
 
     assert finished == ["done"]
+
+
+@pytest.mark.asyncio
+async def test_tier_advance_updates_only_source_tier(hitl_manager) -> None:
+    """A manual advance updates only prompts sent by the departed tier."""
+    update_interaction = AsyncMock(return_value=True)
+    hitl_manager.channels["fake"].update_interaction = update_interaction
+    policy = EscalationPolicy(
+        policy_id="prompt-update-manual",
+        name="prompt-update-manual",
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(level=2, name="second", target_humans=["bob"]),
+        ],
+    )
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy)
+    interaction.channel = "fake"
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
+    source_record = (await hitl_manager._delivery_records(interaction.interaction_id))[0]
+
+    verdict = await hitl_manager.receive_response(
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent="alice",
+            response_type=InteractionType.FREE_TEXT,
+            value=ESCALATE_OPTION_KEY,
+        )
+    )
+    await _drain()
+    await hitl_manager._drain_detached_tasks(1.0)
+    await _cancel_timeout(hitl_manager, interaction.interaction_id)
+
+    assert verdict == PromptState.ESCALATED
+    update_interaction.assert_awaited_once_with(
+        interaction.interaction_id,
+        "alice",
+        delivery_id=source_record["attempt"],
+        state=PromptState.ESCALATED,
+        respondent=None,
+        decided_at=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_timeout_off_hours_advance_updates_only_departed_tiers(hitl_manager) -> None:
+    """A timeout through a closed tier updates only tiers that actually had prompts."""
+    update_interaction = AsyncMock(return_value=True)
+    hitl_manager.channels["fake"].update_interaction = update_interaction
+    closed = BusinessHours(tz="UTC", days="mon-sun", hours="00:00-00:00")
+    policy = EscalationPolicy(
+        policy_id="prompt-update-timeout",
+        name="prompt-update-timeout",
+        tiers=[
+            EscalationTier(level=1, name="first", target_humans=["alice"]),
+            EscalationTier(level=2, name="closed", target_humans=["bob"], business_hours=closed),
+            EscalationTier(level=3, name="third", target_humans=["carol"]),
+        ],
+    )
+    hitl_manager.register_policy(policy)
+    interaction = _interaction(policy)
+    interaction.channel = "fake"
+    interaction.timeout_action = TimeoutAction.ESCALATE
+    await hitl_manager.request_human_input_async(interaction, channel="fake", schedule_timeout=False)
+    source_record = (await hitl_manager._delivery_records(interaction.interaction_id))[0]
+
+    await hitl_manager._apply_timeout(interaction, "fake")
+    await _drain()
+    await hitl_manager._drain_detached_tasks(1.0)
+    await _cancel_timeout(hitl_manager, interaction.interaction_id)
+
+    update_interaction.assert_awaited_once_with(
+        interaction.interaction_id,
+        "alice",
+        delivery_id=source_record["attempt"],
+        state=PromptState.ESCALATED,
+        respondent=None,
+        decided_at=None,
+    )

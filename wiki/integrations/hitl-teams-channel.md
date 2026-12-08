@@ -1,5 +1,6 @@
 ---
 title: "Teams HITL Channel Setup Guide (FEAT 205)"
+summary: "Configure private Teams HITL prompts, resolved-card updates, Redis delivery records, and operator-facing texts."
 ---
 
 # Teams HITL Channel Setup Guide (FEAT-205)
@@ -9,7 +10,7 @@ and usage reference.
 
 ---
 
-## Overview
+## Purpose
 
 `TeamsHumanChannel` extends the AI-Parrot HITL engine to deliver
 interactions (approvals, free-text questions, choice polls, forms) to
@@ -27,6 +28,22 @@ Key design decisions:
 - All card submits embed `interaction_id` for deterministic correlation.
 - `respondent` always taken from the BF-validated `activity.from_property`
   (never from the card payload).
+- Accepted and lifecycle-completed prompts are replaced with action-free cards.
+  These updates are cosmetic and best-effort; the manager's result tombstone and
+  terminal claim remain authoritative.
+
+## Public API
+
+- [`HumanChannel.update_interaction`](ref:parrot.human.channels.base) — optional,
+  channel-neutral hook for replacing a prompt already sent to one recipient.
+- [`HumanInteractionManager.receive_response`](ref:parrot.human.manager) — records
+  and classifies a response, returning the prompt state to display or `None` when ignored.
+- [`TeamsCardRenderer.render_resolved`](ref:parrot.integrations.msteams.hitl_cards) —
+  renders an action-free card for one of the seven prompt states.
+- [`SentActivityStore`](ref:parrot.integrations.msteams.proactive) — stores the latest
+  sent activity and delivery-specific records in Redis.
+- [`TeamsHitlConfig`](ref:parrot.human.channels.teams) — environment-backed Teams
+  configuration, including code-defined text overrides.
 
 ---
 
@@ -69,11 +86,15 @@ in v1** — the org-wide install is required for the cold bootstrap path.
 A Redis instance is required for:
 - `hitl:teams:convref:{email}` — ConversationReference cache (30-day TTL,
   refreshed on every inbound contact).
-- `hitl:teams:sent:{interaction_id}` — sent-activity map (for cancel/update).
+- `hitl:teams:sent:{interaction_id}` — latest-send compatibility record.
+- `hitl:teams:sent:{interaction_id}:{delivery_id}` — one card delivery, used for
+  targeted prompt updates.
 
 ---
 
-## Environment Variables
+## Configuration & Parameters
+
+### Environment variables
 
 Set these in your navconfig / `.env` file. Every variable of the HITL channel is
 named `MSTEAMS_HITL_*`, so it never collides with the conversational Teams bot.
@@ -111,9 +132,42 @@ Rules:
 
 Do **not** hardcode credentials in code.
 
+### Card and reply texts
+
+`TeamsHitlConfig.texts` is a `dict[str, str]` configured in code. It overrides
+known keys only; unknown keys are ignored. Text overrides do not currently have
+environment variables, and there is no per-recipient locale selection.
+
+| Key | English default |
+|---|---|
+| `state_approved` | `Approved` |
+| `state_rejected` | `Rejected` |
+| `state_completed` | `Completed` |
+| `state_recorded` | `Vote recorded` |
+| `state_escalated` | `Escalated` |
+| `state_expired` | `Expired` |
+| `state_cancelled` | `Cancelled` |
+| `decided_by` | `Decided by {respondent}` |
+| `decided_at` | `Decided at {when}` |
+| `disabled` | `This request is no longer active ({reason}).` |
+| `reply_recorded` | `Response recorded.` |
+| `reply_not_recorded` | `Response not recorded.` |
+| `submit` | `Submit` |
+| `approve` | `Approve` |
+| `reject` | `Reject` |
+| `confirm` | `Confirm` |
+| `confirm_selection` | `Confirm selection` |
+| `submit_form` | `Submit form` |
+| `vote` | `Vote` |
+| `escalate` | `Escalate` |
+| `free_text_placeholder` | `Enter your response` |
+
+Keep the `{respondent}`, `{when}`, and `{reason}` placeholders in translations;
+the renderer fills them at runtime.
+
 ---
 
-## Setup
+## Usage Examples
 
 ### 1. Install the `msteams` extra
 
@@ -138,6 +192,48 @@ config = TeamsHitlConfig()
 channel = await setup_teams_hitl(app, manager, config)
 
 # Wires response/cancel handlers on all channels.
+await manager.startup()
+```
+
+### Preserve Spanish labels and replies
+
+Credentials still come from the `MSTEAMS_HITL_*` environment variables. Pass a
+complete text table in code when the deployment should retain Spanish UI:
+
+```python
+from aiohttp import web
+
+from parrot.human import get_default_human_manager
+from parrot.human.channels.teams import TeamsHitlConfig, setup_teams_hitl
+
+SPANISH_HITL_TEXTS: dict[str, str] = {
+    "state_approved": "Aprobada",
+    "state_rejected": "Rechazada",
+    "state_completed": "Completada",
+    "state_recorded": "Voto registrado",
+    "state_escalated": "Escalada",
+    "state_expired": "Expirada",
+    "state_cancelled": "Cancelada",
+    "decided_by": "Decidida por {respondent}",
+    "decided_at": "Decidida el {when}",
+    "disabled": "Esta solicitud ya no está activa ({reason}).",
+    "reply_recorded": "Respuesta registrada.",
+    "reply_not_recorded": "Respuesta no registrada.",
+    "submit": "Enviar",
+    "approve": "Aprobar",
+    "reject": "Rechazar",
+    "confirm": "Confirmar",
+    "confirm_selection": "Confirmar selección",
+    "submit_form": "Enviar formulario",
+    "vote": "Votar",
+    "escalate": "↑ Escalar",
+    "free_text_placeholder": "Escriba su respuesta",
+}
+
+app = web.Application()
+manager = get_default_human_manager()
+config = TeamsHitlConfig(texts=SPANISH_HITL_TEXTS)
+channel = await setup_teams_hitl(app, manager, config)
 await manager.startup()
 ```
 
@@ -216,12 +312,14 @@ Every card submit payload includes:
 ### Policy-bound interactions (escalation)
 
 When `interaction.policy is not None` and `TeamsHumanChannel.render_reject_button`
-is `True` (the default), an "↑ Escalar" button is appended to the card:
+is `True` (the default), an `Escalate` button is appended to the card. Its label
+comes from the `escalate` text key, so the Spanish example above renders
+`↑ Escalar` instead:
 
 ```json
 {
     "type": "Action.Submit",
-    "title": "↑ Escalar",
+    "title": "Escalate",
     "style": "destructive",
     "data": {
         "hitl": true,
@@ -232,7 +330,8 @@ is `True` (the default), an "↑ Escalar" button is appended to the card:
 ```
 
 The `ESCALATE_OPTION_KEY` sentinel (`"__escalate__"`) is intercepted by
-`manager.receive_response` and routed to `advance_chain(cause="reject")`.
+`manager.receive_response`, routed to `advance_chain(cause="reject")`, and
+returns the `ESCALATED` prompt verdict when accepted.
 
 ---
 
@@ -259,9 +358,40 @@ Fields support `label`, `placeholder`, and `required` keys.
 
 ## Cancel / Update
 
-`cancel_interaction(interaction_id, recipient)` replaces the live card with a
-disabled "expired" card via `update_activity`.  Idempotent: calling twice is
-safe (returns `False` on the second call when no sent record exists).
+The manager calls the optional `HumanChannel.update_interaction(...)` hook for
+each recorded delivery after it wins a terminal result, and for the tier being
+left after escalation. Channels that do not implement the hook inherit a no-op
+that returns `False`.
+
+Teams renders every replacement with no actions:
+
+| `PromptState` | Meaning | Delivery record after a successful update |
+|---|---|---|
+| `APPROVED` | A boolean approval completed as approved. | Deleted |
+| `REJECTED` | A boolean approval completed as rejected. | Deleted |
+| `COMPLETED` | A non-boolean interaction completed. | Deleted |
+| `RECORDED` | A vote was accepted but consensus remains open. | Retained for the final result |
+| `ESCALATED` | The delivery's tier was left. | Retained for the final result |
+| `EXPIRED` | The interaction timed out or the escalation chain was exhausted. | Deleted |
+| `CANCELLED` | The interaction was cancelled. | Deleted |
+
+`RECORDED` and `ESCALATED` are deliberately non-terminal. Their cards have no
+buttons, but their delivery records remain so the eventual terminal result can
+replace them. After a successful terminal replacement, the per-delivery Redis
+record is deleted. The latest-send compatibility record is separate.
+
+When a user submits a card, `HumanInteractionManager.receive_response` returns
+the state for an accepted response or `None` for an unknown, late, duplicate,
+wrong-recipient, stale-tier, incompatible, or transition-losing response. For a
+state verdict, Teams tries to replace `activity.reply_to_id` during the same
+turn. On success it sends no extra message; if replacement fails it sends the
+configured `reply_recorded` text. A `None` verdict leaves the card unchanged and
+sends `reply_not_recorded`.
+
+`cancel_interaction(interaction_id, recipient)` remains available for the older
+channel-cancellation path. It replaces the latest live card with the configured
+disabled/withdrawn card. It is idempotent and returns `False` when there is no
+record, the recipient does not match, or the update fails.
 
 ---
 
@@ -276,9 +406,19 @@ safe (returns `False` on the second call when no sent record exists).
 
 ## Sent Activity Map
 
-- Key: `hitl:teams:sent:{interaction_id}` → `{conversation_reference, activity_id, recipient}`
-- TTL: 7 days (hardcoded in `SentActivityStore`)
-- Used for cross-worker access and cancel/update
+- Latest-send key: `hitl:teams:sent:{interaction_id}`.
+- Delivery key: `hitl:teams:sent:{interaction_id}:{delivery_id}`.
+- Value: `{conversation_reference, activity_id, recipient, question}`; `question`
+  is omitted only when the caller did not supply it.
+- TTL: 7 days for both key forms (the `SentActivityStore` default).
+- Every send writes the latest-send key; sends with a `delivery_id` also write
+  the delivery key.
+- A lookup with `delivery_id` falls back to the latest-send key only when that
+  record names no delivery, which covers records written before per-delivery
+  storage. The caller still verifies `recipient` before updating a card.
+- Once `hitl:result:{interaction_id}` exists, `RECORDED` and `ESCALATED` never
+  replace a card, so a late update cannot overwrite the final outcome.
+- Redis provides cross-worker access; the process does not keep an in-memory sent-card map.
 
 ---
 
@@ -309,9 +449,12 @@ answer by design. A failure inside the turn is logged with its traceback as
 
 ### Late replies after timeout
 
-Expected behavior: the channel sends an in-thread ack ("solicitud ya expirada")
-and discards the response.  The tombstone key `hitl:result:{interaction_id}`
-must be set by the manager when it resolves an interaction.
+Expected behavior: the manager appends the attributable response to the audit
+journal as `hitl.response.received`, classifies it as
+`hitl.response.ignored` with cause `late`, and returns `None`. The channel leaves
+the stale card unchanged and sends the configured `reply_not_recorded` text
+(`Response not recorded.` by default). The authoritative result tombstone
+`hitl:result:{interaction_id}` remains unchanged.
 
 ---
 
@@ -325,9 +468,34 @@ must be set by the manager when it resolves an interaction.
 
 ---
 
-## See Also
+## Gotchas
 
-- Spec: `sdd/specs/hitl-teams-channel.spec.md`
-- Reference implementation: `packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py`
-- Tests: `packages/ai-parrot-integrations/tests/test_teams_channel.py`
-- Integration tests: `packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py`
+- Card replacement is best-effort and has no retry queue. Transport failures are
+  logged and never reverse, delay, or fail the manager's authoritative decision.
+- Proactive replacement requires an already cached
+  `hitl:teams:convref:{email}`. It never bootstraps a new conversation merely to
+  update a card.
+- A prompt update does not invalidate a submit. A late click can still reach the
+  webhook, but the manager rejects it from authoritative state and the channel
+  displays the not-recorded reply.
+- The clicked card can be updated once in the inbound turn and again by the
+  manager's lifecycle pass. Both render the same state and are intended to be
+  idempotent.
+- The legacy non-policy escalation path does not immediately withdraw the
+  primary target's card; the terminal lifecycle update still replaces it later.
+- Unit and integration tests do **not** verify that Teams personal-chat submits
+  populate `activity.reply_to_id`, that `activity.from_property.name` contains a
+  display name, or that `update_activity(reply_to_id)` behaves correctly in a
+  real tenant. Validate these in the development tenant. The implementation
+  falls back to a text acknowledgement and to the authenticated respondent ID.
+
+---
+
+## Related
+
+- [FEAT-993 specification](https://github.com/phenobarbital/ai-parrot/blob/51c3e18bf3c3212492f01bf1a9d6a7de64191a53/sdd/specs/hitl-update-adaptive-cards.spec.md) — resolved-card lifecycle and text contracts.
+- [HITL audit](hitl-audit.md) — lifecycle event topics and ordering.
+- [HITL tier callbacks](hitl-tier-callbacks.md) — policy-tier event callbacks.
+- [Telegram channel reference](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py) — another channel implementation.
+- [Teams channel tests](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/tests/test_teams_channel.py) — in-turn replacement coverage.
+- [Teams HITL integration tests](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py) — manager-to-channel verdict coverage.

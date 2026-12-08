@@ -22,7 +22,7 @@ Card structure (all cards):
           # type-specific fields
       }
 
-Policy-bound interactions can optionally include an "Escalar" action
+Policy-bound interactions can optionally include an "Escalate" action
 (``data.value == ESCALATE_OPTION_KEY``) when the channel's
 ``render_reject_button`` flag is ``True``.
 
@@ -41,10 +41,11 @@ OQ-5 resolution -- ``form_schema`` -> ``Input.*`` mapping:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from parrot.human.channels.base import ESCALATE_OPTION_KEY, escalate_option
-from parrot.human.models import ChoiceOption, HumanInteraction, InteractionType
+from parrot.human.channels.base import ESCALATE_OPTION_KEY
+from parrot.human.models import ChoiceOption, HumanInteraction, InteractionType, PromptState
 from parrot.outputs.cards import (
     DEFAULT_ADAPTIVE_CARD_VERSION,
     ActionSubmit,
@@ -62,6 +63,35 @@ from parrot.outputs.cards.sections import FormSection as CardFormSection
 
 _AC_VERSION = DEFAULT_ADAPTIVE_CARD_VERSION
 _AC_SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json"
+
+DEFAULT_TEXTS: Dict[str, str] = {
+    "state_approved": "Approved",
+    "state_rejected": "Rejected",
+    "state_completed": "Completed",
+    "state_recorded": "Vote recorded",
+    "state_escalated": "Escalated",
+    "state_expired": "Expired",
+    "state_cancelled": "Cancelled",
+    "decided_by": "Decided by {respondent}",
+    "decided_at": "Decided at {when}",
+    "disabled": "This request is no longer active ({reason}).",
+    "reply_recorded": "Response recorded.",
+    "reply_not_recorded": "Response not recorded.",
+    "submit": "Submit",
+    "approve": "Approve",
+    "reject": "Reject",
+    "confirm": "Confirm",
+    "confirm_selection": "Confirm selection",
+    "submit_form": "Submit form",
+    "vote": "Vote",
+    "escalate": "Escalate",
+    "free_text_placeholder": "Enter your response",
+}
+"""English defaults for resolved states, metadata, replies, and live-card labels.
+
+``decided_by``, ``decided_at``, and ``disabled`` retain their named format
+placeholders for the renderer to interpolate at the point of use.
+"""
 
 # Map HITL schema field types to shared-builder field type strings.
 _HITL_TYPE_MAP: Dict[str, str] = {
@@ -93,8 +123,23 @@ class TeamsCardRenderer:
             ``TeamsHumanChannel.render_reject_button``.
     """
 
-    def __init__(self, render_reject_button: bool = True) -> None:
+    def __init__(
+        self,
+        render_reject_button: bool = True,
+        texts: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Initialize the renderer with isolated text overrides.
+
+        Args:
+            render_reject_button: Whether policy-bound interactions receive
+                an escalation action.
+            texts: Text overrides. Unknown keys are ignored.
+        """
         self._render_reject_button = render_reject_button
+        self._texts = {
+            **DEFAULT_TEXTS,
+            **{key: value for key, value in (texts or {}).items() if key in DEFAULT_TEXTS},
+        }
 
     # -- Public API ---------------------------------------------------------
 
@@ -123,10 +168,9 @@ class TeamsCardRenderer:
         sections, actions = self._render_by_type(interaction)
 
         if should_escalate and policy_bound:
-            escalate = escalate_option()
             actions.append(
                 ActionSubmit(
-                    title=escalate.label,
+                    title=self.text("escalate"),
                     style="destructive",
                     data={
                         "hitl": True,
@@ -139,6 +183,74 @@ class TeamsCardRenderer:
 
         spec = CardSpec(sections=sections, actions=actions)
         return render_card(spec)
+
+    def text(self, key: str) -> str:
+        """Return configured text for a known key.
+
+        Args:
+            key: Key from :data:`DEFAULT_TEXTS`.
+
+        Returns:
+            The configured text.
+
+        Raises:
+            KeyError: If ``key`` is not present in :data:`DEFAULT_TEXTS`.
+        """
+        return self._texts[key]
+
+    def render_resolved(
+        self,
+        interaction_id: str,
+        state: PromptState,
+        *,
+        question: Optional[str] = None,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Render a closed prompt with no available actions.
+
+        Args:
+            interaction_id: ID of the resolved interaction.
+            state: State shown as the resolved-card headline.
+            question: Original interaction question, when available.
+            respondent: Display name or ID of the person who decided.
+            decided_at: Time at which the state was reached.
+
+        Returns:
+            An Adaptive Card containing the resolution details.
+        """
+        elements: List[TextBlock] = []
+        if question is not None:
+            elements.append(self._header_block(question))
+
+        elements.append(
+            TextBlock(
+                text=self.text(f"state_{state.value}"),
+                weight="Bolder",
+            )
+        )
+        if respondent is not None:
+            elements.append(TextBlock(text=self.text("decided_by").format(respondent=respondent)))
+        if decided_at is not None:
+            if decided_at.tzinfo is None:
+                decided_at = decided_at.replace(tzinfo=timezone.utc)
+            when = decided_at.astimezone(timezone.utc).isoformat()
+            elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
+        elements.append(
+            TextBlock(
+                text=f"ID: {interaction_id}",
+                is_subtle=True,
+                size="Small",
+            )
+        )
+
+        spec = CardSpec(
+            sections=[RawElementsSection(elements=elements)],
+            actions=[],
+        )
+        card = render_card(spec)
+        card["actions"] = []
+        return card
 
     def render_disabled(
         self,
@@ -161,21 +273,20 @@ class TeamsCardRenderer:
         """
         spec = CardSpec(
             sections=[
-                RawElementsSection(elements=[
-                    TextBlock(
-                        text=(
-                            "Esta solicitud ha expirado o fue retirada"
-                            f" ({reason})."
+                RawElementsSection(
+                    elements=[
+                        TextBlock(
+                            text=self.text("disabled").format(reason=reason),
+                            is_subtle=True,
+                            color="Warning",
                         ),
-                        is_subtle=True,
-                        color="Warning",
-                    ),
-                    TextBlock(
-                        text=f"ID: {interaction_id}",
-                        is_subtle=True,
-                        size="Small",
-                    ),
-                ]),
+                        TextBlock(
+                            text=f"ID: {interaction_id}",
+                            is_subtle=True,
+                            size="Small",
+                        ),
+                    ]
+                ),
             ],
         )
         card = render_card(spec)
@@ -227,7 +338,7 @@ class TeamsCardRenderer:
         self,
         interaction_id: str,
         delivery_id: Optional[str],
-        title: str = "Enviar",
+        title: Optional[str] = None,
         extra_data: Optional[Dict[str, Any]] = None,
     ) -> ActionSubmit:
         """Build a generic ``Action.Submit`` with HITL correlation data.
@@ -248,7 +359,10 @@ class TeamsCardRenderer:
         }
         if extra_data:
             data.update(extra_data)
-        return ActionSubmit(title=title, data=data)
+        return ActionSubmit(
+            title=title if title is not None else self.text("submit"),
+            data=data,
+        )
 
     def _choice_entries(
         self, options: Optional[List[ChoiceOption]]
@@ -277,20 +391,21 @@ class TeamsCardRenderer:
             ``(card_sections, actions)``.
         """
         sections: List[CardSection] = [
-            RawElementsSection(elements=[
-                self._header_block(interaction.question),
-                InputText(
-                    id="response_text",
-                    placeholder="Escribe tu respuesta…",
-                    is_multiline=True,
-                ),
-            ]),
+            RawElementsSection(
+                elements=[
+                    self._header_block(interaction.question),
+                    InputText(
+                        id="response_text",
+                        placeholder=self.text("free_text_placeholder"),
+                        is_multiline=True,
+                    ),
+                ]
+            ),
         ]
         actions = [
             self._submit_action(
                 interaction.interaction_id,
                 interaction.delivery_id,
-                title="Enviar",
                 extra_data={"field": "response_text"},
             )
         ]
@@ -314,7 +429,7 @@ class TeamsCardRenderer:
         ]
         actions: List[ActionSubmit] = [
             ActionSubmit(
-                title="Aprobar",
+                title=self.text("approve"),
                 style="positive",
                 data={
                     "hitl": True,
@@ -324,7 +439,7 @@ class TeamsCardRenderer:
                 },
             ),
             ActionSubmit(
-                title="Rechazar",
+                title=self.text("reject"),
                 style="destructive",
                 data={
                     "hitl": True,
@@ -362,7 +477,7 @@ class TeamsCardRenderer:
             self._submit_action(
                 interaction.interaction_id,
                 interaction.delivery_id,
-                title="Confirmar",
+                title=self.text("confirm"),
                 extra_data={"field": "selected_option"},
             )
         ]
@@ -394,7 +509,7 @@ class TeamsCardRenderer:
             self._submit_action(
                 interaction.interaction_id,
                 interaction.delivery_id,
-                title="Confirmar selección",
+                title=self.text("confirm_selection"),
                 extra_data={"field": "selected_options"},
             )
         ]
@@ -437,7 +552,7 @@ class TeamsCardRenderer:
             self._submit_action(
                 interaction.interaction_id,
                 interaction.delivery_id,
-                title="Enviar formulario",
+                title=self.text("submit_form"),
             )
         ]
         return sections, actions
@@ -515,7 +630,7 @@ class TeamsCardRenderer:
             self._submit_action(
                 interaction.interaction_id,
                 interaction.delivery_id,
-                title="Votar",
+                title=self.text("vote"),
                 extra_data={"field": "poll_choice"},
             )
         ]

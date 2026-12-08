@@ -114,6 +114,9 @@ def _channel(*, tombstone: bytes | None = None) -> TeamsHumanChannel:
     channel._messenger.capture_reference = AsyncMock()
     channel._redis = MagicMock()
     channel._redis.get = AsyncMock(return_value=tombstone)
+    channel._renderer = TeamsCardRenderer()
+    channel._sent_store = MagicMock()
+    channel._sent_store.get = AsyncMock(return_value=None)
     channel._response_callback = None
     return channel
 
@@ -195,7 +198,7 @@ class TestTeamsProvenance:
         )
 
         async def acknowledge(message: str) -> None:
-            assert "tardía" in message
+            assert message == "Response not recorded."
             order.append("acknowledged")
 
         turn_context.send_activity = AsyncMock(side_effect=acknowledge)
@@ -235,7 +238,7 @@ class TestTeamsProvenance:
 
         await channel.on_turn(turn_context)
 
-        turn_context.send_activity.assert_awaited_once_with("Respuesta registrada.")
+        turn_context.send_activity.assert_awaited_once_with("Response not recorded.")
         assert [response.response_id for response in attempts] == ["activity-retry", "activity-retry"]
         assert [response.delivery_id for response in attempts] == ["delivery-retry", "delivery-retry"]
 
