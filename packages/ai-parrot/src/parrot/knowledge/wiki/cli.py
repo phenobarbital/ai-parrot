@@ -3832,6 +3832,127 @@ _DELIVERY_HINTS = {
 }
 
 
+@ledger.group("jira")
+@remote_cli.remote_aware(proxied=True)
+def ledger_jira() -> None:
+    """Sync ledger issue groups to Jira: one Epic per feature, one Task per issue (FEAT-986)."""
+
+
+def _ledger_jira_local_service() -> LedgerService:
+    """Return the local ledger, refusing a remote one."""
+    if click.get_current_context().obj.get("remote") is not None:
+        raise click.ClickException("ledger jira is not supported with a remote ledger")
+    return LedgerService.from_root()
+
+
+def _render_jira_push(report: Any) -> str:
+    """Render a PushReport as one line per outcome plus a totals line."""
+    if not report.outcomes:
+        return "Nothing to do."
+
+    outcome_names = (
+        "created",
+        "linked-existing",
+        "finished",
+        "would-create",
+        "would-finish",
+        "skipped",
+        "error",
+    )
+    counts = Counter(outcome.outcome for outcome in report.outcomes)
+    lines = [
+        (
+            f"{outcome.outcome}  {outcome.issue_id}  {outcome.group}  " f"{outcome.jira_key or '-'}  {outcome.detail}"
+        ).rstrip()
+        for outcome in report.outcomes
+    ]
+    totals = ", ".join(f"{name} {counts[name]}" for name in outcome_names)
+    dry_run_suffix = ", dry run" if report.dry_run else ""
+    lines.append(f"Totals: {totals} (project {report.project}{dry_run_suffix})")
+    return "\n".join(lines)
+
+
+@ledger_jira.command("push")
+@click.option("--feature", "features", multiple=True, help="FEAT-<NNN> or 'unassigned'; repeatable.")
+@click.option("--issue", "issue_ids", multiple=True, help="Ledger issue id; repeatable.")
+@click.option("--close-only", is_flag=True, help="Only finish Tasks of closed issues; create nothing.")
+@click.option("--dry-run", is_flag=True, help="Show the plan; call neither Jira nor the ledger.")
+@click.option("--json", "as_json", is_flag=True, help="Print the report as JSON.")
+@click.option("--actor", default="agent:ledger-jira", show_default=True)
+def ledger_jira_push(
+    features: tuple[str, ...], issue_ids: tuple[str, ...], close_only: bool, dry_run: bool, as_json: bool, actor: str
+) -> None:
+    """Create missing Epics/Tasks and finish the Tasks of closed issues."""
+    from parrot.knowledge.wiki.ledger.jira_export import JiraSyncUnavailable, build_writer, push
+    from parrot.sdd.config import SddConfigError, load_sdd_config
+
+    service = _ledger_jira_local_service()
+    try:
+        settings = load_sdd_config().jira
+    except SddConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if settings is None:
+        raise click.ClickException('sdd/config.json has no "jira" block (FEAT-986); add {"jira": {"project": "<KEY>"}}')
+    try:
+        writer = None if dry_run else build_writer(settings)
+    except JiraSyncUnavailable as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    report = _run(
+        push(
+            service,
+            writer,
+            settings,
+            features=features,
+            issue_ids=[normalize_issue_id(issue_id) for issue_id in issue_ids],
+            close_only=close_only,
+            dry_run=dry_run,
+            actor=actor,
+        )
+    )
+    click.echo(report.model_dump_json(indent=2) if as_json else _render_jira_push(report))
+    if any(outcome.outcome == "error" for outcome in report.outcomes):
+        raise SystemExit(1)
+
+
+@ledger_jira.command("status")
+@click.option("--feature", "features", multiple=True, help="FEAT-<NNN> or 'unassigned'; repeatable.")
+@click.option("--json", "as_json", is_flag=True, help="Print the counts as JSON.")
+def ledger_jira_status(features: tuple[str, ...], as_json: bool) -> None:
+    """Per group: linked, unlinked and pending-finish issue counts. Makes no Jira call."""
+    from parrot.knowledge.wiki.ledger.jira_export import plan_sync
+
+    service = _ledger_jira_local_service()
+    rows = _run(service.list_issues(("open", "claimed", "closed", "superseded")))
+    groups: dict[str, dict[str, int]] = {}
+    for action in plan_sync(rows, features=features):
+        counts = groups.setdefault(action.group, {"linked": 0, "unlinked": 0, "pending_finish": 0})
+        counts["linked"] += int(action.jira_key is not None)
+        counts["unlinked"] += int(action.action == "create")
+        counts["pending_finish"] += int(action.action == "finish")
+    groups = {group: counts for group, counts in sorted(groups.items()) if any(counts.values())}
+
+    if as_json:
+        click.echo(json.dumps({"groups": groups}, indent=2))
+        return
+
+    lines = [
+        (
+            f"{group}  linked {counts['linked']}  unlinked {counts['unlinked']}  "
+            f"pending-finish {counts['pending_finish']}"
+        )
+        for group, counts in groups.items()
+    ]
+    totals = {
+        name: sum(counts[name] for counts in groups.values()) for name in ("linked", "unlinked", "pending_finish")
+    }
+    lines.append(
+        f"Totals: linked {totals['linked']}, unlinked {totals['unlinked']}, "
+        f"pending-finish {totals['pending_finish']}"
+    )
+    click.echo("\n".join(lines))
+
+
 @ledger.group("outbox")
 def ledger_outbox() -> None:
     """Local-only durable delivery of ledger events to origin/dev (FEAT-758)."""
