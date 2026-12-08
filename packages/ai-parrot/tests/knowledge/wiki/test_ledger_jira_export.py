@@ -563,9 +563,7 @@ async def test_toolkit_writer_calls(settings: JiraSyncSettings) -> None:
     writer = JiraToolkitWriter(toolkit, settings)
 
     assert await writer.find_by_label("ledger-issue-abc") == []
-    assert toolkit.jira_search_issues.await_args.kwargs["jql"] == (
-        'project = "PROJ" AND labels = "ledger-issue-abc"'
-    )
+    assert toolkit.jira_search_issues.await_args.kwargs["jql"] == ('project = "PROJ" AND labels = "ledger-issue-abc"')
 
     key = await writer.create(issue_type="Task", summary="s", description="d", labels=["l"], parent_key="PROJ-1")
     assert key == "PROJ-7"
