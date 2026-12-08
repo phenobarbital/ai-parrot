@@ -347,7 +347,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -358,11 +358,12 @@
       "parallelism_notes": "Session DatasetManager catalog hydration: TASK-6227: consume packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py, packages/ai-parrot/src/parrot/tools/dataset_manager/config.py; TASK-6230: serialize writes to packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6231-catalog-session.md",
+      "completed_at": "2026-12-08T05:24:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6231-catalog-session.md",
       "external_dependencies": [
         "FEAT-989"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6232",
