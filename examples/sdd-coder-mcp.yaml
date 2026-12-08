@@ -79,7 +79,7 @@ toolkits:
         - {label: antigravity, kind: mcp,    backend: google_antigravity, model: gemini-4-neon}
         - {label: agy,         kind: mcp,    backend: google_coding,      model: gemini-4-neon-high}
         - {label: gpt-5.6-sol,  kind: mcp,   backend: codex,         model: gpt-5.6-sol}
-        - {label: kimi-k3,      kind: mcp,   backend: nova,          model: moonshotai.kimi-k3}
+        - {label: kimi-k3,      kind: mcp,   backend: nova,          model: us.moonshotai.kimi-k3}
         - {label: opus,         kind: native, model: opus}
       # FEAT-987 — exclusive strong-seat list. A matching seat serves complex/unknown
       # tasks and nothing else; every other seat serves only standard tasks. A roster
@@ -96,7 +96,7 @@ toolkits:
       complexity:
         strong_models:
           - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
-          - {canonical_model: kimi-k3, backend: nova, model: moonshotai.kimi-k3}
+          - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
           - {canonical_model: gemini-4-neon, backend: google_antigravity, model: gemini-4-neon}
           - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
           - {canonical_model: opus-4, backend: native, model: opus}

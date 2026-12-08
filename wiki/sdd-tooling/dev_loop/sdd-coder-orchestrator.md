@@ -146,7 +146,7 @@ id, backend, or provider key appears in Python or in either the
 | `haiku` | native | — | `haiku` | — | plain |
 | `sonnet` | native | — | `sonnet` | — | plain |
 | `gpt-5.6-sol` | mcp | `codex` | `gpt-5.6-sol` | — | strong |
-| `kimi-k3` | mcp | `nova` | `moonshotai.kimi-k3` | — | strong |
+| `kimi-k3` | mcp | `nova` | `us.moonshotai.kimi-k3` | — | strong |
 | `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — | strong |
 | `opus` | native | — | `opus` | — | strong |
 
@@ -351,7 +351,7 @@ against the `roster` list, not by naming a seat directly:
 complexity:
   strong_models:
     - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
-    - {canonical_model: kimi-k3, backend: nova, model: moonshotai.kimi-k3}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
     - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
     - {canonical_model: opus-4, backend: native, model: opus}
 ```

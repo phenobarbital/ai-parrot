@@ -40,7 +40,7 @@
         # `kind: native`, so with only one strong MCP seat a complex/unknown task
         # that fails attempt 1 has an empty retry set (issue:569e81756247).
         - {label: gpt-5.6-sol,  kind: mcp,   backend: codex,         model: gpt-5.6-sol}
-        - {label: kimi-k3,      kind: mcp,   backend: nova,          model: moonshotai.kimi-k3}
+        - {label: kimi-k3,      kind: mcp,   backend: nova,          model: us.moonshotai.kimi-k3}
         - {label: agy,          kind: mcp,   backend: google_coding, model: gemini-4-neon-high}
         - {label: opus,         kind: native, model: opus}
       # FEAT-987 — exclusive strong-seat list, forwarded to ComplexityPolicy.strong_models.
@@ -52,6 +52,6 @@
       complexity:
         strong_models:
           - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
-          - {canonical_model: kimi-k3, backend: nova, model: moonshotai.kimi-k3}
+          - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
           - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
           - {canonical_model: opus-4, backend: native, model: opus}
