@@ -277,6 +277,25 @@ async def test_load_catalog_uses_current_caller_and_isolates_session_managers(
     assert shared_dm._datasets == {}
 
 
+@pytest.mark.asyncio
+async def test_cross_path_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Independent session managers replay only their caller's visible descriptors."""
+    monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
+    monkeypatch.setenv("TEST_CATALOG_FIN_DSN", "postgresql://readonly@db.local/fin")
+    catalog = DataCatalog(await _build_store(), clearance=_FixedClearance(Confidentiality.CONFIDENTIAL))
+    epson_manager, epson_calls = _recording_manager(monkeypatch, data_catalog=catalog)
+    hisense_manager, hisense_calls = _recording_manager(monkeypatch, data_catalog=catalog)
+
+    assert await epson_manager.load_catalog(CallerScope("epson-user", frozenset({"epson"}))) == ["regions", "sales"]
+    assert await hisense_manager.load_catalog(CallerScope("hisense-user", frozenset({"hisense"}))) == [
+        "ledger",
+        "regions",
+        "sales",
+    ]
+    assert [call[1][0] for call in epson_calls] == ["regions", "sales"]
+    assert [call[1][0] for call in hisense_calls] == ["ledger", "regions", "sales"]
+
+
 def test_dataset_manager_catalog_normalization_and_admin_tool_guards() -> None:
     """Constructor normalizes grants, rejects expose_admin_tools with catalog, and hides load_catalog."""
     grant_dm = DatasetManager(data_catalog=CatalogGrant(categories=["finance"]))

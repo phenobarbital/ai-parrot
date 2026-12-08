@@ -527,6 +527,38 @@ async def test_direct_call_equals_tool_call_and_caller_isolation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cross_path_matrix() -> None:
+    """A tool-path caller cannot reuse a previous direct caller's catalog view."""
+    catalog = await _make_catalog(
+        _table_entry("orders", "public.orders", tenant="epson", confidentiality=Confidentiality.INTERNAL),
+        _table_entry("ledger", "public.ledger", tenant="hisense", confidentiality=Confidentiality.INTERNAL),
+    )
+    toolkit = SQLToolkit(
+        dsn="postgresql://unused",
+        allowed_schemas=["public"],
+        primary_schema="public",
+        data_catalog=catalog,
+    )
+    run_query = AsyncMock(return_value=[{"id": 1}])
+    toolkit._run_query = run_query  # type: ignore[method-assign]
+
+    bind_caller(_pctx("epson-user", "epson"))
+    direct = await toolkit.execute_query("SELECT * FROM public.orders")
+    assert isinstance(direct, QueryExecutionResponse)
+    assert direct.success is True
+
+    execute_tool = {tool.name: tool for tool in toolkit.get_tools()}["db_execute_query"]
+    denied = await execute_tool.execute(
+        query="SELECT * FROM public.orders",
+        _permission_context=_pctx("hisense-user", "hisense"),
+    )
+    assert denied.status == "success"
+    assert isinstance(denied.result, QueryExecutionResponse)
+    assert denied.result.success is False
+    run_query.assert_awaited_once_with("SELECT * FROM public.orders", limit=1000, timeout=30)
+
+
+@pytest.mark.asyncio
 async def test_unqualified_cte_safety_and_fk_filtering() -> None:
     """CTEs are not misqualified, self-referencing/nested CTE bypasses fail closed, and hidden FKs are omitted."""
     catalog = await _make_catalog(
