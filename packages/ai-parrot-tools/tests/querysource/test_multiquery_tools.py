@@ -60,9 +60,7 @@ async def test_nested_foreign_slug_raises_tenant_denied(fake_mq, patched_qs):
 
 
 async def test_inline_run_deepcopies_and_shapes(fake_mq):
-    tk = QuerysourceToolkit(
-        dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL
-    )
+    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL)
     p = {"queries": {"a": {"slug": "epson_field_activity"}}, "Join": []}
     r = await tk.run_multiquery(pipeline=p, conditions={"refresh": True})
     assert "queries" in p and fake_mq["init"]["query"] is not p and fake_mq["init"]["conditions"] == {"refresh": True}
