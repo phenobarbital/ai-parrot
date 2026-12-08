@@ -1150,7 +1150,7 @@ async def test_session_catalog_independent_callers_and_active_tenant_narrowing(
     assert denied_dm._datasets == {}
     assert len(table_calls) == calls_before_denied
 
-    # Default SessionScopeResolver path (no custom app["scope_resolver"]) + session-only fallback.
+    # Default SessionScopeResolver path (no custom app["scope_resolver"]); no request means anonymous.
     plain_app = web.Application()
     plain_req = make_mocked_request("POST", "/api/v1/agents/chat/finance_agent", app=plain_app)
     plain_req["NAV_SESSION"] = SessionData(
@@ -1163,7 +1163,8 @@ async def test_session_catalog_independent_callers_and_active_tenant_narrowing(
         data={"user_id": "session-user-2", "session": {"programs": ["epson", "hisense"], "groups": []}}
     )
     from_session_only = await handler.configure_dataset_manager(session_only, agent)
-    assert set(from_session_only._datasets) == {"epson.sales", "hisense.sales", "regions"}
+    # Without a request the host resolver cannot run, so session claims are never trusted.
+    assert set(from_session_only._datasets) == {"regions"}  # the only public entry
 
     # Broken scope resolver fails closed to anonymous (PUBLIC only).
     class _BrokenResolver:

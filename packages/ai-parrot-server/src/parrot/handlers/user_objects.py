@@ -27,7 +27,6 @@ from parrot.auth.context import _pctx_var
 from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
 from parrot.auth.oauth2.persistence import list_users_integrations
 from parrot.auth.permission import PermissionContext, UserSession
-from parrot.auth.session_identity import resolve_user_id
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.catalog import DataCatalog
 from parrot.datacatalog.models import CatalogGrant
@@ -426,8 +425,8 @@ class UserObjectsHandler:
         Get or create a session-scoped DatasetManager for the user.
 
         When the agent's DatasetManager configures ``data_catalog``, this resolves the trusted
-        server :class:`RequestScope` (via ``scope``, ``get_scope_resolver(request.app)``, or
-        ``request_session``), builds a per-caller :class:`CallerScope`, and hydrates a
+        server :class:`RequestScope` (via ``scope``, ``get_scope_resolver(request.app)``; anonymous
+        without either), builds a per-caller :class:`CallerScope`, and hydrates a
         session-owned DatasetManager from ``view.datasources()`` via
         ``_register_context_datasources`` before any context-profile rejection. The shared
         agent manager is never mutated.
@@ -573,43 +572,6 @@ class UserObjectsHandler:
             for key, value in dict(getattr(agent_dm, attribute, None) or {}).items():
                 own.setdefault(key, value)
 
-    @staticmethod
-    def _scope_from_session(request_session: Any) -> RequestScope:
-        """Derive a fail-closed ``RequestScope`` from server-side session storage."""
-        if request_session is None or not hasattr(request_session, "get"):
-            return EMPTY_SCOPE
-
-        user_id = resolve_user_id(None, request_session)
-        try:
-            userinfo: Any = request_session.get(AUTH_SESSION_OBJECT)
-        except Exception:  # noqa: BLE001 - fail closed if session mapping raises
-            return RequestScope(user_id=user_id, tenant=None, groups=frozenset(), is_superuser=False)
-
-        if not isinstance(userinfo, dict):
-            return RequestScope(user_id=user_id, tenant=None, groups=frozenset(), is_superuser=False)
-
-        programs = userinfo.get("programs")
-        programs_list = [p for p in programs if isinstance(p, str)] if isinstance(programs, (list, tuple)) else []
-
-        groups_raw = userinfo.get("groups")
-        groups = (
-            frozenset(g for g in groups_raw if isinstance(g, str))
-            if isinstance(groups_raw, (list, tuple))
-            else frozenset()
-        )
-
-        superuser_raw = userinfo.get("superuser")
-        is_superuser = superuser_raw if isinstance(superuser_raw, bool) else False
-        tenant = programs_list[0] if len(programs_list) == 1 else None
-
-        return RequestScope(
-            user_id=user_id,
-            tenant=tenant,
-            groups=groups,
-            is_superuser=is_superuser,
-            tenants=frozenset(p for p in programs_list if p),
-        )
-
     async def _resolve_request_scope(
         self,
         request_session: Any,
@@ -631,7 +593,8 @@ class UserObjectsHandler:
                     type(exc).__name__,
                 )
                 return EMPTY_SCOPE
-        return self._scope_from_session(request_session)
+        # Only the host's resolver decides who the caller is; without a request, public entries only.
+        return EMPTY_SCOPE
 
     @staticmethod
     def _extract_roles_from_mapping(mapping: Any) -> set[str]:

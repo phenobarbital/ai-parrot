@@ -1462,7 +1462,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         try:
             dataset_manager = await handler.configure_dataset_manager(
-                request_session, agent, agent_name=agent.name, context=context
+                request_session, agent, agent_name=agent.name, context=context, request=self.request
             )
             # Before any change: a policy that cannot be evaluated must leave the session as it was.
             await self._filter_datasets_for_user(dataset_manager)
@@ -1604,7 +1604,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if not isinstance(agent, PandasAgent):
             return
         user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-            request_session, agent, agent_name=agent.name, context=dataset_context
+            request_session,
+            agent,
+            agent_name=agent.name,
+            context=dataset_context,
+            request=getattr(self, "request", None),
         )
         if user_dataset_manager:
             # PBAC dataset filtering — remove denied datasets before agent receives them

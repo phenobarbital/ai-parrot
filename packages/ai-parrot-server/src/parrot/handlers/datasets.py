@@ -217,12 +217,18 @@ class DatasetManagerHandler(BaseView):
             elif active_context is not None:
                 self.user_objects_handler.set_active_dataset_context(request_session, agent.name, None)
 
-        if context is not None:
+        # A catalog-backed agent has one session manager, the one chat turns use.
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        if context is not None or UserObjectsHandler._resolve_data_catalog(agent_dm) is not None:
             if agent is None:
                 raise KeyError(agent_id)
             self._dataset_catalog = (agent.name, context)
             return await self.user_objects_handler.configure_dataset_manager(
-                await get_session(self.request), agent, agent_name=agent.name, context=context
+                await get_session(self.request),
+                agent,
+                agent_name=agent.name,
+                context=context,
+                request=self.request,
             )
 
         session_key = self.user_objects_handler.get_session_key(agent_id, "dataset_manager")
