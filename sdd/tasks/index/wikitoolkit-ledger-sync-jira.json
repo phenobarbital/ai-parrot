@@ -100,7 +100,7 @@
       "feature_id": "FEAT-986",
       "feature": "wikitoolkit-ledger-sync-jira",
       "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "imports IssueLinkedPayload and calls LedgerService.link_issue from TASK-6202 (ledger/events.py, service.py); imports JiraSyncSettings from TASK-6203 (sdd/config.py); modifies ledger/jira_export.py and test_ledger_jira_export.py created by TASK-6204",
       "assigned_to": null,
       "started_at": "2026-12-08T01:22:08+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6205-jira-export-push.md"
+      "completed_at": "2026-12-08T01:55:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6205-jira-export-push.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6206",
