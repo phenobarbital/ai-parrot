@@ -1,0 +1,340 @@
+"""Resolve catalog rows into immutable per-caller capabilities."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel
+
+from parrot.auth.rls_registry import RlsPredicate
+from parrot.tools.dataset_manager.sources.resolver import ReadOnlyViolation, physical_tables
+from parrot.tools.dataset_manager.sources.rls import inject_rls_sql
+
+from .caller import CallerScope, ClearanceResolver
+from .models import CatalogAccessDenied, CatalogEntry, CatalogGrant, Confidentiality, ResolvedEntry
+from .pg import PgCatalogStore
+from .store import CatalogStore
+
+_DRIVER_ALIASES = {
+    "bq": "bigquery",
+    "elasticsearch": "elastic",
+    "influxdb": "influx",
+    "mariadb": "mysql",
+    "mongodb": "mongo",
+    "opensearch": "elastic",
+    "postgres": "pg",
+    "postgresql": "pg",
+    "sqlserver": "mssql",
+}
+
+
+def _normalize_driver(driver: str) -> str:
+    """Return the canonical, case-insensitive driver identifier."""
+    normalized = driver.strip().lower()
+    return _DRIVER_ALIASES.get(normalized, normalized)
+
+
+def _grant_key(grant: CatalogGrant | None) -> tuple[object, ...]:
+    """Build a stable cache key without relying on mutable Pydantic models."""
+    if grant is None:
+        return (None,)
+    return (
+        tuple(sorted(grant.categories)) if grant.categories is not None else None,
+        tuple(sorted(grant.data_types)) if grant.data_types is not None else None,
+        tuple(sorted(grant.products)) if grant.products is not None else None,
+        tuple(sorted(grant.names)) if grant.names is not None else None,
+        grant.tenant,
+    )
+
+
+def _safe_template_query(sql: str, table: str) -> bool:
+    """Accept only a simple single-table projection before post-query RLS wrapping.
+
+    ``inject_rls_sql`` filters the result of a query. Applying it after a join,
+    projection, nested query, or aggregate could expose cross-tenant information
+    before the predicate runs, so those shapes are denied conservatively.
+    """
+    statement = sql.strip()
+    if statement.endswith(";"):
+        statement = statement[:-1].rstrip()
+    tokens = statement.casefold().split()
+    return tokens == ["select", "*", "from", table.casefold()]
+
+
+class DataCatalog:
+    """Cache source rows, never caller visibility or a resolved view."""
+
+    def __init__(
+        self,
+        store: CatalogStore,
+        *,
+        grant: CatalogGrant | None = None,
+        clearance: ClearanceResolver | None = None,
+        ttl: float = 30.0,
+        authenticated_clearance: Confidentiality = Confidentiality.INTERNAL,
+    ) -> None:
+        """Initialize immutable configuration and caller-neutral row caches."""
+        self.store = store
+        self.grant = grant.model_copy(deep=True) if grant is not None else None
+        self.clearance = clearance
+        self.ttl = float(os.environ.get("DATA_CATALOG_TTL", ttl))
+        configured_clearance = os.environ.get("DATA_CATALOG_DEFAULT_CLEARANCE")
+        if configured_clearance is None:
+            self.authenticated_clearance = Confidentiality(authenticated_clearance)
+        else:
+            try:
+                self.authenticated_clearance = Confidentiality[configured_clearance.strip().upper()]
+            except KeyError as exc:
+                raise ValueError("DATA_CATALOG_DEFAULT_CLEARANCE is not a valid confidentiality level") from exc
+        self._row_cache: dict[tuple[object, ...], tuple[float, tuple[CatalogEntry, ...]]] = {}
+        self._slug_key_cache: tuple[float, frozenset[tuple[str | None, str]]] | None = None
+        self.logger = logging.getLogger(__name__)
+
+    @classmethod
+    def from_config(cls, value: DataCatalog | CatalogGrant | dict | None) -> DataCatalog | None:
+        """Normalize a declarative grant; reject the sentinel here."""
+        if value is None or isinstance(value, cls):
+            return value
+        grant = value.model_copy(deep=True) if isinstance(value, CatalogGrant) else CatalogGrant.model_validate(value)
+        return cls(PgCatalogStore(), grant=grant)
+
+    async def _catalogued_slug_keys(self, now: float) -> frozenset[tuple[str | None, str]]:
+        """Return cached unfiltered slug identities without retaining their rows."""
+        if self._slug_key_cache is not None and self._slug_key_cache[0] > now:
+            return self._slug_key_cache[1]
+
+        rows = await self.store.list(tenants=None, grant=None, include_inactive=True)
+        keys = frozenset(
+            (row.source_tenant, row.payload.slug)
+            for row in rows
+            if row.payload.kind == "query_slug"
+        )
+        self._slug_key_cache = (now + self.ttl, keys)
+        return keys
+
+    async def _rows(
+        self,
+        effective_tenants: frozenset[str],
+        now: float,
+    ) -> tuple[CatalogEntry, ...]:
+        """Load or reuse active, grant-filtered rows for one tenant-set key."""
+        cache_key = (effective_tenants, *_grant_key(self.grant))
+        cached = self._row_cache.get(cache_key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+        rows = await self.store.list(tenants=effective_tenants, grant=self.grant, include_inactive=False)
+        cached_rows = tuple(row.model_copy(deep=True) for row in rows)
+        self._row_cache[cache_key] = (now + self.ttl, cached_rows)
+        return cached_rows
+
+    async def _caller_clearance(self, caller: CallerScope) -> Confidentiality:
+        """Resolve clearance per call, failing closed for anonymous or resolver errors."""
+        if caller.anonymous:
+            return Confidentiality.PUBLIC
+        if self.clearance is None:
+            return self.authenticated_clearance
+        try:
+            return Confidentiality(await self.clearance.clearance(caller))
+        except Exception as exc:  # noqa: BLE001 - a configured resolver must fail closed
+            self.logger.warning("Catalog clearance defaulted to PUBLIC: resolver failed: %s", exc)
+            return Confidentiality.PUBLIC
+
+    async def resolve(self, caller: CallerScope) -> CatalogView:
+        """Intersect grant, tenant, shadowing, active status and per-call clearance."""
+        now = time.monotonic()
+        catalogued_slugs = await self._catalogued_slug_keys(now)
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        if active_tenant is not None and not effective_tenants:
+            return CatalogView((), catalogued_slugs)
+
+        rows = await self._rows(effective_tenants, now)
+        candidates = tuple(
+            row
+            for row in rows
+            if row.is_active
+            and (self.grant is None or self.grant.matches(row))
+            and (row.tenant is None or row.tenant in effective_tenants)
+        )
+        fixed = {(row.tenant, row.name): row for row in candidates if row.tenant is not None}
+        globals_ = tuple(row for row in candidates if row.tenant is None)
+        clearance = await self._caller_clearance(caller)
+        resolved: list[ResolvedEntry] = []
+        multiple_tenants = len(effective_tenants) > 1
+
+        for tenant in sorted(effective_tenants):
+            tenant_rows = sorted(
+                (row for (row_tenant, _), row in fixed.items() if row_tenant == tenant),
+                key=lambda row: row.name,
+            )
+            for row in tenant_rows:
+                if row.confidentiality <= clearance:
+                    exposed_name = f"{tenant}.{row.name}" if multiple_tenants else row.name
+                    resolved.append(ResolvedEntry(entry=row.model_copy(deep=True), tenant=tenant, exposed_name=exposed_name))
+
+        for row in globals_:
+            if row.tenant_key is not None:
+                for tenant in sorted(effective_tenants):
+                    if (tenant, row.name) in fixed:
+                        continue
+                    if row.confidentiality <= clearance:
+                        exposed_name = f"{tenant}.{row.name}" if multiple_tenants else row.name
+                        resolved.append(
+                            ResolvedEntry(entry=row.model_copy(deep=True), tenant=tenant, exposed_name=exposed_name)
+                        )
+                continue
+
+            fully_shadowed = bool(effective_tenants) and all(
+                (tenant, row.name) in fixed for tenant in effective_tenants
+            )
+            if not fully_shadowed and row.confidentiality <= clearance:
+                resolved.append(ResolvedEntry(entry=row.model_copy(deep=True), tenant=None, exposed_name=row.name))
+
+        resolved.sort(key=lambda item: item.exposed_name)
+        return CatalogView(tuple(resolved), catalogued_slugs)
+
+    def invalidate(self) -> None:
+        """Drop row caches after a local mutation."""
+        self._row_cache.clear()
+        self._slug_key_cache = None
+
+
+@dataclass(frozen=True)
+class CatalogView:
+    """Capabilities for one resolved call; hidden slug keys are never serialized."""
+
+    entries: tuple[ResolvedEntry, ...]
+    _catalogued_slugs: frozenset[tuple[str | None, str]] = field(default_factory=frozenset, repr=False)
+
+    def slug(self, slug: str, *, source_tenant: str | None) -> list[ResolvedEntry]:
+        """Return only visible query_slug descriptors in the requested source store."""
+        return [
+            resolved
+            for resolved in self.entries
+            if resolved.entry.payload.kind == "query_slug"
+            and resolved.entry.payload.slug == slug
+            and resolved.entry.source_tenant == source_tenant
+        ]
+
+    def is_catalogued_slug(self, slug: str, *, source_tenant: str | None) -> bool:
+        """Check private global slug membership for migration refusal only."""
+        return (source_tenant, slug) in self._catalogued_slugs
+
+    def tables(self, *, driver: str, connection_env: str | None) -> dict[str, list[ResolvedEntry]]:
+        """Group visible table descriptors by normalized schema.table and connection."""
+        canonical_driver = _normalize_driver(driver)
+        grouped: dict[str, list[ResolvedEntry]] = {}
+        for resolved in self.entries:
+            entry = resolved.entry
+            payload = entry.payload
+            if (
+                payload.kind != "table"
+                or _normalize_driver(payload.driver) != canonical_driver
+                or entry.connection_env != connection_env
+            ):
+                continue
+            grouped.setdefault(payload.table.lower(), []).append(resolved)
+        return grouped
+
+    def authorize_sql(
+        self,
+        sql: str,
+        *,
+        driver: str,
+        dialect: str,
+        connection_env: str | None,
+    ) -> str:
+        """Authorize all physical tables and force safe tenant predicates before execution."""
+        statement = sql.strip()
+        if ";" in statement.rstrip(";"):
+            raise CatalogAccessDenied("SQL denied by data catalog: multiple statements are not allowed")
+        try:
+            extracted = physical_tables(sql, dialect)
+        except ReadOnlyViolation as exc:
+            raise CatalogAccessDenied("SQL denied by data catalog: query could not be authorized") from exc
+        except Exception as exc:  # noqa: BLE001 - parser errors vary by dialect
+            raise CatalogAccessDenied("SQL denied by data catalog: query could not be authorized") from exc
+        if not extracted:
+            raise CatalogAccessDenied("SQL denied by data catalog: query has no catalogued physical table")
+
+        available = self.tables(driver=driver, connection_env=connection_env)
+        matched: dict[str, list[ResolvedEntry]] = {}
+        for raw_table in extracted:
+            parts = raw_table.lower().split(".")
+            if len(parts) > 2:
+                raise CatalogAccessDenied("SQL denied by data catalog: database-qualified tables are not allowed")
+            if len(parts) == 2:
+                table = ".".join(parts)
+                matches = available.get(table)
+            else:
+                table = parts[0]
+                candidates = [name for name in available if name == table or name.rsplit(".", 1)[-1] == table]
+                if len(candidates) != 1:
+                    matches = None
+                else:
+                    table = candidates[0]
+                    matches = available[table]
+            if not matches:
+                raise CatalogAccessDenied("SQL denied by data catalog: query references an unauthorized table")
+            matched[table] = matches
+
+        predicates: list[RlsPredicate] = []
+        for table, matches in matched.items():
+            if any(item.entry.tenant_key is None for item in matches):
+                continue
+            tenant_keys = {item.entry.tenant_key for item in matches}
+            if len(tenant_keys) != 1 or not _safe_template_query(sql, table):
+                raise CatalogAccessDenied("SQL denied by data catalog: tenant isolation is unsafe for this query shape")
+            tenant_key = tenant_keys.pop()
+            if tenant_key is None or not tenant_key.replace("_", "").isalnum() or tenant_key[0].isdigit():
+                raise CatalogAccessDenied("SQL denied by data catalog: tenant predicate is invalid")
+            tenants = sorted({item.tenant for item in matches if item.tenant is not None})
+            if not tenants:
+                raise CatalogAccessDenied("SQL denied by data catalog: tenant predicate has no values")
+            predicates.append(
+                RlsPredicate(
+                    table=table,
+                    sql_predicate=f"{tenant_key} IN (:p0)",
+                    bound_params={"p0": tenants},
+                )
+            )
+
+        authorized_sql, _ = inject_rls_sql(sql, dialect, predicates)
+        return authorized_sql
+
+    def datasources(self) -> list[BaseModel]:
+        """Copy visible descriptors, resolve env DSNs and add tenant/provenance metadata."""
+        datasources: list[BaseModel] = []
+        for resolved in sorted(self.entries, key=lambda item: item.exposed_name):
+            entry = resolved.entry
+            payload = entry.payload.model_copy(deep=True)
+            updates: dict[str, object] = {"name": resolved.exposed_name}
+
+            if entry.connection_env is not None:
+                dsn = os.environ.get(entry.connection_env)
+                if dsn is None:
+                    logging.getLogger(__name__).warning(
+                        "Catalog datasource skipped because environment variable %s is unset",
+                        entry.connection_env,
+                    )
+                    continue
+                if "dsn" in type(payload).model_fields:
+                    updates["dsn"] = dsn
+
+            if entry.tenant_key is not None and resolved.tenant is not None and "permanent_filter" in type(payload).model_fields:
+                permanent_filter = dict(getattr(payload, "permanent_filter", None) or {})
+                permanent_filter[entry.tenant_key] = resolved.tenant
+                updates["permanent_filter"] = permanent_filter
+
+            metadata = dict(payload.metadata or {})
+            metadata["catalog_entry_id"] = entry.entry_id
+            metadata["catalog_tenant"] = resolved.tenant
+            updates["metadata"] = metadata
+            datasources.append(payload.model_copy(deep=True, update=updates))
+
+        return datasources
