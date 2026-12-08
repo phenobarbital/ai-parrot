@@ -23,6 +23,7 @@ Part of FEAT-105 — databasetoolkit-clash.
 Part of FEAT-136 — database-toolkit-parity.
 Part of FEAT-988 — data-catalog.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -274,9 +275,7 @@ class DatabaseQueryToolkit(AbstractToolkit):
         try:
             language = _resolve_query_language(driver)
         except ValueError as exc:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: unsupported driver {driver!r}"
-            ) from exc
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: unsupported driver {driver!r}") from exc
         if language != QueryLanguage.SQL:
             raise CatalogAccessDenied(
                 f"{type(self).__name__} denied: non-SQL driver {driver!r} is not allowed under a data catalog"
@@ -284,9 +283,7 @@ class DatabaseQueryToolkit(AbstractToolkit):
         canonical = normalize_driver(driver)
         dialect = driver_to_dialect(canonical)
         if dialect is None:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: unsupported SQL dialect for driver {driver!r}"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: unsupported SQL dialect for driver {driver!r}")
         return canonical, dialect
 
     @staticmethod
@@ -365,9 +362,7 @@ class DatabaseQueryToolkit(AbstractToolkit):
 
         if query is not None:
             if not candidate_envs:
-                raise CatalogAccessDenied(
-                    f"{type(self).__name__} denied: query references an unauthorized table"
-                )
+                raise CatalogAccessDenied(f"{type(self).__name__} denied: query references an unauthorized table")
             matched: list[tuple[str | None, str]] = []
             last_denied: CatalogAccessDenied | None = None
             for env in candidate_envs:
@@ -400,9 +395,7 @@ class DatabaseQueryToolkit(AbstractToolkit):
         if table is not None:
             table_key = table.strip()
             matching_envs = [
-                env
-                for env in candidate_envs
-                if table_key in view.tables(driver=canonical, connection_env=env)
+                env for env in candidate_envs if table_key in view.tables(driver=canonical, connection_env=env)
             ]
             if not matching_envs:
                 raise CatalogAccessDenied(

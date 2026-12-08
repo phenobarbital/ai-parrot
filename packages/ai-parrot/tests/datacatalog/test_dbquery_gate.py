@@ -438,7 +438,13 @@ async def test_dbquery_gate(monkeypatch: pytest.MonkeyPatch) -> None:
         await toolkit._gate("pg", None, None)
 
     single_env_catalog = await _make_catalog(
-        _table_entry("orders", "public.orders", tenant="epson", confidentiality=Confidentiality.INTERNAL, connection_env="SALES_DSN"),
+        _table_entry(
+            "orders",
+            "public.orders",
+            tenant="epson",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="SALES_DSN",
+        ),
     )
     single_tk = DatabaseQueryToolkit(data_catalog=single_env_catalog)
     assert await single_tk._gate("pg", None, None) == (None, {"dsn": sales_dsn})
@@ -534,7 +540,9 @@ async def test_no_catalog_denies_and_trusted_preserves_lifecycle() -> None:
     assert pg_source.resolve_calls[-1] == explicit_creds
     assert pg_source.test_connection_calls[-1] == explicit_creds
 
-    exec_res = await trusted_tk.execute_database_query("pg", "SELECT * FROM public.anything", credentials=explicit_creds)
+    exec_res = await trusted_tk.execute_database_query(
+        "pg", "SELECT * FROM public.anything", credentials=explicit_creds
+    )
     assert isinstance(exec_res, QueryResult)
     assert pg_source.query_calls[-1][0] == explicit_creds
 
