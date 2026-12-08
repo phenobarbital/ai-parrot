@@ -175,6 +175,24 @@ def _seed_worktree(clone: Path) -> None:
     )
 
 
+def _seed_worktree_brief_index(clone: Path) -> None:
+    """``_seed_worktree`` plus the per-brief index ``/sdd-done`` passes to ``close_resolved_issues`` for a brief."""
+    _seed_worktree(clone)
+    index = {
+        "feature": SLUG,
+        "feature_id": "BRIEF-KEY-1",
+        "spec": f"sdd/briefs/{SLUG}.brief.md",
+        "type": "brief",
+        "base_branch": "dev",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "completed_at": None,
+        "tasks": [],  # no task links a ledger issue: the helper reports nothing to close
+    }
+    path = clone / f".parrot/worktrees/feat-{FEAT}-{SLUG}/sdd/briefs/{SLUG}.index.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+
+
 def _seed_base_fix(clone: Path) -> None:
     """``_seed_worktree`` plus a later fix on origin/dev (the clone's HEAD) that the worktree does not have yet."""
     _seed_worktree(clone)
@@ -407,7 +425,14 @@ SCENARIOS: dict[str, Scenario] = {
     "backfill_taxonomy": Scenario(prepare=_seed_feature),
     "brief_meta": Scenario(
         prepare=_seed_brief,
-        placeholders={"<brief.md>": "<repo>/brief.md", "<tasks.json>": "<repo>/tasks.json", "<wt>": "<repo>/wt"},
+        placeholders={
+            "<brief.md>": "<repo>/brief.md",
+            "<tasks.json>": "<repo>/tasks.json",
+            "<wt>": "<repo>/wt",
+            "<severity>": "minor",  # a ledger-sourced brief's `--max-severity <severity> --kind <kind>`
+            "<kind>": "tech_debt",
+        },
+        prose=("write-index",),  # sdd-fix: "one `--kind <kind>` per issue kind to `parrot sdd brief write-index`"
     ),
     "cache_test_contract": Scenario(prepare=_seed_feature),
     "check_e2e_closeout": Scenario(
@@ -426,8 +451,9 @@ SCENARIOS: dict[str, Scenario] = {
         placeholders={"<wt>": "<repo>/wt", "<slug>": "demo"},  # the brief index is `<wt>/sdd/briefs/demo.index.json`
     ),
     "close_resolved_issues": Scenario(
-        prepare=_seed_worktree,
+        prepare=_seed_worktree_brief_index,  # sdd-done documents both the per-spec and the per-brief index
         expect_exit=_ANY_CLEAN,  # shells out to `wikitoolkit ledger close`; a bare ledger is a clean refusal
+        placeholders={"<claim_actor>": "agent:sdd-brief"},  # the brief's `claim_actor`, passed as `--actor`
         prose=("--worktree <worktree>",),
     ),
     "close_task": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN, prose=('always writes status "done"',)),
