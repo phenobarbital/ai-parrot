@@ -910,6 +910,194 @@ class TestComplexityDispatchAdmission:
 
         assert eligible == set(), "a missing assessment must fail closed (empty set), never None (unrestricted)"
 
+    async def test_plan_blocks_standard_when_only_strong_seats(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-987 AC6: a standard task with no plain seat gets standard_seat_unavailable."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol")],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_mixed(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            if task.task_id == "TASK-0001":
+                return assessment.model_copy(update={"classification": "complex"})
+            return assessment
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(engine, "_compute_assessment", compute_mixed)
+            plan = await engine.plan("demo", str(worktree))
+
+        planned_tasks = {task.task_id: task for chunk in plan.chunks for task in chunk.tasks}
+        assert "TASK-0001" in planned_tasks
+        assert planned_tasks["TASK-0001"].seat_label == "strong"
+        assert "TASK-0002" not in planned_tasks
+        assert "TASK-0003" not in planned_tasks
+
+        blocks_by_task = {block.task_id: block for block in plan.routing_blocks}
+        assert set(blocks_by_task) == {"TASK-0002", "TASK-0003"}
+        for task_id in ("TASK-0002", "TASK-0003"):
+            assert blocks_by_task[task_id].code == "standard_seat_unavailable"
+            assert blocks_by_task[task_id].details["classification"] == "standard"
+
+    async def test_plan_never_assigns_standard_to_strong_seat(self, git_sandbox_feature, noop_probe):
+        """FEAT-987 AC5: in a mixed roster a standard task lands on a plain seat."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+                RosterSeat(label="plain", backend="nova", model="qwen"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+        plan = await engine.plan("demo", str(worktree))
+
+        planned_tasks = [task for chunk in plan.chunks for task in chunk.tasks]
+        assert len(planned_tasks) == 3
+        assert plan.routing_blocks == []
+        for task in planned_tasks:
+            assert plan.assessments[task.task_id].classification == "standard"
+            assert task.seat_label == "plain"
+
+    async def test_retry_labels_standard_excludes_strong_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-987 AC7: standard retries are restricted to plain seats; None without strong models."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        seats = [
+            RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+            RosterSeat(label="plain-a", backend="nova", model="qwen"),
+            RosterSeat(label="plain-b", backend="google-compat", model="gemini"),
+        ]
+        restricted_roster = RosterConfig(
+            seats=seats,
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        restricted_engine = SddCoderEngine(
+            roster=restricted_roster, probe=noop_probe, worktree_base_path=str(base_path)
+        )
+        plan_restricted = await restricted_engine.plan("demo", str(worktree))
+        ctx = await restricted_engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        planned_std = next(task for chunk in plan_restricted.chunks for task in chunk.tasks)
+
+        labels = await restricted_engine._eligible_retry_labels(ctx, planned_std)  # noqa: SLF001
+        assert labels == {"plain-a", "plain-b"}
+        assert "strong" not in labels
+
+        # End-to-end check: a failed standard attempt with only a strong seat remaining never retries on it.
+        builder = fake_builder_factory({"nova": "fail"})
+        single_plain_roster = RosterConfig(
+            seats=[
+                RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+                RosterSeat(label="plain-a", backend="nova", model="qwen"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        single_plain_engine = SddCoderEngine(
+            roster=single_plain_roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await single_plain_engine.plan("demo", str(worktree))
+        job = await single_plain_engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await single_plain_engine.wait(job.job_id, 5)
+        assert result.tasks[0].outcome == "failed"
+        assert len(result.tasks[0].attempts) == 1
+        assert "codex" not in builder.dispatchers
+        assert "standard_seat_unavailable" in result.tasks[0].diagnostics
+
+        # Empty ComplexityPolicy keeps unrestricted (None) retry behavior (AC3).
+        unrestricted_roster = RosterConfig(seats=seats, complexity=ComplexityPolicy())
+        unrestricted_engine = SddCoderEngine(
+            roster=unrestricted_roster, probe=noop_probe, worktree_base_path=str(base_path)
+        )
+        plan_unrestricted = await unrestricted_engine.plan("demo", str(worktree))
+        planned_unrestricted = next(task for chunk in plan_unrestricted.chunks for task in chunk.tasks)
+        assert await unrestricted_engine._eligible_retry_labels(ctx, planned_unrestricted) is None  # noqa: SLF001
+
+    async def test_run_attempt_refuses_standard_on_strong_seat(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-987 AC8: dispatch admission refuses a standard task on a strong seat."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        roster = RosterConfig(
+            seats=[RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol")],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(
+            roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+        )
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(engine, "_compute_assessment", compute_complex)
+            plan = await engine.plan("demo", str(worktree))
+        engine._plan_cache["FEAT-549"] = _force_classification(plan, "TASK-0001", "standard")  # noqa: SLF001
+
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task_result = result.tasks[0]
+        assert task_result.outcome == "failed"
+        assert len(task_result.attempts) == 1
+        assert task_result.attempts[0].error_class == "standard_seat_unavailable"
+        assert "standard_seat_unavailable" in task_result.diagnostics
+        assert builder.dispatchers == {}, "the strong seat's dispatcher must never have been constructed"
+        assert not Path(task_result.worktree_path).exists(), "no sub-worktree may be created on admission refusal"
+
+    async def test_prepare_native_refuses_standard_on_strong_seat(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-987 AC8: native preparation refuses a standard task on a native strong seat."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[RosterSeat(label="opus", kind="native", model="opus")],
+            complexity=ComplexityPolicy(
+                strong_models=(StrongModelIdentity(canonical_model="opus-4", backend="native", model="opus"),)
+            ),
+        )
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(engine, "_compute_assessment", compute_complex)
+            plan = await engine.plan("demo", str(worktree))
+        engine._plan_cache["FEAT-549"] = _force_classification(plan, "TASK-0001", "standard")  # noqa: SLF001
+
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.prepare_native("demo", str(worktree), "TASK-0001")
+
+        assert excinfo.value.code == "standard_seat_unavailable"
+        pool_dir = base_path / f"{feature_branch}--pool"
+        assert not pool_dir.exists() or list(pool_dir.iterdir()) == []
+
 
 class TestDurableRootGuard:
     def test_root_under_worktree_base_raises(self, tmp_path):

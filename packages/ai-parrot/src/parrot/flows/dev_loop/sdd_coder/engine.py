@@ -132,7 +132,13 @@ from parrot.flows.dev_loop.sdd_coder.complexity import (
     ComplexityContractError,
     evaluate_complexity,
 )
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, RosterProbe, available_seats, eligible_seats
+from parrot.flows.dev_loop.sdd_coder.roster import (
+    ChunkAssigner,
+    RosterProbe,
+    available_seats,
+    eligible_seats,
+    is_strong_seat,
+)
 from parrot.flows.dev_loop.sdd_coder.pool import effective_key, ExecutionPool, roster_fingerprint, SeatBusyError
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.telemetry import (
@@ -2088,11 +2094,23 @@ class SddCoderEngine:
                         ComplexityBlock(
                             task_id=task_ref.id,
                             assessment_id=assessment.assessment_id,
-                            code="complex_model_unavailable",
-                            message=f"No eligible seats available for {assessment.classification} task {task_ref.id}",
+                            code=(
+                                "standard_seat_unavailable"
+                                if assessment.classification == "standard"
+                                else "complex_model_unavailable"
+                            ),
+                            message=(
+                                f"No eligible plain seats available for standard task {task_ref.id}"
+                                if assessment.classification == "standard"
+                                else f"No eligible seats available for {assessment.classification} task {task_ref.id}"
+                            ),
                             details={
                                 "classification": assessment.classification,
-                                "required_models": [sm.canonical_model for sm in self.roster.complexity.strong_models],
+                                "required_models": (
+                                    []
+                                    if assessment.classification == "standard"
+                                    else [sm.canonical_model for sm in self.roster.complexity.strong_models]
+                                ),
                             },
                         )
                     )
@@ -2318,7 +2336,7 @@ class SddCoderEngine:
             # `_select_retry_seat` search the full, unrestricted roster
             # (issue:e01c03baf493).
             return set()
-        if assessment.classification not in ("complex", "unknown"):
+        if assessment.classification not in ("complex", "unknown") and not self.roster.complexity.strong_models:
             return None
         seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
         return {s.label for s in eligible_seats(assessment, seats, self.roster.complexity)}
@@ -2546,6 +2564,13 @@ class SddCoderEngine:
                 )
             model = seat.model
         else:
+            if is_strong_seat(seat, self.roster.complexity):
+                raise CoderFailure(
+                    "standard_seat_unavailable",
+                    f"native seat {seat.label!r} is a strong seat and cannot serve standard task {task_id}",
+                    task_id=task_id,
+                    assessment_id=assessment_id,
+                )
             model = seat.model or "haiku"
 
         # FEAT-709 parity: a prior native attempt whose task-tier gate went red seeds this one --
@@ -3957,6 +3982,17 @@ class SddCoderEngine:
                         f"eligible for {assessment.classification} task {task.task_id}",
                         task_id=task.task_id,
                     )
+            if (
+                assessment is not None
+                and assessment.classification == "standard"
+                and is_strong_seat(seat, self.roster.complexity)
+            ):
+                raise CoderFailure(
+                    "standard_seat_unavailable",
+                    f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is a strong seat "
+                    f"and cannot serve standard task {task.task_id}",
+                    task_id=task.task_id,
+                )
 
             # Code-review fix (FEAT-549, IMPORTANT): sub-worktree creation and dispatcher
             # construction used to happen BEFORE this try block — a `git worktree add`
@@ -4092,6 +4128,11 @@ class SddCoderEngine:
             except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
                 self.logger.warning("settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True)
             raise
+        except CoderFailure as exc:
+            error = f"{exc.code}: {exc.message}"
+            collector.error = error
+            collector.error_class = exc.code
+            self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
         except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
             # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
             # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
@@ -4831,12 +4872,19 @@ class SddCoderEngine:
                 remaining_seats = (
                     [candidate for candidate in pool.seats if candidate.label in remaining] if pool is not None else []
                 )
+                cached_plan = self._plan_cache.get(
+                    f"{ctx.feature_id}:{execution_id}" if execution_id else ctx.feature_id
+                )
+                cached_assessment = cached_plan.assessments.get(task.task_id) if cached_plan is not None else None
+                no_retry_code = (
+                    "standard_seat_unavailable"
+                    if cached_assessment is not None and cached_assessment.classification == "standard"
+                    else "complex_model_unavailable"
+                )
                 if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
-                    no_retry_error = (
-                        f"complex_model_unavailable: MCP-only retry ladder has no eligible seat for {task.task_id}"
-                    )
+                    no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
                 else:
-                    no_retry_error = f"complex_model_unavailable: no eligible retry seat for {task.task_id}"
+                    no_retry_error = f"{no_retry_code}: no eligible retry seat for {task.task_id}"
                 rec = rec.model_copy(
                     update={"error": f"{rec.error}\n{no_retry_error}" if rec.error else no_retry_error}
                 )
