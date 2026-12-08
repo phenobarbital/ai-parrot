@@ -879,6 +879,24 @@ tests:
 - packages/ai-parrot/tests/bots/database/test_sql_toolkit_methods.py
 - packages/ai-parrot/tests/bots/database/test_database_agent.py
 - packages/ai-parrot/tests/tools/dataset_manager/test_replay_datasources.py
+- packages/ai-parrot-semantic/tests/accounting/test_runtime.py
+- packages/ai-parrot-server/tests/integration/test_linked_surfaces_e2e.py
+- packages/ai-parrot-tools/tests/querysource/test_build_linked_dashboard_tool.py
+- packages/ai-parrot-tools/tests/querysource/test_build_linked_python_transform.py
+- packages/ai-parrot-tools/tests/querysource/test_build_linked_surface_tool.py
+- packages/ai-parrot-tools/tests/querysource/test_components_validate.py
+- packages/ai-parrot-tools/tests/querysource/test_dashboard_widget_model.py
+- packages/ai-parrot-tools/tests/querysource/test_materialize_widget_roundtrip.py
+- packages/ai-parrot-tools/tests/querysource/test_querysource_config.py
+- packages/ai-parrot-tools/tests/querysource/test_registry_and_integration.py
+- packages/ai-parrot-tools/tests/querysource/test_toolkit_core.py
+- packages/ai-parrot-tools/tests/querysource/test_toolkit_tenant.py
+- packages/ai-parrot/tests/integration/bots/database/test_feat_172_no_regression.py
+- packages/ai-parrot/tests/tools/databasequery/test_integration.py
+- packages/ai-parrot/tests/tools/databasequery/test_toolkit.py
+- packages/ai-parrot/tests/tools/databasequery/test_toolkit_abstracttoolkit_contract.py
+- packages/ai-parrot/tests/tools/databasequery/test_toolkit_ddl_guard.py
+- packages/ai-parrot/tests/unit/bots/database/test_compute_active_tools.py
 markers: none
 
 ### Test Data / Fixtures
@@ -1150,10 +1168,9 @@ Verified against: `dc8a4dca6a` (origin/dev)
 | `policies/datasets/catalog-clearance.yaml` | CREATE | — | — | — |
 | `wiki/tools/data-catalog.md` | CREATE | — | — | — |
 
-The first ten test files in the Validation Contract are CREATE. The seven existing regression test files
-(from `packages/ai-parrot-tools/tests/querysource/test_catalog.py` through
-`packages/ai-parrot/tests/tools/dataset_manager/test_replay_datasources.py`) are MODIFY: preserve their
-existing coverage. The files touched by Module 12 are found at task time with
+The first ten test files in the Validation Contract are CREATE. All remaining listed regression test
+files already exist and are MODIFY: preserve their coverage. The additional regression paths were
+enumerated from M12 constructor sites during task decomposition. The files touched by Module 12 are found at task time with
 `grep -rlE "(PostgresToolkit|SQLToolkit|BigQueryToolkit|QuerysourceToolkit|DatabaseQueryToolkit)\(" packages/*/tests examples`.
 
 ---
@@ -1419,3 +1436,4 @@ Summary: **11** confirmed (4 in part) · **1** rejected in part (S9) · **1** es
 | 0.2 | 2026-12-08 | Jesus Lara | Owner answers to Q2–Q6: semantic layer trusted, slug tenant = `program_slug`, Pg store in core, fixed clearance without PBAC |
 
 | 0.3 | 2026-12-08 | Codex, owner-authorized | Reconcile M8/M13 ladder classifications with required new files; distinguish new validation tests from existing regression tests. No implementation scope change. |
+| 0.4 | 2026-12-08 | Codex, owner-authorized | Include the 18 existing M12 regression files discovered during decomposition in the Validation Contract. |
