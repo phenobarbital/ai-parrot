@@ -1033,6 +1033,37 @@ class TestComplexityDispatchAdmission:
         planned_unrestricted = next(task for chunk in plan_unrestricted.chunks for task in chunk.tasks)
         assert await unrestricted_engine._eligible_retry_labels(ctx, planned_unrestricted) is None  # noqa: SLF001
 
+    async def test_standard_failure_has_no_native_handoff(self, git_sandbox_feature, noop_probe):
+        """FEAT-987: a failed standard task fails with its attempt kept, even with a plain native seat left."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+                RosterSeat(label="plain", backend="nova", model="qwen"),
+                RosterSeat(label="haiku", kind="native", model="haiku"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "fail"}),
+        )
+        await engine.plan("demo", str(worktree))
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task_result = result.tasks[0]
+        assert task_result.outcome == "failed"
+        assert task_result.native_retry is None
+        assert len(task_result.attempts) == 1
+        assert "standard_seat_unavailable" in task_result.diagnostics
+
     async def test_run_attempt_refuses_standard_on_strong_seat(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-987 AC8: dispatch admission refuses a standard task on a strong seat."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature

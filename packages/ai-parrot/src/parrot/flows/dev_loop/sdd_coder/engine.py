@@ -4827,8 +4827,17 @@ class SddCoderEngine:
             # additionally restricted to `eligible_labels` when given.
             retry = await self._select_retry_seat(pool, seat.label, tried_seats, eligible_labels=eligible_labels)
             if retry is None and eligible_labels is not None:
-                native_retry_seat = await self._select_native_retry_seat(
-                    pool, tried_seats, eligible_labels=eligible_labels
+                cached_plan = self._plan_cache.get(
+                    f"{ctx.feature_id}:{execution_id}" if execution_id else ctx.feature_id
+                )
+                cached_assessment = cached_plan.assessments.get(task.task_id) if cached_plan is not None else None
+                is_standard = cached_assessment is not None and cached_assessment.classification == "standard"
+                # FEAT-987: the native handoff is for restricted tasks only. A standard task has none:
+                # `_assessment_for` below raises once a sibling merge moves HEAD, losing the attempt record.
+                native_retry_seat = (
+                    None
+                    if is_standard
+                    else await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels)
                 )
                 if native_retry_seat is not None:
                     assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
@@ -4860,7 +4869,7 @@ class SddCoderEngine:
                         diagnostics=rec.error,
                         development_output=out,
                     )
-                # Restricted task, no eligible retry seat left: make the block
+                # No eligible retry seat left: make the block
                 # explicit rather than silently falling through with attempt
                 # 1's unrelated dispatch error as the only diagnostic (spec:
                 # "if none exists return a visible blocked/failed result with
@@ -4872,15 +4881,7 @@ class SddCoderEngine:
                 remaining_seats = (
                     [candidate for candidate in pool.seats if candidate.label in remaining] if pool is not None else []
                 )
-                cached_plan = self._plan_cache.get(
-                    f"{ctx.feature_id}:{execution_id}" if execution_id else ctx.feature_id
-                )
-                cached_assessment = cached_plan.assessments.get(task.task_id) if cached_plan is not None else None
-                no_retry_code = (
-                    "standard_seat_unavailable"
-                    if cached_assessment is not None and cached_assessment.classification == "standard"
-                    else "complex_model_unavailable"
-                )
+                no_retry_code = "standard_seat_unavailable" if is_standard else "complex_model_unavailable"
                 if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
                     no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
                 else:
