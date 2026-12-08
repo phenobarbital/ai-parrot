@@ -160,9 +160,7 @@ def test_cli_push_dry_run_text_and_json(service: LedgerService, monkeypatch: pyt
     assert close_only_result.output == "Nothing to do.\n"
 
 
-def test_cli_push_nothing_pending_never_builds_writer(
-    service: LedgerService, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_push_nothing_pending_never_builds_writer(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip Jira writer construction when the selected issue needs no action."""
     issue_id = _seed(service)["a"]
     asyncio.run(service.close_issue(issue_id, "done", "agent:test"))
@@ -179,9 +177,7 @@ def test_cli_push_nothing_pending_never_builds_writer(
     assert result.output == "Nothing to do.\n"
 
 
-def test_cli_push_nothing_pending_json_is_a_report(
-    service: LedgerService, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_push_nothing_pending_json_is_a_report(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
     """Render a valid empty PushReport as JSON for a no-op selection."""
     issue_id = _seed(service)["a"]
     asyncio.run(service.close_issue(issue_id, "done", "agent:test"))
