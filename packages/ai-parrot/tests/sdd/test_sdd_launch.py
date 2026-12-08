@@ -78,8 +78,7 @@ async def test_experience_namespace_install(tmp_path: Path) -> None:
 
     install_sdd_integration(tmp_path, **install_options)
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    expected_store = str((tmp_path / ".parrot" / "experience").resolve())
-    assert config["namespaces"]["experience"] == {"store": expected_store}
+    assert config["namespaces"]["experience"] == {"store": ".parrot/experience"}
 
     stable = config_path.read_bytes()
     install_sdd_integration(tmp_path, **install_options)

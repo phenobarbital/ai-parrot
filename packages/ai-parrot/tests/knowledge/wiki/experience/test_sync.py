@@ -438,8 +438,8 @@ async def test_rotation_splits_a_previously_sealed_over_cap_segment(
     assert await ExperienceIndex(plane).rebuild() == 3
 
 
-def test_register_namespace_absolute(tmp_path: Path) -> None:
-    """Register the primary absolute store from an external linked worktree."""
+def _linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """Build a primary checkout and an external linked worktree of it; return ``(primary, external)``."""
     primary = tmp_path / "primary"
     external = tmp_path / "external-worktree"
     gitdir = primary / ".git" / "worktrees" / "external"
@@ -447,8 +447,14 @@ def test_register_namespace_absolute(tmp_path: Path) -> None:
     external.mkdir()
     (external / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
     (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (primary / ".parrot").mkdir()
+    return primary, external
+
+
+def test_register_namespace_is_repository_relative(tmp_path: Path) -> None:
+    """Register a machine-independent store from an external linked worktree, preserving the config."""
+    primary, external = _linked_worktree(tmp_path)
     config_path = primary / ".parrot" / "wiki.json"
-    config_path.parent.mkdir(parents=True)
     config_path.write_text(
         json.dumps(
             {
@@ -463,11 +469,62 @@ def test_register_namespace_absolute(tmp_path: Path) -> None:
     assert sync.register_namespace(external)
     assert not sync.register_namespace(external)
 
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    raw = config_path.read_text(encoding="utf-8")
+    config = json.loads(raw)
     assert config["wiki_name"] == "preserved"
     assert config["custom"] == {"preserve": True}
     assert config["namespaces"]["other"] == {"store": "/srv/other"}
-    assert config["namespaces"]["experience"] == {"store": str((primary / ".parrot" / "experience").resolve())}
+    assert config["namespaces"]["experience"] == {"store": ".parrot/experience"}
+    assert str(tmp_path) not in raw
+
+
+@pytest.mark.parametrize("stale", ["own", "foreign"])
+def test_register_namespace_rewrites_machine_path(tmp_path: Path, stale: str) -> None:
+    """Rewrite the absolute store an older installer wrote, here or on another machine."""
+    primary, _ = _linked_worktree(tmp_path)
+    store = (
+        primary.resolve() / ".parrot" / "experience"
+        if stale == "own"
+        else Path("/home/someone/repo/.parrot/experience")
+    )
+    config_path = primary / ".parrot" / "wiki.json"
+    config_path.write_text(
+        json.dumps({"namespaces": {"experience": {"store": str(store), "weight": 0.5}}}), encoding="utf-8"
+    )
+
+    assert sync.register_namespace(primary)
+    assert not sync.register_namespace(primary)
+
+    entry = json.loads(config_path.read_text(encoding="utf-8"))["namespaces"]["experience"]
+    assert entry == {"store": ".parrot/experience", "weight": 0.5}
+
+
+def test_register_namespace_keeps_custom_store(tmp_path: Path) -> None:
+    """Leave an experience store the user pointed elsewhere untouched."""
+    primary, _ = _linked_worktree(tmp_path)
+    custom = tmp_path / "shared-lessons"
+    custom.mkdir()
+    config_path = primary / ".parrot" / "wiki.json"
+    before = json.dumps({"namespaces": {"experience": {"store": str(custom)}}})
+    config_path.write_text(before, encoding="utf-8")
+
+    assert not sync.register_namespace(primary)
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_relative_store_resolves_to_primary_from_worktree(tmp_path: Path) -> None:
+    """A linked worktree resolves the relative store against the primary checkout that holds it."""
+    from parrot.knowledge.wiki.project import resolve_entry_base
+
+    primary, external = _linked_worktree(tmp_path)
+    (primary / ".parrot" / "experience").mkdir()
+
+    assert resolve_entry_base("repo", external, sync.EXPERIENCE_STORE) == primary.resolve()
+    assert resolve_entry_base("repo", primary, sync.EXPERIENCE_STORE) == primary
+    assert resolve_entry_base("repo", external, "../sibling") == external
+    assert resolve_entry_base("repo", external) == external
+    (external / ".parrot" / "experience").mkdir(parents=True)
+    assert resolve_entry_base("repo", external, sync.EXPERIENCE_STORE) == external
 
 
 @pytest.mark.asyncio
