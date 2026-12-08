@@ -487,3 +487,13 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Claude (`/sdd-fix`) | Initial spec from `issue:95aadeff7ce0` |
+
+### Amendment 2026-12-08 — review follow-ups (owner request: "fix all issues starting from the critical")
+
+- `issue:765cbaf5acd3`: when the launcher refuses `--host google` over configured network domains, the agy
+  `/sdd-brief` and `/sdd-fix` twins run the same command once without `--host google` (a Claude worker, which
+  enforces the domains). D2 and AC4 keep `--host google` as the first attempt. No launcher code changes.
+- `issue:55f328d99b04`: agy `/sdd-task` and `sdd-autopilot` launches also use `--host google`, with the same fallback.
+- `issue:bafcd461ab48`: the third `/sdd-fix` launch site is pinned by a test.
+- `issue:5bdb1a52331f`: D1 gains a second declared replacement (the background-command note). The Claude command
+  is unchanged.

@@ -281,7 +281,8 @@ git worktree add -b feat-<FEAT-ID>-<slug> \
 
    Or manually:
      cd "$WORKTREES_DIR/feat-071-jira-oauth"
-     parrot sdd launch worker <FEAT-ID>
+     parrot sdd launch worker <FEAT-ID> --host google
+     # refused for network domain restrictions? run it without --host google (Claude worker, enforces them)
 ```
 
 ---
@@ -728,7 +729,8 @@ claude --agent sdd-autopilot --verbose
 
 # Run worker + reviewer only
 cd "$WORKTREES_DIR/feat-071-jira-oauth"
-parrot sdd launch worker <FEAT-ID>
+# refused for network domain restrictions? drop --host google (Claude worker, enforces them)
+parrot sdd launch worker <FEAT-ID> --host google
 claude --agent code-reviewer -p "Review feat-071"
 
 # Human reviews code, then:

@@ -11,6 +11,8 @@ _TWIN = _ROOT / ".agents/skills/sdd-done/SKILL.md"
 _AGY = _ROOT / ".agent/workflows/sdd-done.md"
 _CLAUDE_AGENT_LOOP_LINE = "1. Launch it: `Agent(subagent_type=<agent>, prompt=<prompt>)`."
 _AGY_AGENT_LOOP_LINE = "1. Launch it: ask the `<agent>` subagent to run `<prompt>`."
+_CLAUDE_BACKGROUND_NOTE = "(`run_in_background: true`),"
+_AGY_BACKGROUND_NOTE = "(as a background command),"
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
@@ -84,17 +86,20 @@ def test_fix_group_brief_closes_with_claim_actor() -> None:
 
 
 def test_agy_twin_is_claude_derivative() -> None:
-    """FEAT-991 D1: the agy twin is the Claude command with agy frontmatter and one host adaptation."""
+    """FEAT-991 D1: the agy twin is the Claude command with agy frontmatter and two host adaptations."""
     claude_fm, claude_body = _split_frontmatter(_doc())
     description = next(line for line in claude_fm.splitlines() if line.startswith("description:"))
     assert claude_body.count(_CLAUDE_AGENT_LOOP_LINE) == 1
-    expected = f"---\n{description}\n---\n\n" + claude_body.replace(_CLAUDE_AGENT_LOOP_LINE, _AGY_AGENT_LOOP_LINE)
+    assert claude_body.count(_CLAUDE_BACKGROUND_NOTE) == 1
+    body = claude_body.replace(_CLAUDE_AGENT_LOOP_LINE, _AGY_AGENT_LOOP_LINE)
+    expected = f"---\n{description}\n---\n\n" + body.replace(_CLAUDE_BACKGROUND_NOTE, _AGY_BACKGROUND_NOTE)
     agy = _AGY.read_text(encoding="utf-8")
     assert agy == expected
     agy_fm, _ = _split_frontmatter(agy)
     assert agy.startswith("---\ndescription:")
     assert "model:" not in agy_fm
     assert "Agent(subagent_type" not in agy
+    assert "run_in_background" not in agy
 
 
 def test_agy_twin_has_brief_lane_and_fix_group_close() -> None:

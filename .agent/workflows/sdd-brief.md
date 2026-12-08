@@ -186,6 +186,11 @@ worker yourself, detached:
 parrot sdd launch worker <KEY> --host google --tmux --detach
 ```
 
+If the launcher refuses with `network domain restrictions are not supported with --host google`, no agy worker was started:
+run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the configured
+domains; report that a Claude worker is building, and treat a failure of that launch like any other launch failure.
+Never remove or override the configured domains to get an agy worker.
+
 On success print the tmux session it names, `tmux attach -t <session>`, and `/sdd-done <KEY>` as the closing
 step, then stop: the worker builds the brief. If `tmux` is not installed, say so and fall back to the
 `--inline` hand-off. If the launch fails for any other reason, keep the brief and any ledger claim, print the

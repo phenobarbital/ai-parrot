@@ -330,7 +330,7 @@ DECISION=$(parrot sdd tests report decide-rerun --index "$IDX")
 ```
 
 If `DECISION` is `rerun`, run the feature-tier suite once at the final HEAD in the background
-(`run_in_background: true`), with every task file of the index and without writing to the ledger:
+(as a background command), with every task file of the index and without writing to the ledger:
 
 ```bash
 timeout -k 10 1800 parrot sdd tests select --tier feature --base origin/<base_branch> \

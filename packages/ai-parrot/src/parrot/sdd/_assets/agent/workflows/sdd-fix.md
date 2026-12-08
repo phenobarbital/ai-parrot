@@ -142,6 +142,10 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
    `parrot sdd launch worker … --host google --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
+   **Network refusal (agy)**: If the launcher refuses with `network domain restrictions are not supported with --host google`, no agy worker was started:
+   run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the configured
+   domains; report that a Claude worker is building, and treat a failure of that launch like any other launch failure.
+   Never remove or override the configured domains to get an agy worker.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
    report its path, and unclaim every issue claimed for that group. Never reap a tree whose
    work is not on origin, and never force-push to rescue a rejected push.

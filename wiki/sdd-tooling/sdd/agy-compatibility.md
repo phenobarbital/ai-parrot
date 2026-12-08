@@ -71,12 +71,14 @@ check are unclaimed. A PR-only finish closes nothing and prints one `wikitoolkit
 remaining id, with the recorded `claim_actor`, to run after the merge. Only a confirmed `--merge` into a dev-based
 brief runs those commands itself.
 
-The agy `/sdd-done` twin is derived from the Claude command: only the frontmatter and the closeout-hook subagent
-line differ, and `tests/sdd_scripts/test_sdd_done_brief_contract.py` fails when they drift (FEAT-991).
+The agy `/sdd-done` twin is derived from the Claude command: only the frontmatter, the closeout-hook subagent
+line and the background-command note differ, and `tests/sdd_scripts/test_sdd_done_brief_contract.py` fails when they drift (FEAT-991).
 
-**Network domains block the launch.** `--host google` is refused when `sandbox_allowed_domains` is set in the
-primary checkout's `pyproject.toml`, because the Bubblewrap wrapper does not isolate the network. The AI-Parrot
-repository sets it, so a delegated agy launch there always ends in `launch pending`.
+**Network domains fall back to a Claude worker.** `--host google` is refused when `sandbox_allowed_domains` is set in
+the primary checkout's `pyproject.toml`, because the Bubblewrap wrapper does not isolate the network. The agy twins
+then run the same command once without `--host google`: a Claude worker, whose sandbox enforces the domains, builds
+the work. The AI-Parrot repository sets the domains, so delegated work launched from agy there runs on Claude. The
+configured domains are never removed to get an agy worker.
 
 A launch also fails when the snap `agy` is installed, Bubblewrap is missing, or `parrot sdd install --host google`
 was not run. In every failed launch the brief and the ledger claim stay in place, and the session prints the
