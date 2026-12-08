@@ -48,6 +48,8 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, Field
 
+from parrot.sdd.config import load_sdd_config
+
 #: A ledger issue id as written in task files and specs.
 _ISSUE_RE = re.compile(r"issue:[0-9a-f]{12}\b")
 
@@ -79,6 +81,10 @@ class CloseReport(BaseModel):
     feature_id: str | None
     base: str
     issues: list[IssueOutcome] = Field(default_factory=list)
+    #: FEAT-986 — parsed report of the close-only Jira reconciliation; ``None`` when it did not run.
+    jira: dict | None = None
+    #: Why the reconciliation did not run or failed (``""`` when it ran or is not configured).
+    jira_detail: str = ""
 
 
 def _frontmatter(text: str) -> str:
@@ -150,6 +156,37 @@ def _parse_json(stdout: str) -> dict:
 
 def _default_runner(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["wikitoolkit", "ledger", *args], capture_output=True, text=True, check=False)
+
+
+def _reconcile_jira(
+    worktree: Path, closed: list[str], actor: str, ledger: LedgerRunner
+) -> tuple[dict | None, str]:
+    """Finish the Jira Tasks of ``closed`` through ``ledger jira push --close-only`` (FEAT-986). Never raises.
+
+    Args:
+        worktree: Feature worktree root; its ``sdd/config.json`` decides whether the sync is configured.
+        closed: Issue ids closed in this run.
+        actor: Ledger actor passed to the push.
+        ledger: Runs ``wikitoolkit ledger <args>``.
+
+    Returns:
+        ``(report, "")`` when the push printed a report; ``(None, "")`` when no ``jira`` block is configured;
+        ``(None, detail)`` when the config is invalid or the push produced no parseable report.
+    """
+    try:
+        if load_sdd_config(worktree).jira is None:
+            return None, ""
+        args = ["jira", "push", "--close-only", "--json", "--actor", actor]
+        for issue_id in closed:
+            args += ["--issue", issue_id]
+        done = ledger(args)
+        try:
+            return _parse_json(done.stdout), ""
+        except ValueError:
+            detail = (done.stderr or done.stdout or "no output").strip()[:200]
+            return None, detail
+    except Exception as exc:  # noqa: BLE001 — /sdd-done must never fail on the Jira step
+        return None, str(exc)[:200]
 
 
 def close_resolved_issues(
@@ -248,6 +285,9 @@ def close_resolved_issues(
         err = (closed.stderr or closed.stdout or "").strip()
         outcome.outcome = "read-only" if any(m in err.lower() for m in _READ_ONLY_MARKERS) else "error"
         outcome.detail = err[:200]
+    closed_ids = [outcome.issue_id for outcome in report.issues if outcome.outcome == "closed"]
+    if closed_ids and not dry_run:
+        report.jira, report.jira_detail = _reconcile_jira(worktree, closed_ids, actor, ledger)
     return report
 
 
