@@ -339,7 +339,7 @@ def _scoped_namespace(
     cfg, origin = entry
     storage_dir: Path | None = None
     if cfg.kind != "database":
-        base = resolve_entry_base(origin, root)
+        base = resolve_entry_base(origin, root, cfg.target)
         target = Path(cfg.target).expanduser()
         if not target.is_absolute():
             target = base / target
@@ -3060,7 +3060,7 @@ def ns_list(path_: str | None, as_json: bool) -> None:
     rows = []
     for name in sorted(declared):
         cfg, origin = declared[name]
-        base_dir = resolve_entry_base(origin, root)
+        base_dir = resolve_entry_base(origin, root, None if cfg.kind == "database" else cfg.target)
         built = _namespace_built(cfg, base_dir)
         rows.append(
             {
@@ -4722,7 +4722,7 @@ def _resolve_write_store(
                 open_namespace_store(
                     ns_opt,
                     cfg,
-                    base_dir=resolve_entry_base(origin, root),
+                    base_dir=resolve_entry_base(origin, root, None if cfg.kind == "database" else cfg.target),
                     read_only=False,
                 )
             )

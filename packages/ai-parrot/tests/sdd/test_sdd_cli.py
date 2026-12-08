@@ -39,7 +39,7 @@ def test_cli_init_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert (root / ".parrot" / "experience").is_dir()
     config = json.loads(config_path.read_text(encoding="utf-8"))
     assert config["wiki_name"] == "preserved"
-    assert config["namespaces"]["experience"] == {"store": str(root / ".parrot" / "experience")}
+    assert config["namespaces"]["experience"] == {"store": ".parrot/experience"}
     assert set(VERBS["experience"]) == {
         "init",
         "brief",
