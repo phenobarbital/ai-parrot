@@ -54,9 +54,7 @@ def test_data_access_examples_use_explicit_catalogs():
         constructors = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "QuerysourceToolkit"
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "QuerysourceToolkit"
         ]
         assert len(constructors) == expected_calls, relative_path
         for constructor in constructors:
