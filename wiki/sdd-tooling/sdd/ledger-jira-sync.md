@@ -19,7 +19,7 @@ The sync is one-way: ledger → Jira. Ledger issues are grouped by their `featur
 - [`push`](ref:parrot.knowledge.wiki.ledger.jira_export.push) — execute the sync plan
 - [`build_writer`](ref:parrot.knowledge.wiki.ledger.jira_export.build_writer) — build a `JiraWriter` backed by `JiraToolkit`
 - [`JiraWriter`](ref:parrot.knowledge.wiki.ledger.jira_export.JiraWriter) — the Jira-write protocol
-- [`JiraSyncUnavailable`](ref:parrot.knowledge.wiki.ledger.jira_export.JiraSyncUnavailable) — raised when Jira is unreachable
+- [`JiraSyncUnavailable`](ref:parrot.knowledge.wiki.ledger.jira_export.JiraSyncUnavailable) — raised when Jira support is missing, the credentials are missing or rejected, or the client cannot be built
 - [`SyncAction`](ref:parrot.knowledge.wiki.ledger.jira_export.SyncAction) — what one push would do with one issue
 - [`PushOutcome`](ref:parrot.knowledge.wiki.ledger.jira_export.PushOutcome) — what happened to one issue during a push
 - [`PushReport`](ref:parrot.knowledge.wiki.ledger.jira_export.PushReport) — the result of one `ledger jira push`
@@ -49,6 +49,7 @@ This repository commits:
 
 Credentials come from environment variables (service account):
 
+- `JIRA_AUTH_TYPE` — required; `basic_auth` for a username and API token
 - `JIRA_INSTANCE` — Jira host (e.g., `"https://trocglobal.atlassian.net"`)
 - `JIRA_USERNAME` — service-account username
 - `JIRA_API_TOKEN` — API token (never written to the ledger or `sdd/config.json`)
