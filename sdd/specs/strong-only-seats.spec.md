@@ -16,7 +16,7 @@ docs:
 **Feature ID**: FEAT-987
 **Date**: 2026-12-08
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next release
 
 > Source: direct request (no brainstorm / proposal). Follows FEAT-964 (Amazon Ergo seat) and FEAT-561
