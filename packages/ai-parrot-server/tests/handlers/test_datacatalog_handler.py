@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -27,9 +26,8 @@ async def test_migration_set_baseline() -> None:
     AC 8/42: the set owns ``navigator.data_catalog`` only, its packaged
     baseline carries the tenant-scoped unique constraint, the global partial
     unique index and the filter index, and the body/check pair loads through
-    the real catalog boundary with matching checksums. Denied boundary: a
-    recording fake standing in for the database driver proves this coverage
-    never applies DDL to a shared database.
+    the real catalog boundary with matching checksums. Only packaged
+    resources are read; no database is involved.
     """
     migration_set = data_catalog_set()
 
@@ -73,17 +71,6 @@ async def test_migration_set_baseline() -> None:
     assert "data_catalog_global_uq" in check_sql
     assert "WHERE (tenant IS NULL)" in check_sql
     assert "data_catalog_filter_idx" in check_sql
-
-    # Denied I/O boundary: no database driver is ever called while this
-    # coverage inspects the packaged baseline — the recording fakes must
-    # stay untouched.
-    connection = AsyncMock()
-    database = MagicMock()
-    database.connection.return_value = connection
-    connection.execute.assert_not_called()
-    connection.fetch.assert_not_called()
-    connection.fetchval.assert_not_called()
-    database.connection.assert_not_called()
 
 
 def test_data_catalog_resources_are_packaged() -> None:
