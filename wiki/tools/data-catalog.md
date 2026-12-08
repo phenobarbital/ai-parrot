@@ -93,6 +93,12 @@ widen it.
 - **Entry authors are trusted with the data.** A caller with `may_administer` can publish, for their tenant,
   an entry with any `connection_env`, SQL text or file path; the catalog does not limit what it reads. Grant
   that role only to people who may read everything the server can reach.
+- **Shared tables stay filtered.** A table covered by a global entry with `tenant_key` is filtered by tenant
+  for every entry over it, including a tenant-owned one that declares no `tenant_key`.
+- **Model input is restricted.** Under a catalog, SQL with comments, row locks or file-reading table functions
+  is denied; QuerySource `fields`, `grouping` and `ordering` accept column names only, and `where_cond`,
+  `filter_options` and `qry_options` are refused.
+- **Not covered.** The `database_query` tool and `NavigatorToolkit` do not go through the catalog.
 - **Hard-cut migration.** Catalog-gated QuerySource, SQL, DatabaseQuery, and DatasetManager paths deny data
   unless a matching active catalog entry exists. Provision entries before enabling an agent grant; there is
   no SQL migration bypass.

@@ -374,3 +374,19 @@ class TestDatabaseQueryToolBackwardCompat:
         if hasattr(mod, "QueryValidator"):
             from parrot.security import QueryValidator
             assert mod.QueryValidator is QueryValidator
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+
+    original = DatabaseQueryToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseQueryToolkit, "__init__", init)

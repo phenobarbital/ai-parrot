@@ -73,3 +73,21 @@ async def test_sqltoolkit_retry_loop_skips_non_retryable_error(
     )
     with pytest.raises(ValueError, match="not retryable"):
         await fake_postgres_toolkit.execute_query("SELECT 1")
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)
+    # Some tests build the toolkit with __new__ and skip __init__.
+    monkeypatch.setattr(DatabaseToolkit, "data_catalog", TRUSTED_INTERNAL, raising=False)

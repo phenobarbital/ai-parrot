@@ -167,3 +167,19 @@ class TestSQLToolkitExecution:
 
         assert err is None
         assert fetch_calls[0] == ("SELECT 1", ())
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)

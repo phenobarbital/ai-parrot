@@ -435,3 +435,19 @@ class TestToolkitInit:
     def test_save_result_not_excluded_with_output_dir(self, tmp_path: Path) -> None:
         tk = DatabaseQueryToolkit(output_dir=str(tmp_path))
         assert "save_result" not in tk.exclude_tools
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+
+    original = DatabaseQueryToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseQueryToolkit, "__init__", init)

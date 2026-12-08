@@ -464,3 +464,21 @@ async def test_pg_catalog_full_introspection_matches_information_schema(
             "stores",
         )
     assert {r["column_name"] for r in new_rows} == {r["column_name"] for r in old_rows}
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)
+    # Some tests build the toolkit with __new__ and skip __init__.
+    monkeypatch.setattr(DatabaseToolkit, "data_catalog", TRUSTED_INTERNAL, raising=False)
