@@ -30,6 +30,10 @@ Gate every Postgres CRUD table via an async private wrapper around the existing 
 
 **NOT in scope**: other tasks’ implementation files, clients/base.py, new dependencies, changing RequestScope, or broad refactoring.
 
+**Existing tests may go red (expected — do NOT edit them)**: default deny breaks pre-existing tests that build a gated
+toolkit without `data_catalog`; TASK-6234 to TASK-6237 migrate them. Edit ONLY the files listed under "Files to Create /
+Modify": editing any other file rejects the whole delivery. Run only the listed Validation Commands.
+
 **Parallelism**: Postgres CRUD gate and deferred non-SQL denial: TASK-6224: serialize writes to packages/ai-parrot/tests/datacatalog/test_sql_toolkit_gate.py.
 
 

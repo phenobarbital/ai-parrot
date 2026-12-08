@@ -30,6 +30,10 @@ Add the runtime catalog argument, declarative grant field, and load_catalog. Res
 
 **NOT in scope**: other tasks’ implementation files, clients/base.py, new dependencies, changing RequestScope, or broad refactoring.
 
+**Existing tests may go red (expected — do NOT edit them)**: default deny breaks pre-existing tests that build a gated
+toolkit without `data_catalog`; TASK-6234 to TASK-6237 migrate them. Edit ONLY the files listed under "Files to Create /
+Modify": editing any other file rejects the whole delivery. Run only the listed Validation Commands.
+
 **Parallelism**: DatasetManager catalog configuration and replay adapter: TASK-6221: consume packages/ai-parrot/src/parrot/datacatalog/catalog.py.
 
 
