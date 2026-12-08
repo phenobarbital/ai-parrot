@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -330,4 +330,15 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+
+- Task: TASK-6224
+- Feature: data-catalog
+- Implementation SHA: 94161f5b71701d3daed037805e705ecd9a955cc1
+- Closed at (UTC): 2026-12-08T03:14:00+00:00
+- Fix commits: 94161f5b71701d3daed037805e705ecd9a955cc1
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 600.5s · Tokens: 206054/55118 · feedback coder-feedback:9a89011c92db213de4ae6f84 · MERGE VALIDATION RED: 15 default-deny failures in tests/bots/database/test_sql_toolkit_methods.py, to be migrated by TASK-6236 (task tests 8 passed) · ledger issue:9576af7c30c0 |
