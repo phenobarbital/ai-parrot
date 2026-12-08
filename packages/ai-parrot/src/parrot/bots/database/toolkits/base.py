@@ -18,9 +18,9 @@ from ..models import (
     TableMetadata,
 )
 from ..retries import QueryRetryConfig
-from parrot.datacatalog.caller import bind_caller, current_caller
-from parrot.datacatalog.catalog import CatalogView, DataCatalog
-from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.catalog import CatalogView, DataCatalog, view_for_gate
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 #: Regex for safe SQL identifiers (letters, digits, underscores).
 _SAFE_IDENTIFIER = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
@@ -194,14 +194,7 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         Raises ``CatalogAccessDenied`` when ``data_catalog`` is ``None``.
         Subclasses call it at every data entry point.
         """
-        catalog = getattr(self, "data_catalog", None)
-        if catalog is TRUSTED_INTERNAL:
-            return None
-        if catalog is None:
-            raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
-        if not isinstance(catalog, DataCatalog):
-            catalog = DataCatalog.from_config(catalog)
-        return await catalog.resolve(current_caller())
+        return await view_for_gate(getattr(self, "data_catalog", None), type(self).__name__)
 
     # ------------------------------------------------------------------
     # Identifier safety

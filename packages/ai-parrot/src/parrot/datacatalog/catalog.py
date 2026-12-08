@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 import sqlglot
+from navconfig import config
 from pydantic import BaseModel
 from sqlglot import exp
 
@@ -15,8 +16,15 @@ from parrot.auth.rls_registry import RlsPredicate
 from parrot.tools.dataset_manager.sources.resolver import ReadOnlyViolation, physical_tables
 from parrot.tools.dataset_manager.sources.rls import inject_rls_sql
 
-from .caller import CallerScope, ClearanceResolver
-from .models import CatalogAccessDenied, CatalogEntry, CatalogGrant, Confidentiality, ResolvedEntry
+from .caller import CallerScope, ClearanceResolver, current_caller
+from .models import (
+    TRUSTED_INTERNAL,
+    CatalogAccessDenied,
+    CatalogEntry,
+    CatalogGrant,
+    Confidentiality,
+    ResolvedEntry,
+)
 from .pg import PgCatalogStore
 from .store import CatalogStore
 
@@ -219,6 +227,22 @@ def _referenced_tables(sql: str, dialect: str) -> set[str]:
     return tables
 
 
+async def view_for_gate(binding: object, owner: str) -> CatalogView | None:
+    """Resolve a toolkit's ``data_catalog`` binding for the current caller.
+
+    Returns ``None`` when the binding is ``TRUSTED_INTERNAL``.
+
+    Raises:
+        CatalogAccessDenied: ``owner`` has no data catalog configured.
+    """
+    if binding is TRUSTED_INTERNAL:
+        return None
+    if binding is None:
+        raise CatalogAccessDenied(f"{owner} denied: no data catalog configured")
+    catalog = binding if isinstance(binding, DataCatalog) else DataCatalog.from_config(binding)
+    return await catalog.resolve(current_caller())
+
+
 class DataCatalog:
     """Cache source rows, never caller visibility or a resolved view."""
 
@@ -228,20 +252,21 @@ class DataCatalog:
         *,
         grant: CatalogGrant | None = None,
         clearance: ClearanceResolver | None = None,
-        ttl: float = 30.0,
-        authenticated_clearance: Confidentiality = Confidentiality.INTERNAL,
+        ttl: float | None = None,
+        authenticated_clearance: Confidentiality | None = None,
     ) -> None:
         """Initialize immutable configuration and caller-neutral row caches."""
         self.store = store
         self.grant = grant.model_copy(deep=True) if grant is not None else None
         self.clearance = clearance
-        self.ttl = float(os.environ.get("DATA_CATALOG_TTL", ttl))
-        configured_clearance = os.environ.get("DATA_CATALOG_DEFAULT_CLEARANCE")
-        if configured_clearance is None:
+        # Explicit arguments win; the environment only supplies the defaults.
+        self.ttl = float(ttl if ttl is not None else config.get("DATA_CATALOG_TTL") or 30.0)
+        if authenticated_clearance is not None:
             self.authenticated_clearance = Confidentiality(authenticated_clearance)
         else:
+            configured = config.get("DATA_CATALOG_DEFAULT_CLEARANCE") or "internal"
             try:
-                self.authenticated_clearance = Confidentiality[configured_clearance.strip().upper()]
+                self.authenticated_clearance = Confidentiality[str(configured).strip().upper()]
             except KeyError as exc:
                 raise ValueError("DATA_CATALOG_DEFAULT_CLEARANCE is not a valid confidentiality level") from exc
         self._row_cache: dict[tuple[object, ...], tuple[float, tuple[CatalogEntry, ...]]] = {}

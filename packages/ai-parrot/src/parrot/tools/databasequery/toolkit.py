@@ -34,8 +34,8 @@ from typing import Any, Optional, Union
 
 from pydantic import BaseModel
 
-from parrot.datacatalog.caller import bind_caller, current_caller
-from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.catalog import CatalogView, DataCatalog, view_for_gate
 from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.security import QueryLanguage, QueryValidator
 from parrot.tools.databasequery.base import (
@@ -251,14 +251,7 @@ class DatabaseQueryToolkit(AbstractToolkit):
         Raises:
             CatalogAccessDenied: When ``data_catalog`` is ``None``.
         """
-        catalog = getattr(self, "data_catalog", None)
-        if catalog is TRUSTED_INTERNAL:
-            return None
-        if catalog is None:
-            raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
-        if not isinstance(catalog, DataCatalog):
-            catalog = DataCatalog.from_config(catalog)
-        return await catalog.resolve(current_caller())
+        return await view_for_gate(getattr(self, "data_catalog", None), type(self).__name__)
 
     def _validate_catalog_driver(self, driver: str) -> tuple[str, str]:
         """Ensure *driver* is a supported SQL driver before any source resolution.

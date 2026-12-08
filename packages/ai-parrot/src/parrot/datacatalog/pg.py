@@ -168,6 +168,22 @@ def _is_unique_violation(exc: Exception) -> bool:
     return False
 
 
+def _is_privilege_error(exc: Exception) -> bool:
+    """Return True when a statement failed for lack of write or ownership rights."""
+    if getattr(exc, "sqlstate", None) in {"42501", "25006"}:
+        return True
+    text = str(exc).lower()
+    return any(phrase in text for phrase in ("permission denied", "read-only transaction", "must be owner"))
+
+
+def _guards_other_entries(row: Any) -> bool:
+    """True when dropping this row could loosen access: it carries a tenant filter or names a slug."""
+    try:
+        return bool(row["tenant_key"]) or _decode_jsonb(row["payload"]).get("kind") == "query_slug"
+    except Exception:  # noqa: BLE001 - an unreadable row is treated as guarding
+        return True
+
+
 class PgCatalogStore:
     """Postgres ``CatalogStore`` over ``navigator.data_catalog``.
 
@@ -195,6 +211,16 @@ class PgCatalogStore:
         if not self._schema_ensured:
             await self.ensure_schema()
 
+    async def _ensure_readable(self) -> None:
+        """Like ``_ensure_ready``, but let a role without DDL rights read a migrated table."""
+        try:
+            await self._ensure_ready()
+        except Exception as exc:  # noqa: BLE001 - driver error types vary
+            if not _is_privilege_error(exc):
+                raise
+            self.logger.info("data_catalog DDL not permitted for this role; reading the existing table")
+            self._schema_ensured = True
+
     async def ensure_schema(self) -> None:
         """Install the exact idempotent DDL in spec section 2.
 
@@ -215,7 +241,7 @@ class PgCatalogStore:
 
     async def get(self, entry_id: str) -> CatalogEntry | None:
         """Fetch one row using a bound UUID, returning a validated model or ``None``."""
-        await self._ensure_ready()
+        await self._ensure_readable()
         entry_uuid = _as_uuid(entry_id)
         if entry_uuid is None:
             return None
@@ -237,7 +263,7 @@ class PgCatalogStore:
         listing only), filtered by ``grant`` and ``include_inactive``. No clearance
         filtering is performed here.
         """
-        await self._ensure_ready()
+        await self._ensure_readable()
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -264,7 +290,15 @@ class PgCatalogStore:
         db = self._get_db()
         async with await db.connection() as conn:
             rows = await _fetch_rows(conn, sql, *params)
-        return [_row_to_entry(row) for row in rows]
+        entries: list[CatalogEntry] = []
+        for row in rows:
+            try:
+                entries.append(_row_to_entry(row))
+            except Exception as exc:  # noqa: BLE001 - one bad row must not disable every gate
+                if _guards_other_entries(row):
+                    raise
+                self.logger.error("Skipping invalid data_catalog row %s (%s)", row["entry_id"], type(exc).__name__)
+        return entries
 
     async def save(
         self,
