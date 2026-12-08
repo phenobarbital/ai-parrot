@@ -1,0 +1,76 @@
+{
+  "feature": "request-scope-tenants",
+  "feature_id": "FEAT-989",
+  "spec": "sdd/specs/request-scope-tenants.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/handlers/test_request_scope.py",
+          "packages/ai-parrot-server/tests/handlers/test_ui_surfaces_scope.py",
+          "packages/ai-parrot-server/tests/handlers/test_request_tenant_binding.py",
+          "packages/ai-parrot-server/tests/handlers/test_metric_definitions_handler.py",
+          "packages/ai-parrot-server/tests/studio/test_access.py",
+          "packages/ai-parrot-server/tests/studio/test_base_scope.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:16a16f86ffd705833a08388e31d38a8b3ca504f4b552f834742a18d6ab32c630"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6216",
+      "slug": "request-scope-tenant-set",
+      "title": "Add the request tenant set and opt-in read grants",
+      "feature_id": "FEAT-989",
+      "feature": "request-scope-tenants",
+      "spec": "sdd/specs/request-scope-tenants.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: owns packages/ai-parrot-server/src/parrot/handlers/scope.py and packages/ai-parrot-server/tests/handlers/test_request_scope.py; changes no manifests, shared fixtures, DDL or compiled resources.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6216-request-scope-tenant-set.md"
+    },
+    {
+      "id": "TASK-6217",
+      "slug": "request-scope-tenants-documentation",
+      "title": "Documentation — wiki/server/handlers-and-manager.md",
+      "feature_id": "FEAT-989",
+      "feature": "request-scope-tenants",
+      "spec": "sdd/specs/request-scope-tenants.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6216"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs RequestScope.tenants and scope_grants_read created by TASK-6216 in packages/ai-parrot-server/src/parrot/handlers/scope.py; documents them in wiki/server/handlers-and-manager.md. No exclusive resource.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6217-request-scope-tenants-documentation.md"
+    }
+  ]
+}
