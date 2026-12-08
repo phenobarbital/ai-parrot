@@ -45,6 +45,7 @@ from pydantic import BaseModel
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 
 from .agent import AgentTalk
+from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:  # annotation only: the voice stack stays a lazy import at runtime
     from parrot.voice.transcriber.models import VoiceTranscriberConfig
@@ -533,6 +534,7 @@ class AgentVoiceTalk(AgentTalk):
 
     # ── Outbound seam (TTS) ────────────────────────────────────────────
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """Run the inherited text dispatch, then attach synthesized audio.
 
@@ -700,6 +702,7 @@ class AgentTranscribeOnly(AgentVoiceTalk):
 
     _logger_name: str = "Parrot.AgentTranscribeOnly"
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """Handle POST: parse multipart, transcribe audio, return transcript."""
         try:

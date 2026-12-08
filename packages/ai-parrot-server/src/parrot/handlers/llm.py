@@ -16,6 +16,7 @@ from parrot.clients.factory import LLMFactory, SUPPORTED_CLIENTS
 from parrot.tools.manager import ToolManager
 from parrot.models.responses import AIMessage
 from parrot.outputs import OutputMode
+from parrot.handlers.caller_context import with_request_caller
 
 logger = logging.getLogger("Parrot.LLMClient")
 
@@ -109,6 +110,7 @@ class LLMClient(BaseView):
 
         return self.json_response(all_models)
 
+    @with_request_caller
     async def post(self):
         """
         POST handler for client interaction.

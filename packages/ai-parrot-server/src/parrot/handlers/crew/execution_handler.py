@@ -14,6 +14,7 @@ from parrot.handlers.crew.models import (
 from ..jobs import JobManager
 from ._tenancy import resolve_session_tenant
 from .definition_storage import CrewStorageConflict, CrewStorageUnavailable
+from parrot.handlers.caller_context import with_request_caller
 
 
 @is_authenticated()
@@ -274,6 +275,7 @@ class CrewExecutionHandler(BaseView):
         
         return self.error(status=400, response={"message": "Missing required parameters (job_id/crew_id) or valid 'mode'"})
 
+    @with_request_caller
     async def patch(self):
         """
         Handle PATCH requests:
@@ -568,6 +570,7 @@ class CrewExecutionHandler(BaseView):
             return serialized_result.get("infographic")
         return None
 
+    @with_request_caller
     async def put(self):
         """
         Handle PUT requests:
@@ -639,6 +642,7 @@ class CrewExecutionHandler(BaseView):
         
         return self.error(status=400, response={"message": "PUT requires an action (ask/summary)"})
 
+    @with_request_caller
     async def post(self):
         """
         Handle POST requests:

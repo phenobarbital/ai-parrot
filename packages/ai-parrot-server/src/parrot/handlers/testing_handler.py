@@ -18,6 +18,7 @@ from navigator_session import get_session
 from navigator.views import BaseView
 
 from ..bots.abstract import AbstractBot
+from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:
     from ..manager import BotManager
@@ -125,6 +126,7 @@ class BotConfigTestHandler(BaseView):
 
     # -- POST: query the test agent --------------------------------------------
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """Send a query to the test agent stored in the session.
 

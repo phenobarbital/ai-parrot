@@ -34,6 +34,7 @@ from navigator.views import BaseView
 from navigator_auth.decorators import is_authenticated
 
 from parrot.models.responses import AIMessage
+from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:  # AbstractBot is used only for type hints; avoid the heavy import.
     from parrot.bots import AbstractBot
@@ -116,6 +117,7 @@ class AgentKnowledgeHandler(BaseView):
     # ------------------------------------------------------------------
     # GET — status / search / ask
     # ------------------------------------------------------------------
+    @with_request_caller
     async def get(self) -> web.StreamResponse:
         """Dispatch GET to status, ``/search`` (JSON) or ``/ask`` (chunked)."""
         action = (self.request.match_info.get("action") or "").lower()

@@ -60,6 +60,7 @@ from parrot.bots.prompts.layers import (
 )
 from parrot.bots.prompts.domain_layers import _DOMAIN_LAYERS, KNOWLEDGE_SCOPE_LAYER
 from parrot.clients.factory import LLMFactory
+from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:
     from ..manager import BotManager
@@ -438,6 +439,7 @@ class PromptTunerHandler(BaseView):
     # ------------------------------------------------------------------ #
     # POST — suggest / test / save (phases 5-7)                           #
     # ------------------------------------------------------------------ #
+    @with_request_caller
     async def post(self) -> web.Response:
         """Dispatch on the trailing path segment: suggest | test | save."""
         action = self.request.match_info.get("action")

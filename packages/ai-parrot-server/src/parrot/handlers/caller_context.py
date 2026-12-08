@@ -63,7 +63,7 @@ async def permission_context_for(request: web.Request, scope: RequestScope) -> P
 
 
 def with_request_caller(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """Run a view method as the authenticated user, as far as data-catalog access is concerned.
+    """Run a handler method as the authenticated user, as far as data-catalog access is concerned.
 
     The identity is always the authenticated one, never a ``user_id`` sent in the request.
     A request whose identity cannot be resolved runs as anonymous.
@@ -72,8 +72,13 @@ def with_request_caller(method: Callable[..., Awaitable[Any]]) -> Callable[..., 
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         try:
-            scope = await get_scope_resolver(self.request.app).resolve(self.request)
-            context = await permission_context_for(self.request, scope)
+            # Views carry their request; function-style handler methods receive it as an argument.
+            request = next(
+                (item for item in (*args, *kwargs.values()) if isinstance(item, web.BaseRequest)), None
+            )
+            request = self.request if request is None else request
+            scope = await get_scope_resolver(request.app).resolve(request)
+            context = await permission_context_for(request, scope)
         except web.HTTPException:
             raise
         except Exception:  # noqa: BLE001 - identity failures must not widen access

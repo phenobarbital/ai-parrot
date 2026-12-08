@@ -10,11 +10,13 @@ from pydantic import ValidationError
 from ..key_source import KeySourceRefusal
 from ..storage.models import StudioAgentKey
 from ._models import TestAskRequest, client_session_id
+from parrot.handlers.caller_context import with_request_caller
 
 
 class _StudioTestingAskMixin:
     """Ask plumbing of ``StudioTestingHandler``."""
 
+    @with_request_caller
     async def _ask_response(
         self, bot, agent_name: str, ask_request: TestAskRequest, *, session_id: str, **ctx: Any
     ):

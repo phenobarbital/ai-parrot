@@ -29,6 +29,7 @@ from .agent_rate_limit import (
 )
 from .client_input import sanitize_search_params
 from .scope import get_scope_resolver, has_installed_resolver
+from parrot.handlers.caller_context import with_request_caller
 
 try:
     from navigator_auth.abac.policies.resources import ResourceType
@@ -375,6 +376,7 @@ class StreamHandler(BaseHandler):
             raise web.HTTPBadRequest(reason="Invalid JSON object.")
         return payload
 
+    @with_request_caller
     async def stream_sse(self, request: web.Request) -> web.StreamResponse:
         """
         Server-Sent Events (SSE) streaming endpoint
@@ -467,6 +469,7 @@ class StreamHandler(BaseHandler):
                 await response.write_eof()
         return response
 
+    @with_request_caller
     async def stream_ndjson(self, request: web.Request) -> web.StreamResponse:
         """
         NDJSON (Newline Delimited JSON) streaming endpoint
@@ -539,6 +542,7 @@ class StreamHandler(BaseHandler):
                 await response.write_eof()
         return response
 
+    @with_request_caller
     async def stream_chunked(self, request: web.Request) -> web.StreamResponse:
         """
         Plain chunked transfer encoding
@@ -911,6 +915,7 @@ class StreamHandler(BaseHandler):
                 request = request.clone(headers=headers)
         return await handler(request)
 
+    @with_request_caller
     async def _handle_message(
         self,
         ws: web.WebSocketResponse,

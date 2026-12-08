@@ -37,6 +37,7 @@ from .byok import resolve_user_api_key
 from .key_source import KeySourceRefusal, choose_key_source, key_source_choice_enabled
 from .conversation import studio_conversation_kwargs
 from .models import StudioError
+from parrot.handlers.caller_context import with_request_caller
 
 SESSION_KEY = "_studio_assistant"
 #: Per-app cache of live AgentStudioAgent instances, keyed by the
@@ -263,6 +264,7 @@ class StudioAssistantHandler(StudioBaseView):
         content = str(response.content) if hasattr(response, "content") else str(response)
         return self.json_response({"response": content, "metadata": getattr(response, "metadata", None) or {}})
 
+    @with_request_caller
     async def post(self):
         # PBAC (adversarial-review fix: gate was defined but never called).
         if (denied := await self._pbac_gate("assistant", "astudio:assistant:ask")) is not None:

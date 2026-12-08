@@ -49,3 +49,34 @@ async def test_request_identity_reaches_gates_and_does_not_outlive_the_request()
     assert anonymous["user"] is None
     assert anonymous["tenants"] == []
     assert current_caller().user_id is None
+
+
+@pytest.mark.asyncio
+async def test_handler_methods_taking_the_request_are_bound_too(monkeypatch) -> None:
+    """Streaming handlers receive the request as an argument instead of carrying it."""
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from parrot.datacatalog.caller import current_caller
+    from parrot.handlers import caller_context
+
+    request = make_mocked_request("POST", "/bots/a/stream/sse", app=web.Application())
+    scope = SimpleNamespace(
+        user_id="alice", tenant="acme", tenants=frozenset({"acme"}), groups=frozenset(), is_superuser=False
+    )
+
+    class _Resolver:
+        async def resolve(self, seen):
+            assert seen is request
+            return scope
+
+    monkeypatch.setattr(caller_context, "get_scope_resolver", lambda app: _Resolver())
+
+    class _Handler:
+        @caller_context.with_request_caller
+        async def stream(self, incoming):
+            return current_caller().user_id
+
+    assert await _Handler().stream(request) == "alice"
