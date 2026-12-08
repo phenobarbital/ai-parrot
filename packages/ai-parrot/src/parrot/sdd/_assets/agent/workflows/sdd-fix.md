@@ -92,7 +92,7 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      `` **Discovered-from**: `issue:<id>` `` line per claimed issue. Pass `--max-severity <group.max_severity>` and
      one `--kind <kind>` per issue kind to `parrot sdd brief write-index`. If the research floor is not met, write
      no brief and unclaim the group's issues with that reason (step 7). Once the brief is committed and pushed,
-     run `parrot sdd launch worker <issue-short-id> --tmux --detach`. Edit no source, open no PR, close nothing:
+     run `parrot sdd launch worker <issue-short-id> --host google --tmux --detach`. Edit no source, open no PR, close nothing:
      the hand-off rule of step 7 applies. The rest of this bullet is the inline path.
      `parrot sdd worktree ensure --json --slug <suggested_slug> --brief-key <issue-short-id> --base-branch <base_branch>`
      plans `fix-<issue-short-id>-<suggested_slug>` off `origin/<base_branch>` and returns `<wt>`;
@@ -116,7 +116,7 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      Task creation alone is not resolution: implement and validate the task in that worktree before step 6.
      Every task filed for an issue MUST carry `` **Discovered-from**: `issue:<id>` `` — that link is how
      `/sdd-done` finds the issue to close. If implementation does not finish in this session, hand the claim off (step 7).
-     Unless `--inline`, after `/sdd-task` launch `parrot sdd launch worker FEAT-<NNN> --tmux --detach` instead of
+     Unless `--inline`, after `/sdd-task` launch `parrot sdd launch worker FEAT-<NNN> --host google --tmux --detach` instead of
      implementing here; the hand-off rule of step 7 applies.
 6. **Close** — a delegated issue is never closed here: `/sdd-done` closes it (a brief's issues only after a confirmed
    merge; an SDD-lane feature's issues from its verified tasks). For the rest,
@@ -140,7 +140,7 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
    dies: `wikitoolkit ledger unclaim <issue-id> --reason "<why>" --actor <ACTOR>`. Never release the claim across the
    hand-off. **Launch failure**: when `tmux` is not installed, say so and build that group inline in this session;
    on any other launch failure keep the brief (or the filed tasks) and the claim, print the exact
-   `parrot sdd launch worker … --tmux --detach` command for the owner to run, and report `launch pending`. Never
+   `parrot sdd launch worker … --host google --tmux --detach` command for the owner to run, and report `launch pending`. Never
    retry the launch in a loop and never start a second worker for the same key.
    **Fast-lane failure**: when tests, commit, push or `gh pr create` fails, KEEP the worktree,
    report its path, and unclaim every issue claimed for that group. Never reap a tree whose

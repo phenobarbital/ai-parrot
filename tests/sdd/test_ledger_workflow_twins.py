@@ -222,21 +222,28 @@ class TestFixTwins:
             content = read_workflow_file(path)
             if content.startswith("---\n"):
                 content = content.split("---\n", 2)[2].lstrip()
-            # Host adaptations are limited to the title, the skill invocation prefix and the shared-skill
-            # "Full procedure and host adaptations" header (FEAT-847) that links the host contracts.
-            body = content.split("\n", 1)[1].replace("$sdd-", "/sdd-").strip()
+            # Host adaptations are limited to the title, the skill invocation prefix, the shared-skill
+            # "Full procedure and host adaptations" header (FEAT-847) that links the host contracts, and the
+            # agy worker host (`--host google` on `parrot sdd launch worker`, FEAT-991).
+            body = (
+                content.split("\n", 1)[1]
+                .replace("$sdd-", "/sdd-")
+                .replace(" --host google --tmux --detach", " --tmux --detach")
+                .strip()
+            )
             body = re.sub(r"## Full procedure and host adaptations\n.*?(?=\n## )", "", body, flags=re.DOTALL)
             body = re.sub(r"\n{3,}", "\n\n", body)
             bodies.append(body)
         assert bodies[0] == bodies[1] == bodies[2]
 
     def test_all_twins_delegate_to_a_detached_worker(self):
-        """FEAT-965: delegated groups launch a detached worker and hand the claim off."""
+        """FEAT-965: delegated groups launch a detached worker and hand the claim off (agy: --host google, FEAT-991)."""
         for path in self.ALL:
             content = read_workflow_file(path)
+            host = " --host google" if path == self.ANTIGRAVITY else ""
             for token in (
-                "parrot sdd launch worker <issue-short-id> --tmux --detach",
-                "parrot sdd launch worker FEAT-<NNN> --tmux --detach",
+                f"parrot sdd launch worker <issue-short-id>{host} --tmux --detach",
+                f"parrot sdd launch worker FEAT-<NNN>{host} --tmux --detach",
                 "parrot sdd launch workers --json",
                 "not started (worker cap)",
                 "--inline",
@@ -248,6 +255,9 @@ class TestFixTwins:
             ):
                 assert token in content, f"{path}: {token}"
             assert 'planner_version == "1"' not in content, path
+            if host:
+                assert "launch worker <issue-short-id> --tmux" not in content, path
+                assert "launch worker FEAT-<NNN> --tmux" not in content, path
 
     def test_workflow_files_exist(self):
         for file_path in self.ALL:
