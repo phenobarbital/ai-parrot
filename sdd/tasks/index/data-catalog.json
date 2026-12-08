@@ -321,7 +321,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -333,11 +333,12 @@
       "parallelism_notes": "REST catalog administration and refresh routes: TASK-6221: consume packages/ai-parrot/src/parrot/datacatalog/catalog.py; TASK-6228: consume packages/ai-parrot/src/parrot/datacatalog/refresh.py; TASK-6229: serialize writes to packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6230-catalog-rest.md",
+      "completed_at": "2026-12-08T05:02:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6230-catalog-rest.md",
       "external_dependencies": [
         "FEAT-989"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6231",
