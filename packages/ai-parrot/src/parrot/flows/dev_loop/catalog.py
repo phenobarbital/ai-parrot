@@ -393,6 +393,8 @@ BACKENDS: Tuple[BackendInfo, ...] = (
             # FEAT-964 addition (append-only): Amazon Ergo 1.0, served on the bedrock-runtime
             # OpenAI-compatible route, not on bedrock-mantle.
             "us.amazon.ergo-1.0",
+            # Kimi K3 (append-only): bedrock-runtime route and inference profile only.
+            "us.moonshotai.kimi-k3",
         ),
         requires="AWS credentials with Bedrock model access (+ Bedrock API key for bedrock-mantle)",
         roles=("development", "adversarial", "research_partner"),
