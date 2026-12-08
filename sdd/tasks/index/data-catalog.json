@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-08T01:44:41.760354+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-08T05:52:02+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -545,7 +545,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -559,8 +559,9 @@
       "parallelism_notes": "Adversarial catalog discovery and execution matrix: TASK-6221: serialize writes to packages/ai-parrot/tests/datacatalog/test_catalog.py; TASK-6226: serialize writes to packages/ai-parrot/tests/datacatalog/test_dbquery_gate.py; TASK-6227: serialize writes to packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py; TASK-6232: serialize writes to packages/ai-parrot/tests/datacatalog/test_sql_toolkit_gate.py; TASK-6233: serialize writes to packages/ai-parrot-tools/tests/querysource/test_data_catalog_gate.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6240-catalog-cross-path-tests.md"
+      "completed_at": "2026-12-08T05:52:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6240-catalog-cross-path-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6241",
