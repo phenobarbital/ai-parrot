@@ -23,7 +23,6 @@ from parrot_tools.querysource.errors import TenantDeniedError
 from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
-
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
     caller = MagicMock()
     caller.anonymous = anonymous
@@ -284,9 +283,7 @@ async def test_no_catalog_denies_and_trusted_identity_passes(patched_qs) -> None
 
 
 @pytest.mark.asyncio
-async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
-    patched_qs, monkeypatch
-) -> None:
+async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(patched_qs, monkeypatch) -> None:
     """Catalog tenant conditions override configured values on direct and linked execution descriptors."""
     state: dict[str, object] = {}
 
@@ -305,9 +302,7 @@ async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
     monkeypatch.setattr(_qs, "QS", FakeQS)
     monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
     bind_caller(None)
-    catalog = await _catalog_with(
-        _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug")
-    )
+    catalog = await _catalog_with(_slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug"))
     toolkit = QuerysourceToolkit(
         dsn="postgres://fake",
         programs=["epson"],
@@ -341,9 +336,7 @@ async def test_forced_catalog_conditions_win_on_execution_and_linked_sources(
 
 
 @pytest.mark.asyncio
-async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(
-    patched_qs, monkeypatch
-) -> None:
+async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(patched_qs, monkeypatch) -> None:
     """Nested slugs carry catalog conditions, while raw/file/external nodes require trusted construction."""
     state: dict[str, object] = {}
 
@@ -359,9 +352,7 @@ async def test_pipeline_forced_conditions_and_non_slug_nodes_fail_closed(
     monkeypatch.setattr(_qs, "MultiQS", FakeMultiQS)
     monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
     bind_caller(None)
-    catalog = await _catalog_with(
-        _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug")
-    )
+    catalog = await _catalog_with(_slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug"))
     toolkit = QuerysourceToolkit(
         dsn="postgres://fake",
         programs=["epson"],

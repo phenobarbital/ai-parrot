@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from parrot.datacatalog.models import CatalogGrant
 
-
 class QuerysourceToolkitConfig(BaseModel):
     """Operator-facing Querysource configuration; ``programs`` is the tenant scope."""
 
