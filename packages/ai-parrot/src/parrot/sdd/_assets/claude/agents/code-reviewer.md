@@ -170,6 +170,17 @@ fi
 
 ### codex commands
 
+**Sandboxed SDD workers:** when `PARROT_SDD_CODEX_REVIEW` is set, use the protected
+wrapper described in the `second-opinion` skill instead of the direct commands below.
+Write a neutral brief inside the launched feature worktree. Read the variable, then
+invoke its literal absolute path with `--brief <absolute-file>` and exactly one of
+`--base <ref>`, `--commit <ref>` or `--uncommitted`. Use the Bash background flag;
+no shell wrappers, variable expansion, chaining or redirection. Check `result.json`
+for `review_status=completed`, exit status and reviewed HEAD. Explicitly report a
+failed/blocked review; do not retry by weakening the sandbox.
+
+The following direct commands are for host sessions:
+
 ```bash
 # Review uncommitted work
 codex exec review --uncommitted
