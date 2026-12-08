@@ -693,11 +693,10 @@ class QuerysourceToolkit(AbstractToolkit):
         if detail.is_multiquery:
             # The flat set never reaches the steps, so every step must be allowed and need no filter.
             self._assert_pipeline_inspectable(record.pipeline)
-            step_filters = (
-                await self._assert_pipeline_slugs_allowed(record.pipeline, tenant=spec.tenant)
-                if record.pipeline is not None
-                else {}
-            )
+            step_filters = {}
+            if record.pipeline is not None:
+                step_filters = await self._assert_pipeline_slugs_allowed(record.pipeline, tenant=spec.tenant)
+                self._raise_for_issues(await self._policy_check(record.pipeline, tenant=spec.tenant))
             if forced or any(step_filters.values()):
                 raise CatalogAccessDenied(
                     "Query slug denied by data catalog: a filtered multiquery cannot be linked"

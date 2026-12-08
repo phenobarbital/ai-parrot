@@ -27,6 +27,7 @@ from ..models import (
 )
 from ..retries import QueryRetryConfig, RetryContext, SQLRetryHandler
 from .base import DatabaseToolkit
+from parrot.utils.sql_cte import is_cte_reference
 from parrot.datacatalog.models import CatalogAccessDenied
 from parrot.tools.sql_dialects import _SQLGLOT_DIALECT_MAP  # noqa: F401 — re-exported for legacy importers
 
@@ -45,48 +46,6 @@ _CTE_DML_RE = re.compile(
     r"\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke)\b",
     re.IGNORECASE,
 )
-
-# Dialects that fold unquoted SQL identifiers to lower case.
-_FOLDING_DIALECTS = frozenset({"postgres", "redshift"})
-
-
-def _resolve_sql_identifier(node: Optional[exp.Expression], dialect: str) -> Optional[str]:
-    """Return the lower-case identifier name, or ``None`` when case is preserved and mixed."""
-    if node is None:
-        return ""
-    name = node.name
-    case_preserved = bool(node.args.get("quoted")) or dialect not in _FOLDING_DIALECTS
-    if case_preserved and name != name.lower():
-        return None
-    return name.lower()
-
-
-def _is_cte_in_scope(table: exp.Table, name: str, dialect: str) -> bool:
-    """Return ``True`` when an unqualified table refers to a CTE currently in scope."""
-
-    def _defines(ctes: List[exp.Expression]) -> bool:
-        return any(
-            cte.args.get("alias") is not None and _resolve_sql_identifier(cte.args["alias"].this, dialect) == name
-            for cte in ctes
-        )
-
-    node: exp.Expression = table
-    parent = node.parent
-    while parent is not None:
-        if isinstance(parent, exp.With):
-            ctes = parent.expressions
-            index = next((pos for pos, cte in enumerate(ctes) if cte is node), -1)
-            if index >= 0:
-                visible = ctes[: index + 1] if parent.args.get("recursive") else ctes[:index]
-                if _defines(visible):
-                    return True
-        else:
-            clause = next((val for val in parent.args.values() if isinstance(val, exp.With)), None)
-            if clause is not None and clause is not node and _defines(clause.expressions):
-                return True
-        node, parent = parent, parent.parent
-    return False
-
 
 # Widest search used to find catalog-visible tables behind hidden ones.
 _SEARCH_FETCH_CEILING = 5000
@@ -178,8 +137,7 @@ class SQLToolkit(DatabaseToolkit):
                 continue
             if table.db or table.catalog:
                 continue
-            resolved = _resolve_sql_identifier(table.this, dialect)
-            if resolved is not None and _is_cte_in_scope(table, resolved, dialect):
+            if is_cte_reference(table, dialect):
                 continue
             table.set("db", exp.to_identifier(primary_schema))
             changed = True

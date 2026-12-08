@@ -59,3 +59,25 @@ async def test_resume_binds_the_given_context_for_that_call_only() -> None:
     assert await AbstractBot.resume(bot, "s", "ok", {}, permission_context=pctx) == (AMBIENT_PERMISSION_CONTEXT, pctx)
     assert ambient_permission_context() is None
     assert await AbstractBot.resume(bot, "s", "ok", {}) == (AMBIENT_PERMISSION_CONTEXT, None)
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, expected",
+    [
+        # DuckDB binds the anchor arm of a recursive CTE to the real table.
+        ("duckdb", "WITH RECURSIVE s AS (SELECT v FROM s UNION SELECT v FROM a) SELECT * FROM s", {"s", "a"}),
+        ("duckdb", "WITH RECURSIVE s AS (SELECT v FROM s) SELECT * FROM s", {"s"}),
+        ("postgres", "WITH RECURSIVE t AS (SELECT n FROM a UNION ALL SELECT n FROM t) SELECT * FROM t", {"a"}),
+        ("tsql", "WITH t AS (SELECT n FROM a UNION ALL SELECT n FROM t) SELECT * FROM t", {"a"}),
+        # ClickHouse scalar WITH names a value, not a relation.
+        ("clickhouse", "WITH 1 AS secret SELECT * FROM secret, a", {"secret", "a"}),
+        # Oracle and Snowflake fold unquoted names to upper case.
+        ("oracle", 'WITH "secret" AS (SELECT v FROM a) SELECT * FROM secret, a', {"secret", "a"}),
+        ("snowflake", 'WITH "secret" AS (SELECT v FROM a) SELECT * FROM secret, a', {"secret", "a"}),
+        ("oracle", "WITH totals AS (SELECT v FROM a) SELECT * FROM TOTALS", {"a"}),
+        # PostgreSQL folds ASCII only.
+        ("postgres", 'WITH "é" AS (SELECT v FROM a) SELECT * FROM É', {"a", "É"}),
+    ],
+)
+def test_cte_visibility_follows_the_engine(dialect: str, sql: str, expected: set[str]) -> None:
+    assert physical_tables(sql, dialect) == expected

@@ -136,7 +136,8 @@ def _resolved_identifier(node: exp.Expression | None, dialect: str) -> str | Non
     if node is None:
         return ""
     name = node.name
-    case_preserved = bool(node.args.get("quoted")) or dialect not in FOLDING_DIALECTS
+    # The server folds only ASCII letters.
+    case_preserved = bool(node.args.get("quoted")) or dialect not in FOLDING_DIALECTS or not name.isascii()
     if case_preserved and name != name.lower():
         return None
     return name.lower()

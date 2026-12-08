@@ -722,8 +722,37 @@ async def test_multiquery_with_a_filtered_step_cannot_be_linked(patched_qs, fake
         _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug"),
     )
     toolkit = QuerysourceToolkit(dsn="postgres://fake", programs=["epson"], data_catalog=catalog)
+    toolkit._destination_names = AsyncMock(return_value=set())
     await toolkit._open()
     spec = SimpleNamespace(slug="epson_board", tenant=None, request={})
 
     with pytest.raises(CatalogAccessDenied):
+        await toolkit._assert_linkable(spec, SimpleNamespace(is_multiquery=True))
+
+
+@pytest.mark.asyncio
+async def test_linked_multiquery_obeys_the_pipeline_policy(patched_qs, fake_rows, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from querysource.models import QueryModel
+
+    from parrot_tools.querysource.errors import RawSqlForbiddenError
+
+    toolkit, _ = await _pipeline_toolkit(fake_rows, monkeypatch)
+    fake_rows["epson_board"] = QueryModel(
+        query_slug="epson_board",
+        program_slug="epson",
+        provider="db",
+        query_raw='{"queries": {"a": {"query": "select * from secrets", "driver": "pg"}}}',
+    )
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake",
+        programs=["epson"],
+        data_catalog=await _catalog_with(_slug_entry("board", "epson_board")),
+    )
+    toolkit._destination_names = AsyncMock(return_value=set())
+    await toolkit._open()
+    spec = SimpleNamespace(slug="epson_board", tenant=None, request={})
+
+    with pytest.raises(RawSqlForbiddenError):
         await toolkit._assert_linkable(spec, SimpleNamespace(is_multiquery=True))
