@@ -19,12 +19,12 @@ tenants, tenant-bound entries are exposed as `<tenant>.<name>`; tenant-agnostic 
 
 ## Public API
 
-- [`DataCatalog`](ref:parrot.datacatalog.catalog.DataCatalog) — resolves an immutable catalog view for a caller.
-- [`CatalogEntry`](ref:parrot.datacatalog.models.CatalogEntry) — validated persisted dataset descriptor.
-- [`CatalogGrant`](ref:parrot.datacatalog.models.CatalogGrant) — agent-side category, type, product, name, and tenant filter.
-- [`CallerScope`](ref:parrot.datacatalog.caller.CallerScope) — caller identity, tenant memberships, and active tenant.
-- [`Confidentiality`](ref:parrot.datacatalog.models.Confidentiality) — ordered `public`, `internal`, `confidential`, and `restricted` clearance.
-- [`TRUSTED_INTERNAL`](ref:parrot.datacatalog.models.TRUSTED_INTERNAL) — code-only marker for the declared trusted in-process consumers.
+- [`DataCatalog`](ref:parrot.datacatalog.catalog) — resolves an immutable catalog view for a caller.
+- [`CatalogEntry`](ref:parrot.datacatalog.models) — validated persisted dataset descriptor.
+- [`CatalogGrant`](ref:parrot.datacatalog.models) — agent-side category, type, product, name, and tenant filter.
+- [`CallerScope`](ref:parrot.datacatalog.caller) — caller identity, tenant memberships, and active tenant.
+- [`Confidentiality`](ref:parrot.datacatalog.models) — ordered `public`, `internal`, `confidential`, and `restricted` clearance.
+- [`TRUSTED_INTERNAL`](ref:parrot.datacatalog.models) — code-only marker for the declared trusted in-process consumers.
 
 ## Configuration & Parameters
 

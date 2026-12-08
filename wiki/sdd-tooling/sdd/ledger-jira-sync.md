@@ -13,16 +13,16 @@ The sync is one-way: ledger → Jira. Ledger issues are grouped by their `featur
 
 ## Public API
 
-- [`IssueLinkedPayload`](ref:parrot.knowledge.wiki.ledger.events.IssueLinkedPayload) — the payload of the `issue.linked` event that records the Jira mapping
-- [`LedgerService.link_issue`](ref:parrot.knowledge.wiki.ledger.service.LedgerService.link_issue) — record a link event for an issue
-- [`plan_sync`](ref:parrot.knowledge.wiki.ledger.jira_export.plan_sync) — decide what a push would do (pure function)
-- [`push`](ref:parrot.knowledge.wiki.ledger.jira_export.push) — execute the sync plan
-- [`build_writer`](ref:parrot.knowledge.wiki.ledger.jira_export.build_writer) — build a `JiraWriter` backed by `JiraToolkit`
-- [`JiraWriter`](ref:parrot.knowledge.wiki.ledger.jira_export.JiraWriter) — the Jira-write protocol
-- [`JiraSyncUnavailable`](ref:parrot.knowledge.wiki.ledger.jira_export.JiraSyncUnavailable) — raised when Jira support is missing, the credentials are missing or rejected, or the client cannot be built
-- [`SyncAction`](ref:parrot.knowledge.wiki.ledger.jira_export.SyncAction) — what one push would do with one issue
-- [`PushOutcome`](ref:parrot.knowledge.wiki.ledger.jira_export.PushOutcome) — what happened to one issue during a push
-- [`PushReport`](ref:parrot.knowledge.wiki.ledger.jira_export.PushReport) — the result of one `ledger jira push`
+- [`IssueLinkedPayload`](ref:parrot.knowledge.wiki.ledger.events) — the payload of the `issue.linked` event that records the Jira mapping
+- [`LedgerService.link_issue`](ref:parrot.knowledge.wiki.ledger.service) — record a link event for an issue
+- [`plan_sync`](ref:parrot.knowledge.wiki.ledger.jira_export) — decide what a push would do (pure function)
+- [`push`](ref:parrot.knowledge.wiki.ledger.jira_export) — execute the sync plan
+- [`build_writer`](ref:parrot.knowledge.wiki.ledger.jira_export) — build a `JiraWriter` backed by `JiraToolkit`
+- [`JiraWriter`](ref:parrot.knowledge.wiki.ledger.jira_export) — the Jira-write protocol
+- [`JiraSyncUnavailable`](ref:parrot.knowledge.wiki.ledger.jira_export) — raised when Jira support is missing, the credentials are missing or rejected, or the client cannot be built
+- [`SyncAction`](ref:parrot.knowledge.wiki.ledger.jira_export) — what one push would do with one issue
+- [`PushOutcome`](ref:parrot.knowledge.wiki.ledger.jira_export) — what happened to one issue during a push
+- [`PushReport`](ref:parrot.knowledge.wiki.ledger.jira_export) — the result of one `ledger jira push`
 
 ## Configuration & Parameters
 

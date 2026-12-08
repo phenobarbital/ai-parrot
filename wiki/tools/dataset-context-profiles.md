@@ -240,8 +240,8 @@ uses the active context of the session, if there is one, and otherwise the defau
 ## Data catalog authorization
 
 `DatasetManagerConfig.data_catalog` is a declarative
-[`CatalogGrant`](ref:parrot.datacatalog.models.CatalogGrant). When it is configured, the session-owned
-[`DatasetManager`](ref:parrot.tools.dataset_manager.DatasetManager) builds its datasets by resolving the
+[`CatalogGrant`](ref:parrot.datacatalog.models). When it is configured, the session-owned
+[`DatasetManager`](ref:parrot.tools.dataset_manager.tool) builds its datasets by resolving the
 current caller's catalog view and replaying those descriptors. The normal `datasources` and context profile
 lists do not grant a path around that catalog view.
 
