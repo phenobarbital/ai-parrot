@@ -281,11 +281,12 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py
-- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py
+- packages/ai-parrot/tests/mcp/test_toolkit_seed_install_metadata.py
+- packages/ai-parrot/tests/tools/test_optimizations_core.py
 markers: none
 
 ### Test Data / Fixtures
@@ -435,6 +436,11 @@ Verified against: `b5240c0848`
   (`test_roster.py:157`) asserts the opposite and is replaced. Engine, pool and task-tier tests that plan a
   standard task on a strong seat need their rosters adjusted; they are in the Validation Contract so the task
   that changes the rule sees them fail.
+- **Measured impact (2026-12-08, `origin/dev` at `912fe75478` with the rule applied).** Of the sdd_coder tests
+  in the Validation Contract, three fail because of the rule: `test_roster.py::test_eligible_seats_standard_returns_all_seats_unchanged`
+  and two `test_engine_dispatch.py::TestComplexityDispatchAdmission` tests that plan a standard task on an
+  all-strong roster. `test_engine_plan_merge.py::test_engine_merge_forwards_execution_id_after_forget_task_state`
+  already fails on `origin/dev` without this change, so that file is left out of the Validation Contract.
 - **`None` versus a set in `_eligible_retry_labels`.** `None` means unrestricted. Return a set for standard
   tasks only when `strong_models` is non-empty (AC3).
 - **Complex capacity after the split.** With `gpt-5.6-terra` and `sonnet` plain, complex tasks in the shipped
@@ -588,3 +594,4 @@ Status: skipped (no accepted exploration document — the spec was written from 
 | 0.1 | 2026-12-08 | Jesus Lara | Initial draft (per-seat `strong_only` flag) |
 | 0.2 | 2026-12-08 | Jesus Lara | Simplified: every `strong_models` entry is exclusive; owner's strong / plain split |
 | 0.3 | 2026-12-08 | Jesus Lara | `gpt-5.6-luna` resolved as a plain model |
+| 0.4 | 2026-12-08 | Jesus Lara | Validation Contract aligned with the task set; measured test impact recorded |
