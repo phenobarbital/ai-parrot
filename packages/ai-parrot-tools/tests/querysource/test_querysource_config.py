@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.catalog import SlugCatalog, TenantGuard
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
@@ -15,7 +16,7 @@ def test_schema():
 
 @pytest.mark.asyncio
 async def test_config_options_programs(monkeypatch):
-    kit = QuerysourceToolkit()
+    kit = QuerysourceToolkit(data_catalog=TRUSTED_INTERNAL)
     monkeypatch.setattr(kit, "_open", AsyncMock())
     kit._catalog = SimpleNamespace(list_programs=AsyncMock(return_value=["a", "b"]))
     assert [option.value for option in await kit.config_options("programs")] == ["a", "b"]
