@@ -84,7 +84,7 @@ The hook answers verified on agy 1.4.12 and 1.5.3:
   checkout, with `PARROT_SDD_AGY_UNATTENDED=1`.
 - Every attempt requires a current, runnable hook in its own checkout; the dispatcher checks it before starting
   `agy`. Install or repair it with `parrot sdd install --host google` and commit it on the feature branch.
-- The dispatcher refuses the community snap; use the official CLI described in [Antigravity coder seats](/wiki/sdd-tooling/dev_loop/antigravity-coder-seats.md).
+- The dispatcher refuses the community snap; use the official build described in [§5 Installation](#5-installation).
 - Do not hand-start unattended `agy`: only these two entry points apply the hook preflight and safeguards.
 
 ### 5. Installation
