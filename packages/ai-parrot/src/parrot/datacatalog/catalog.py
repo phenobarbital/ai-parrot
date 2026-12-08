@@ -7,7 +7,9 @@ import os
 import time
 from dataclasses import dataclass, field
 
+import sqlglot
 from pydantic import BaseModel
+from sqlglot import exp
 
 from parrot.auth.rls_registry import RlsPredicate
 from parrot.tools.dataset_manager.sources.resolver import ReadOnlyViolation, physical_tables
@@ -62,6 +64,123 @@ def _safe_template_query(sql: str, table: str) -> bool:
         statement = statement[:-1].rstrip()
     tokens = statement.casefold().split()
     return tokens == ["select", "*", "from", table.casefold()]
+
+
+_WRITE_NODES = (
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Merge,
+    exp.Create,
+    exp.Drop,
+    exp.Alter,
+    exp.Command,
+    exp.Into,
+    exp.TruncateTable,
+    exp.Copy,
+    exp.Grant,
+    exp.Set,
+)
+
+# Functions sqlglot does not model that cannot read relations, files or server state. Any other
+# unmodelled function is denied: it may execute SQL (dblink, query_to_xml, user-defined functions).
+_SAFE_FUNCTIONS = frozenset(
+    {
+        "age",
+        "array_length",
+        "btrim",
+        "cardinality",
+        "date_part",
+        "format",
+        "json_agg",
+        "json_build_object",
+        "jsonb_agg",
+        "jsonb_array_length",
+        "jsonb_build_object",
+        "make_date",
+        "row_to_json",
+        "to_json",
+        "to_jsonb",
+        "to_number",
+        "width_bucket",
+    }
+)
+
+_FOLDING_DIALECTS = frozenset({"postgres", "redshift"})
+
+
+def _resolved_identifier(node: exp.Expression | None, dialect: str) -> str | None:
+    """Return the lower-case name the database resolves, or ``None`` when case is significant."""
+    if node is None:
+        return ""
+    name = node.name
+    case_preserved = bool(node.args.get("quoted")) or dialect not in _FOLDING_DIALECTS
+    if case_preserved and name != name.lower():
+        return None
+    return name.lower()
+
+
+def _is_cte_reference(table: exp.Table, name: str, dialect: str) -> bool:
+    """True when an unqualified table name refers to a CTE that is in scope at that point."""
+
+    def _defines(ctes: list[exp.Expression]) -> bool:
+        return any(_resolved_identifier(cte.args["alias"].this, dialect) == name for cte in ctes)
+
+    node: exp.Expression = table
+    parent = node.parent
+    while parent is not None:
+        if isinstance(parent, exp.With):
+            # Inside a CTE body only earlier CTEs are visible (and itself when RECURSIVE).
+            ctes = parent.expressions
+            index = next(position for position, cte in enumerate(ctes) if cte is node)
+            if _defines(ctes[: index + 1] if parent.args.get("recursive") else ctes[:index]):
+                return True
+        else:
+            clause = next((value for value in parent.args.values() if isinstance(value, exp.With)), None)
+            if clause is not None and clause is not node and _defines(clause.expressions):
+                return True
+        node, parent = parent, parent.parent
+    return False
+
+
+def _referenced_tables(sql: str, dialect: str) -> set[str]:
+    """Return every physical table one read-only statement reaches, or raise ``CatalogAccessDenied``."""
+    denied = CatalogAccessDenied("SQL denied by data catalog: query could not be authorized")
+    try:
+        physical_tables(sql, dialect)  # read-only root gate
+        statements = [statement for statement in sqlglot.parse(sql, dialect=dialect) if statement is not None]
+    except ReadOnlyViolation as exc:
+        raise denied from exc
+    except Exception as exc:  # noqa: BLE001 - parser errors vary by dialect
+        raise denied from exc
+    if len(statements) != 1:
+        raise denied
+    tree = statements[0]
+
+    if next(tree.find_all(*_WRITE_NODES), None) is not None:
+        raise CatalogAccessDenied("SQL denied by data catalog: only read-only statements are allowed")
+    for function in tree.find_all(exp.Anonymous):
+        if (
+            not isinstance(function.this, str)
+            or function.this.lower() not in _SAFE_FUNCTIONS
+            or isinstance(function.parent, exp.Dot)
+        ):
+            raise CatalogAccessDenied("SQL denied by data catalog: query calls a function that is not allowed")
+
+    tables: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        if not isinstance(table.this, exp.Identifier):
+            if isinstance(table.this, exp.Func):
+                continue  # table function; unmodelled ones were rejected above
+            raise denied
+        parts = [_resolved_identifier(table.args.get(key), dialect) for key in ("catalog", "db", "this")]
+        if any(part is None for part in parts):
+            raise CatalogAccessDenied("SQL denied by data catalog: query references an unauthorized table")
+        catalog_name, schema, name = parts
+        if not schema and not catalog_name and _is_cte_reference(table, name, dialect):
+            continue
+        tables.add(".".join(part for part in parts if part))
+    return tables
 
 
 class DataCatalog:
@@ -249,34 +368,22 @@ class CatalogView:
     ) -> str:
         """Authorize all physical tables and force safe tenant predicates before execution."""
         statement = sql.strip()
-        if ";" in statement.rstrip(";"):
+        if statement.endswith(";"):
+            statement = statement[:-1].rstrip()
+        if ";" in statement:
             raise CatalogAccessDenied("SQL denied by data catalog: multiple statements are not allowed")
-        try:
-            extracted = physical_tables(sql, dialect)
-        except ReadOnlyViolation as exc:
-            raise CatalogAccessDenied("SQL denied by data catalog: query could not be authorized") from exc
-        except Exception as exc:  # noqa: BLE001 - parser errors vary by dialect
-            raise CatalogAccessDenied("SQL denied by data catalog: query could not be authorized") from exc
+        extracted = _referenced_tables(statement, dialect)
         if not extracted:
             raise CatalogAccessDenied("SQL denied by data catalog: query has no catalogued physical table")
 
+        # Names match exactly: the database resolves an unqualified name through its search path,
+        # so the caller qualifies it before asking.
         available = self.tables(driver=driver, connection_env=connection_env)
         matched: dict[str, list[ResolvedEntry]] = {}
-        for raw_table in extracted:
-            parts = raw_table.lower().split(".")
-            if len(parts) > 2:
+        for table in extracted:
+            if table.count(".") > 1:
                 raise CatalogAccessDenied("SQL denied by data catalog: database-qualified tables are not allowed")
-            if len(parts) == 2:
-                table = ".".join(parts)
-                matches = available.get(table)
-            else:
-                table = parts[0]
-                candidates = [name for name in available if name == table or name.rsplit(".", 1)[-1] == table]
-                if len(candidates) != 1:
-                    matches = None
-                else:
-                    table = candidates[0]
-                    matches = available[table]
+            matches = available.get(table)
             if not matches:
                 raise CatalogAccessDenied("SQL denied by data catalog: query references an unauthorized table")
             matched[table] = matches
@@ -302,7 +409,9 @@ class CatalogView:
                 )
             )
 
-        authorized_sql, _ = inject_rls_sql(sql, dialect, predicates)
+        if not predicates:
+            return sql
+        authorized_sql, _ = inject_rls_sql(statement, dialect, predicates)
         return authorized_sql
 
     def datasources(self) -> list[BaseModel]:

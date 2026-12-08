@@ -312,3 +312,48 @@ def test_from_config_normalizes_supported_values() -> None:
     assert configured.grant == CatalogGrant(categories=["finance"])
     with pytest.raises(ValueError):
         DataCatalog.from_config({"unknown": True})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "WITH users AS (SELECT * FROM public.orders) SELECT * FROM auth.users, users",
+        "WITH secret AS (SELECT * FROM secret) SELECT * FROM secret, public.orders",
+        "SELECT * FROM (WITH secret AS (SELECT 1) SELECT * FROM secret) a, secret, public.orders",
+        "SELECT * FROM orders",
+        'SELECT * FROM public."Orders"',
+        "WITH x AS (DELETE FROM public.orders RETURNING *) SELECT * FROM x, public.orders",
+        "SELECT * INTO public.orders FROM public.orders",
+        "SELECT query_to_xml('select * from auth.users', true, true, '') FROM public.orders",
+        "SELECT pg_catalog.pg_read_file('x') FROM public.orders",
+        "SELECT * FROM public.orders, dblink('dsn', 'select 1') AS t(x int)",
+        "SELECT * FROM public.orders UNION TABLE auth.users",
+    ],
+)
+async def test_authorize_sql_denies_bypasses(query: str) -> None:
+    """No CTE, quoting, write or function trick reaches data outside the view."""
+    store = await _saved_store(_table_entry("orders", "public.orders", connection_env=None))
+    view = await DataCatalog(store).resolve(CallerScope("analyst", frozenset({"epson"})))
+
+    with pytest.raises(PermissionError):
+        view.authorize_sql(query, driver="pg", dialect="postgres", connection_env=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM PUBLIC.ORDERS;",
+        "WITH a AS (SELECT * FROM public.orders), b AS (SELECT * FROM a) SELECT * FROM b",
+        "WITH RECURSIVE r AS (SELECT * FROM public.orders UNION SELECT * FROM r) SELECT * FROM r",
+        "SELECT * FROM public.orders WHERE id IN (WITH a AS (SELECT id FROM public.orders) SELECT id FROM a)",
+        "SELECT count(*), date_part('year', created_at) FROM public.orders GROUP BY 2",
+    ],
+)
+async def test_authorize_sql_allows_catalogued_reads(query: str) -> None:
+    """Ordinary reads of a catalogued table are returned unchanged."""
+    store = await _saved_store(_table_entry("orders", "public.orders", connection_env=None))
+    view = await DataCatalog(store).resolve(CallerScope("analyst", frozenset({"epson"})))
+
+    assert view.authorize_sql(query, driver="pg", dialect="postgres", connection_env=None) == query
