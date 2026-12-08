@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import pytest
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from .conftest import PIPELINE
@@ -47,7 +48,7 @@ def fake_registry(patched_qs, monkeypatch):
 
 
 async def test_components_cached_and_filtered(fake_registry):
-    tk = QuerysourceToolkit(dsn="postgres://fake")
+    tk = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     docs = await tk.list_components()
     await tk.list_components(category="Operators")
     assert fake_registry["catalog"] == 1 and {d.name for d in docs} == {"Concat", "Join", "tableOutput", "pivot"}
@@ -65,7 +66,9 @@ async def test_components_cached_and_filtered(fake_registry):
 
 async def test_policy_restricted(fake_registry):
     raw = dict(PIPELINE, queries={**PIPELINE["queries"], "n1": {"query": "select 1", "driver": "pg"}})
-    v = await QuerysourceToolkit(dsn="postgres://fake", programs=["pokemon"]).validate_pipeline(raw)
+    v = await QuerysourceToolkit(
+        dsn="postgres://fake", programs=["pokemon"], data_catalog=TRUSTED_INTERNAL
+    ).validate_pipeline(raw)
     assert not v.valid and {i.step for i in v.issues} >= {"n1", "tableOutput"} and v.has_raw_nodes
     # referenced_slugs lists every queries[*] slug value verbatim, regardless of whether the row exists
     # ("pokemon_warehouses_kiosk_all_fso" is absent from fake_rows and surfaces separately as a "b" issue).
@@ -73,10 +76,12 @@ async def test_policy_restricted(fake_registry):
 
 
 async def test_policy_permissive_and_external(fake_registry):
-    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, allow_write=True)
+    tk = QuerysourceToolkit(
+        dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL
+    )
     assert (
         await tk.validate_pipeline({"queries": {"a": {"slug": "epson_field_activity"}}, "files": {"f": "x.csv"}})
     ).valid
-    tk2 = QuerysourceToolkit(dsn="postgres://fake", allow_external_sources=False)
+    tk2 = QuerysourceToolkit(dsn="postgres://fake", allow_external_sources=False, data_catalog=TRUSTED_INTERNAL)
     v = await tk2.validate_pipeline({"queries": {"a": {"slug": "epson_field_activity"}}, "files": {"f": "x.csv"}})
     assert [i.step for i in v.issues] == ["files"]
