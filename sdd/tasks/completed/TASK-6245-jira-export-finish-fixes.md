@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-986 — Ledger → Jira sync (Epic per feature, Task per ledger issue)
 **Spec**: `sdd/specs/wikitoolkit-ledger-sync-jira.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6205, TASK-6206
@@ -334,4 +334,15 @@ Run tests with `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-tools/src`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6245
+- Feature: wikitoolkit-ledger-sync-jira
+- Implementation SHA: 199b76d9c905665960f312b33b2ec89bb629e6e8
+- Closed at (UTC): 2026-12-08T15:55:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 166.5s · Tokens: 706822 in / 7866 out |

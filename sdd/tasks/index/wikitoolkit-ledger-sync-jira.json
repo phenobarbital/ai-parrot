@@ -207,11 +207,11 @@
       "feature_id": "FEAT-986",
       "feature": "wikitoolkit-ledger-sync-jira",
       "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "parallel": true,
       "assigned_to": null,
       "started_at": "2026-12-08T15:47:05+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-08T15:55:00+00:00",
       "id": "TASK-6245",
       "slug": "jira-export-finish-fixes",
       "title": "`jira_export` — transition before commenting, keep the created key, clean Task input",
@@ -222,7 +222,8 @@
         "TASK-6206"
       ],
       "parallelism_notes": "modifies push (TASK-6205) and JiraToolkitWriter.finish/create (TASK-6206) in ledger/jira_export.py and their tests in test_ledger_jira_export.py",
-      "file": "sdd/tasks/active/TASK-6245-jira-export-finish-fixes.md"
+      "file": "sdd/tasks/completed/TASK-6245-jira-export-finish-fixes.md",
+      "verification": "verified"
     },
     {
       "feature_id": "FEAT-986",
