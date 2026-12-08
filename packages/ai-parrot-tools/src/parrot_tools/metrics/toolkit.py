@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from datetime import date
 from typing import Any, Literal
 
+from parrot.datacatalog.caller import bind_caller
 from parrot.metrics.context import resolve_metric_tenant
 from parrot.metrics.models import (
     ChartShape,
@@ -84,6 +85,7 @@ class MetricsToolkit(AbstractToolkit):
         the request context, the request-local skill tenant, or the toolkit default.
         """
         await super()._pre_execute(tool_name, **kwargs)
+        bind_caller(kwargs.get("_permission_context"))
         _CALL_TENANT.set(resolve_metric_tenant(None, current_context(), self.default_tenant))
 
     @staticmethod

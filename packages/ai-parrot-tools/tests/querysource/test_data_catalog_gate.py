@@ -1,5 +1,6 @@
 """Focused FEAT-988 acceptance tests for the QuerySource catalog gate."""
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,7 +23,7 @@ from parrot_tools.querysource.config import QuerysourceToolkitConfig
 from parrot_tools.querysource.errors import TenantDeniedError
 from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
-
+from parrot_tools.metrics.toolkit import MetricsToolkit
 
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
     caller = MagicMock()
@@ -424,6 +425,93 @@ async def test_anonymous_tool_call_rebinds_and_preserves_configured_tenants(patc
     assert wrapped.status == "success"
     assert [record["slug"] for record in wrapped.result] == ["epson_field_activity"]
     assert [record.slug for record in direct] == ["epson_field_activity"]
+
+
+@pytest.mark.asyncio
+async def test_metrics_toolkit_internal_querysource_is_gated(patched_qs, monkeypatch) -> None:
+    """Bind every metrics caller before direct QuerySource access without replacing its catalog."""
+    executed: list[str] = []
+
+    class FakeQS:
+        """Record only data-query executions that passed catalog authorization."""
+
+        def __init__(self, *, slug: str, **kwargs: object) -> None:
+            self.slug = slug
+
+        async def query(self, output_format: str | None = None) -> tuple[pd.DataFrame, None]:
+            executed.append(self.slug)
+            return pd.DataFrame({"visits": [1]}), None
+
+        async def close(self) -> None:
+            return None
+
+    def permission_context(user_id: str, *programs: str) -> MagicMock:
+        """Build the permission fields consumed by ``CallerScope``."""
+        session = MagicMock(
+            user_id=user_id,
+            tenant_id=programs[0] if len(programs) == 1 else user_id,
+            roles=frozenset({"analyst"}),
+            metadata={"programs": list(programs)},
+        )
+        return MagicMock(session=session)
+
+    monkeypatch.setattr(_qs, "QS", FakeQS)
+    monkeypatch.setattr(_qs, "get_exceptions", lambda: _QuerysourceExceptions)
+    catalog = await _catalog_with(_slug_entry("field_activity", "epson_field_activity", tenant="epson"))
+    metrics = MetricsToolkit(
+        default_tenant="epson",
+        querysource_kwargs={
+            "dsn": "postgres://fake",
+            "programs": ["epson"],
+            "data_catalog": catalog,
+        },
+    )
+    querysource = metrics._get_querysource()
+
+    assert querysource.data_catalog is catalog
+    assert querysource.data_catalog is not TRUSTED_INTERNAL
+
+    await metrics._pre_execute(
+        "query_metric",
+        _permission_context=permission_context("epson-user", "epson"),
+    )
+    assert (await querysource.execute_slug("epson_field_activity")).status == "success"
+
+    await metrics._pre_execute(
+        "query_metric",
+        _permission_context=permission_context("hisense-user", "hisense"),
+    )
+    with pytest.raises(CatalogAccessDenied):
+        await querysource.execute_slug("epson_field_activity")
+    assert executed == ["epson_field_activity"]
+
+    await metrics._pre_execute("query_metric", _permission_context=None)
+    assert (await querysource.execute_slug("epson_field_activity")).status == "success"
+
+    release = asyncio.Event()
+    authenticated_ready = asyncio.Event()
+    anonymous_ready = asyncio.Event()
+
+    async def concurrent_call(permission: MagicMock | None, ready: asyncio.Event) -> str:
+        """Pause after caller binding so concurrent executions overlap deterministically."""
+        await metrics._pre_execute("query_metric", _permission_context=permission)
+        ready.set()
+        await release.wait()
+        try:
+            return (await querysource.execute_slug("epson_field_activity")).status
+        except CatalogAccessDenied:
+            return "denied"
+
+    authenticated = asyncio.create_task(
+        concurrent_call(permission_context("hisense-user", "hisense"), authenticated_ready)
+    )
+    anonymous = asyncio.create_task(concurrent_call(None, anonymous_ready))
+    await asyncio.gather(authenticated_ready.wait(), anonymous_ready.wait())
+    release.set()
+
+    assert await asyncio.gather(authenticated, anonymous) == ["denied", "success"]
+    assert executed == ["epson_field_activity"] * 3
+    assert len(patched_qs["get"]) == 5
 
 
 def test_querysource_template_defaults_are_fail_closed() -> None:
