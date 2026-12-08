@@ -28,9 +28,7 @@ def _permission_context(
     metadata: dict[str, object] = {"groups": groups}
     if programs is not None:
         metadata["programs"] = programs
-    return PermissionContext(
-        session=UserSession(user_id=user_id, tenant_id=tenant_id, roles=roles, metadata=metadata)
-    )
+    return PermissionContext(session=UserSession(user_id=user_id, tenant_id=tenant_id, roles=roles, metadata=metadata))
 
 
 @pytest.mark.asyncio
