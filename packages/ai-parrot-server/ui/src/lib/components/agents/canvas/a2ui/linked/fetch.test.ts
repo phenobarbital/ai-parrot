@@ -11,9 +11,26 @@ import {
   HostEndpointRejected,
   SourceUnavailable,
 } from './fetch';
+import { deriveConditions } from './conditions';
 import type { HostDataSource, LinkedDataSource } from './types';
 
 afterEach(() => vi.restoreAllMocks());
+
+type FetchLimitCase = {
+  name: string;
+  request: Partial<LinkedDataSource['request']>;
+  max_fetch_rows: number;
+  expected: Record<string, unknown>;
+};
+
+const FETCH_LIMIT_CASES = (
+  JSON.parse(
+    readFileSync(
+      resolve(process.cwd(), '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/fetch_limits.json'),
+      'utf8',
+    ),
+  ) as { cases: FetchLimitCase[] }
+).cases;
 
 function makeSource(overrides: Partial<LinkedDataSource> = {}): LinkedDataSource {
   return {
@@ -26,6 +43,39 @@ function makeSource(overrides: Partial<LinkedDataSource> = {}): LinkedDataSource
 }
 
 describe('fetchSource', () => {
+  it.each(FETCH_LIMIT_CASES)('applies the shared fetch limit contract: $name', async (testCase) => {
+    const request: LinkedDataSource['request'] = {
+      placeholders: {},
+      filter: {},
+      fields: [],
+      ordering: [],
+      grouping: [],
+      ...testCase.request,
+    };
+    const conditions = deriveConditions(request, {});
+    const incomingConditions = { ...conditions, querylimit: 9999 };
+    const requestSnapshot = structuredClone(request);
+    const conditionsSnapshot = structuredClone(incomingConditions);
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify([])));
+
+    await fetchSource(makeSource({ request }), incomingConditions, {
+      baseUrl: '',
+      headers: {},
+      maxFetchRows: testCase.max_fetch_rows,
+    });
+
+    const body = JSON.parse((spy.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(body).toEqual(testCase.expected);
+    expect(body).not.toHaveProperty('limit');
+    if ('_offset' in testCase.expected) {
+      expect(body._offset).toBe(testCase.expected._offset);
+    } else {
+      expect(body).not.toHaveProperty('_offset');
+    }
+    expect(request).toEqual(requestSnapshot);
+    expect(incomingConditions).toEqual(conditionsSnapshot);
+  });
+
   it('posts to /api/v2/services/queries/{slug} (plain QS, never MultiQS) with querylimit when tenant is null', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify([{ a: 1 }])));
     const src = makeSource();

@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"name": "absent", "request": {}, "max_fetch_rows": 100, "expected": {"querylimit": 100}},
+    {"name": "null", "request": {"limit": null}, "max_fetch_rows": 100, "expected": {"querylimit": 100}},
+    {"name": "smaller", "request": {"limit": 10}, "max_fetch_rows": 100, "expected": {"querylimit": 10}},
+    {"name": "equal", "request": {"limit": 100}, "max_fetch_rows": 100, "expected": {"querylimit": 100}},
+    {"name": "larger", "request": {"limit": 1000}, "max_fetch_rows": 100, "expected": {"querylimit": 100}},
+    {"name": "zero", "request": {"limit": 0}, "max_fetch_rows": 100, "expected": {"querylimit": 100}},
+    {"name": "offset", "request": {"limit": 10, "offset": 20}, "max_fetch_rows": 100, "expected": {"querylimit": 10, "_offset": 20}},
+    {"name": "zero_offset", "request": {"limit": 10, "offset": 0}, "max_fetch_rows": 100, "expected": {"querylimit": 10}}
+  ]
+}
