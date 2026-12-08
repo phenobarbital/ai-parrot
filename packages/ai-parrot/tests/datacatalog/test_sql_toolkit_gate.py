@@ -1418,7 +1418,9 @@ async def test_trusted_internal_construction_sites() -> None:
         assert acct_gated._database.executor.toolkit.data_catalog is catalog
 
     # Concurrent trusted and catalog-gated checks remain isolated.
-    gated_sql = SQLToolkit(dsn="postgresql://unused", allowed_schemas=["public"], primary_schema="public", data_catalog=catalog)
+    gated_sql = SQLToolkit(
+        dsn="postgresql://unused", allowed_schemas=["public"], primary_schema="public", data_catalog=catalog
+    )
     bind_caller(_pctx("alice", "epson"))
     trusted_view_a, trusted_view_b, gated_view = await asyncio.gather(
         adapter._toolkit._catalog_view(),
