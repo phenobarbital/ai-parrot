@@ -55,3 +55,38 @@ async def test_marker_on_a_shared_client_resolves_per_task() -> None:
     # The next caller without an identity inherits nobody's.
     assert await _ask(None) == "nobody"
     assert ambient_permission_context() is None
+
+
+@pytest.mark.asyncio
+async def test_stream_keeps_its_own_identity_and_closes_with_the_consumer() -> None:
+    closed: list[str] = []
+
+    @scoped_permission_context
+    async def _stream(user: str):
+        bind_ambient_permission_context(_context(user))
+        try:
+            while True:
+                yield ambient_permission_context().session.user_id
+        finally:
+            closed.append(user)
+
+    alice, bob = _stream("alice"), _stream("bob")
+    assert await alice.__anext__() == "alice"
+    assert ambient_permission_context() is None  # nothing stays with the consumer
+    assert await bob.__anext__() == "bob"
+    assert await alice.__anext__() == "alice"
+    # A step run from another task still sees the stream's own caller.
+    assert await asyncio.create_task(alice.__anext__()) == "alice"
+
+    await alice.aclose()
+    assert closed == ["alice"]
+    await bob.aclose()
+
+
+def test_unverified_identity_is_anonymous_to_the_catalog() -> None:
+    from parrot.datacatalog.caller import UNVERIFIED_IDENTITY, CallerScope
+
+    pctx = _context("mallory")
+    pctx.session.metadata[UNVERIFIED_IDENTITY] = True
+
+    assert CallerScope.from_permission_context(pctx).anonymous

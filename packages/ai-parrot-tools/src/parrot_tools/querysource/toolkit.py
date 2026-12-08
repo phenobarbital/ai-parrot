@@ -690,14 +690,28 @@ class QuerysourceToolkit(AbstractToolkit):
         record = await self._catalog.get_allowed(spec.slug, tenant=spec.tenant)
         tenant_filter = self._catalog.forced_tenant_conditions(spec.slug, tenant=spec.tenant)
         forced = {**self.forced_conditions, **tenant_filter}
-        if forced and detail.is_multiquery:
-            # A linked source sends one flat condition set, which never reaches multiquery steps.
-            raise CatalogAccessDenied("Query slug denied by data catalog: a filtered multiquery cannot be linked")
+        if detail.is_multiquery:
+            # The flat set never reaches the steps, so every step must be allowed and need no filter.
+            self._assert_pipeline_inspectable(record.pipeline)
+            step_filters = (
+                await self._assert_pipeline_slugs_allowed(record.pipeline, tenant=spec.tenant)
+                if record.pipeline is not None
+                else {}
+            )
+            if forced or any(step_filters.values()):
+                raise CatalogAccessDenied(
+                    "Query slug denied by data catalog: a filtered multiquery cannot be linked"
+                )
+            await self._catalog.get_allowed(spec.slug, tenant=spec.tenant)  # rebind the parent
+            return
+        if "filter" in forced or "where_cond" in forced:
+            # A request's own filter replaces a locked one of the same name.
+            raise CatalogAccessDenied("Query slug denied by data catalog: a forced filter cannot be linked")
         from parrot.outputs.a2ui.linked.conditions import derive_conditions
         from parrot.outputs.a2ui.linked.models import SourceRequest
 
         request = SourceRequest.model_validate(spec.request or {})
-        conditions = {**derive_conditions(request, locked={}), **forced}
+        conditions = derive_conditions(request, locked=forced)  # exactly what will be fetched
         await self._assert_filterable(record, forced, conditions, tenant_filter)
 
     def _build_linked_source(

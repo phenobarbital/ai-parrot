@@ -19,6 +19,10 @@ if TYPE_CHECKING:
     from parrot.handlers.scope import RequestScope
 
 
+#: Session metadata flag for an identity no server verified (for example an A2A sender field).
+UNVERIFIED_IDENTITY = "unverified_identity"
+
+
 @dataclass(frozen=True)
 class CallerScope:
     """Membership set and a narrowing active tenant."""
@@ -77,6 +81,8 @@ class CallerScope:
             return cls(None, frozenset(), permission_context=pctx)
 
         metadata = session.metadata or {}
+        if metadata.get(UNVERIFIED_IDENTITY):
+            return cls(None, frozenset(), permission_context=pctx)
         if "programs" in metadata:
             tenants = metadata["programs"]
         elif session.tenant_id != session.user_id:

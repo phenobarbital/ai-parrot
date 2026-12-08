@@ -688,3 +688,42 @@ async def test_linked_source_is_checked_with_its_own_request(
     else:
         with pytest.raises(CatalogAccessDenied):
             await toolkit._assert_linkable(spec, detail)
+
+
+@pytest.mark.asyncio
+async def test_forced_filter_cannot_be_linked(patched_qs, fake_rows, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    toolkit, _ = await _pipeline_toolkit(
+        fake_rows, monkeypatch, forced_conditions={"filter": {"region": "north"}}
+    )
+    await toolkit._open()
+    spec = SimpleNamespace(slug="epson_field_activity", tenant=None, request={"filter": {"region": "south"}})
+
+    with pytest.raises(CatalogAccessDenied):
+        await toolkit._assert_linkable(spec, SimpleNamespace(is_multiquery=False))
+
+
+@pytest.mark.asyncio
+async def test_multiquery_with_a_filtered_step_cannot_be_linked(patched_qs, fake_rows, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from querysource.models import QueryModel
+
+    toolkit, _ = await _pipeline_toolkit(fake_rows, monkeypatch)
+    fake_rows["epson_board"] = QueryModel(
+        query_slug="epson_board",
+        program_slug="epson",
+        provider="db",
+        query_raw='{"queries": {"a": {"slug": "epson_field_activity"}}}',
+    )
+    catalog = await _catalog_with(
+        _slug_entry("board", "epson_board"),
+        _slug_entry("field_activity", "epson_field_activity", tenant_key="program_slug"),
+    )
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", programs=["epson"], data_catalog=catalog)
+    await toolkit._open()
+    spec = SimpleNamespace(slug="epson_board", tenant=None, request={})
+
+    with pytest.raises(CatalogAccessDenied):
+        await toolkit._assert_linkable(spec, SimpleNamespace(is_multiquery=True))

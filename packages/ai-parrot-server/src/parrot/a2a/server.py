@@ -31,7 +31,7 @@ import contextlib
 import asyncio
 from aiohttp import web
 from navconfig.logging import logging
-from parrot.datacatalog.caller import request_caller
+from parrot.datacatalog.caller import UNVERIFIED_IDENTITY, request_caller
 from parrot.models.outputs import OutputMode
 from parrot.outputs.formats.text import markdown_to_plain
 from parrot.a2a.models import (
@@ -568,6 +568,8 @@ class A2AServer:
             return task
 
         permission_context = build_principal_context(principal=user_id, channel="a2ui")
+        # The sender names itself in the message, so the data catalog treats it as anonymous.
+        permission_context.session.metadata[UNVERIFIED_IDENTITY] = True
 
         runtime, store = self._build_a2ui_runtime(user_id)
         ctx = A2UICallContext(

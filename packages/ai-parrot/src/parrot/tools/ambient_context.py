@@ -35,17 +35,34 @@ def ambient_permission_context() -> Any:
 
 
 def scoped_permission_context(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Restore the previous binding when a coroutine or async generator method finishes."""
+    """Keep a method's binding to itself: coroutines restore it, async generators hold their own.
+
+    A generator's identity is bound only while one of its steps runs, so it follows the stream
+    across tasks and never stays with the consumer. Closing the wrapper closes the stream.
+    """
     if inspect.isasyncgenfunction(method):
 
         @functools.wraps(method)
         async def generator(*args: Any, **kwargs: Any) -> Any:
-            previous = _ambient.get()
+            stream = method(*args, **kwargs)
+            identity = _ambient.get()
             try:
-                async for item in method(*args, **kwargs):
+                while True:
+                    token = _ambient.set(identity)
+                    try:
+                        item = await stream.__anext__()
+                    except StopAsyncIteration:
+                        return
+                    finally:
+                        identity = _ambient.get()
+                        _ambient.reset(token)
                     yield item
             finally:
-                _ambient.set(previous)
+                token = _ambient.set(identity)
+                try:
+                    await stream.aclose()
+                finally:
+                    _ambient.reset(token)
 
         return generator
 
