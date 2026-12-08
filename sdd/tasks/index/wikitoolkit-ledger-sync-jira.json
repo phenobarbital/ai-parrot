@@ -81,7 +81,7 @@
       "feature_id": "FEAT-986",
       "feature": "wikitoolkit-ledger-sync-jira",
       "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -89,8 +89,9 @@
       "parallelism_notes": "no dependencies: creates ledger/jira_export.py with pure code that reads issue rows as plain mappings and imports nothing from TASK-6202/6203",
       "assigned_to": null,
       "started_at": "2026-12-08T01:22:08+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6204-jira-export-planner.md"
+      "completed_at": "2026-12-08T01:46:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6204-jira-export-planner.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6205",
