@@ -64,7 +64,12 @@ MODEL_MAX_OUTPUT_TOKENS: dict[str, int] = {
 MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 32_768}
 
 # Bare ids served on bedrock-runtime's OpenAI-compatible route and NOT on bedrock-mantle (FEAT-964).
-RUNTIME_OPENAI_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})
+#
+# Kimi K3 (issue d680ce6b9583): its AWS model card lists bedrock-runtime only, and no in-region
+# access. Mantle answers 404 "model does not exist" for every K3 id, and the runtime route answers
+# 400 for the bare id, so a seat must name an inference profile: ``us.moonshotai.kimi-k3``
+# (verified live in us-east-2, 2026-12-08). K3 accepts a temperature and has no output floor.
+RUNTIME_OPENAI_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0", "moonshotai.kimi-k3"})
 
 # Bare ids that reject any temperature other than their default (Ergo: HTTP 400 unless 1).
 FIXED_TEMPERATURE_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})

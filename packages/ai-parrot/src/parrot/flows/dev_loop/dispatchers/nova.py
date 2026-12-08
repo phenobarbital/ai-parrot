@@ -185,7 +185,7 @@ class NovaCodeDispatcher(LLMCodeDispatcher):
     def _resolve_base_url(model: Optional[str]) -> str:
         """Resolve the OpenAI-compatible base URL for *model*.
 
-        Models in ``RUNTIME_OPENAI_MODELS`` (Amazon Ergo) are not served on bedrock-mantle; they go
+        Models in ``RUNTIME_OPENAI_MODELS`` (Amazon Ergo, Kimi K3) are not served on bedrock-mantle; they go
         to ``https://bedrock-runtime.<DEV_LOOP_NOVA_MANTLE_REGION>.amazonaws.com/openai/v1``. Every
         other model keeps :meth:`_resolve_mantle_base_url` — including its
         ``DEV_LOOP_NOVA_MANTLE_BASE_URL`` override, which never applies to the runtime route.

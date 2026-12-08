@@ -32,6 +32,10 @@
     "moonshotai.kimi-k3": {
       "input_per_1m": 3.0,
       "output_per_1m": 15.0
+    },
+    "us.moonshotai.kimi-k3": {
+      "input_per_1m": 3.3,
+      "output_per_1m": 16.5
     }
   }
 }
