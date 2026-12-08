@@ -106,7 +106,16 @@ if command -v codex &>/dev/null; then REVIEWER="codex"
 fi
 ```
 
-codex commands:
+**Sandboxed SDD workers:** when `PARROT_SDD_CODEX_REVIEW` is set, follow the
+`second-opinion` skill's protected-review instructions instead of the direct commands
+below. Write the neutral brief inside the launched feature worktree, read the variable,
+and invoke its literal absolute path with `--brief <absolute-file>` and exactly one of
+`--base <ref>`, `--commit <ref>` or `--uncommitted`. Use the Bash background flag without
+shell wrappers, expansion, chaining or redirection. Check `result.json` for
+`review_status=completed`, exit status and reviewed HEAD. A failed/blocked review is
+not an external cross-check. Do not retry it with weaker sandbox settings.
+
+Direct codex commands for host sessions:
 ```bash
 # If reviewing current uncommitted work
 codex exec review --uncommitted

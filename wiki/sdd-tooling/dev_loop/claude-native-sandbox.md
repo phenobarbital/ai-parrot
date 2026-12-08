@@ -13,7 +13,7 @@ Bubblewrap: nested bwrap is not used, and the policy is compiled by
 
 ## What it protects — and what it does not
 
-- Bash commands and their descendants: writes are limited to the task worktree, the common Git
+- Bash commands and their descendants (except the explicitly enabled protected Codex reviewer below): writes are limited to the task worktree, the common Git
   directory, the primary checkout's worktree root (default `.parrot/worktrees/`) and `.parrot/ledger/`, the primary
   checkout's `.parrot/experience/` directory (writable for experience memory), and the per-user
   scratchpad (`/tmp/claude-<uid>`). Everything else, including the primary checkout (except `.parrot/experience/`),
@@ -73,6 +73,55 @@ Host delivery runs outside the worker's Bash sandbox; sandbox permissions and
 socket grants stay unchanged. A changed HEAD invalidates a recorded receipt.
 
 ## Supported launch paths
+
+### Protected Codex adversarial review
+
+Set `sandbox_codex_review = true` in `[tool.parrot.sdd]` of the primary checkout to
+enable a review-only host exception for new `parrot sdd launch worker` native sessions.
+The default is false. A worktree-local setting cannot enable it. Legacy, off and
+degraded sessions receive no exception; the dev-loop dispatcher does not provision it.
+
+The launcher copies a standalone Python reviewer and its fixed policy into a private
+directory under `$XDG_STATE_HOME/parrot-sdd/codex-review/` (default
+`~/.local/state/parrot-sdd/codex-review/`). This state must be under the operator home
+and outside every worker-writable root. It excludes only that absolute executable
+from Claude's sandbox, retains `allowUnsandboxedCommands: false`, and exports its path
+as `PARROT_SDD_CODEX_REVIEW`. Existing sessions must be restarted to acquire it.
+
+The worker reads that variable and invokes its **literal absolute value** with
+`--brief <file-in-feature-worktree>` and exactly one of `--base <revision>`,
+`--commit <revision>` or `--uncommitted`. The hook refuses shell composition,
+environment overrides, redirection and arbitrary CLI flags, and preserves the exact
+command even for background calls. The same guard covers Monitor calls. Direct
+`codex` commands remain sandboxed. The exclusion uses `<absolute executable> *`:
+Claude treats an entry without the trailing argument wildcard as a no-argument call only.
+
+The protected wrapper runs Codex from a private host directory with `--sandbox read-only`,
+`approval_policy="never"`, `--ignore-user-config`, `--ignore-rules` and `--ephemeral`.
+It disables hooks, plugins, apps and agent delegation. The worktree is review input,
+not Codex's configuration-discovery cwd. Host Codex authentication remains in its
+original location; credentials are not copied into a writable worktree. This version
+uses the built-in provider/default model and does not inherit custom user provider
+configuration. The shell receives only the pinned safe PATH: removing PATH entirely
+can select Codex's bundled Bubblewrap instead of the host's AppArmor-qualified binary.
+The installed Codex must support these flags; unsupported clients fail
+the review rather than falling back to unrestricted execution.
+
+Each call retains `review.json`, `review.txt`, `session.log` and `result.json` in a new
+private subdirectory. Evidence includes HEAD before/after, resolved target commit,
+brief hash, actual Codex exit status and wrapper exit status. Codex returns a structured
+`completed` or `blocked` status; a blocked, missing or malformed report makes the wrapper
+fail even when Codex exits zero. Timeout is 15 minutes (exit 124).
+These host records are read-only to the worker; copy the
+review into `sdd/reviews/` as usual. Retained review state is not automatically deleted.
+
+This is an explicit exception to the worker filesystem/network boundary: the Codex
+client can update its runtime storage and reach its provider, while model shell
+commands remain in Codex's own read-only sandbox. Review material remains readable
+under the normal Codex policy; this does not add secret confidentiality. Operator
+managed/system configuration remains a trusted host surface.
+
+### Launcher entry points
 
 | Path | How | Policy source |
 |---|---|---|

@@ -56,6 +56,104 @@ _CD_PREFIX = re.compile(r"^\s*cd\s+(?P<target>\S+)\s*&&\s*(?P<rest>.+)$", re.DOT
 logger = logging.getLogger(__name__)
 
 
+def _review_runtime() -> Any:
+    """Load the stdlib-only reviewer helper, including when imported through a legacy shim."""
+    spec = importlib.util.spec_from_file_location("codex_review", Path(__file__).with_name("codex_review.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("could not load Codex review helper")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_review_command(command: str) -> bool:
+    """Validate the single launcher-owned exception before the hook rewrites Bash."""
+    executable = os.environ.get("PARROT_SDD_CODEX_REVIEW", "")
+    return _review_runtime().validate_command(command, executable) if executable else False
+
+
+def configure_codex_review(cwd: Path, settings: dict[str, Any], env: dict[str, str]) -> None:
+    """Provision an opt-in, worktree-bound review exception from primary-checkout policy.
+
+    No exception is installed in legacy, off or degraded modes. The private runtime and
+    all its control paths must be outside every worker-writable root. Credentials stay
+    in the operator's existing Codex home; the policy contains paths only.
+    """
+    env.pop("PARROT_SDD_CODEX_REVIEW", None)
+    root, git_dir, primary = _native_roots(cwd)
+    config_path = primary / "pyproject.toml"
+    if not config_path.is_file():
+        return
+    with config_path.open("rb") as stream:
+        table = tomllib.load(stream).get("tool", {}).get("parrot", {}).get("sdd", {})
+    enabled = table.get("sandbox_codex_review", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("sandbox_codex_review must be a boolean")
+    if not enabled:
+        return
+    if not settings.get("sandbox", {}).get("enabled"):
+        logger.warning("Codex review exception unavailable: requires an active native sandbox")
+        return
+    if root == primary:
+        raise ValueError("Codex review exception requires a linked worktree")
+    writable = _prefix_writable_roots(cwd)
+
+    def protected(path: Path) -> Path:
+        resolved = path.resolve()
+        if any(_is_within(resolved, allowed) for allowed in writable):
+            raise ValueError(f"Codex review control path is worker-writable: {resolved}")
+        return resolved
+
+    home = protected(Path.home())
+    state = protected(shell_prefix_state_root().parent / "codex-review")
+    if not state.is_relative_to(home):
+        raise ValueError("Codex review state must be under the operator home, outside worker writable roots")
+    if re.fullmatch(r"/[A-Za-z0-9_./-]+", str(state)) is None:
+        raise ValueError("Codex review state path must not contain shell or command-pattern metacharacters")
+    codex = shutil.which("codex", path=env.get("PATH"))
+    git = shutil.which("git", path=env.get("PATH"))
+    if not codex or not git:
+        raise ValueError("Codex review exception requires codex and git on the host PATH")
+    codex_path = protected(Path(codex))
+    git_path = protected(Path(git))
+    python = protected(Path(sys.executable))
+    codex_home = protected(Path(env.get("CODEX_HOME", str(home / ".codex"))))
+    # Do not let a review shell resolve commands through a writable worktree or relative PATH entry.
+    safe_path = os.pathsep.join(
+        str(protected(Path(entry)))
+        for entry in env.get("PATH", os.defpath).split(os.pathsep)
+        if entry
+        and Path(entry).is_absolute()
+        and not any(_is_within(Path(entry).resolve(), allowed) for allowed in writable)
+    )
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state.chmod(0o700)
+    session = state / str(uuid.uuid4())
+    session.mkdir(mode=0o700)
+    policy = {
+        "version": 1,
+        "worktree": str(root),
+        "git_dir": str(_worktree_admin_dir(root)),
+        "codex": str(codex_path),
+        "git": str(git_path),
+        "home": str(home),
+        "codex_home": str(codex_home),
+        "path": safe_path,
+    }
+    policy_path = session / "policy.json"
+    policy_path.write_text(json.dumps(policy, sort_keys=True), encoding="utf-8")
+    policy_path.chmod(0o400)
+    executable = session / "review"
+    source = Path(__file__).with_name("codex_review.py").read_text(encoding="utf-8")
+    executable.write_text(f"#!{python} -IS\n{source}", encoding="utf-8")
+    executable.chmod(0o500)
+    # Claude's command patterns without ` *` match only an invocation with NO arguments.
+    # The hook validates every argument before this exact executable is allowed outside.
+    settings["sandbox"]["excludedCommands"] = [f"{executable} *"]
+    env["PARROT_SDD_CODEX_REVIEW"] = str(executable)
+    logger.warning("Codex review exception enabled: %s", executable)
+
+
 def sandbox_platform() -> str:
     """Return the supported native-sandbox platform for this interpreter."""
     if sys.platform.startswith("linux"):
@@ -244,6 +342,7 @@ def _control_files(root: Path) -> list[Path]:
     parrot_dir = root / "packages" / "ai-parrot" / "src" / "parrot"
     names = (
         "native_claude_sandbox.py",
+        "codex_review.py",
         "worktree_environment.py",
         "experience_hook.py",
         "procedure_advice.py",
@@ -536,7 +635,7 @@ def native_sandbox_settings(
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+                    "matcher": "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit",
                     "hooks": [{"type": "command", "command": hook_command, "timeout": 10}],
                 }
             ]
@@ -1462,6 +1561,11 @@ def launch_worker(
         # A prefix inherited from a parent session belongs to that session's policy, not this one.
         env.pop("CLAUDE_CODE_SHELL_PREFIX", None)
         env.pop("PARROT_SDD_SHELL_PREFIX_POLICY", None)
+    try:
+        configure_codex_review(cwd, settings, env)
+    except (OSError, ValueError) as exc:
+        logger.error("Codex review exception setup failed: %s", exc)
+        return 2
     command = [claude, "--agent", "sdd-worker"]
     if uses_prefix:
         # Both consumers use the one session snapshot; Claude expands its variable references using
