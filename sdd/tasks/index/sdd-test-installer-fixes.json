@@ -43,7 +43,7 @@
       "feature_id": "FEAT-992",
       "feature": "sdd-test-installer-fixes",
       "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "No dependency; applied from a host session (.claude/agents is on the native worker's denyWrite list). Owns both autopilot and sdd-tojira twins, their four _assets copies, sdd/audit.py, test_audit.py and the new test_optional_command_refs.py, disjoint from every other task's files.",
       "assigned_to": "agent:sdd-fix:895676cf",
       "started_at": "2026-12-08T15:56:43+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6248-optional-pr-review-and-shipped-remove-worktree.md"
+      "completed_at": "2026-12-08T15:58:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6248-optional-pr-review-and-shipped-remove-worktree.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6249",
