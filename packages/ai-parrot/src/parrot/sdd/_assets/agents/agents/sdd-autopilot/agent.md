@@ -436,11 +436,14 @@ fi
 # Push feature branch
 git push origin HEAD
 
+# This feature's spec only: `sdd/specs/` holds every feature's spec.
+SPEC_FILE=$(jq -r --arg id "$FEAT_ID" 'select(.feature_id? == $id) | .spec' sdd/tasks/index/*.json | head -1)
+
 # Create PR against the flow's base_branch
 PR_URL=$(gh pr create \
   --base "$BASE_BRANCH" \
   --head "$(git branch --show-current)" \
-  --title "feat($FEAT_ID): $(cat sdd/specs/*.spec.md | head -1 | sed 's/# //')" \
+  --title "feat($FEAT_ID): $(grep -m1 '^# ' "${SPEC_FILE:-/dev/null}" | sed 's/^# //')" \
   --body-file .autopilot/review-report.md \
   2>&1)
 
@@ -450,7 +453,7 @@ echo "PR created: $PR_URL"
 # Stage 5: PR REVIEW against Jira AC (pr-review)
 # ──────────────────────────────────────────────
 # Extract Jira key from spec metadata
-JIRA_KEY=$(grep -oP '(?<=jira:\s)\S+' sdd/specs/*.spec.md || echo "")
+JIRA_KEY=$(grep -ohP '(?<=jira:\s)\S+' "${SPEC_FILE:-/dev/null}" | head -1)
 
 # /pr-review is optional: `parrot sdd install` does not ship it, so the stage runs only where the repository has it.
 if [[ -z "$JIRA_KEY" ]]; then
@@ -460,7 +463,11 @@ elif [[ ! -f .agent/workflows/pr-review.md ]]; then
 else
     agy --dangerously-skip-permissions -p "/pr-review $PR_URL $JIRA_KEY --auto-draft" \
       2>&1 | tee .autopilot/pr-review-output.log
-    PR_REVIEW="✅"
+    if [[ ${PIPESTATUS[0]} -eq 0 ]]; then  # `$?` would be tee's status
+        PR_REVIEW="✅"
+    else
+        PR_REVIEW="❌ failed (see .autopilot/pr-review-output.log)"
+    fi
 fi
 echo "Jira AC review: $PR_REVIEW"
 

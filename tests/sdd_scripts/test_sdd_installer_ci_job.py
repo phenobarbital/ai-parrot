@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
+import yaml
 
 _CI = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 _JOB = "sdd-installer-tests"
@@ -12,7 +12,6 @@ _COMMAND = "pytest packages/ai-parrot/tests/sdd/test_installer.py"
 
 
 def _jobs() -> dict:
-    yaml = pytest.importorskip("yaml")
     return yaml.safe_load(_CI.read_text(encoding="utf-8"))["jobs"]
 
 

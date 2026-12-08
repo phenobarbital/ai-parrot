@@ -29,6 +29,7 @@ from parrot.sdd.installer import (
     uninstall_sdd_integration,
 )
 
+
 @pytest.fixture
 def empty_repo(tmp_path: Path) -> Path:
     """A fresh, non-Python git repository."""
@@ -37,8 +38,7 @@ def empty_repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.mark.asyncio
-async def test_preflight_sync_failure_is_nonfatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preflight_sync_failure_is_nonfatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed global sync does not prevent native sandbox planning."""
     from parrot.flows.dev_loop import feature_launcher
     from parrot.knowledge.wiki.experience import sync
