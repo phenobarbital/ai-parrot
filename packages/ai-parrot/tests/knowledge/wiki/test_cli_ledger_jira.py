@@ -160,6 +160,82 @@ def test_cli_push_dry_run_text_and_json(service: LedgerService, monkeypatch: pyt
     assert close_only_result.output == "Nothing to do.\n"
 
 
+def test_cli_push_nothing_pending_never_builds_writer(
+    service: LedgerService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skip Jira writer construction when the selected issue needs no action."""
+    issue_id = _seed(service)["a"]
+    asyncio.run(service.close_issue(issue_id, "done", "agent:test"))
+    _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
+
+    def _no_writer(settings: Any) -> Any:
+        """Fail if the no-op path tries to construct a writer."""
+        raise AssertionError("no-op push must not build a writer")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.jira_export.build_writer", _no_writer)
+    result = CliRunner().invoke(wiki, ["ledger", "jira", "push", "--close-only", "--issue", issue_id])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == "Nothing to do.\n"
+
+
+def test_cli_push_nothing_pending_json_is_a_report(
+    service: LedgerService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Render a valid empty PushReport as JSON for a no-op selection."""
+    issue_id = _seed(service)["a"]
+    asyncio.run(service.close_issue(issue_id, "done", "agent:test"))
+    _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
+
+    def _no_writer(settings: Any) -> Any:
+        """Fail if the no-op path tries to construct a writer."""
+        raise AssertionError("no-op push must not build a writer")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.jira_export.build_writer", _no_writer)
+    result = CliRunner().invoke(
+        wiki,
+        ["ledger", "jira", "push", "--close-only", "--issue", issue_id, "--json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "project": "PROJ",
+        "dry_run": False,
+        "epics": {},
+        "outcomes": [],
+    }
+
+
+def test_cli_push_unknown_issue_fails(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject an unknown issue id before constructing a Jira writer."""
+    _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
+
+    def _no_writer(settings: Any) -> Any:
+        """Fail if validation reaches Jira writer construction."""
+        raise AssertionError("unknown issue must not build a writer")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.jira_export.build_writer", _no_writer)
+    result = CliRunner().invoke(wiki, ["ledger", "jira", "push", "--issue", "000000000000"])
+
+    assert result.exit_code == 1
+    assert "unknown ledger issue id(s): issue:000000000000" in result.output
+
+
+def test_cli_push_feature_is_case_insensitive(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Treat lower-case and canonical feature filters identically."""
+    issue_id = _seed(service)["a"]
+    _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
+    runner = CliRunner()
+
+    lower = runner.invoke(wiki, ["ledger", "jira", "push", "--dry-run", "--feature", "feat-900", "--json"])
+    canonical = runner.invoke(wiki, ["ledger", "jira", "push", "--dry-run", "--feature", "FEAT-900", "--json"])
+
+    assert lower.exit_code == 0, lower.output
+    assert canonical.exit_code == 0, canonical.output
+    assert json.loads(lower.output) == json.loads(canonical.output)
+    assert [outcome["issue_id"] for outcome in json.loads(lower.output)["outcomes"]] == [issue_id]
+
+
 def test_cli_push_exit_code_on_error(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exit with code one after rendering a per-issue Jira failure."""
     _seed(service)
@@ -175,6 +251,7 @@ def test_cli_push_exit_code_on_error(service: LedgerService, monkeypatch: pytest
 
 def test_cli_push_unavailable(service: LedgerService, monkeypatch: pytest.MonkeyPatch) -> None:
     """Map a missing Jira writer dependency to a Click error."""
+    _seed(service)
     _local_cli(monkeypatch, service, JiraSyncSettings(project="PROJ"))
 
     def _unavailable(settings: Any) -> Any:
