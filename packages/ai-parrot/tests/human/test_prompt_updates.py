@@ -1,4 +1,5 @@
 """Contract coverage for optional HITL prompt updates."""
+
 from typing import Optional
 
 import pytest
