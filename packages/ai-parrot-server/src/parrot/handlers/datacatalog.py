@@ -38,8 +38,6 @@ def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
     ]
 
 
-@is_authenticated()
-@user_session()
 async def register_catalog_clearance(app: Any) -> None:
     """On startup, make every agent-side data catalog use the server's PBAC clearance policy."""
     pdp = app.get("abac")
@@ -48,6 +46,8 @@ async def register_catalog_clearance(app: Any) -> None:
         set_default_clearance_resolver(PbacClearanceResolver(evaluator))
 
 
+@is_authenticated()
+@user_session()
 class DataCatalogHandler(BaseView):
     """CRUD and refresh with scope checks on both existing and proposed namespaces."""
 

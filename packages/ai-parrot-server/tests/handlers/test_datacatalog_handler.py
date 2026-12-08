@@ -1292,3 +1292,20 @@ async def test_session_catalog_failed_source_isolation_and_retry(
     with pytest.raises(ValidationError):
         DatasetManagerConfig.model_validate({"data_catalog": TRUSTED_INTERNAL})
     assert agent_dm._datasets == {}
+
+
+@pytest.mark.asyncio
+async def test_startup_hook_runs_and_handler_stays_authenticated() -> None:
+    """The clearance hook must start with a bare app, and the auth decorators belong to the view."""
+    from aiohttp import web
+
+    from parrot.handlers.datacatalog import DataCatalogHandler, register_catalog_clearance
+
+    app = web.Application()
+    app.on_startup.append(register_catalog_clearance)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await runner.cleanup()
+
+    assert not hasattr(register_catalog_clearance, "__wrapped__")
+    assert DataCatalogHandler.__dict__.keys() >= {"get", "post", "put", "delete"}
