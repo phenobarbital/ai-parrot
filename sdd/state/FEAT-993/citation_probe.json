@@ -1,0 +1,1728 @@
+[
+ {
+  "id": "c0",
+  "finding": "F001",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.on_turn",
+  "lines": [
+   257,
+   257
+  ],
+  "anchor": "async def on_turn(self, turn_context: TurnContext) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:257"
+ },
+ {
+  "id": "c1",
+  "finding": "F001",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.on_turn",
+  "lines": [
+   290,
+   296
+  ],
+  "anchor": "# Only process message-type activities with HITL value payloads.",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:290"
+ },
+ {
+  "id": "c2",
+  "finding": "F001",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.on_turn",
+  "lines": [
+   307,
+   332
+  ],
+  "anchor": "tombstone_key = f\"{_TOMBSTONE_PREFIX}{interaction_id}\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:307"
+ },
+ {
+  "id": "c3",
+  "finding": "F001",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.on_turn",
+  "lines": [
+   353,
+   367
+  ],
+  "anchor": "if self._response_callback is not None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:353"
+ },
+ {
+  "id": "c4",
+  "finding": "F001",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "_TOMBSTONE_PREFIX",
+  "lines": [
+   74,
+   74
+  ],
+  "anchor": "_TOMBSTONE_PREFIX = \"hitl:result:\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:74"
+ },
+ {
+  "id": "c5",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.send_interaction",
+  "lines": [
+   446,
+   450
+  ],
+  "anchor": "async def send_interaction(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:446"
+ },
+ {
+  "id": "c6",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.send_interaction",
+  "lines": [
+   480,
+   489
+  ],
+  "anchor": "async def _build_activity(turn_context: TurnContext) -> Optional[str]:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:480"
+ },
+ {
+  "id": "c7",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.send_interaction",
+  "lines": [
+   516,
+   522
+  ],
+  "anchor": "stored_act_id = act_id or \"\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:516"
+ },
+ {
+  "id": "c8",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.cancel_interaction",
+  "lines": [
+   597,
+   601
+  ],
+  "anchor": "async def cancel_interaction(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:597"
+ },
+ {
+  "id": "c9",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.cancel_interaction",
+  "lines": [
+   637,
+   663
+  ],
+  "anchor": "disabled_card = self._renderer.render_disabled(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:637"
+ },
+ {
+  "id": "c10",
+  "finding": "F002",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "_FakeResolvedUser",
+  "lines": [
+   704,
+   711
+  ],
+  "anchor": "class _FakeResolvedUser:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:704"
+ },
+ {
+  "id": "c11",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "SentActivityStore",
+  "lines": [
+   158,
+   166
+  ],
+  "anchor": "_SENT_PREFIX = \"hitl:teams:sent:\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:158"
+ },
+ {
+  "id": "c12",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "SentActivityStore.set",
+  "lines": [
+   182,
+   191
+  ],
+  "anchor": "def _key(self, interaction_id: str) -> str:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:182"
+ },
+ {
+  "id": "c13",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "SentActivityStore.get",
+  "lines": [
+   214,
+   214
+  ],
+  "anchor": "async def get(self, interaction_id: str) -> Optional[Dict[str, Any]]:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:214"
+ },
+ {
+  "id": "c14",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "SentActivityStore.delete",
+  "lines": [
+   239,
+   239
+  ],
+  "anchor": "async def delete(self, interaction_id: str) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:239"
+ },
+ {
+  "id": "c15",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "ProactiveMessenger.send",
+  "lines": [
+   290,
+   320
+  ],
+  "anchor": "async def send(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:290"
+ },
+ {
+  "id": "c16",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "ProactiveMessenger._warm_send",
+  "lines": [
+   370,
+   373
+  ],
+  "anchor": "try:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py:370"
+ },
+ {
+  "id": "c17",
+  "finding": "F003",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.__init__",
+  "lines": [
+   128,
+   128
+  ],
+  "anchor": "self._sent_store = SentActivityStore(redis)",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:128"
+ },
+ {
+  "id": "c18",
+  "finding": "F004",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer",
+  "lines": [
+   83,
+   97
+  ],
+  "anchor": "class TeamsCardRenderer:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:83"
+ },
+ {
+  "id": "c19",
+  "finding": "F004",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer.render",
+  "lines": [
+   101,
+   141
+  ],
+  "anchor": "def render(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:101"
+ },
+ {
+  "id": "c20",
+  "finding": "F004",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer.render_disabled",
+  "lines": [
+   143,
+   184
+  ],
+  "anchor": "def render_disabled(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:143"
+ },
+ {
+  "id": "c21",
+  "finding": "F004",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer._render_approval",
+  "lines": [
+   299,
+   337
+  ],
+  "anchor": "actions: List[ActionSubmit] = [",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:315"
+ },
+ {
+  "id": "c22",
+  "finding": "F004",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "_AC_VERSION",
+  "lines": [
+   63,
+   64
+  ],
+  "anchor": "_AC_VERSION = DEFAULT_ADAPTIVE_CARD_VERSION",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:63"
+ },
+ {
+  "id": "c23",
+  "finding": "F004",
+  "path": "packages/ai-parrot/src/parrot/outputs/cards/spec.py",
+  "symbol": "DEFAULT_ADAPTIVE_CARD_VERSION",
+  "lines": [
+   12,
+   12
+  ],
+  "anchor": "DEFAULT_ADAPTIVE_CARD_VERSION: str = config.get(\"ADAPTIVE_CARD_VERSION\") or \"1.4\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/outputs/cards/spec.py:12"
+ },
+ {
+  "id": "c24",
+  "finding": "F005",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "HumanChannel.cancel_interaction",
+  "lines": [
+   150,
+   155
+  ],
+  "anchor": "@abstractmethod",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:150"
+ },
+ {
+  "id": "c25",
+  "finding": "F005",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py",
+  "symbol": "TelegramHumanChannel._handle_cancel_command",
+  "lines": [
+   1158,
+   1159
+  ],
+  "anchor": "for interaction_id in pending:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py:1158"
+ },
+ {
+  "id": "c26",
+  "finding": "F005",
+  "path": "packages/ai-parrot/src/parrot/human/channels/web.py",
+  "symbol": "WebHumanChannel.cancel_interaction",
+  "lines": [
+   130,
+   134
+  ],
+  "anchor": "async def cancel_interaction(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/web.py:130"
+ },
+ {
+  "id": "c27",
+  "finding": "F005",
+  "path": "packages/ai-parrot/src/parrot/human/channels/cli.py",
+  "symbol": "cancel_interaction",
+  "lines": [
+   161,
+   161
+  ],
+  "anchor": "async def cancel_interaction(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/cli.py:161"
+ },
+ {
+  "id": "c28",
+  "finding": "F006",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "ResponseCallback",
+  "lines": [
+   41,
+   44
+  ],
+  "anchor": "CancelCallback = Callable[[str, str], Awaitable[bool]]",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:41"
+ },
+ {
+  "id": "c29",
+  "finding": "F006",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "HumanChannel",
+  "lines": [
+   47,
+   47
+  ],
+  "anchor": "class HumanChannel(ABC):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:47"
+ },
+ {
+  "id": "c30",
+  "finding": "F006",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "HumanChannel.send_interaction",
+  "lines": [
+   114,
+   119
+  ],
+  "anchor": "@abstractmethod",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:114"
+ },
+ {
+  "id": "c31",
+  "finding": "F006",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "HumanChannel.register_response_handler",
+  "lines": [
+   169,
+   179
+  ],
+  "anchor": "@abstractmethod",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:169"
+ },
+ {
+  "id": "c32",
+  "finding": "F006",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "HumanChannel.register_cancel_handler",
+  "lines": [
+   181,
+   184
+  ],
+  "anchor": "async def register_cancel_handler(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/channels/base.py:181"
+ },
+ {
+  "id": "c33",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1686,
+   1694
+  ],
+  "anchor": "async def receive_response(self, response: HumanResponse) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1686"
+ },
+ {
+  "id": "c34",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1726,
+   1749
+  ],
+  "anchor": "if await self.get_result(interaction.interaction_id) is not None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1726"
+ },
+ {
+  "id": "c35",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1756,
+   1767
+  ],
+  "anchor": "if interaction.policy is not None and isinstance(response.value, str) and response.value == ESCALATE_OPTION_KEY:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1756"
+ },
+ {
+  "id": "c36",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1841,
+   1862
+  ],
+  "anchor": "acc = await self._load_responses(interaction.interaction_id)",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1841"
+ },
+ {
+  "id": "c37",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1879,
+   1900
+  ],
+  "anchor": "if not reached:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1879"
+ },
+ {
+  "id": "c38",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.receive_response",
+  "lines": [
+   1954,
+   1971
+  ],
+  "anchor": "if approved is not None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1954"
+ },
+ {
+  "id": "c39",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._dispatch_to_channel",
+  "lines": [
+   1400,
+   1422
+  ],
+  "anchor": "for human_id in interaction.target_humans:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1400"
+ },
+ {
+  "id": "c40",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.cancel_pending",
+  "lines": [
+   1977,
+   1981
+  ],
+  "anchor": "async def cancel_pending(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1977"
+ },
+ {
+  "id": "c41",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.cancel_pending",
+  "lines": [
+   2049,
+   2061
+  ],
+  "anchor": "event = HitlTierEvent(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:2049"
+ },
+ {
+  "id": "c42",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._escalate_to_next_tier",
+  "lines": [
+   2473,
+   2483
+  ],
+  "anchor": "after_updates: dict[str, Any] = {",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:2473"
+ },
+ {
+  "id": "c43",
+  "finding": "F007",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.startup",
+  "lines": [
+   1098,
+   1102
+  ],
+  "anchor": "async def startup(self) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:1098"
+ },
+ {
+  "id": "c44",
+  "finding": "F008",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": "InteractionStatus",
+  "lines": [
+   74,
+   83
+  ],
+  "anchor": "class InteractionStatus(str, Enum):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/models.py:74"
+ },
+ {
+  "id": "c45",
+  "finding": "F008",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": "HumanInteraction",
+  "lines": [
+   521,
+   554
+  ],
+  "anchor": "class HumanInteraction(BaseModel):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/models.py:521"
+ },
+ {
+  "id": "c46",
+  "finding": "F008",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": "HumanResponse",
+  "lines": [
+   640,
+   671
+  ],
+  "anchor": "class HumanResponse(BaseModel):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/models.py:640"
+ },
+ {
+  "id": "c47",
+  "finding": "F008",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": "InteractionResult",
+  "lines": [
+   692,
+   701
+  ],
+  "anchor": "class InteractionResult(BaseModel):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/models.py:692"
+ },
+ {
+  "id": "c48",
+  "finding": "F008",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": "EscalationTier",
+  "lines": [
+   292,
+   304
+  ],
+  "anchor": "class EscalationTier(BaseModel):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/models.py:292"
+ },
+ {
+  "id": "c49",
+  "finding": "F009",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer._submit_action",
+  "lines": [
+   230,
+   230
+  ],
+  "anchor": "title: str = \"Enviar\",",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:230"
+ },
+ {
+  "id": "c50",
+  "finding": "F009",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer._render_free_text",
+  "lines": [
+   284,
+   293
+  ],
+  "anchor": "placeholder=\"Escribe tu respuesta\u2026\",",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:284"
+ },
+ {
+  "id": "c51",
+  "finding": "F009",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer._render_multi_choice",
+  "lines": [
+   397,
+   397
+  ],
+  "anchor": "title=\"Confirmar selecci\u00f3n\",",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:397"
+ },
+ {
+  "id": "c52",
+  "finding": "F009",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": "TeamsCardRenderer._render_form",
+  "lines": [
+   440,
+   440
+  ],
+  "anchor": "title=\"Enviar formulario\",",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py:440"
+ },
+ {
+  "id": "c53",
+  "finding": "F009",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py",
+  "symbol": "cancel_interaction",
+  "lines": [
+   296,
+   300
+  ],
+  "anchor": "await self.bot.edit_message_text(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py:296"
+ },
+ {
+  "id": "c54",
+  "finding": "F010",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msagentsdk/agent.py",
+  "symbol": "adaptiveCard/action",
+  "lines": [
+   244,
+   244
+  ],
+  "anchor": "elif name == \"adaptiveCard/action\":",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msagentsdk/agent.py:244"
+ },
+ {
+  "id": "c55",
+  "finding": "F010",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msagentsdk/agent.py",
+  "symbol": "adaptiveCard/action",
+  "lines": [
+   614,
+   617
+  ],
+  "anchor": "\"\"\"Handle an ``adaptiveCard/action`` invoke (FEAT-303 compatibility shim).",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msagentsdk/agent.py:614"
+ },
+ {
+  "id": "c56",
+  "finding": "F011",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py",
+  "symbol": "_receive_response",
+  "lines": [
+   747,
+   766
+  ],
+  "anchor": "if not await self._receive_response(response):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py:747"
+ },
+ {
+  "id": "c57",
+  "finding": "F011",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py",
+  "symbol": "_receive_response",
+  "lines": [
+   1022,
+   1031
+  ],
+  "anchor": "async def _receive_response(self, response: HumanResponse) -> bool:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py:1022"
+ },
+ {
+  "id": "c58",
+  "finding": "F012",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_adapter.py",
+  "symbol": "HitlCloudAdapter",
+  "lines": [
+   63,
+   63
+  ],
+  "anchor": "class HitlCloudAdapter(CloudAdapter):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_adapter.py:63"
+ },
+ {
+  "id": "c59",
+  "finding": "F012",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_adapter.py",
+  "symbol": "HitlCloudAdapter.on_error",
+  "lines": [
+   113,
+   129
+  ],
+  "anchor": "async def on_error(self, context: TurnContext, error: Exception) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_adapter.py:113"
+ },
+ {
+  "id": "c60",
+  "finding": "F012",
+  "path": "packages/ai-parrot/src/parrot/human/bootstrap.py",
+  "symbol": "setup_hitl_policy",
+  "lines": [
+   68,
+   72
+  ],
+  "anchor": "needs_teams = any(tier.channel_type == \"teams\" for tier in policy.tiers)",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/bootstrap.py:68"
+ },
+ {
+  "id": "c61",
+  "finding": "F012",
+  "path": "packages/ai-parrot/src/parrot/human/bootstrap.py",
+  "symbol": "_setup_teams",
+  "lines": [
+   84,
+   102
+  ],
+  "anchor": "from .channels.teams import TeamsHitlConfig, setup_teams_hitl",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/bootstrap.py:87"
+ },
+ {
+  "id": "c62",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+  "symbol": "test_inbound_demux_builds_human_response",
+  "lines": [
+   189,
+   198
+  ],
+  "anchor": "@pytest.mark.asyncio",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_teams_channel.py:189"
+ },
+ {
+  "id": "c63",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+  "symbol": "test_late_reply_after_expiry_acks_not_crashes",
+  "lines": [
+   247,
+   282
+  ],
+  "anchor": "async def test_late_reply_after_expiry_acks_not_crashes() -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_teams_channel.py:248"
+ },
+ {
+  "id": "c64",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+  "symbol": "test_cancel_updates_activity_idempotent",
+  "lines": [
+   309,
+   315
+  ],
+  "anchor": "async def test_cancel_updates_activity_idempotent() -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_teams_channel.py:310"
+ },
+ {
+  "id": "c65",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+  "symbol": "test_cancel_updates_activity_when_record_exists",
+  "lines": [
+   318,
+   350
+  ],
+  "anchor": "await channel._sent_store.set(\"cancel-test-id\", ref, \"activity-to-cancel\", \"user@contoso.com\")",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_teams_channel.py:334"
+ },
+ {
+  "id": "c66",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_hitl_cards.py",
+  "symbol": "test_disabled_card_variant",
+  "lines": [
+   233,
+   245
+  ],
+  "anchor": "def test_disabled_card_variant(renderer: TeamsCardRenderer) -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_hitl_cards.py:233"
+ },
+ {
+  "id": "c67",
+  "finding": "F013",
+  "path": "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py",
+  "symbol": "test_late_reply_after_expiry_acks",
+  "lines": [
+   259,
+   292
+  ],
+  "anchor": "async def test_late_reply_after_expiry_acks() -> None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py:260"
+ },
+ {
+  "id": "c68",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/events.py",
+  "symbol": "TierEventKind",
+  "lines": [
+   145,
+   156
+  ],
+  "anchor": "TierEventKind = Literal[",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/events.py:145"
+ },
+ {
+  "id": "c69",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/events.py",
+  "symbol": "HitlTierEvent",
+  "lines": [
+   159,
+   184
+  ],
+  "anchor": "class HitlTierEvent(BaseModel):",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/events.py:159"
+ },
+ {
+  "id": "c70",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._emit",
+  "lines": [
+   159,
+   186
+  ],
+  "anchor": "async def _emit(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:159"
+ },
+ {
+  "id": "c71",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.__init__",
+  "lines": [
+   89,
+   107
+  ],
+  "anchor": "on_event: Optional[Callable[[str, Any], Awaitable[None]]] = None,",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:89"
+ },
+ {
+  "id": "c72",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager.register_policy",
+  "lines": [
+   132,
+   136
+  ],
+  "anchor": "if tier.on_event is not None:",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:132"
+ },
+ {
+  "id": "c73",
+  "finding": "F014",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._escalate_to_next_tier",
+  "lines": [
+   2514,
+   2535
+  ],
+  "anchor": "await self._emit(",
+  "status": "verified",
+  "evidence": "packages/ai-parrot/src/parrot/human/manager.py:2514"
+ },
+ {
+  "id": "c74",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c75",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c76",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c77",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c78",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c79",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c80",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c81",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c82",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c83",
+  "finding": "F015",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c84",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c85",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c86",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c87",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c88",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c89",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c90",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c91",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c92",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c93",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c94",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c95",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c96",
+  "finding": "F016",
+  "path": "packages/ai-parrot/src/parrot/human/models.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c97",
+  "finding": "F017",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+  "symbol": "SentActivityStore",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c98",
+  "finding": "F017",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.cancel_interaction",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c99",
+  "finding": "F017",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel.cancel_interaction",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c100",
+  "finding": "F017",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c101",
+  "finding": "F017",
+  "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+  "symbol": "cancel_interaction",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c102",
+  "finding": "F017",
+  "path": "packages/ai-parrot/src/parrot/human/channels/telegram.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "history-only",
+  "evidence": "2f43d7154a feat(ai-parrot-integrations): TASK-1352 \u2014 Human Channels Extraction + ChannelRegistry"
+ },
+ {
+  "id": "c103",
+  "finding": "F017",
+  "path": "packages/ai-parrot/src/parrot/human/channels/web.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c104",
+  "finding": "F017",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/agentd/service.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c105",
+  "finding": "F017",
+  "path": "packages/ai-parrot/tests/human/test_hitl_audit_integration.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c106",
+  "finding": "F017",
+  "path": "packages/ai-parrot/tests/human/test_user_notifications.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c107",
+  "finding": "F019",
+  "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+  "symbol": "TeamsHumanChannel",
+  "lines": [
+   77,
+   701
+  ],
+  "anchor": "channel_type = \"teams\"",
+  "status": "verified",
+  "evidence": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py:101"
+ },
+ {
+  "id": "c108",
+  "finding": "F020",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._escalate",
+  "lines": null,
+  "anchor": "\u2192 (calls) _build_timeout_result, _persist_result, _reconcile_local_waiter, _terminal_event,",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c109",
+  "finding": "F020",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._persist_result",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c110",
+  "finding": "F020",
+  "path": "packages/ai-parrot/src/parrot/human/manager.py",
+  "symbol": "HumanInteractionManager._terminal_event",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c111",
+  "finding": "F020",
+  "path": "sdd/tasks/completed/TASK-5925-hitl-terminal-claim-response-cancel.md",
+  "symbol": null,
+  "lines": null,
+  "anchor": "TASK-5925: Atomic terminal claim \u2014 _persist_result NX, response, cancellation and no-applicable-tier paths",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c112",
+  "finding": "F020",
+  "path": "packages/ai-parrot/tests/test_human_manager.py",
+  "symbol": "TestTerminalClaims.test_timeout_finish_and_legacy_escalation_respect_claim",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c113",
+  "finding": "F020",
+  "path": "packages/ai-parrot/tests/human/test_tier_callbacks.py",
+  "symbol": "test_source_tier_callback_receives_advance",
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c114",
+  "finding": "F020",
+  "path": "packages/ai-parrot/tests/human/test_requester_confirmation.py",
+  "symbol": null,
+  "lines": null,
+  "anchor": null,
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "id": "c115",
+  "finding": "F021",
+  "path": "wiki/integrations/hitl-teams-channel.md",
+  "symbol": "Redis keys",
+  "lines": [
+   67,
+   72
+  ],
+  "anchor": "- `hitl:teams:convref:{email}` \u2014 ConversationReference cache (30-day TTL, refreshed on every inbound contact).",
+  "status": "missing",
+  "evidence": "anchor not in file: '- `hitl:teams:convref:{email}` \u2014 ConversationReference cache (30-day TTL, refres'"
+ },
+ {
+  "id": "c116",
+  "finding": "F021",
+  "path": "wiki/integrations/hitl-teams-channel.md",
+  "symbol": "Policy-bound interactions (escalation)",
+  "lines": [
+   216,
+   236
+  ],
+  "anchor": "\"type\": \"Action.Submit\",",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-teams-channel.md:223"
+ },
+ {
+  "id": "c117",
+  "finding": "F021",
+  "path": "wiki/integrations/hitl-teams-channel.md",
+  "symbol": "Cancel / Update",
+  "lines": [
+   260,
+   265
+  ],
+  "anchor": "`cancel_interaction(interaction_id, recipient)` replaces the live card with a",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-teams-channel.md:262"
+ },
+ {
+  "id": "c118",
+  "finding": "F021",
+  "path": "wiki/integrations/hitl-teams-channel.md",
+  "symbol": "Sent Activity Map",
+  "lines": [
+   277,
+   281
+  ],
+  "anchor": "- Key: `hitl:teams:sent:{interaction_id}` \u2192 `{conversation_reference, activity_id, recipient}`",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-teams-channel.md:279"
+ },
+ {
+  "id": "c119",
+  "finding": "F021",
+  "path": "wiki/integrations/hitl-teams-channel.md",
+  "symbol": "Late replies after timeout",
+  "lines": [
+   310,
+   314
+  ],
+  "anchor": "Expected behavior: the channel sends an in-thread ack (\"solicitud ya expirada\")",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-teams-channel.md:312"
+ },
+ {
+  "id": "c120",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Feature ID",
+  "lines": [
+   8,
+   8
+  ],
+  "anchor": "**Feature ID**: FEAT-205",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-teams-channel.spec.md:8"
+ },
+ {
+  "id": "c121",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Goals",
+  "lines": [
+   49,
+   50
+  ],
+  "anchor": "- Render **all six** `InteractionType` values as Adaptive Cards, embedding",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-teams-channel.spec.md:49"
+ },
+ {
+  "id": "c122",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Non-Goals",
+  "lines": [
+   57,
+   69
+  ],
+  "anchor": "- Targeting-by-role / TargetResolver \u2026 - Proactive escalation driver (qworker sweep) \u2026",
+  "status": "missing",
+  "evidence": "anchor not in file: '- Targeting-by-role / TargetResolver \u2026 - Proactive escalation driver (qworker sw'"
+ },
+ {
+  "id": "c123",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Architectural Design \u2014 send / cancel",
+  "lines": [
+   98,
+   108
+  ],
+  "anchor": "4. Store `{conversation_reference, activity_id, recipient}` under",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-teams-channel.spec.md:98"
+ },
+ {
+  "id": "c124",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Module 4: TeamsCardRenderer",
+  "lines": [
+   215,
+   217
+  ],
+  "anchor": "map each InteractionType \u2192 Adaptive Card with interaction_id in every Action.Submit.data;",
+  "status": "missing",
+  "evidence": "anchor not in file: 'map each InteractionType \u2192 Adaptive Card with interaction_id in every Action.Sub'"
+ },
+ {
+  "id": "c125",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Test Specification",
+  "lines": [
+   242,
+   250
+  ],
+  "anchor": "| test_cancel_updates_activity | M5 | cancel_interaction calls update_activity on cached activity_id; idempotent. |",
+  "status": "missing",
+  "evidence": "anchor not in file: '| test_cancel_updates_activity | M5 | cancel_interaction calls update_activity o'"
+ },
+ {
+  "id": "c126",
+  "finding": "F022",
+  "path": "sdd/specs/hitl-teams-channel.spec.md",
+  "symbol": "Known Risks / Gotchas",
+  "lines": [
+   422,
+   425
+  ],
+  "anchor": "- **Late replies after expiry**: rely on `hitl:result:{id}` tombstone; late-ack in-thread; do not crash.",
+  "status": "missing",
+  "evidence": "anchor not in file: '- **Late replies after expiry**: rely on `hitl:result:{id}` tombstone; late-ack '"
+ },
+ {
+  "id": "c127",
+  "finding": "F023",
+  "path": "wiki/integrations/hitl-tier-callbacks.md",
+  "symbol": "Callbacks",
+  "lines": [
+   29,
+   44
+  ],
+  "anchor": "`EscalationTier.on_event` and `EscalationPolicy.on_event` accept an `async def` callable that takes one `HitlTierEvent`.",
+  "status": "missing",
+  "evidence": "anchor not in file: '`EscalationTier.on_event` and `EscalationPolicy.on_event` accept an `async def` '"
+ },
+ {
+  "id": "c128",
+  "finding": "F023",
+  "path": "wiki/integrations/hitl-tier-callbacks.md",
+  "symbol": "Event kinds",
+  "lines": [
+   46,
+   63
+  ],
+  "anchor": "| approved | A completed APPROVAL interaction resolves to the literal boolean True |",
+  "status": "missing",
+  "evidence": "anchor not in file: '| approved | A completed APPROVAL interaction resolves to the literal boolean Tr'"
+ },
+ {
+  "id": "c129",
+  "finding": "F023",
+  "path": "wiki/integrations/hitl-tier-callbacks.md",
+  "symbol": "Gotchas",
+  "lines": [
+   247,
+   259
+  ],
+  "anchor": "- **Terminal ownership.** The first terminal result wins, claimed atomically with Redis `SET NX` and a 24 h TTL.",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-tier-callbacks.md:252"
+ },
+ {
+  "id": "c130",
+  "finding": "F023",
+  "path": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
+  "symbol": "Feature ID",
+  "lines": [
+   14,
+   14
+  ],
+  "anchor": "**Feature ID**: FEAT-940",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-interaction-actions-callbacks.spec.md:14"
+ },
+ {
+  "id": "c131",
+  "finding": "F023",
+  "path": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
+  "symbol": "Non-Goals",
+  "lines": [
+   67,
+   73
+  ],
+  "anchor": "- Changing the Teams adaptive card, the consensus logic or the suspend/resume protocol.",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-interaction-actions-callbacks.spec.md:70"
+ },
+ {
+  "id": "c132",
+  "finding": "F023",
+  "path": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
+  "symbol": "Implementation Notes \u2014 default notice texts",
+  "lines": [
+   968,
+   971
+  ],
+  "anchor": "- Default notice texts are Spanish, like the existing ones in `_build_user_escalation_message`:",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-interaction-actions-callbacks.spec.md:968"
+ },
+ {
+  "id": "c133",
+  "finding": "F023",
+  "path": "sdd/specs/hitl-interaction-actions-callbacks.spec.md",
+  "symbol": "Test Specification \u2014 late response",
+  "lines": [
+   608,
+   610
+  ],
+  "anchor": "| test_late_response_has_no_terminal_effects | M3 | FIRST_RESPONSE with two targets: a second respondent after",
+  "status": "missing",
+  "evidence": "anchor not in file: '| test_late_response_has_no_terminal_effects | M3 | FIRST_RESPONSE with two targ'"
+ },
+ {
+  "id": "c134",
+  "finding": "F024",
+  "path": "sdd/specs/hitl-escalation-tier.spec.md",
+  "symbol": "Feature ID",
+  "lines": [
+   9,
+   9
+  ],
+  "anchor": "**Feature ID**: FEAT-194",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-escalation-tier.spec.md:9"
+ },
+ {
+  "id": "c135",
+  "finding": "F024",
+  "path": "sdd/specs/hitl-escalation-tier.spec.md",
+  "symbol": "Non-Goals",
+  "lines": [
+   105,
+   119
+  ],
+  "anchor": "- Cross-channel correlation (ticket reply \u2192 resume original agent). \u2026",
+  "status": "missing",
+  "evidence": "anchor not in file: '- Cross-channel correlation (ticket reply \u2192 resume original agent). \u2026'"
+ },
+ {
+  "id": "c136",
+  "finding": "F024",
+  "path": "sdd/specs/hitl-escalation-tier.spec.md",
+  "symbol": "EscalationTier.target_humans",
+  "lines": [
+   728,
+   732
+  ],
+  "anchor": "target_humans: List[str] = Field(default_factory=list)",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-escalation-tier.spec.md:728"
+ },
+ {
+  "id": "c137",
+  "finding": "F024",
+  "path": "sdd/specs/hitl-escalation-tier.spec.md",
+  "symbol": "HumanInteraction.consensus_mode",
+  "lines": [
+   750,
+   751
+  ],
+  "anchor": "target_humans: List[str] = Field(default_factory=list)",
+  "status": "verified",
+  "evidence": "sdd/specs/hitl-escalation-tier.spec.md:750"
+ },
+ {
+  "id": "c138",
+  "finding": "F025",
+  "path": "wiki/integrations/hitl-audit.md",
+  "symbol": "hitl:audit:delivery:<delivery_id>",
+  "lines": [
+   76,
+   76
+  ],
+  "anchor": "| `hitl:audit:delivery:<delivery_id>` | recipient, channel, tier and attempt mapping | none |",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-audit.md:76"
+ },
+ {
+  "id": "c139",
+  "finding": "F025",
+  "path": "wiki/integrations/hitl-audit.md",
+  "symbol": "Event Catalogue and Ordering",
+  "lines": [
+   405,
+   437
+  ],
+  "anchor": "| hitl.dispatch.sent | channel returned true (delivered or accepted, never \"read\") | recipient, delivery_id, channel |",
+  "status": "missing",
+  "evidence": "anchor not in file: '| hitl.dispatch.sent | channel returned true (delivered or accepted, never \"read'"
+ },
+ {
+  "id": "c140",
+  "finding": "F025",
+  "path": "wiki/integrations/hitl-audit.md",
+  "symbol": "Gotchas \u2014 delivery mapping",
+  "lines": [
+   536,
+   545
+  ],
+  "anchor": "- A response needs a matching server delivery mapping. Without `delivery_id` it is",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-audit.md:536"
+ },
+ {
+  "id": "c141",
+  "finding": "F025",
+  "path": "wiki/integrations/hitl-audit.md",
+  "symbol": "Current limitations",
+  "lines": [
+   611,
+   612
+  ],
+  "anchor": "- A reply without `delivery_id` is ignored after a `RETRY` re-dispatch, and a tiered",
+  "status": "verified",
+  "evidence": "wiki/integrations/hitl-audit.md:611"
+ }
+]

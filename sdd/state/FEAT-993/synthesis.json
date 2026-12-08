@@ -1,0 +1,693 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-993",
+  "mode": "enrichment",
+  "summary_oneline": "Update sent HITL Adaptive Cards in Teams (resolved / expired / withdrawn, no buttons) via update_activity, for the clicked card and for every other recipient's card.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+      "symbol": "TeamsHumanChannel.on_turn",
+      "lines": "257-367",
+      "role": "turns a card submit into a HumanResponse, discards the callback result and replies with a separate Spanish text; never touches the clicked card",
+      "evidence": [
+        "F001",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+      "symbol": "TeamsHumanChannel.send_interaction",
+      "lines": "446-522",
+      "role": "sends the card proactively and stores one activity id per interaction",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+      "symbol": "TeamsHumanChannel.cancel_interaction",
+      "lines": "597-677",
+      "role": "the only existing update_activity path: swaps the card for a disabled one inside a proactive turn; reason hard-coded, failures swallowed",
+      "evidence": [
+        "F002",
+        "F010",
+        "F019"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+      "symbol": "SentActivityStore",
+      "lines": "158-250",
+      "role": "Redis map hitl:teams:sent:{interaction_id} -> {conversation_reference, activity_id, recipient}; one record per interaction",
+      "evidence": [
+        "F003",
+        "F017"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+      "symbol": "ProactiveMessenger.send",
+      "lines": "290-320",
+      "role": "creates the warm continue_conversation turn used for sends and updates",
+      "evidence": [
+        "F003",
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+      "symbol": "TeamsCardRenderer.render_disabled",
+      "lines": "143-184",
+      "role": "disabled card variant: one Spanish line plus the id, no interaction data, actions emptied",
+      "evidence": [
+        "F004",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+      "symbol": "TeamsCardRenderer.render",
+      "lines": "101-141",
+      "role": "builds the live card; every action is Action.Submit carrying interaction_id and delivery_id",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+      "symbol": "HumanChannel",
+      "lines": "47-184",
+      "role": "channel contract: no resolve/outcome hook; ResponseCallback returns None",
+      "evidence": [
+        "F005",
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/manager.py",
+      "symbol": "HumanInteractionManager.receive_response",
+      "lines": "1686-1971",
+      "role": "accepts or silently ignores a response; returns None on every path",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/manager.py",
+      "symbol": "HumanInteractionManager._dispatch_to_channel",
+      "lines": "1400-1422",
+      "role": "sends the same interaction_id to every target human, each with a fresh delivery_id",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/manager.py",
+      "symbol": "HumanInteractionManager._escalate_to_next_tier",
+      "lines": "2473-2535",
+      "role": "tier advance: replaces target_humans and emits tier events; never withdraws the previous tier's prompts",
+      "evidence": [
+        "F007",
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/manager.py",
+      "symbol": "HumanInteractionManager.cancel_pending",
+      "lines": "1977-2061",
+      "role": "cancellation: emits hitl.interaction.cancelled; no channel call",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/events.py",
+      "symbol": "HitlTierEvent",
+      "lines": "159-184",
+      "role": "per-outcome event (approved/rejected/escalated/timeout/exhausted/cancelled) with respondent, value, question, timestamp",
+      "evidence": [
+        "F014",
+        "F023"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/human/models.py",
+      "symbol": "HumanResponse",
+      "lines": "640-671",
+      "role": "respondent is a bare id (AAD object id for Teams); no display name field, metadata dict available",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py",
+      "symbol": "_receive_response",
+      "lines": "747-766",
+      "role": "precedent: edits the clicked prompt in the same turn and tracks messages per recipient",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+      "symbol": "test_cancel_updates_activity_when_record_exists",
+      "lines": "318-350",
+      "role": "existing test pattern for update_activity through a patched messenger",
+      "evidence": [
+        "F013"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "A card submit turn is a live TurnContext, but `reply_to_id` is read nowhere and `on_turn` processes only message activities.",
+      "evidence": [
+        "F001",
+        "F010"
+      ],
+      "implication": "the clicked card can be replaced in the same turn with update_activity on activity.reply_to_id, with no proactive path; an exception there reaches HitlCloudAdapter.on_error, so the update must be wrapped and fall back to the text reply"
+    },
+    {
+      "statement": "The manager's accept/ignore verdict never reaches the channel: `receive_response` returns None through about ten silent ignore exits and `ResponseCallback` is typed to return None.",
+      "evidence": [
+        "F006",
+        "F007",
+        "F025"
+      ],
+      "implication": "the channel must not close a card on an ignored click (late, wrong recipient, duplicate, stale tier); a verdict has to be returned or derived before the card is replaced"
+    },
+    {
+      "statement": "`SentActivityStore` holds one record per interaction while the manager sends one card per target human (and one more per RETRY), each with its own delivery_id.",
+      "evidence": [
+        "F003",
+        "F007",
+        "F021",
+        "F025"
+      ],
+      "implication": "the store needs a per-delivery (or per-recipient) dimension plus a way to list every card of an interaction; existing single-key records must stay readable during the 7-day TTL"
+    },
+    {
+      "statement": "On tier advance `target_humans` is replaced and the next tier may use another channel.",
+      "evidence": [
+        "F007"
+      ],
+      "implication": "withdrawing earlier-tier cards must be driven from the delivery records of the interaction (recipient + channel per delivery), not from the interaction's current targets"
+    },
+    {
+      "statement": "`HumanChannel` has seven implementers; optional hooks are non-abstract no-ops (`register_cancel_handler`).",
+      "evidence": [
+        "F005",
+        "F006"
+      ],
+      "implication": "a new resolve hook must be a non-abstract default so CLI, web, Telegram, agentd and the server factory channel keep working unchanged"
+    },
+    {
+      "statement": "Tier events run detached, at-most-once and only through a single `on_event` slot and tier/policy callbacks; `hitl.tier.decided` fires only for boolean APPROVAL outcomes.",
+      "evidence": [
+        "F014",
+        "F023"
+      ],
+      "implication": "an event-subscription design would miss FREE_TEXT/CHOICE/FORM completions and compete for the single slot; a direct manager-to-channel call at the outcome points covers every interaction type"
+    },
+    {
+      "statement": "Consensus modes other than FIRST_RESPONSE leave the interaction PARTIAL after an accepted vote.",
+      "evidence": [
+        "F007",
+        "F024",
+        "F023"
+      ],
+      "implication": "'your vote was recorded' and 'the request was decided' are different card states"
+    },
+    {
+      "statement": "Channel state must live only in Redis (cross-worker), and card updates need a cached conversation reference for the recipient.",
+      "evidence": [
+        "F002",
+        "F022"
+      ],
+      "implication": "no in-memory map of sent cards; a recipient without a convref cannot be updated and must be logged, not retried cold"
+    },
+    {
+      "statement": "All user-facing HITL texts in the Teams path are hard-coded Spanish literals and no locale mechanism exists; per-tier metadata overrides are the only precedent.",
+      "evidence": [
+        "F009",
+        "F023"
+      ],
+      "implication": "English defaults change visible behaviour for current Spanish-speaking approvers unless the texts are configurable"
+    },
+    {
+      "statement": "The FEAT-940 spec lists 'Changing the Teams adaptive card' as a non-goal, and the FEAT-205 spec scopes card update to cancel only.",
+      "evidence": [
+        "F022",
+        "F023"
+      ],
+      "implication": "this feature fills a gap no earlier spec rejected; it does not reverse a recorded decision"
+    },
+    {
+      "statement": "Cards use Action.Submit only; adaptiveCard/action invoke handling exists only in the unrelated msagentsdk agent.",
+      "evidence": [
+        "F004",
+        "F010"
+      ],
+      "implication": "Action.Execute would need a new action type in the shared card builder, an invoke branch in on_turn and an invoke response"
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "`TeamsCardRenderer.render_resolved(...)` — a card with no actions that keeps the original question and shows the outcome (approved / rejected / escalated / expired / withdrawn / vote recorded), who decided and when",
+        "if_not_built": "issue expected behaviour 1 and 3: the card cannot show the outcome; `render_disabled` has no interaction data",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "item": "Per-delivery sent-card records in `SentActivityStore` (key by interaction_id + delivery_id, plus an index of the deliveries of an interaction)",
+        "if_not_built": "issue expected behaviour 2: with several approvers only the last sent card is addressable, so colleagues keep live buttons",
+        "evidence": [
+          "F003",
+          "F025"
+        ]
+      },
+      {
+        "item": "An optional `HumanChannel` hook (non-abstract no-op default) that tells a channel an interaction's cards must change state, with outcome, respondent display name and time; implemented by `TeamsHumanChannel`",
+        "if_not_built": "the manager has no way to ask a channel to update the cards of other recipients or earlier tiers",
+        "evidence": [
+          "F005",
+          "F006"
+        ]
+      },
+      {
+        "item": "An accept/ignore verdict returned from `HumanInteractionManager.receive_response` to the channel's response callback",
+        "if_not_built": "a late, duplicate or wrong-recipient click would close the card as if it had been accepted (the 'Respuesta registrada.' bug in card form)",
+        "evidence": [
+          "F001",
+          "F007"
+        ]
+      },
+      {
+        "item": "Manager calls to the new hook at the terminal outcomes (decided, exhausted, cancelled, timed out) and when a tier is left, addressed through the interaction's delivery records",
+        "if_not_built": "issue expected behaviours 2 and 3: cards of other recipients and of earlier tiers stay clickable",
+        "evidence": [
+          "F007",
+          "F014"
+        ]
+      },
+      {
+        "item": "Configurable card and reply texts with English defaults (settings on the Teams HITL config)",
+        "if_not_built": "issue expected behaviour 4: texts stay hard-coded in Spanish",
+        "evidence": [
+          "F009",
+          "F012"
+        ]
+      }
+    ],
+    "deferred": [
+      {
+        "item": "Action.Execute / Universal Actions with per-user refresh",
+        "justification": "would be justified if per-viewer cards in shared channels or instant client-side swap become requirements; update_activity covers every case the issue lists",
+        "evidence": [
+          "F010"
+        ]
+      },
+      {
+        "item": "A general locale/i18n framework for HITL texts",
+        "justification": "would be justified when a second language must be served per recipient; configurable texts cover the issue",
+        "evidence": [
+          "F009"
+        ]
+      },
+      {
+        "item": "The same resolve behaviour for Telegram and web channels",
+        "justification": "the hook makes it possible; build when those channels report the same problem",
+        "evidence": [
+          "F011"
+        ]
+      },
+      {
+        "item": "Durable or retried card updates",
+        "justification": "would be justified if best-effort updates prove unreliable in production; FEAT-940 keeps side effects best-effort",
+        "evidence": [
+          "F023"
+        ]
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+        "symbol": "TeamsHumanChannel.on_turn",
+        "change": "read activity.reply_to_id and from_property.name; after an accepted response replace the clicked card in the same turn; keep a text reply only as fallback and for ignored clicks",
+        "evidence": [
+          "F001",
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+        "symbol": "TeamsHumanChannel.send_interaction",
+        "change": "store the sent activity per delivery",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-integrations/src/parrot/human/channels/teams.py",
+        "symbol": "TeamsHumanChannel.cancel_interaction",
+        "change": "use the recipient's own record and share the update routine with the new hook",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/proactive.py",
+        "symbol": "SentActivityStore",
+        "change": "per-delivery key and per-interaction listing, reading legacy single-key records",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-integrations/src/parrot/integrations/msteams/hitl_cards.py",
+        "symbol": "TeamsCardRenderer.render_disabled",
+        "change": "English default text, configurable",
+        "evidence": [
+          "F004",
+          "F009"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/human/channels/base.py",
+        "symbol": "HumanChannel",
+        "change": "add the optional hook; widen ResponseCallback's return type",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/human/manager.py",
+        "symbol": "HumanInteractionManager.receive_response",
+        "change": "return the verdict on every exit",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/human/manager.py",
+        "symbol": "HumanInteractionManager._escalate_to_next_tier",
+        "change": "ask the channels of the tier being left to update its cards",
+        "evidence": [
+          "F007",
+          "F014"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/human/manager.py",
+        "symbol": "HumanInteractionManager.cancel_pending",
+        "change": "ask channels to withdraw the cards",
+        "evidence": [
+          "F007"
+        ]
+      }
+    ],
+    "untouched": [
+      "Server-side invalidation: the result tombstone and terminal claim stay the source of truth; a card update is cosmetic",
+      "Consensus logic, suspend/resume protocol and audit events",
+      "Action.Submit as the card action type",
+      "The conversational Teams bot (MSTeamsAgentWrapper) and the msagentsdk agent"
+    ],
+    "patterns": [
+      {
+        "pattern": "Proactive update through ProactiveMessenger.send with an update_activity callback, failures logged and swallowed",
+        "evidence": [
+          "F002",
+          "F003"
+        ]
+      },
+      {
+        "pattern": "Telegram's in-turn edit of the clicked prompt and its per-recipient message key",
+        "evidence": [
+          "F011"
+        ]
+      },
+      {
+        "pattern": "Optional channel hooks as non-abstract no-ops",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "pattern": "Test helpers _make_channel / _make_turn_context and the patched-messenger update test",
+        "evidence": [
+          "F013"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Threading a verdict through receive_response touches the hottest HITL file (23 commits in two days, FEAT-940/951)",
+        "mitigation": "return-value-only change, no reordering; cover each exit with a test",
+        "evidence": [
+          "F007",
+          "F016"
+        ]
+      },
+      {
+        "risk": "Tests assert one send_activity per turn",
+        "mitigation": "update them with the card-replacement behaviour",
+        "evidence": [
+          "F013"
+        ]
+      },
+      {
+        "risk": "A recipient without a cached conversation reference cannot be updated",
+        "mitigation": "log and skip; server-side rejection still protects the request",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "risk": "English defaults change what current Spanish-speaking approvers see",
+        "mitigation": "configurable texts; decide the default with the user",
+        "evidence": [
+          "F009"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "on_turn never updates the clicked card and always replies with a separate text, even when the manager ignored the response.",
+      "evidence": [
+        "F001",
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "direct read of on_turn and receive_response"
+    },
+    {
+      "id": "C2",
+      "statement": "The clicked card can be replaced in the submit turn through activity.reply_to_id.",
+      "evidence": [
+        "F001",
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "reply_to_id is not used anywhere in the tree; the claim rests on Bot Framework behaviour described in the issue, not on code here"
+    },
+    {
+      "id": "C3",
+      "statement": "SentActivityStore keeps one record per interaction, so with several recipients only the last card is addressable.",
+      "evidence": [
+        "F003",
+        "F007",
+        "F021"
+      ],
+      "confidence": "high",
+      "reasoning": "key shape read directly; dispatch loop read directly"
+    },
+    {
+      "id": "C4",
+      "statement": "The manager never calls cancel_interaction or any withdraw hook on any outcome.",
+      "evidence": [
+        "F005",
+        "F017",
+        "F020"
+      ],
+      "confidence": "high",
+      "reasoning": "grep of manager.py, git pickaxe and wiki graph agree"
+    },
+    {
+      "id": "C5",
+      "statement": "receive_response returns None on every path, so the channel cannot tell accepted from ignored.",
+      "evidence": [
+        "F007",
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "signature and exits read directly"
+    },
+    {
+      "id": "C6",
+      "statement": "A direct manager-to-channel hook covers every interaction type, while tier events would miss non-APPROVAL completions.",
+      "evidence": [
+        "F014",
+        "F023"
+      ],
+      "confidence": "high",
+      "reasoning": "emission condition read at manager.py:1945-1970 and documented in the wiki"
+    },
+    {
+      "id": "C7",
+      "statement": "Earlier-tier recipients can be found after an advance through the journal's delivery records.",
+      "evidence": [
+        "F007",
+        "F025"
+      ],
+      "confidence": "medium",
+      "reasoning": "the helpers are cited by definition line only; their bodies were not read"
+    },
+    {
+      "id": "C8",
+      "statement": "render_disabled cannot show question, outcome or respondent; a new renderer method is needed.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "signature read directly"
+    },
+    {
+      "id": "C9",
+      "statement": "A display name for 'Approved by X' is available on the submit activity but is not captured today.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "the model fields were read; from_property.name is a Bot Framework field not exercised by current code"
+    },
+    {
+      "id": "C10",
+      "statement": "There is no locale mechanism; nine Spanish literals are hard-coded.",
+      "evidence": [
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "grep with listed line numbers"
+    },
+    {
+      "id": "C11",
+      "statement": "No earlier spec rejected updating the card after a response; no in-flight branch or PR touches it.",
+      "evidence": [
+        "F018",
+        "F022",
+        "F023"
+      ],
+      "confidence": "high",
+      "reasoning": "specs read; three remote branches are ancestors of origin/dev"
+    },
+    {
+      "id": "C12",
+      "statement": "Action.Execute is not needed for the cases the issue lists.",
+      "evidence": [
+        "F004",
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "inferred from update_activity covering each expected behaviour; not validated against a live Teams tenant"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Should this feature cover the whole issue (other recipients, earlier tiers, timeout/exhausted/cancelled) or only the clicked card?",
+      "blocks_claims": [
+        "C3",
+        "C4",
+        "C7"
+      ],
+      "plausible_answers": [
+        "whole issue in one feature",
+        "clicked card only, the rest later"
+      ],
+      "ask_user": true,
+      "user_answer": "Whole issue — clicked card, other recipients' cards, earlier tiers, and timeout / exhausted / cancelled."
+    },
+    {
+      "id": "U2",
+      "question": "What should the default language of the HITL card and reply texts be, and how configurable?",
+      "blocks_claims": [
+        "C10"
+      ],
+      "plausible_answers": [
+        "English default, texts overridable in the Teams HITL config",
+        "Spanish default kept, English selectable",
+        "English only, no override"
+      ],
+      "ask_user": true,
+      "user_answer": "English, overridable in the Teams HITL config."
+    },
+    {
+      "id": "U3",
+      "question": "How should the manager tell channels to update cards?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "plausible_answers": [
+        "direct optional channel hook called by the manager",
+        "channels subscribe to tier events"
+      ],
+      "ask_user": true,
+      "user_answer": "Direct optional HumanChannel hook called by the manager."
+    },
+    {
+      "id": "U4",
+      "question": "With consensus modes other than first-response, what should a voter's card show after their vote is accepted but the request is still open?",
+      "blocks_claims": [
+        "C5"
+      ],
+      "plausible_answers": [
+        "'vote recorded' with no buttons, then the final outcome",
+        "leave non-first-response modes out of scope"
+      ],
+      "ask_user": true,
+      "user_answer": "A 'vote recorded' card with no buttons, replaced by the final outcome later."
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is verified and the only architectural fork (hook vs events) is a single user decision; no further exploration of alternatives is needed."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014",
+      "F016",
+      "F017",
+      "F018",
+      "F019",
+      "F020",
+      "F021",
+      "F022",
+      "F023",
+      "F024",
+      "F025"
+    ],
+    "findings_unused": [
+      "F015"
+    ],
+    "notes": "Follow-ups for /sdd-spec: read the bodies of _delivery_records, delivery_id_for, _finish_chain and setup_teams_hitl/TeamsHitlConfig; confirm who occupies the manager-wide on_event slot. The grep budget was exceeded by one call (26/25). The issue names the renderer HitlCardRenderer; the class is TeamsCardRenderer."
+  }
+}
