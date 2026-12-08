@@ -46,7 +46,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from http import HTTPStatus
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from navconfig import config as navconfig
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -61,7 +61,12 @@ from parrot.human.channels.base import (
     HumanChannel,
     ResponseCallback,
 )
-from parrot.human.models import HumanInteraction, HumanResponse, InteractionType
+from parrot.human.models import (
+    HumanInteraction,
+    HumanResponse,
+    InteractionType,
+    PromptState,
+)
 from parrot.integrations.msteams.graph import GraphClient
 from parrot.integrations.msteams.hitl_cards import TeamsCardRenderer
 from parrot.integrations.msteams.proactive import (
@@ -127,7 +132,8 @@ class TeamsHumanChannel(HumanChannel):
         )
         self._sent_store = SentActivityStore(redis)
         self._renderer = TeamsCardRenderer(
-            render_reject_button=self.render_reject_button
+            render_reject_button=self.render_reject_button,
+            texts=getattr(config, "texts", None),
         )
         self._messenger = ProactiveMessenger(
             adapter=adapter,
@@ -324,12 +330,15 @@ class TeamsHumanChannel(HumanChannel):
         response_id = activity_id if isinstance(activity_id, str) and activity_id else None
         raw_delivery_id = value.get("delivery_id")
         delivery_id = raw_delivery_id if isinstance(raw_delivery_id, str) and raw_delivery_id else None
+        respondent_name = getattr(activity.from_property, "name", None) if activity.from_property else None
 
         if tombstone and delivery_id is None:
-            await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. " "No se registrará esta respuesta."
-            )
+            await turn_context.send_activity(self._renderer.text("reply_not_recorded"))
             return
+
+        metadata: Dict[str, Any] = {"channel": "teams"}
+        if isinstance(respondent_name, str) and respondent_name:
+            metadata["respondent_name"] = respondent_name
 
         try:
             human_response = HumanResponse(
@@ -340,7 +349,7 @@ class TeamsHumanChannel(HumanChannel):
                 response_type=response_type,
                 value=parsed_value,
                 timestamp=datetime.now(timezone.utc),
-                metadata={"channel": "teams"},
+                metadata=metadata,
             )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
@@ -351,7 +360,7 @@ class TeamsHumanChannel(HumanChannel):
             return
 
         if self._response_callback is not None:
-            await self._response_callback(human_response)
+            verdict = await self._response_callback(human_response)
         else:
             self.logger.warning(
                 "No response callback registered; discarding response for %r.",
@@ -359,12 +368,89 @@ class TeamsHumanChannel(HumanChannel):
             )
             return
 
-        if tombstone:
-            await turn_context.send_activity(
-                "Esta solicitud ya ha vencido o fue resuelta. " "La respuesta se registró como tardía."
+        if isinstance(verdict, PromptState):
+            replaced = await self._update_clicked_card(
+                turn_context,
+                interaction_id,
+                delivery_id,
+                verdict,
+                respondent,
+                respondent_name,
+                human_response.timestamp,
             )
+            if not replaced:
+                await turn_context.send_activity(self._renderer.text("reply_recorded"))
         else:
-            await turn_context.send_activity("Respuesta registrada.")
+            await turn_context.send_activity(self._renderer.text("reply_not_recorded"))
+
+    async def _update_clicked_card(
+        self,
+        turn_context: TurnContext,
+        interaction_id: str,
+        delivery_id: Optional[str],
+        verdict: PromptState,
+        respondent: str,
+        respondent_name: Optional[str],
+        decided_at: datetime,
+    ) -> bool:
+        """Replace the clicked card in the same turn with the resolved card for ``verdict``.
+
+        Args:
+            turn_context: The current Bot Framework turn context.
+            interaction_id: Interaction the click belongs to.
+            delivery_id: Delivery provenance from the card payload, when present.
+            verdict: The manager's prompt verdict for this response.
+            respondent: Authenticated respondent id (fallback display identity).
+            respondent_name: Sender display name from the activity, when available.
+            decided_at: Timestamp of the response being acknowledged.
+
+        Returns:
+            ``True`` when the card was replaced (no text ack should be sent);
+            ``False`` when the caller must fall back to a text acknowledgment.
+        """
+        reply_to_id = getattr(turn_context.activity, "reply_to_id", None)
+        if not (isinstance(reply_to_id, str) and reply_to_id):
+            return False
+        record = await self._sent_store.get(interaction_id, delivery_id)
+        if record is None:
+            if verdict.is_terminal:
+                self.logger.warning(
+                    "No sent record for terminal verdict on interaction %r "
+                    "(delivery %r); falling back to a text acknowledgment.",
+                    interaction_id,
+                    delivery_id,
+                )
+            # A non-terminal verdict without a record must not touch the card.
+            return False
+        card = self._renderer.render_resolved(
+            interaction_id,
+            verdict,
+            question=record.get("question"),
+            respondent=respondent_name or respondent,
+            decided_at=decided_at,
+        )
+        update = Activity(
+            id=reply_to_id,
+            type=ActivityTypes.message,
+            attachments=[CardFactory.adaptive_card(card)],
+        )
+        try:
+            await turn_context.update_activity(update)
+        except Exception:  # noqa: BLE001
+            self.logger.exception(
+                "update_activity failed for interaction %r; falling back to a text acknowledgment.",
+                interaction_id,
+            )
+            return False
+        if verdict.is_terminal:
+            # Delete the per-delivery record only after the terminal card is on
+            # screen, so a failed replacement stays retryable by lifecycle calls.
+            # The manager's own terminal pass (update_interaction) then finds no
+            # record for this delivery and skips it; the legacy latest-send record
+            # is intentionally kept for those other lifecycle calls.
+            await self._sent_store.delete(interaction_id, delivery_id)
+        # RECORDED/ESCALATED keep the record so the final result can replace it.
+        return True
 
     @staticmethod
     def _infer_response_type(
@@ -519,6 +605,8 @@ class TeamsHumanChannel(HumanChannel):
                     convref,
                     stored_act_id,
                     recipient,
+                    delivery_id=interaction.delivery_id,
+                    question=interaction.question,
                 )
                 if not stored_act_id:
                     self.logger.warning(
@@ -619,37 +707,141 @@ class TeamsHumanChannel(HumanChannel):
             )
             return False
 
-        # Verify a ConversationReference exists for the recipient before attempting
-        # to send.  Using _FakeResolvedUser with an empty aad_object_id on a cold
-        # path would trigger a new-conversation bootstrap, which is never appropriate
-        # for a cancel operation.
-        existing_convref = await self._convref_store.get(recipient)
-        if existing_convref is None:
+        if sent.get("recipient") != recipient:
             self.logger.warning(
-                "cancel_interaction: no ConversationReference found for %r "
-                "(interaction %r); cannot update card without bootstrapping a new "
-                "conversation.  Returning False.",
-                recipient,
+                "cancel_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
                 interaction_id,
+                sent.get("recipient"),
+                recipient,
             )
             return False
 
-        disabled_card = self._renderer.render_disabled(
-            interaction_id, reason="withdrawn"
+        disabled_card = self._renderer.render_disabled(interaction_id, reason="withdrawn")
+
+        if not await self._replace_card(recipient, sent["activity_id"], disabled_card):
+            return False
+        await self._sent_store.delete(interaction_id)
+        return True
+
+    async def update_interaction(
+        self,
+        interaction_id: str,
+        recipient: str,
+        *,
+        delivery_id: Optional[str],
+        state: PromptState,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> bool:
+        """Replace the card of one delivery with the resolved card for ``state``.
+
+        Returns False without sending when there is no sent record for the delivery, the record's
+        recipient differs from ``recipient``, its activity id is empty, or no conversation reference
+        is cached for ``recipient`` (never bootstraps a conversation). Deletes the per-delivery
+        record after a terminal state. Transport errors are logged and give False.
+
+        Args:
+            interaction_id: Interaction the prompt belongs to.
+            recipient: Address the prompt was dispatched to.
+            delivery_id: The delivery attempt that produced the prompt, when known.
+            state: What the prompt must now show.
+            respondent: Display name (or id) of who decided, for terminal states.
+            decided_at: When the state was reached (UTC).
+
+        Returns:
+            ``True`` when the sent card was found and replaced.
+        """
+        record = await self._sent_store.get(interaction_id, delivery_id)
+        if record is None:
+            self.logger.debug(
+                "update_interaction: no sent record for %r (delivery %r).",
+                interaction_id,
+                delivery_id,
+            )
+            return False
+        if record.get("recipient") != recipient:
+            self.logger.warning(
+                "update_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
+                interaction_id,
+                record.get("recipient"),
+                recipient,
+            )
+            return False
+        activity_id = record.get("activity_id") or ""
+        if not activity_id:
+            self.logger.warning(
+                "update_interaction: sent record for %r (delivery %r) has an empty activity id.",
+                interaction_id,
+                delivery_id,
+            )
+            return False
+        if await self._convref_store.get(recipient) is None:
+            self.logger.warning(
+                "update_interaction: no ConversationReference cached for %r; "
+                "cannot update the card without bootstrapping a new conversation.",
+                recipient,
+            )
+            return False
+
+        card = self._renderer.render_resolved(
+            interaction_id,
+            state,
+            question=record.get("question"),
+            respondent=respondent,
+            decided_at=decided_at,
         )
+        if not await self._replace_card(recipient, activity_id, card):
+            return False
+        if state.is_terminal:
+            await self._sent_store.delete(interaction_id, delivery_id)
+        # RECORDED/ESCALATED keep the record so the final result can replace it.
+        return True
+
+    async def _replace_card(self, recipient: str, activity_id: str, card: Dict[str, Any]) -> bool:
+        """Proactively replace one sent activity with ``card`` (shared by cancel and update).
+
+        Uses ``self._messenger.send(_FakeResolvedUser(email=recipient), ...)`` and
+        ``turn_context.update_activity`` exactly as ``cancel_interaction`` does today.
+        Returns False on ProactiveDeliveryError or any other error; a swallowed
+        callback failure never becomes True.
+
+        Args:
+            recipient: Recipient email address (must have a cached conversation reference).
+            activity_id: The Teams activity id of the card to replace.
+            card: The Adaptive Card dict to show instead.
+
+        Returns:
+            ``True`` when the update activity was accepted, ``False`` otherwise.
+        """
+        # Verify a ConversationReference exists for the recipient before attempting
+        # to send.  Using _FakeResolvedUser with an empty aad_object_id on a cold
+        # path would trigger a new-conversation bootstrap, which is never appropriate
+        # for a card replacement.
+        existing_convref = await self._convref_store.get(recipient)
+        if existing_convref is None:
+            self.logger.warning(
+                "_replace_card: no ConversationReference found for %r; "
+                "cannot update card without bootstrapping a new conversation.  Returning False.",
+                recipient,
+            )
+            return False
+
+        updated = False
 
         async def _build_update(turn_context: TurnContext) -> Optional[str]:
+            nonlocal updated
             update = Activity(
-                id=sent["activity_id"],
+                id=activity_id,
                 type=ActivityTypes.message,
-                attachments=[CardFactory.adaptive_card(disabled_card)],
+                attachments=[CardFactory.adaptive_card(card)],
             )
             try:
                 await turn_context.update_activity(update)
+                updated = True
             except Exception as exc:  # noqa: BLE001
                 self.logger.warning(
-                    "update_activity for %r failed: %s — card may already be gone.",
-                    interaction_id,
+                    "update_activity for activity %r failed: %s — card may already be gone.",
+                    activity_id,
                     exc,
                 )
             return None
@@ -659,22 +851,23 @@ class TeamsHumanChannel(HumanChannel):
                 _FakeResolvedUser(email=recipient),
                 _build_update,
             )
-            await self._sent_store.delete(interaction_id)
-            return True
         except ProactiveDeliveryError as exc:
             self.logger.error(
-                "cancel_interaction delivery failed for %r: %s",
-                interaction_id,
+                "_replace_card delivery failed for %r (activity %r): %s",
+                recipient,
+                activity_id,
                 exc,
             )
             return False
         except Exception as exc:  # noqa: BLE001
             self.logger.exception(
-                "Unexpected error cancelling interaction %r: %s",
-                interaction_id,
+                "Unexpected error replacing activity %r for %r: %s",
+                activity_id,
+                recipient,
                 exc,
             )
             return False
+        return updated
 
     # ── Callback registration ──────────────────────────────────────────────
 
@@ -805,6 +998,10 @@ class TeamsHitlConfig(BaseModel):
     route: str = Field(
         default="/api/teams-hitl/messages",
         description="aiohttp route for the HITL webhook.",
+    )
+    texts: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Overrides for the HITL card and reply texts.",
     )
     convref_ttl: int = Field(
         default=2_592_000,
