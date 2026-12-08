@@ -442,10 +442,14 @@ class TeamsHumanChannel(HumanChannel):
                 interaction_id,
             )
             return False
-        # The record is intentionally kept after a successful in-turn replacement:
-        # the manager's own terminal pass (update_interaction) re-renders the same
-        # state on this card — harmless, per spec — and is the single place that
-        # deletes per-delivery records after a terminal state.
+        if verdict.is_terminal:
+            # Delete the per-delivery record only after the terminal card is on
+            # screen, so a failed replacement stays retryable by lifecycle calls.
+            # The manager's own terminal pass (update_interaction) then finds no
+            # record for this delivery and skips it; the legacy latest-send record
+            # is intentionally kept for those other lifecycle calls.
+            await self._sent_store.delete(interaction_id, delivery_id)
+        # RECORDED/ESCALATED keep the record so the final result can replace it.
         return True
 
     @staticmethod

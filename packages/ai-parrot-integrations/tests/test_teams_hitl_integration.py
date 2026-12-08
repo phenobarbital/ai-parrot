@@ -707,12 +707,10 @@ async def test_first_response_closes_all_cards() -> None:
     assert in_turn_update.id == "activity-del-alice"
     turn_ctx.send_activity.assert_not_called()
 
-    # The manager's terminal pass replaced both deliveries' cards with the
-    # approved card (no actions).
-    assert {activity.id for activity in updated_activities} == {
-        "activity-del-alice",
-        "activity-del-bob",
-    }
+    # The manager's terminal pass replaced the other delivery's card with the
+    # approved card (no actions). The clicked card was already replaced in the
+    # turn and its per-delivery record deleted, so the terminal pass skips it.
+    assert {activity.id for activity in updated_activities} == {"activity-del-bob"}
     for activity in updated_activities:
         card = activity.attachments[0].content
         assert card.get("actions") == []
@@ -720,9 +718,19 @@ async def test_first_response_closes_all_cards() -> None:
         assert "Approved" in rendered
         assert "Alice Approver" in rendered
 
-    # Both per-delivery records are gone after the terminal state.
-    assert await channel._sent_store.get(interaction.interaction_id, "del-alice") is None
-    assert await channel._sent_store.get(interaction.interaction_id, "del-bob") is None
+    # The in-turn replacement of the clicked card also rendered the approved
+    # state with no actions.
+    clicked_card = in_turn_update.attachments[0].content
+    assert clicked_card.get("actions") == []
+    rendered_clicked = str(clicked_card)
+    assert "Approved" in rendered_clicked
+    assert "Alice Approver" in rendered_clicked
+
+    # Both per-delivery records are gone after the terminal state. Assert on the
+    # raw per-delivery keys: SentActivityStore.get falls back to the legacy
+    # latest-send key, which is intentionally kept for other lifecycle calls.
+    assert f"hitl:teams:sent:{interaction.interaction_id}:del-alice" not in redis._store
+    assert f"hitl:teams:sent:{interaction.interaction_id}:del-bob" not in redis._store
 
 
 @pytest.mark.asyncio
