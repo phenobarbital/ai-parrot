@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-989 - RequestScope.tenants — additive tenant set for multi-program callers
 **Spec**: `sdd/specs/request-scope-tenants.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -324,3 +324,17 @@ returns empty memberships without weakening existing identity handling. Use no l
 5. Implement only declared targets, run the validation commands and commit only scoped code/test changes.
 6. Finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the implementation HEAD.
    Let finalize own the Completion Note and active-to-completed move; commit its scoped SDD state.
+
+## Completion Note
+
+- Task: TASK-6216
+- Feature: request-scope-tenants
+- Implementation SHA: 771c6083382e5c6eaacd15dae077acd2a7ef2f18
+- Closed at (UTC): 2026-12-08T01:56:29+00:00
+- Fix commits: 771c6083382e5c6eaacd15dae077acd2a7ef2f18
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (kimi-k3 attempt 1 failed: model 404) · Duration: 287s · Tokens: n/a |
