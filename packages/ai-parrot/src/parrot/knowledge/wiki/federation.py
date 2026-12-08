@@ -189,6 +189,11 @@ async def _assert_plane_readable(store: BaseWikiStore) -> None:
         raise StalePlaneError(f"plane at {store.db_path} could not be inspected: {exc}") from exc
 
 
+def _entry_target(cfg: WikiNamespaceConfig) -> str | None:
+    """The on-disk target of a namespace entry, ``None`` for a server-hosted one."""
+    return None if cfg.kind == "database" else cfg.target
+
+
 def _resolve_dir(value: str, base_dir: Path) -> Path:
     """Expand ``value`` and resolve it against ``base_dir`` when relative."""
     candidate = Path(value).expanduser()
@@ -499,7 +504,7 @@ async def resolve_namespaces(
     skipped: list[NamespaceSkip] = []
     for name in sorted(merged):
         cfg, origin = merged[name]
-        base_dir = resolve_entry_base(origin, root)
+        base_dir = resolve_entry_base(origin, root, _entry_target(cfg))
         try:
             store, storage_dir = await open_namespace_store(
                 name,

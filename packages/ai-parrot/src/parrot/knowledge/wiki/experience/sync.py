@@ -408,14 +408,48 @@ def _bounded_lines(descriptor: int, max_line_bytes: int) -> Iterator[bytes]:
         yield bytes(pending)
 
 
+#: Repository-relative store of the experience plane; relative so a committed ``wiki.json`` stays portable.
+EXPERIENCE_STORE = ".parrot/experience"
+
+
+def _is_machine_path(store: object, shared_root: Path) -> bool:
+    """Whether ``store`` is an absolute experience-store path an older installer wrote.
+
+    Args:
+        store: The ``store`` value of an existing ``experience`` namespace entry.
+        shared_root: Resolved primary checkout.
+
+    Returns:
+        ``True`` for this checkout's own absolute store, and for an absolute ``.parrot/experience``
+        path that does not exist here (one another machine committed). Any other value is the
+        user's own choice and stays untouched.
+    """
+    if not isinstance(store, str) or not store:
+        return False
+    path = Path(store)
+    if not path.is_absolute():
+        return False
+    if path == shared_root / EXPERIENCE_STORE:
+        return True
+    try:
+        return path.parts[-2:] == Path(EXPERIENCE_STORE).parts and not path.exists()
+    except OSError:
+        return False
+
+
 def register_namespace(root: Path) -> bool:
-    """Register the absolute primary experience store without clobbering config.
+    """Register the primary experience store, repository-relative, without clobbering config.
+
+    The entry is ``{"store": ".parrot/experience"}``: ``.parrot/wiki.json`` may be committed, so it must
+    not carry a path of this machine. A linked worktree still reaches the primary store, because
+    :func:`parrot.knowledge.wiki.project.resolve_entry_base` falls back to the primary checkout. An
+    absolute entry written by an older installer is rewritten in place.
 
     Args:
         root: Primary checkout or any linked worktree path.
 
     Returns:
-        ``True`` only when a new ``experience`` namespace was written.
+        ``True`` only when the ``experience`` namespace was written or rewritten.
     """
     shared_root = find_shared_root(Path(root))
     if shared_root is None:
@@ -433,10 +467,15 @@ def register_namespace(root: Path) -> bool:
     if namespaces is None:
         namespaces = {}
         config["namespaces"] = namespaces
-    if not isinstance(namespaces, dict) or "experience" in namespaces:
+    if not isinstance(namespaces, dict):
         return False
-
-    namespaces["experience"] = {"store": str(shared_root / ".parrot" / "experience")}
+    existing = namespaces.get("experience")
+    if existing is None:
+        namespaces["experience"] = {"store": EXPERIENCE_STORE}
+    elif isinstance(existing, dict) and _is_machine_path(existing.get("store"), shared_root):
+        existing["store"] = EXPERIENCE_STORE
+    else:
+        return False
     try:
         payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     except (TypeError, ValueError, UnicodeEncodeError):
