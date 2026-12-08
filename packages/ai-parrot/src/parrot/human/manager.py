@@ -36,6 +36,7 @@ from .models import (
     InteractionResult,
     InteractionStatus,
     InteractionType,
+    PromptState,
     Severity,
     TimeoutAction,
 )
@@ -427,7 +428,79 @@ class HumanInteractionManager:
         """
         self._detach_current_timer(result.interaction_id)
         journal = await self.get_event_journal()
-        return await journal.commit_terminal(interaction=interaction, result=result, events=events)
+        won = await journal.commit_terminal(interaction=interaction, result=result, events=events)
+        if won:
+            last_response = result.responses[-1] if result.responses else None
+            respondent = None
+            if last_response is not None:
+                respondent = last_response.metadata.get("respondent_name") or last_response.respondent
+            self._spawn(
+                self._update_prompts(
+                    result.interaction_id,
+                    self._prompt_state_for(interaction, result),
+                    respondent=respondent,
+                    decided_at=datetime.now(timezone.utc),
+                )
+            )
+        return won
+
+    @staticmethod
+    def _prompt_state_for(interaction: HumanInteraction, result: InteractionResult) -> PromptState:
+        """Map a terminal result to its cosmetic prompt state."""
+        if result.status == InteractionStatus.COMPLETED:
+            if interaction.interaction_type == InteractionType.APPROVAL:
+                if result.consolidated_value is True:
+                    return PromptState.APPROVED
+                if result.consolidated_value is False:
+                    return PromptState.REJECTED
+            return PromptState.COMPLETED
+        if result.status == InteractionStatus.CANCELLED:
+            return PromptState.CANCELLED
+        return PromptState.EXPIRED
+
+    async def _update_prompts(
+        self,
+        interaction_id: str,
+        state: PromptState,
+        *,
+        tier_level: Optional[int] = None,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> None:
+        """Update journaled deliveries best-effort, optionally limited to one tier."""
+        try:
+            records = await self._delivery_records(interaction_id)
+        except Exception:
+            self.logger.exception("Failed to load prompt deliveries for interaction %s", interaction_id)
+            return
+
+        for record in records:
+            if tier_level is not None and record.get("tier_level") != tier_level:
+                continue
+            channel_name = record.get("channel")
+            channel = self.channels.get(channel_name)
+            if channel is None:
+                self.logger.warning(
+                    "Cannot update prompt for interaction %s: channel %r is not registered",
+                    interaction_id,
+                    channel_name,
+                )
+                continue
+            try:
+                await channel.update_interaction(
+                    interaction_id,
+                    record["recipient"],
+                    delivery_id=record.get("attempt"),
+                    state=state,
+                    respondent=respondent,
+                    decided_at=decided_at,
+                )
+            except Exception:
+                self.logger.exception(
+                    "Failed to update prompt for interaction %s via channel %r",
+                    interaction_id,
+                    channel_name,
+                )
 
     @staticmethod
     def _response_event_id(response: HumanResponse, event_name: str) -> str:
@@ -1683,8 +1756,13 @@ class HumanInteractionManager:
     # Response ingestion (called by channels)
     # ------------------------------------------------------------------
 
-    async def receive_response(self, response: HumanResponse) -> None:
-        """Record an authenticated submission before classification and consensus."""
+    async def receive_response(self, response: HumanResponse) -> Optional[PromptState]:
+        """Record an authenticated submission and return its prompt verdict.
+
+        Returns:
+            None for ignored submissions; ESCALATED for accepted escalation signals;
+            RECORDED for committed partial consensus; the terminal state for a winner.
+        """
         interaction = await self._load_interaction(response.interaction_id)
         if interaction is None:
             self.logger.debug(
@@ -1764,7 +1842,7 @@ class HumanInteractionManager:
                 actor_id=response.respondent,
                 response=response,
             )
-            return
+            return PromptState.ESCALATED
 
         # Validate response type is compatible
         if not self._validate_response(interaction, response):
@@ -1806,7 +1884,7 @@ class HumanInteractionManager:
                 actor_id=response.respondent,
                 response=response,
             )
-            return
+            return PromptState.ESCALATED
 
         for attempt in range(3):
             if attempt:
@@ -1889,7 +1967,7 @@ class HumanInteractionManager:
                     )
                 except HitlTransitionConflict:
                     continue
-                return
+                return PromptState.RECORDED
 
             result = InteractionResult(
                 interaction_id=interaction.interaction_id,
@@ -1969,6 +2047,7 @@ class HumanInteractionManager:
                     interaction=interaction,
                 )
             self._spawn(self._notify_originator(interaction, self._build_user_decision_message(interaction, approved)))
+        return self._prompt_state_for(interaction, result)
 
     # ------------------------------------------------------------------
     # User-initiated cancellation
@@ -2411,6 +2490,13 @@ class HumanInteractionManager:
                 )
                 return
             interaction = after
+            self._spawn(
+                self._update_prompts(
+                    interaction.interaction_id,
+                    PromptState.ESCALATED,
+                    tier_level=source_level,
+                )
+            )
             await self._emit(
                 "hitl.tier.advanced",
                 HitlTierAdvancedEvent(
@@ -2506,6 +2592,13 @@ class HumanInteractionManager:
             )
             return
         interaction = after
+        self._spawn(
+            self._update_prompts(
+                interaction.interaction_id,
+                PromptState.ESCALATED,
+                tier_level=source_level,
+            )
+        )
 
         timeout_task = self._timeout_tasks.pop(interaction.interaction_id, None)
         if timeout_task and not timeout_task.done() and timeout_task is not asyncio.current_task():
