@@ -285,3 +285,65 @@ def test_guard_hook_line_matches_installer() -> None:
 
     assert cas.GUARD_HOOK_LINE == GUARD_HOOK_LINE
     assert cas.packaged_bytes(_agent("parrot").encode()) == _agent("parrot").encode()
+
+
+@pytest.fixture
+def packaged_repo(mini_repo: Path) -> Path:
+    """mini_repo plus the real ASSETS_DIR, every PACKAGED_ONLY asset and an identical repo twin, then --write."""
+    assets = mini_repo / cas.ASSETS_DIR
+    for target, source, _hosts in cas.PACKAGED_ONLY:
+        body = _agent("parrot") if target.endswith(".md") and "/agents/" in target else f"# {target}\n"
+        for path in (assets / source, mini_repo / target):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=mini_repo, check=True)
+    assert cas.main(["--write", "--root", str(mini_repo), "--assets-dir", str(assets)]) == 0
+    return mini_repo
+
+
+def _check(repo: Path) -> int:
+    return cas.main(["--check", "--root", str(repo), "--assets-dir", str(repo / cas.ASSETS_DIR)])
+
+
+def test_identical_packaged_twins_pass(packaged_repo: Path) -> None:
+    assert _check(packaged_repo) == 0
+
+
+def test_packaged_twin_divergence_is_reported(packaged_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (packaged_repo / "docs/sdd/AGY.md").write_text("changed\n", encoding="utf-8")
+    capsys.readouterr()
+    assert _check(packaged_repo) == 1
+    err = capsys.readouterr().err
+    assert "packaged-twin-diverged: sdd/AGY.md differs from docs/sdd/AGY.md" in err
+    assert "Packaged-only twin diverged" in err
+    assert "SDD assets out of sync" not in err
+
+
+def test_missing_repo_twin_is_not_compared(packaged_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    subprocess.run(["git", "rm", "--cached", "-q", "docs/sdd/AGY.md"], cwd=packaged_repo, check=True)
+    (packaged_repo / "docs/sdd/AGY.md").unlink()
+    capsys.readouterr()
+    assert _check(packaged_repo) == 0
+    assert "packaged-twin-diverged" not in capsys.readouterr().err
+
+
+def test_exempt_packaged_twin_is_not_compared(
+    packaged_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cas, "PACKAGED_TWIN_EXEMPT", frozenset({"docs/sdd/AGY.md"}))
+    (packaged_repo / "docs/sdd/AGY.md").write_text("changed\n", encoding="utf-8")
+    capsys.readouterr()
+    assert _check(packaged_repo) == 0
+    assert "packaged-twin-diverged" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exe", _BAKED_EXES)
+def test_baked_packaged_twin_reports_baked_source_only(
+    packaged_repo: Path, capsys: pytest.CaptureFixture[str], exe: str
+) -> None:
+    (packaged_repo / ".claude/agents/qa-runner.md").write_text(_agent(exe), encoding="utf-8")
+    capsys.readouterr()
+    assert _check(packaged_repo) == 1
+    err = capsys.readouterr().err
+    assert "baked-source: .claude/agents/qa-runner.md:" in err
+    assert "packaged-twin-diverged" not in err
