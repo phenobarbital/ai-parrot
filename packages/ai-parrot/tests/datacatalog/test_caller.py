@@ -1,17 +1,22 @@
-"""Focused FEAT-988 caller-scope and PBAC-clearance acceptance tests."""
+"""Focused FEAT-988 caller-scope, PBAC-clearance, and sample policy acceptance tests."""
 
 from __future__ import annotations
 
 import asyncio
 from contextvars import Context
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
+from aiohttp import web
+from navigator_auth.abac.policies.environment import Environment
 from navigator_auth.abac.policies.evaluator import PolicyEvaluator, PolicyLoader
 from navigator_auth.abac.policies.resources import ResourceType
 
 from parrot.auth.context import _pctx_var
-from parrot.auth.permission import PermissionContext, UserSession
+from parrot.auth.pbac import setup_pbac
+from parrot.auth.permission import PermissionContext, UserSession, to_eval_context
 from parrot.datacatalog.caller import CallerScope, PbacClearanceResolver, bind_caller, current_caller
 from parrot.datacatalog.models import Confidentiality
 
@@ -212,3 +217,158 @@ async def test_pbac_clearance_levels_and_fail_closed(caplog: pytest.LogCaptureFi
         is Confidentiality.PUBLIC
     )
     missing_context_evaluator.check_access.assert_not_called()
+
+
+def _repo_root() -> Path:
+    """Resolve the current worktree root independently of navconfig working-directory changes."""
+    return Path(__file__).resolve().parents[4]
+
+
+@pytest.mark.asyncio
+async def test_sample_catalog_clearance_policy(caplog: pytest.LogCaptureFixture) -> None:
+    """Load the shipped catalog clearance policy and verify evaluator vocabulary and fail-closed behavior."""
+    repo_root = _repo_root()
+    policies_dir = repo_root / "policies"
+    datasets_dir = policies_dir / "datasets"
+    sample_policy_path = datasets_dir / "catalog-clearance.yaml"
+
+    assert sample_policy_path.is_file()
+    raw_doc = yaml.safe_load(sample_policy_path.read_text(encoding="utf-8"))
+    raw_policies = raw_doc["policies"]
+    assert [policy["name"] for policy in raw_policies] == [
+        "catalog-public",
+        "catalog-internal",
+        "catalog-confidential",
+        "catalog-restricted",
+    ]
+    expected_resources = [f"datasource:catalog:{level.name.lower()}" for level in Confidentiality]
+    assert [policy["resources"] for policy in raw_policies] == [[resource] for resource in expected_resources]
+    assert all(policy["actions"] == ["datasource:read"] for policy in raw_policies)
+    for policy in raw_policies:
+        assert not any(resource.startswith("dataset:") for resource in policy["resources"])
+        assert "dsn" not in policy and "credentials" not in policy and "password" not in policy
+
+    loaded_sample = PolicyLoader.load_from_file(sample_policy_path)
+    assert [policy.name for policy in loaded_sample] == [
+        "catalog-public",
+        "catalog-internal",
+        "catalog-confidential",
+        "catalog-restricted",
+    ]
+
+    # Load policies/datasets/ (including sample.yml with dataset:* baseline allow) into a real evaluator.
+    dataset_dir_policies = PolicyLoader.load_from_directory(datasets_dir)
+    loaded_names = {policy.name for policy in dataset_dir_policies}
+    assert {"catalog-public", "catalog-internal", "catalog-confidential", "catalog-restricted"}.issubset(loaded_names)
+    assert "allow-datasets-authenticated" in loaded_names
+
+    evaluator = PolicyEvaluator()
+    evaluator.load_policies(dataset_dir_policies)
+    recording_evaluator = MagicMock(wraps=evaluator)
+    resolver = PbacClearanceResolver(recording_evaluator)
+
+    # Baseline authenticated user matches dataset:* in sample.yml, yet stays at PUBLIC catalog clearance.
+    baseline_pctx = _permission_context("baseline-user", groups=("analysts",), roles=frozenset())
+    dataset_baseline_check = evaluator.check_access(
+        ctx=to_eval_context(baseline_pctx),
+        resource_type=ResourceType.DATASET,
+        resource_name="sales",
+        action="dataset:read",
+        env=Environment(),
+    )
+    assert dataset_baseline_check.allowed is True
+
+    # High-to-low evaluation matrix with recorded evaluator checks.
+    matrix: list[tuple[str, frozenset[str], Confidentiality, list[str]]] = [
+        (
+            "baseline-user",
+            frozenset(),
+            Confidentiality.PUBLIC,
+            ["catalog:restricted", "catalog:confidential", "catalog:internal", "catalog:public"],
+        ),
+        (
+            "internal-user",
+            frozenset({"catalog-internal"}),
+            Confidentiality.INTERNAL,
+            ["catalog:restricted", "catalog:confidential", "catalog:internal"],
+        ),
+        (
+            "confidential-user",
+            frozenset({"catalog-confidential"}),
+            Confidentiality.CONFIDENTIAL,
+            ["catalog:restricted", "catalog:confidential"],
+        ),
+        (
+            "restricted-user",
+            frozenset({"catalog-restricted"}),
+            Confidentiality.RESTRICTED,
+            ["catalog:restricted"],
+        ),
+        (
+            "multi-role-user",
+            frozenset({"catalog-internal", "catalog-confidential"}),
+            Confidentiality.CONFIDENTIAL,
+            ["catalog:restricted", "catalog:confidential"],
+        ),
+    ]
+
+    for user_id, roles, expected_level, expected_resources_checked in matrix:
+        recording_evaluator.check_access.reset_mock()
+        caller = CallerScope.from_permission_context(_permission_context(user_id, groups=("analysts",), roles=roles))
+
+        resolved = await resolver.clearance(caller)
+
+        assert resolved is expected_level
+        calls = recording_evaluator.check_access.call_args_list
+        assert [call.kwargs["resource_type"] for call in calls] == [ResourceType.DATASOURCE] * len(
+            expected_resources_checked
+        )
+        assert [call.kwargs["resource_name"] for call in calls] == expected_resources_checked
+        assert [call.kwargs["action"] for call in calls] == ["datasource:read"] * len(expected_resources_checked)
+
+    # Full policies/ loading via setup_pbac() includes slugs.yaml (datasource:* for use/list) without elevating read.
+    app = web.Application()
+    _pdp, pbac_evaluator, _guardian = setup_pbac(app, policy_dir=str(policies_dir))
+    assert pbac_evaluator is not None
+    pbac_resolver = PbacClearanceResolver(pbac_evaluator)
+
+    concurrent_callers = [
+        CallerScope.from_permission_context(
+            _permission_context("pbac-baseline", groups=("analysts",), roles=frozenset())
+        ),
+        CallerScope.from_permission_context(
+            _permission_context("pbac-internal", groups=("analysts",), roles=frozenset({"catalog-internal"}))
+        ),
+        CallerScope.from_permission_context(
+            _permission_context("pbac-confidential", groups=("analysts",), roles=frozenset({"catalog-confidential"}))
+        ),
+        CallerScope.from_permission_context(
+            _permission_context("pbac-restricted", groups=("analysts",), roles=frozenset({"catalog-restricted"}))
+        ),
+        CallerScope.anonymous_caller(("epson",)),
+    ]
+    concurrent_results = await asyncio.gather(*(pbac_resolver.clearance(caller) for caller in concurrent_callers))
+    assert concurrent_results == [
+        Confidentiality.PUBLIC,
+        Confidentiality.INTERNAL,
+        Confidentiality.CONFIDENTIAL,
+        Confidentiality.RESTRICTED,
+        Confidentiality.PUBLIC,
+    ]
+
+    # Anonymous caller never invokes the evaluator and remains PUBLIC.
+    recording_evaluator.check_access.reset_mock()
+    assert await resolver.clearance(CallerScope.anonymous_caller(("epson",))) is Confidentiality.PUBLIC
+    recording_evaluator.check_access.assert_not_called()
+
+    # Evaluator runtime failure fails closed to PUBLIC and records the attempted call and warning.
+    failing_evaluator = MagicMock()
+    failing_evaluator.check_access.side_effect = RuntimeError("evaluator unavailable")
+    caplog.clear()
+    failing_caller = CallerScope.from_permission_context(
+        _permission_context("failing-restricted", groups=("analysts",), roles=frozenset({"catalog-restricted"}))
+    )
+    assert await PbacClearanceResolver(failing_evaluator).clearance(failing_caller) is Confidentiality.PUBLIC
+    assert failing_evaluator.check_access.call_count == 1
+    assert failing_evaluator.check_access.call_args.kwargs["resource_name"] == "catalog:restricted"
+    assert "defaulted to PUBLIC" in caplog.text
