@@ -1518,3 +1518,30 @@ def test_trusted_internal_exemption_sites_and_no_config_deserialization() -> Non
         "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
         "packages/ai-parrot-semantic/src/parrot/semantic/accounting/toolkit.py",
     }
+
+
+@pytest.mark.asyncio
+async def test_search_schema_finds_visible_tables_behind_hidden_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hidden top hits must not crowd the caller's tables out of a limited search."""
+    from types import SimpleNamespace
+
+    from parrot.bots.database.toolkits.sql import SQLToolkit
+
+    tables = [SimpleNamespace(schema="public", tablename=f"hidden_{i}", completeness=1) for i in range(30)]
+    tables.append(SimpleNamespace(schema="public", tablename="sales", completeness=1))
+
+    async def _allowed(self):
+        return {"public.sales"}
+
+    async def _search(self, term, schema_name, limit):
+        return tables[:limit]
+
+    monkeypatch.setattr(SQLToolkit, "_allowed_catalog_tables", _allowed)
+    monkeypatch.setattr(SQLToolkit, "_search_in_database", _search)
+    toolkit = SQLToolkit.__new__(SQLToolkit)
+    toolkit.allowed_schemas = ["public"]
+    toolkit.cache_partition = None
+
+    found = await SQLToolkit.search_schema(toolkit, "s", limit=5)
+
+    assert [m.tablename for m in found] == ["sales"]

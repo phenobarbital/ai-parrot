@@ -88,6 +88,10 @@ def _is_cte_in_scope(table: exp.Table, name: str, dialect: str) -> bool:
     return False
 
 
+# Widest search used to find catalog-visible tables behind hidden ones.
+_SEARCH_FETCH_CEILING = 5000
+
+
 class SQLToolkit(DatabaseToolkit):
     """Common SQL operations with overridable dialect hooks.
 
@@ -271,26 +275,35 @@ class SQLToolkit(DatabaseToolkit):
 
         target_schemas = [schema_name] if schema_name else self.allowed_schemas
 
-        cache_hits: List[TableMetadata] = []
-        if self.cache_partition is not None:
-            cache_hits = await self.cache_partition.search(
-                target_schemas,
-                search_term,
-                completeness_min=Completeness.NAME_ONLY,
-                limit=limit,
-            )
+        # Under a catalog the search limit applies before the visibility filter, so widen the
+        # search until enough visible tables are found or the sources have no more to give.
+        fetch_limit = limit
+        while True:
+            cache_hits: List[TableMetadata] = []
+            if self.cache_partition is not None:
+                cache_hits = await self.cache_partition.search(
+                    target_schemas,
+                    search_term,
+                    completeness_min=Completeness.NAME_ONLY,
+                    limit=fetch_limit,
+                )
 
-        db_hits = await self._search_in_database(search_term, schema_name, limit)
+            db_hits = await self._search_in_database(search_term, schema_name, fetch_limit)
 
-        # Merge, preferring higher completeness on (schema, tablename) collision
-        merged: Dict[Tuple[str, str], TableMetadata] = {}
-        for m in (*cache_hits, *db_hits):
-            key = (m.schema, m.tablename)
-            if key not in merged or m.completeness > merged[key].completeness:
-                merged[key] = m
+            # Merge, preferring higher completeness on (schema, tablename) collision
+            merged: Dict[Tuple[str, str], TableMetadata] = {}
+            for m in (*cache_hits, *db_hits):
+                key = (m.schema, m.tablename)
+                if key not in merged or m.completeness > merged[key].completeness:
+                    merged[key] = m
 
-        if allowed_tables is not None:
+            if allowed_tables is None:
+                break
             merged = {key: meta for key, meta in merged.items() if f"{meta.schema}.{meta.tablename}" in allowed_tables}
+            exhausted = len(cache_hits) < fetch_limit and len(db_hits) < fetch_limit
+            if len(merged) >= limit or exhausted or fetch_limit >= _SEARCH_FETCH_CEILING:
+                break
+            fetch_limit = min(max(fetch_limit, 1) * 10, _SEARCH_FETCH_CEILING)
 
         if not merged:
             return []
