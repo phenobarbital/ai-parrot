@@ -254,13 +254,32 @@ class RosterProbe:
         )
 
 
+def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
+    """Return True when `seat` is one of `policy.strong_models` (FEAT-987).
+
+    A seat is strong when its exact `(backend, model)` pair -- `backend="native"`
+    for `kind="native"` seats -- matches a configured strong-model identity. A
+    strong seat serves only complex/unknown tasks; every other seat serves only
+    standard tasks. Never matches a seat label or an inferred alias.
+
+    Args:
+        seat: The roster seat to test.
+        policy: The complexity policy holding `strong_models`.
+
+    Returns:
+        True when the seat is a strong seat.
+    """
+    backend = "native" if seat.kind == "native" else (seat.backend or "")
+    return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
+
+
 def eligible_seats(
     assessment: ComplexityAssessment, seats: List[RosterSeat], policy: ComplexityPolicy
 ) -> List[RosterSeat]:
     """Filter `seats` to those permitted for `assessment`'s classification (spec §2).
 
-    Only `standard` tasks may use any of the supplied seats, unchanged and in
-    order ("Standard tasks retain the configured roster rotation behavior").
+    `standard` tasks may use only seats that are not configured in
+    `policy.strong_models`, keeping their supplied roster order.
 
     `complex` AND `unknown` tasks are both restricted to seats whose exact
     `(backend, model)` pair -- `backend="native"` for `kind="native"` seats --
@@ -285,7 +304,7 @@ def eligible_seats(
     caller's available/unsuspended subset.
     """
     if assessment.classification == "standard":
-        return list(seats)
+        return [seat for seat in seats if not is_strong_seat(seat, policy)]
 
     strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
     out: List[RosterSeat] = []
@@ -305,24 +324,18 @@ def eligible_seats_for_tier(
 
     * ``complex``: reuse :func:`eligible_seats` with a synthetic complex assessment
       (only strong-model seats).
-    * ``standard``: seats unchanged, in order.
-    * ``cheap``: seats ordered cheapest-first. Seats carry no cost data, so cost is
-      approximated by the strong-model allowlist: non-strong seats come first and
-      strong seats last, each group keeping roster order (stable).
+    * ``standard``: plain seats only, in roster order.
+    * ``cheap``: plain seats only, in roster order. Seats carry no cost data, so
+      there is no further ordering among the plain seats.
+
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
+    dispatch-time admission check.
     """
     hint = config.expert_tier_seats.get(tier, "standard")
     if hint == "complex":
         synthetic = ComplexityAssessment.model_construct(classification="complex")
         return eligible_seats(synthetic, seats, policy)
-    if hint == "cheap":
-        strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
-
-        def _is_strong(seat: RosterSeat) -> bool:
-            backend = "native" if seat.kind == "native" else (seat.backend or "")
-            return (backend, seat.model or "") in strong_keys
-
-        return sorted(seats, key=_is_strong)
-    return list(seats)
+    return [seat for seat in seats if not is_strong_seat(seat, policy)]
 
 
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:

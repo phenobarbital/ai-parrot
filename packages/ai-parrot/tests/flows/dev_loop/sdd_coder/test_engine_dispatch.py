@@ -768,7 +768,9 @@ class TestComplexityDispatchAdmission:
         assert "MCP-only retry ladder" in task_result.diagnostics
         assert "AssertionError" not in task_result.diagnostics
 
-    async def test_all_native_remainder_hands_off_instead_of_blocking(self, git_sandbox_feature, noop_probe):
+    async def test_all_native_remainder_hands_off_instead_of_blocking(
+        self, git_sandbox_feature, noop_probe, monkeypatch
+    ):
         """FEAT-588 AC-1/AC-2/AC-3: a failed strong MCP attempt hands off to native."""
         import uuid
 
@@ -791,9 +793,16 @@ class TestComplexityDispatchAdmission:
         )
         execution_id = str(uuid.uuid4())
         await engine.begin_execution("demo", str(worktree), execution_id)
-        plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(engine, "_compute_assessment", compute_complex)
+            plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
         task_id = next(task.task_id for chunk in plan.chunks for task in chunk.tasks if task.seat_label == "mcp")
-        engine._plan_cache[f"FEAT-549:{execution_id}"] = _force_classification(plan, task_id, "complex")  # noqa: SLF001
 
         job = await engine.run_chunk("demo", str(worktree), [task_id], execution_id=execution_id)
         result = await engine.wait(job.job_id, 5)
@@ -831,7 +840,7 @@ class TestComplexityDispatchAdmission:
         assert retry is None
         assert ChunkAssigner(roster.seats).retry_seat("mcp", {"mcp"}, eligible_labels={"native"}) is None
 
-    async def test_no_eligible_seat_of_any_kind_is_unchanged(self, git_sandbox_feature, noop_probe):
+    async def test_no_eligible_seat_of_any_kind_is_unchanged(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-588 AC-5: no remaining strong seat retains the prior failed result."""
         import uuid
 
@@ -848,9 +857,16 @@ class TestComplexityDispatchAdmission:
         )
         execution_id = str(uuid.uuid4())
         await engine.begin_execution("demo", str(worktree), execution_id)
-        plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        with monkeypatch.context() as patcher:
+            patcher.setattr(engine, "_compute_assessment", compute_complex)
+            plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
         task_id = next(task.task_id for chunk in plan.chunks for task in chunk.tasks)
-        engine._plan_cache[f"FEAT-549:{execution_id}"] = _force_classification(plan, task_id, "complex")  # noqa: SLF001
 
         job = await engine.run_chunk("demo", str(worktree), [task_id], execution_id=execution_id)
         result = await engine.wait(job.job_id, 5)
