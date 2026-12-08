@@ -171,9 +171,7 @@ def _finish_comment(row: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def _resolve_epic(
-    group: str, known: dict[str, str], writer: JiraWriter, settings: JiraSyncSettings
-) -> str:
+async def _resolve_epic(group: str, known: dict[str, str], writer: JiraWriter, settings: JiraSyncSettings) -> str:
     """Return the Epic key of ``group``, creating the Epic when Jira has none; cache it in ``known``.
 
     Raises:

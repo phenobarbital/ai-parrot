@@ -26,7 +26,6 @@ from parrot.knowledge.wiki.ledger.store import LedgerStore
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
 from parrot.sdd.config import JiraSyncSettings
 
-
 class FakeJira:
     """In-memory JiraWriter: records calls, hands out PROJ-<n> keys, searchable by label."""
 
