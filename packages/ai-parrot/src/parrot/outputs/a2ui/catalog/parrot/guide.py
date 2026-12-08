@@ -140,6 +140,8 @@ def _reaction_section(enabled: frozenset[str], reactions: list[str]) -> str:
         lines.append(
             "- A KPI follows a filter only via `aggregate`; a literal `value` never does."
         )
+    if "openOverlay" in reactions and _ix._gate_open(_ix.DASHBOARD_PARITY) and {_ix.DASHBOARD_PARITY, _ix.MAP_PARITY, _ix.REPORT_PARITY} <= enabled:
+        lines.append("- `openOverlay` also takes `subtitle` (text under the title) and `size` ('narrow' | 'wide').")
     missing = [
         label
         for label, feature in (("overlays", "overlays"), ("drill", "drill"), ("tabs", "tabs"), ("selection", "selection"))

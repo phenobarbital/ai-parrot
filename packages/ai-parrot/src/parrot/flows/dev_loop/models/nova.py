@@ -53,31 +53,73 @@ MODEL_MAX_OUTPUT_TOKENS: dict[str, int] = {
     "moonshotai.kimi-k2.5": 16_384,
     "zai.glm-5": 131_072,
     "anthropic.claude-opus-5": 131_072,
+    # Amazon Ergo 1.0 (FEAT-964): 128K output ceiling per the Bedrock model card.
+    "amazon.ergo-1.0": 131_072,
 }
 
+# Output floor for models whose reasoning is billed as output (FEAT-964). AWS advises at least
+# 8,192 for Ergo, but in the FEAT-964 coding benchmark an 8,192 budget ran out on Ergo's first edit
+# turn (empty answer, stop reason max_tokens) and 32,768 completed the task. The floor stays far
+# below the 131,072 ceiling because every request reserves its full output limit against the quota.
+MODEL_MIN_OUTPUT_TOKENS: dict[str, int] = {"amazon.ergo-1.0": 32_768}
 
-def effective_max_tokens(
-    model: str, requested: int, logger: logging.Logger
-) -> int:
-    """Clamp ``requested`` to ``model``'s verified output ceiling.
+# Bare ids served on bedrock-runtime's OpenAI-compatible route and NOT on bedrock-mantle (FEAT-964).
+RUNTIME_OPENAI_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})
 
-    Clamps — never raises (spec Q5): a profile requesting more tokens than
-    a model can return must still run, at the model's actual ceiling,
-    rather than fail mid-dispatch against Bedrock.
+# Bare ids that reject any temperature other than their default (Ergo: HTTP 400 unless 1).
+FIXED_TEMPERATURE_MODELS: frozenset[str] = frozenset({"amazon.ergo-1.0"})
+
+# Local copy of the Bedrock inference-profile prefixes — core must not import the provider
+# package at module scope (FEAT-523 AC-3).
+_PROFILE_PREFIXES: tuple[str, ...] = ("us.", "eu.", "apac.", "au.", "global.")
+
+
+def bare_model_id(model: str) -> str:
+    """Return *model* without a leading Bedrock inference-profile prefix.
 
     Args:
-        model: The bare Bedrock model id (no ``nova:`` provider prefix, no
-            geo/global inference-profile prefix).
-        requested: The profile's requested ``max_tokens``.
-        logger: Logger used to warn when a clamp takes effect. Silent on
-            the happy path (requested within the ceiling, or the model is
-            absent from :data:`MODEL_MAX_OUTPUT_TOKENS`).
+        model: A Bedrock model id, possibly prefixed (``us.amazon.ergo-1.0``).
 
     Returns:
-        ``requested`` unchanged when it fits (or the model is unmapped);
-        otherwise the model's ceiling.
+        The id with one leading ``us.``/``eu.``/``apac.``/``au.``/``global.`` removed; any other
+        id (``qwen.…``, ``zai.…``, ``amazon.ergo-1.0``) is returned unchanged.
     """
-    ceiling = MODEL_MAX_OUTPUT_TOKENS.get(model)
+    for prefix in _PROFILE_PREFIXES:
+        if model.startswith(prefix):
+            return model[len(prefix) :]
+    return model
+
+
+def effective_max_tokens(model: str, requested: int, logger: logging.Logger) -> int:
+    """Apply ``model``'s verified output floor and ceiling to ``requested``.
+
+    Adjusts — never raises (spec Q5): a profile requesting more tokens than
+    a model can return must still run at the model's actual ceiling. A request
+    below a verified minimum is raised to that floor.
+
+    Args:
+        model: A Bedrock model id without the ``nova:`` provider prefix; it may
+            carry a geo/global inference-profile prefix.
+        requested: The profile's requested ``max_tokens``.
+        logger: Logger used to report when a floor or clamp takes effect.
+            Silent on the happy path.
+
+    Returns:
+        ``requested`` adjusted to the model's verified bounds, or unchanged
+        when the model is unmapped or the request already fits.
+    """
+    bare = bare_model_id(model)
+    floor = MODEL_MIN_OUTPUT_TOKENS.get(bare)
+    if floor is not None and requested < floor:
+        logger.info(
+            "Model %s needs at least %d output tokens; raising requested %d to %d.",
+            model,
+            floor,
+            requested,
+            floor,
+        )
+        requested = floor
+    ceiling = MODEL_MAX_OUTPUT_TOKENS.get(bare)
     if ceiling is None or requested <= ceiling:
         return requested
     logger.warning(

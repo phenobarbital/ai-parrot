@@ -198,12 +198,14 @@ class TestBedrockConverseClient:
             assert result.model  # resolved via translate()
 
     @pytest.mark.asyncio
-    async def test_model_id_translated(self, mock_bedrock_response):
+    async def test_model_id_translated(self, mock_bedrock_response, monkeypatch):
+        # Claude 4.5 publishes a us. profile and defaults to it (BEDROCK_REGION_PREFIX unset).
+        monkeypatch.delenv("BEDROCK_REGION_PREFIX", raising=False)
         client = BedrockConverseClient(model="claude-sonnet-4-5")
         with patch.object(client, "_sdk_create", return_value=mock_bedrock_response) as mocked:
             await client.ask("Hello")
             sent_payload = mocked.call_args[0][0]
-            assert sent_payload["modelId"] == "anthropic.claude-sonnet-4-5-20250929-v1:0"
+            assert sent_payload["modelId"] == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
     def test_is_capacity_error_throttling(self):
         client = BedrockConverseClient(model="claude-sonnet-4-5")

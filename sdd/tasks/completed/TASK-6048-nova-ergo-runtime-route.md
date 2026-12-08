@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -401,10 +401,15 @@ See the two appended classes in the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6048
+- Feature: amazon-ergo-code-seat
+- Implementation SHA: edac11ffffbda360627c3feeadec970f8e1b04c0
+- Closed at (UTC): 2026-12-04T20:41:42+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 308.133s · Tokens: n/a |

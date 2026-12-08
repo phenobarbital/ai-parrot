@@ -46,7 +46,22 @@ MAP_INSTRUCTIONS = (
     "input-only and never appears on the wire. On static surfaces the map "
     "degrades to a titled layer summary. ⟦*+!overlays|Map takes no `interactions` in this version. ⟧"
     "⟦overlays|`interactions` takes `featureClick` (/$event {properties, id}: the clicked marker or shape) and "
-    "`blankClick` ({}) to open or close an overlay; page and overlay filters do not narrow the map. ⟧Display-only."
+    "`blankClick` ({}) to open or close an overlay; ⟧"
+    "⟦overlays+!map-parity|page and overlay filters do not narrow the map. ⟧"
+    "⟦map-parity|Colours are theme roles, never a colour value: order a layer's identities with `categoryOrder` "
+    "(first 8 coloured, rest 'Others'), grey some with `neutralValues`. Layer props: `label` (display name), "
+    "`intensityField` (numeric 0..1 lightening each region's hue; regions only, with `colorField`), `markerShape` "
+    "('dot'/'flag', points only), `toggle` (layer control checkbox) with `visible`. A region layer with one row "
+    "per region sets `aggregate` {hue {field, weight}, measures {name: {aggregate sum|ratio|countDistinct, field "
+    "| numerator/denominator}}} so it can be re-derived. Map props: `legendPlacement` ('overlay'/'side'), "
+    "`baseLayerAttribution` (plain text, with `baseLayer`), `framing` ('geo'/'us-ca-insets': static insets "
+    "picture, region layers only, no `baseLayer`). A page FilterBar narrows a Map only when it lists the Map in "
+    "`targets`; it then narrows each layer whose rows carry the filter's column (others untouched). ⟧"
+    "⟦overlays+map-parity|Overlay filters follow the same rule. ⟧"
+    "⟦dashboard-parity|Region layers: `tone` ('primary'/'positive'/'negative': one hue, without `colorField`), "
+    "`splitFields` (2-4 {field, label} numeric bands per region) with `splitDomain` (colour domain), insets "
+    "framings only; `framing` also takes 'us-insets' (US states only); `labelField` then labels regions. ⟧"
+    "Display-only."
 )
 
 
@@ -58,11 +73,13 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
             ``labelField``, ``markerColor``, ``totalCount``, ``capped``, ...).
 
     Returns:
-        A ``" | "``-joined summary: layer id, then any of
+        A ``" | "``-joined summary: layer id, then any of ``label`` (as ``name=``), ``aggregate`` (measure count),
         ``labelField``/``markerColor``/``sizeField``/``colorField``/``regions``/``valueField``/
         ``totalCount``/``capped`` that are set.
     """
     parts = [str(layer.get("layer", ""))]
+    if layer.get("label"):
+        parts.append(f"name={layer['label']}")
     label_field = layer.get("labelField")
     if label_field:
         parts.append(f"label={label_field}")
@@ -83,6 +100,9 @@ def _layer_summary_text(layer: dict[str, Any]) -> str:
         parts.append(f"value={value_field}")
     if "totalCount" in layer:
         parts.append(f"total={layer['totalCount']}")
+    aggregate = layer.get("aggregate")
+    if isinstance(aggregate, dict) and isinstance(aggregate.get("measures"), (list, dict)):
+        parts.append(f"aggregate={len(aggregate['measures'])} measures")
     if layer.get("capped"):
         parts.append("capped")
     return " | ".join(parts)

@@ -59,6 +59,20 @@ inside `<path>`* — never in the primary checkout.
 - Need a tree of the base ref (e.g. to check a failure is pre-existing)? `parrot sdd worktree baseline create --base origin/<base_branch>` — never `git archive` / a hand-built `git worktree add --detach`: those carry no gitignored `.so` files. Remove it with `parrot sdd worktree baseline remove <path>`.
 - Need a base fix inside the sandbox? Run `parrot sdd worktree sync-base <FEAT-ID|KEY|name|path> --cherry-pick <sha>`. Never run `git fetch`, `git pull` or `git push` inside the worker sandbox. Full-base sync is a host operator action before starting the worker. If push-protection prerequisites are missing, ask the host operator to provision them; never change protected Git config. The host entry point prints the stale-base advisory; do not run that check inside the sandbox.
 
+### Where a push may run
+
+A push runs only on the host. Inside a worker sandbox it never runs: the sandbox has no route to `github.com`, and a worktree a worker used carries the FEAT-813 guard (`remote.origin.pushurl=no_push` in its own `config.worktree`).
+
+| Where | Push? | What to do |
+|---|---|---|
+| Worker sandbox (`sdd-worker`, `sdd-coder` seats) | Never | Commit only; the host pushes. `wikitoolkit ledger outbox integrate` refuses with `sandbox-host-only` and keeps the batch sealed. |
+| Host, primary checkout | Yes | The guard is never set there; `push-protection` refuses to touch it. |
+| Host, a worktree no worker used | Yes | No guard. |
+| Host, a worktree a worker used | Only after `parrot sdd worktree push-protection disable <worktree>` | `/sdd-done` Step 8 does this; `push-protection status <worktree>` shows whether the guard is still on. |
+| A new worktree created *from* a guarded worktree | Inherits the guard | `git worktree add` copies the calling worktree's `config.worktree`. That is intended for coder sub-worktrees; a host tool that pushes creates its checkout from the primary checkout, as the ledger integrator does (issue:f35f51d21b25). |
+
+Never clear the guard with `git remote set-url --push` or `git config remote.origin.pushurl`: from a worktree they write the shared `.git/config` and block every checkout (issue:d0c89274743b).
+
 ## 5. Finish
 
 - Working tree clean, branch pushed.

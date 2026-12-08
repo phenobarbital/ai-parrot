@@ -390,6 +390,9 @@ BACKENDS: Tuple[BackendInfo, ...] = (
             # and the counter-reviewer model reachable over bedrock-mantle.
             "qwen.qwen3-coder-480b-a35b-v1:0",
             "gpt-5.6-sol",
+            # FEAT-964 addition (append-only): Amazon Ergo 1.0, served on the bedrock-runtime
+            # OpenAI-compatible route, not on bedrock-mantle.
+            "us.amazon.ergo-1.0",
         ),
         requires="AWS credentials with Bedrock model access (+ Bedrock API key for bedrock-mantle)",
         roles=("development", "adversarial", "research_partner"),
@@ -464,8 +467,7 @@ REVIEW_ONLY_BACKENDS: Tuple[BackendInfo, ...] = (
         model_env="DEV_LOOP_MANTLE_REVIEW_MODEL",
         default_model="gpt-5.6-sol",
         models=("gpt-5.6-sol",),
-        requires="AWS credentials with a Bedrock API key (bedrock-mantle); "
-        "reuses AWS_NOVA_API_KEY",
+        requires="AWS credentials with a Bedrock API key (bedrock-mantle); " "reuses AWS_NOVA_API_KEY",
         roles=("judge", "adversarial"),
         notes="Read-only BY CONSTRUCTION — its profile has no tools/"
         "sandbox field to set. Holds the third default judge seat that "

@@ -1,5 +1,6 @@
 """Unit tests for NovaCodeDispatcher (FEAT-405, TASK-2086)."""
 
+import parrot.clients.amazon.nova.mantle as mantle_module
 import pytest
 from parrot.flows.dev_loop.dispatchers import NovaCodeDispatcher
 from parrot.flows.dev_loop.dispatchers._shared import DispatchExecutionError
@@ -59,9 +60,7 @@ class TestNovaCodeDispatcher:
             pass
 
         with pytest.raises(DispatchExecutionError, match="chat completion"):
-            await dispatcher._chat_completion(
-                client=NoHook(), model="m", messages=[], args={}
-            )
+            await dispatcher._chat_completion(client=NoHook(), model="m", messages=[], args={})
 
     @pytest.mark.asyncio
     async def test_chat_completion_delegates_to_client_hook(self, dispatcher):
@@ -109,8 +108,73 @@ class TestMantleClientFactory:
         from parrot import conf
 
         monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", "ABSK-test-key")
-        monkeypatch.setattr(
-            conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://custom.example/v1"
-        )
+        monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://custom.example/v1")
         client = dispatcher._create_mantle_client("nova:minimax.minimax-m2.5")
         assert client.base_url == "https://custom.example/v1"
+
+
+class TestErgoRuntimeRoute:
+    """FEAT-964: Ergo goes to bedrock-runtime; other nova models stay on Mantle."""
+
+    ERGO = "nova:us.amazon.ergo-1.0"
+    QWEN = "nova:qwen.qwen3-coder-480b-a35b-instruct"
+
+    @pytest.fixture(autouse=True)
+    def _conf(self, monkeypatch):
+        from parrot import conf
+
+        monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", "ABSK-test-key")
+        monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "")
+        monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_REGION", "us-east-1")
+
+    def test_ergo_uses_runtime_base_url(self, dispatcher):
+        client = dispatcher._create_mantle_client(self.ERGO)
+        assert client.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+        assert client.model == "us.amazon.ergo-1.0"
+
+    def test_mantle_model_keeps_mantle_base_url(self, dispatcher):
+        ergo = dispatcher._create_mantle_client(self.ERGO)
+        qwen = dispatcher._create_mantle_client(self.QWEN)
+        assert qwen.base_url == "https://bedrock-mantle.us-east-1.api.aws/v1"
+        assert ergo.base_url != qwen.base_url
+
+    def test_explicit_mantle_url_does_not_move_ergo(self, dispatcher, monkeypatch):
+        from parrot import conf
+
+        monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://custom.example/v1")
+        ergo = dispatcher._create_mantle_client(self.ERGO)
+        qwen = dispatcher._create_mantle_client(self.QWEN)
+        assert ergo.base_url == "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+        assert qwen.base_url == "https://custom.example/v1"
+
+    def test_ergo_completion_args_omit_temperature(self, dispatcher):
+        ergo = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", temperature=0.2)
+        qwen = NovaCodeDispatchProfile(model="qwen.qwen3-coder-480b-a35b-instruct", temperature=0.2)
+        assert "temperature" not in dispatcher._completion_args(ergo, tools=[])
+        assert dispatcher._completion_args(qwen, tools=[])["temperature"] == 0.2
+
+    def test_ergo_completion_args_floor_max_tokens(self, dispatcher):
+        profile = NovaCodeDispatchProfile(model="us.amazon.ergo-1.0", max_tokens=4096)
+        assert dispatcher._completion_args(profile, tools=[])["max_tokens"] == 32_768
+
+    def test_ergo_client_init_drops_temperature(self, dispatcher, monkeypatch):
+        calls = []
+
+        class RecorderClient:
+            def __init__(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(mantle_module, "BedrockMantleClient", RecorderClient)
+        dispatcher._create_mantle_client(
+            self.ERGO,
+            model_args={"temperature": 0.2, "max_tokens": 8192},
+        )
+        assert "temperature" not in calls[0]
+        assert calls[0]["max_tokens"] == 8192
+
+        dispatcher._create_mantle_client(
+            self.QWEN,
+            model_args={"temperature": 0.2, "max_tokens": 8192},
+        )
+        assert calls[1]["temperature"] == 0.2
+        assert calls[1]["max_tokens"] == 8192

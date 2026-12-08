@@ -10,6 +10,7 @@ import pytest
 
 from parrot.knowledge.wiki.ledger.events import LedgerEvent, canonical_json_dumps
 from parrot.knowledge.wiki.ledger.integration import (
+    _GUARD_PUSHURL,
     LedgerIntegrator,
     build_scratch_snapshot,
     drop_redundant_closes,
@@ -18,6 +19,14 @@ from parrot.knowledge.wiki.ledger.integration import (
     read_logical_log,
 )
 from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox, StrictLedgerReadError
+from parrot.sdd.scripts.native_claude_sandbox import BACKEND_ENV
+from parrot.sdd.scripts.worktree_push_protection import NO_PUSH
+
+
+@pytest.fixture(autouse=True)
+def _host_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deliver as the host does, even when this suite itself runs inside an SDD worker sandbox."""
+    monkeypatch.delenv(BACKEND_ENV, raising=False)
 
 
 def _ev(kind: str, subject: str, payload: dict[str, object], n: int) -> LedgerEvent:
@@ -524,6 +533,84 @@ async def test_attempt_unexpected_error_removes_tmp_and_is_pending(
     assert report.error_code == "unexpected-error"
     assert report.recovery_path is None
     assert list((first / ".claude" / "worktrees").glob("_ledger-outbox-*")) == []
+    assert "_ledger-outbox-" not in _run_git(first, "worktree", "list")
+    assert await outbox.receipt_for(batch.batch_id) is None
+
+
+# issue:f35f51d21b25 — a host delivery never inherits, and never bypasses, the sandbox push guard.
+
+
+def _guarded_worktree(clone: Path) -> Path:
+    """Add a linked worktree carrying the FEAT-813 guard in its own config.worktree, as a worker launch leaves it."""
+    linked = clone.parent / f"{clone.name}-guarded"
+    _run_git(clone, "worktree", "add", "--detach", str(linked), "HEAD")
+    _run_git(clone, "config", "extensions.worktreeConfig", "true")
+    _run_git(linked, "config", "--worktree", "remote.origin.pushurl", NO_PUSH)
+    return linked
+
+
+def _remote_dev(origin: Path) -> str:
+    """Return the dev head of the bare origin, read without any clone's configuration."""
+    return _run_git(origin, "rev-parse", "refs/heads/dev")
+
+
+def test_guard_value_matches_push_protection() -> None:
+    """The integrator recognises exactly the value the push-protection script writes."""
+    assert _GUARD_PUSHURL == NO_PUSH
+
+
+async def test_delivery_from_guarded_worktree_does_not_inherit_guard(two_clones: tuple[Path, Path, Path]) -> None:
+    """--repo-root at a worktree a sandboxed worker used still delivers: the push checkout comes from the primary."""
+    _, first, _ = two_clones
+    linked = _guarded_worktree(first)
+    event = _ev("insight.recorded", "spec:guarded", {"fact": "g", "title": "g", "derived_from": "spec:FEAT-964"}, 31)
+    outbox, batch = await _batch_for(linked, event)
+
+    report = await LedgerIntegrator(linked, outbox).integrate(batch)
+
+    assert report.status == "delivered", report.error_code
+    assert event.event_id in await LedgerIntegrator(first, outbox).remote_event_ids()
+    # The feature worktree keeps its guard; only the host's own push checkout is unguarded.
+    assert _run_git(linked, "config", "--get-all", "remote.origin.pushurl") == NO_PUSH
+    assert "_ledger-outbox-" not in _run_git(first, "worktree", "list")
+
+
+async def test_guard_in_shared_config_is_reported_and_never_pushed(two_clones: tuple[Path, Path, Path]) -> None:
+    """A guard the push checkout still inherits (shared config) is a typed refusal, not a bare push failure."""
+    origin, first, _ = two_clones
+    event = _ev(
+        "insight.recorded", "spec:shared-guard", {"fact": "s", "title": "s", "derived_from": "spec:FEAT-964"}, 32
+    )
+    outbox, batch = await _batch_for(first, event)
+    _run_git(first, "config", "remote.origin.pushurl", NO_PUSH)
+    before = _remote_dev(origin)
+
+    report = await LedgerIntegrator(first, outbox).integrate(batch)
+
+    assert report.status == "pending"
+    assert report.error_code == "push-guarded"
+    assert report.recovery_path is None
+    assert _remote_dev(origin) == before
+    assert "_ledger-outbox-" not in _run_git(first, "worktree", "list")
+    assert await outbox.receipt_for(batch.batch_id) is None
+
+
+async def test_sandbox_refuses_delivery_before_any_git_work(
+    two_clones: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside a worker sandbox the batch stays sealed for the host; no checkout, commit or push is attempted."""
+    origin, first, _ = two_clones
+    event = _ev("insight.recorded", "spec:sandboxed", {"fact": "b", "title": "b", "derived_from": "spec:FEAT-964"}, 33)
+    outbox, batch = await _batch_for(first, event)
+    monkeypatch.setenv(BACKEND_ENV, "bubblewrap")
+    before = _remote_dev(origin)
+
+    report = await LedgerIntegrator(first, outbox).integrate(batch)
+
+    assert report.status == "pending"
+    assert report.error_code == "sandbox-host-only"
+    assert report.attempts == 0
+    assert _remote_dev(origin) == before
     assert "_ledger-outbox-" not in _run_git(first, "worktree", "list")
     assert await outbox.receipt_for(batch.batch_id) is None
 

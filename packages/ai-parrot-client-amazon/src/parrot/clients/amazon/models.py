@@ -5,9 +5,13 @@ Translates public Anthropic/Amazon model IDs (e.g. ``claude-sonnet-4-6``,
 ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``, ``amazon.nova-2-sonic-v1:0``).
 
 Translation strategy (applied in order):
+0. **Retired**: a model AWS has taken out of service (:data:`RETIRED_MODELS`),
+   asked for by its public ID or by its Bedrock ID with or without a region
+   prefix, raises :class:`RetiredModelError` naming the end-of-life date —
+   the request would only fail at AWS with ``ResourceNotFoundException``.
 1. **Pass-through**: IDs that are already Bedrock-shaped (contain ``anthropic.``
    or ``amazon.``, start with ``arn:``, begin with a known region prefix like
-   ``us.`` / ``eu.`` / ``apac.`` / ``au.`` / ``global.``, or begin with a
+   ``us.`` / ``eu.`` / ``apac.`` / ``au.`` / ``jp.`` / ``global.``, or begin with a
    vendor namespace served natively on Bedrock — ``minimax.`` / ``zai.`` /
    ``moonshotai.`` — FEAT-405) are returned verbatim. If the caller also
    passed an explicit *region_prefix* for one of these, and the id is not in
@@ -21,7 +25,9 @@ Translation strategy (applied in order):
    guesses a ``-vN:0`` suffix: an ID absent from the maps is passed through.
 3. **Map**: public ID looked up in a static ``PUBLIC_TO_BEDROCK`` dict; the map
    values are the Bedrock base IDs (``anthropic.<id>-vN:0`` form — except
-   Claude Opus 5 / Fable 5, which carry no version suffix).
+   the Claude 4.6+ / 5 generation, whose ids carry no dated ``-vN:0`` suffix:
+   ``anthropic.claude-opus-5-5``, ``anthropic.claude-sonnet-4-6``,
+   ``anthropic.claude-opus-4-6-v1``).
 4. **Region prefix (explicit)**: when *region_prefix* is provided (e.g.
    ``"us"``), the prefix ``"<prefix>."`` is prepended to the mapped base ID to
    form a cross-region inference-profile ID. Applied unconditionally for any
@@ -33,6 +39,11 @@ Translation strategy (applied in order):
    automatically. Models absent from the allowlist are NEVER auto-prefixed —
    this is the inversion that keeps ``NovaClient``'s ``region_prefix="us"``
    default from leaking onto prefix-less vendor models (e.g. MiniMax M2.5).
+   The ``BEDROCK_REGION_PREFIX`` environment variable (navconfig exports
+   ``env/.env`` into the process environment) replaces that default
+   process-wide — e.g. ``global`` — for every allowlisted model whose
+   :data:`REGION_PREFIX_PROFILES` entry publishes it; any other model keeps
+   its own default.
 6. **Unknown fallback**: IDs not in the map and not Bedrock-shaped are returned
    unchanged and a warning is logged — no exception is raised.
 """
@@ -40,13 +51,18 @@ Translation strategy (applied in order):
 from __future__ import annotations
 
 import logging
+import os
+from dataclasses import dataclass
+from datetime import date
 from enum import Enum
+from functools import lru_cache
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 # Known cross-region inference-profile prefixes.  IDs that already start with
 # one of these are treated as already-translated (pass-through branch).
-_REGION_PREFIXES: tuple[str, ...] = ("us.", "eu.", "apac.", "au.", "global.")
+_REGION_PREFIXES: tuple[str, ...] = ("us.", "eu.", "apac.", "au.", "jp.", "global.")
 
 # Vendor namespaces served natively on Bedrock (2026 generation, FEAT-405).
 # These models have NO geo/global inference profiles — ids are used verbatim,
@@ -71,17 +87,86 @@ _PREFIXABLE_NAMESPACES: tuple[str, ...] = ("anthropic.", "amazon.", "meta.")
 # model still applies unconditionally (see translate() step 3) — this map
 # only governs (a) the default-when-omitted case and (b) whether an explicit
 # prefix on an already-Bedrock-shaped/vendor id is honoured or warned away.
+#
+# Claude rows: every model Anthropic's Bedrock "API model IDs" table lists with a
+# ``us.`` profile defaults to ``us.`` (read 2026-12-07,
+# https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy).
+# A base id with no prefix fails with HTTP 400 in most regions. ``global.``
+# carries no price premium (regional profiles cost 10% more on Claude 4.5+),
+# but some keys and IAM policies allow only ``us.`` — the project's Bedrock key
+# is 403 on every ``global.anthropic.*`` profile and answers on ``us.`` in
+# us-east-2 (verified live 2026-12-07). Set ``BEDROCK_REGION_PREFIX=global`` to
+# switch every model that publishes a global profile (see
+# :data:`REGION_PREFIX_PROFILES`).
 REQUIRES_REGION_PREFIX: dict[str, str] = {
-    "claude-opus-5": "global",  # no regional inference profile — global only
-    "claude-sonnet-5": "global",  # same tier as Opus 5
-    "claude-fable-5": "global",  # geo IDs not published; global only
-    "claude-fable-5-2": "global",
-    "claude-fable-5-1": "global",  # same tier as Fable 5
-    "claude-haiku-4-5": "us",  # geo access only via "us."
+    # Claude 5 generation
+    "claude-opus-5-5": "us",
+    "claude-opus-5": "us",
+    "claude-sonnet-5-5": "us",
+    "claude-sonnet-5": "us",
+    "claude-haiku-5-5": "us",
+    "claude-fable-5": "us",
+    "claude-fable-5-2": "us",
+    "claude-fable-5-1": "us",
+    # Claude 4.x
+    "claude-opus-4-8": "us",
+    "claude-opus-4-7": "us",
+    "claude-opus-4-6": "us",
+    "claude-sonnet-4-6": "us",
+    "claude-sonnet-4-5": "us",
+    "claude-sonnet-4-5-20250929": "us",
+    "claude-haiku-4-5": "us",
+    "claude-haiku-4-5-20251001": "us",
+    "claude-opus-4-5": "us",
+    "claude-opus-4-5-20251101": "us",
+    "claude-opus-4-1": "us",  # us. is its only profile
+    "claude-opus-4-1-20250805": "us",
     # Meta Llama 4 Maverick has NO in-region access in any US region — the
     # "us." geo inference profile is the only way to call it.
     "llama4-maverick-17b-instruct": "us",
+    # Amazon Ergo 1.0 is served only through inference profiles (global. / us.);
+    # its base id cannot be invoked in-region. Default to "us.": the project's
+    # Bedrock key is allowed only regional US profiles (global.amazon.ergo-1.0 is
+    # 403 for it, us.amazon.ergo-1.0 answers — verified live 2026-12-07).
+    "ergo-1.0": "us",
 }
+
+_GLOBAL_US: frozenset[str] = frozenset({"global", "us"})
+_GLOBAL_US_EU_AU: frozenset[str] = frozenset({"global", "us", "eu", "au"})
+_GLOBAL_US_EU_JP_AU: frozenset[str] = frozenset({"global", "us", "eu", "jp", "au"})
+
+# Inference-profile prefixes each allowlisted model publishes (Claude rows from
+# the same Anthropic table as above). ``BEDROCK_REGION_PREFIX`` is honoured
+# only for a model whose entry contains it, so ``global`` never produces an id
+# for a model that has no global profile (Claude Opus 4.1, Llama 4 Maverick).
+# Keys match :data:`REQUIRES_REGION_PREFIX`; each default is in its set.
+REGION_PREFIX_PROFILES: dict[str, frozenset[str]] = {
+    "claude-opus-5-5": _GLOBAL_US_EU_JP_AU,
+    "claude-opus-5": _GLOBAL_US_EU_AU,
+    "claude-sonnet-5-5": _GLOBAL_US_EU_AU,
+    "claude-sonnet-5": _GLOBAL_US_EU_AU,
+    "claude-haiku-5-5": _GLOBAL_US_EU_JP_AU,
+    "claude-fable-5": _GLOBAL_US,
+    "claude-fable-5-2": _GLOBAL_US,
+    "claude-fable-5-1": _GLOBAL_US,
+    "claude-opus-4-8": _GLOBAL_US_EU_JP_AU,
+    "claude-opus-4-7": _GLOBAL_US_EU_JP_AU,
+    "claude-opus-4-6": _GLOBAL_US_EU_AU,
+    "claude-sonnet-4-6": _GLOBAL_US_EU_JP_AU,
+    "claude-sonnet-4-5": _GLOBAL_US_EU_JP_AU,
+    "claude-sonnet-4-5-20250929": _GLOBAL_US_EU_JP_AU,
+    "claude-haiku-4-5": _GLOBAL_US_EU_JP_AU,
+    "claude-haiku-4-5-20251001": _GLOBAL_US_EU_JP_AU,
+    "claude-opus-4-5": frozenset({"global", "us", "eu"}),
+    "claude-opus-4-5-20251101": frozenset({"global", "us", "eu"}),
+    "claude-opus-4-1": frozenset({"us"}),
+    "claude-opus-4-1-20250805": frozenset({"us"}),
+    "llama4-maverick-17b-instruct": frozenset({"us"}),
+    "ergo-1.0": _GLOBAL_US,
+}
+
+# Environment variable that replaces the per-model default prefix process-wide.
+REGION_PREFIX_ENV = "BEDROCK_REGION_PREFIX"
 
 # Static map: public model ID → Bedrock base ID.
 # Values follow the ``anthropic.<public-id>-vN:0`` convention; the exact suffix
@@ -93,11 +178,13 @@ REQUIRES_REGION_PREFIX: dict[str, str] = {
 # the most recent pinned Bedrock ID for that alias family; update this map when AWS
 # publishes new inference-profile IDs.
 PUBLIC_TO_BEDROCK: dict[str, str] = {
-    # ── Claude 4.6 ─────────────────────────────────────────────────────────
-    # NOTE: date suffix 20260115 is speculative for future models; update
-    # when AWS Bedrock publishes the actual model version identifiers.
-    "claude-sonnet-4-6": "anthropic.claude-sonnet-4-6-20260115-v1:0",
-    "claude-opus-4-6": "anthropic.claude-opus-4-6-20260115-v1:0",
+    # ── Claude 4.8 / 4.7 / 4.6 ─────────────────────────────────────────────
+    # No dated -vN:0 suffix from 4.6 on; Opus 4.6 alone ends in "-v1"
+    # (Anthropic's Bedrock model table, read 2026-12-07).
+    "claude-opus-4-8": "anthropic.claude-opus-4-8",
+    "claude-opus-4-7": "anthropic.claude-opus-4-7",
+    "claude-sonnet-4-6": "anthropic.claude-sonnet-4-6",
+    "claude-opus-4-6": "anthropic.claude-opus-4-6-v1",
     # ── Claude 4.5 ─────────────────────────────────────────────────────────
     "claude-sonnet-4-5-20250929": "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "claude-sonnet-4-5": "anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -108,21 +195,19 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     # ── Claude 4.1 ─────────────────────────────────────────────────────────
     "claude-opus-4-1-20250805": "anthropic.claude-opus-4-1-20250805-v1:0",
     "claude-opus-4-1": "anthropic.claude-opus-4-1-20250805-v1:0",
-    # ── Claude Sonnet 4 ────────────────────────────────────────────────────
-    "claude-sonnet-4-20250514": "anthropic.claude-sonnet-4-20250514-v1:0",
-    # ── Claude 3.x ─────────────────────────────────────────────────────────
-    "claude-3-7-sonnet-20250219": "anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "claude-3-5-haiku-20241022": "anthropic.claude-3-5-haiku-20241022-v1:0",
+    # Claude Sonnet 4 (20250514), 3.7 Sonnet and 3.5 Haiku reached end of
+    # life on Bedrock — see RETIRED_MODELS.
     # ── Claude 5 (2026 generation, FEAT-405) ───────────────────────────────
     # NOTE: Claude 5 family models carry NO ``-vN:0`` suffix — breaks the
     # ``anthropic.<id>-vN:0`` convention used by every model above.
+    "claude-opus-5-5": "anthropic.claude-opus-5-5",
     "claude-opus-5": "anthropic.claude-opus-5",
+    "claude-sonnet-5-5": "anthropic.claude-sonnet-5-5",
     "claude-sonnet-5": "anthropic.claude-sonnet-5",
+    "claude-haiku-5-5": "anthropic.claude-haiku-5-5",
     "claude-fable-5": "anthropic.claude-fable-5",
     "claude-fable-5-2": "anthropic.claude-fable-5-2",
     "claude-fable-5-1": "anthropic.claude-fable-5-1",
-    # ── Not yet available on Bedrock (will warn+passthrough) ──────────────
-    # claude-opus-4-8, claude-opus-4-7 — Bedrock IDs TBD.
     # ── Third-party models served on Bedrock ───────────────────────────────
     # Meta Llama 4 (Converse/Invoke only — NOT served on bedrock-mantle).
     "llama4-maverick-17b-instruct": "meta.llama4-maverick-17b-instruct-v1:0",
@@ -135,22 +220,139 @@ PUBLIC_TO_BEDROCK: dict[str, str] = {
     # Moonshot AI Kimi K2.5 — same id on both endpoints, never prefixed.
     "kimi-k2.5": "moonshotai.kimi-k2.5",
     # ── Amazon Nova (multi-provider, FEAT-302) ─────────────────────────────
-    "nova-sonic": "amazon.nova-sonic-v1:0",
+    # Nova Sonic v1, Premier, Canvas and Reel reached end of life — see
+    # RETIRED_MODELS.
     "nova-pro": "amazon.nova-pro-v1:0",
     "nova-lite": "amazon.nova-lite-v1:0",
     "nova-micro": "amazon.nova-micro-v1:0",
-    # Nova Premier is geo-inference-only (needs a "us." region_prefix at call
-    # time, e.g. via NovaClient); Legacy on Bedrock, EOL 2026-09-14 (FEAT-315).
-    "nova-premier": "amazon.nova-premier-v1:0",
-    # Nova Canvas/Reel are in-region only (no inference profiles) — the base
-    # IDs below are the only valid ones; do NOT prefix them. Legacy on
-    # Bedrock, EOL 2026-09-30 (FEAT-315, spec §6 Verified AWS Facts).
-    "nova-canvas": "amazon.nova-canvas-v1:0",
-    "nova-reel": "amazon.nova-reel-v1:0",
     # ── Amazon Nova 2 ─────────────────────────────────────────────────────
     "nova-2-sonic": "amazon.nova-2-sonic-v1:0",
     "nova-2-lite": "amazon.nova-2-lite-v1:0",
+    # ── Amazon Ergo ───────────────────────────────────────────────────────
+    "ergo-1.0": "amazon.ergo-1.0",
 }
+
+
+@dataclass(frozen=True)
+class BedrockRetirement:
+    """End-of-life record for a Bedrock model AWS no longer serves.
+
+    Stdlib-only on purpose: the benchmark's scoring sandbox imports this module
+    with pytest alone on its path, so no third-party import may appear here.
+
+    Attributes:
+        bedrock_id: Base Bedrock model ID, without a region prefix.
+        eol: AWS end-of-life date, or ``None`` when AWS publishes none.
+    """
+
+    bedrock_id: str
+    eol: Optional[date] = None
+
+
+class RetiredModelError(ValueError):
+    """Raised by :func:`translate` for a model listed in :data:`RETIRED_MODELS`."""
+
+
+# Public model ID → retirement record. Bedrock answered "This model version has
+# reached the end of its life" (ResourceNotFoundException) for every ID below,
+# in us-east-1 and us-east-2, on 2026-12-07. Dates come from the AWS model
+# lifecycle table (model-lifecycle-legacy.html, read 2026-12-07), which names no
+# replacement for any of them. Nova Premier is not on that table: its date is
+# the one FEAT-315 recorded. Claude 3.5 Haiku is not on it either: no date.
+# The Amazon clients publish this registry as ``deprecated_models``.
+RETIRED_MODELS: dict[str, BedrockRetirement] = {
+    "claude-sonnet-4-20250514": BedrockRetirement(
+        bedrock_id="anthropic.claude-sonnet-4-20250514-v1:0", eol=date(2026, 10, 14)
+    ),
+    "claude-3-7-sonnet-20250219": BedrockRetirement(
+        bedrock_id="anthropic.claude-3-7-sonnet-20250219-v1:0", eol=date(2026, 11, 13)
+    ),
+    "claude-3-5-haiku-20241022": BedrockRetirement(bedrock_id="anthropic.claude-3-5-haiku-20241022-v1:0"),
+    "nova-sonic": BedrockRetirement(bedrock_id="amazon.nova-sonic-v1:0", eol=date(2026, 9, 14)),
+    "nova-premier": BedrockRetirement(bedrock_id="amazon.nova-premier-v1:0", eol=date(2026, 9, 14)),
+    "nova-canvas": BedrockRetirement(bedrock_id="amazon.nova-canvas-v1:0", eol=date(2026, 9, 30)),
+    "nova-reel": BedrockRetirement(bedrock_id="amazon.nova-reel-v1:0", eol=date(2026, 9, 30)),
+}
+
+_RETIRED_BY_BEDROCK_ID: dict[str, str] = {info.bedrock_id: public for public, info in RETIRED_MODELS.items()}
+
+
+def _retired_public_id(model_id: str) -> str | None:
+    """Return the :data:`RETIRED_MODELS` key ``model_id`` names, or ``None``.
+
+    Accepts the public ID, the base Bedrock ID, a region-prefixed Bedrock ID
+    (``us.amazon.nova-premier-v1:0``) and an ARN ending in either of those.
+
+    Args:
+        model_id: The model ID a caller passed to :func:`translate`.
+
+    Returns:
+        The retired model's public ID, or ``None`` when the model is not retired.
+    """
+    if model_id in RETIRED_MODELS:
+        return model_id
+    base = model_id.rsplit("/", 1)[-1] if model_id.startswith("arn:") else model_id
+    for prefix in _REGION_PREFIXES:
+        if base.startswith(prefix):
+            base = base[len(prefix) :]
+            break
+    return _RETIRED_BY_BEDROCK_ID.get(base)
+
+
+@lru_cache(maxsize=16)
+def _parse_prefix_override(raw: str) -> str | None:
+    """Normalise a ``BEDROCK_REGION_PREFIX`` value to a prefix name.
+
+    Args:
+        raw: The environment value (``"global"``, ``"us."``, ``" EU "`` …).
+
+    Returns:
+        The bare prefix name (``"global"``), or ``None`` when unset or not a
+        known inference-profile prefix (logged once per distinct value).
+    """
+    value = raw.strip().lower().rstrip(".")
+    if not value:
+        return None
+    if f"{value}." not in _REGION_PREFIXES:
+        logger.warning(
+            "bedrock_models: %s=%r is not a known inference-profile prefix (%s) — ignoring it.",
+            REGION_PREFIX_ENV,
+            raw,
+            ", ".join(p.rstrip(".") for p in _REGION_PREFIXES),
+        )
+        return None
+    return value
+
+
+def _default_region_prefix(public_id: str) -> str | None:
+    """Return the prefix a model gets when the caller passes none.
+
+    ``BEDROCK_REGION_PREFIX`` wins when the model publishes that profile;
+    otherwise the model's :data:`REQUIRES_REGION_PREFIX` default applies.
+
+    Args:
+        public_id: A public model ID (a :data:`PUBLIC_TO_BEDROCK` key).
+
+    Returns:
+        The prefix name without the dot, or ``None`` for a model outside the
+        allowlist (never auto-prefixed).
+    """
+    default = REQUIRES_REGION_PREFIX.get(public_id)
+    if default is None:
+        return None
+    override = _parse_prefix_override(os.environ.get(REGION_PREFIX_ENV, ""))
+    if override is None or override == default:
+        return default
+    if override in REGION_PREFIX_PROFILES.get(public_id, frozenset()):
+        return override
+    logger.debug(
+        "bedrock_models: %s=%r is not a published profile of %r — using its default %r.",
+        REGION_PREFIX_ENV,
+        override,
+        public_id,
+        default,
+    )
+    return default
 
 
 def _is_bedrock_id(model_id: str) -> bool:
@@ -239,7 +441,7 @@ def _repair_unprefixed_id(model_id: str, region_prefix: str | None) -> str | Non
 
     # (b) exact base ID whose model has no in-region access.
     for public in _public_ids_for(model_id):
-        default_prefix = REQUIRES_REGION_PREFIX.get(public)
+        default_prefix = _default_region_prefix(public)
         if default_prefix:
             return f"{region_prefix or default_prefix}.{model_id}"
 
@@ -267,12 +469,16 @@ def translate(public_id: str, region_prefix: str | None = None) -> str:
     Returns:
         The corresponding Bedrock model ID string.
 
+    Raises:
+        RetiredModelError: When ``public_id`` names a model in
+            :data:`RETIRED_MODELS`, in any of its accepted forms.
+
     Examples:
         >>> translate("claude-sonnet-4-6")
-        'anthropic.claude-sonnet-4-6-20260115-v1:0'
+        'us.anthropic.claude-sonnet-4-6'
 
-        >>> translate("claude-sonnet-4-6", region_prefix="us")
-        'us.anthropic.claude-sonnet-4-6-20260115-v1:0'
+        >>> translate("claude-sonnet-4-6", region_prefix="global")
+        'global.anthropic.claude-sonnet-4-6'
 
         >>> translate("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
         'us.anthropic.claude-sonnet-4-5-20250929-v1:0'
@@ -280,6 +486,15 @@ def translate(public_id: str, region_prefix: str | None = None) -> str:
         >>> translate("minimax.minimax-m2.5", region_prefix="us")
         'minimax.minimax-m2.5'
     """
+    # 0. Retired: AWS no longer serves the model, so fail before any request.
+    retired = _retired_public_id(public_id)
+    if retired is not None:
+        info = RETIRED_MODELS[retired]
+        when = f" on {info.eol.isoformat()}" if info.eol else ""
+        raise RetiredModelError(
+            f"Bedrock model {public_id!r} ({info.bedrock_id}) reached end of life{when} and AWS no longer "
+            "serves it. Choose an active model from AmazonModel."
+        )
     # 1. Pass-through: already a Bedrock ID, ARN, or native vendor namespace.
     if _is_bedrock_id(public_id):
         # An id that already carries a region/global prefix (or is a full
@@ -331,8 +546,9 @@ def translate(public_id: str, region_prefix: str | None = None) -> str:
 
     # 4. Region prefix — default, ALLOWLIST-gated (FEAT-405 [R6]). Only
     # models declared in REQUIRES_REGION_PREFIX get an automatic prefix when
-    # the caller omits one; everything else returns the bare base ID.
-    default_prefix = REQUIRES_REGION_PREFIX.get(public_id)
+    # the caller omits one (BEDROCK_REGION_PREFIX may replace it); everything
+    # else returns the bare base ID.
+    default_prefix = _default_region_prefix(public_id)
     if default_prefix:
         return f"{default_prefix}.{bedrock_id}"
 
@@ -360,7 +576,9 @@ class AmazonModel(str, Enum):
     convenience only — see module note above; ``translate()`` accepts any
     string, not just these members)."""
 
-    # Claude 4.6
+    # Claude 4.8 / 4.7 / 4.6
+    CLAUDE_OPUS_4_8 = "claude-opus-4-8"
+    CLAUDE_OPUS_4_7 = "claude-opus-4-7"
     CLAUDE_SONNET_4_6 = "claude-sonnet-4-6"
     CLAUDE_OPUS_4_6 = "claude-opus-4-6"
     # Claude 4.5
@@ -373,14 +591,13 @@ class AmazonModel(str, Enum):
     # Claude 4.1
     CLAUDE_OPUS_4_1_20250805 = "claude-opus-4-1-20250805"
     CLAUDE_OPUS_4_1 = "claude-opus-4-1"
-    # Claude Sonnet 4
-    CLAUDE_SONNET_4_20250514 = "claude-sonnet-4-20250514"
-    # Claude 3.x
-    CLAUDE_3_7_SONNET_20250219 = "claude-3-7-sonnet-20250219"
-    CLAUDE_3_5_HAIKU_20241022 = "claude-3-5-haiku-20241022"
+    # Claude Sonnet 4 (20250514), 3.7 Sonnet and 3.5 Haiku: retired, see RETIRED_MODELS
     # Claude 5 (2026 generation, FEAT-405)
+    CLAUDE_OPUS_5_5 = "claude-opus-5-5"
     CLAUDE_OPUS_5 = "claude-opus-5"
+    CLAUDE_SONNET_5_5 = "claude-sonnet-5-5"
     CLAUDE_SONNET_5 = "claude-sonnet-5"
+    CLAUDE_HAIKU_5_5 = "claude-haiku-5-5"
     CLAUDE_FABLE_5 = "claude-fable-5"
     CLAUDE_FABLE_5_2 = "claude-fable-5-2"
     CLAUDE_FABLE_5_1 = "claude-fable-5-1"
@@ -389,22 +606,22 @@ class AmazonModel(str, Enum):
     QWEN3_CODER_480B_A35B = "qwen3-coder-480b-a35b"
     GLM_5 = "glm-5"
     KIMI_K2_5 = "kimi-k2.5"
-    # Amazon Nova (multi-provider, FEAT-302)
-    NOVA_SONIC = "nova-sonic"
+    # Amazon Nova (multi-provider, FEAT-302); retired ids live in RETIRED_MODELS
     NOVA_PRO = "nova-pro"
     NOVA_LITE = "nova-lite"
     NOVA_MICRO = "nova-micro"
-    NOVA_PREMIER = "nova-premier"
-    NOVA_CANVAS = "nova-canvas"
-    NOVA_REEL = "nova-reel"
     # Amazon Nova 2
     NOVA_2_SONIC = "nova-2-sonic"
     NOVA_2_LITE = "nova-2-lite"
+    # Amazon Ergo
+    ERGO_1_0 = "ergo-1.0"
 
 
 __all__ = [
     "translate",
     "PUBLIC_TO_BEDROCK",
     "REQUIRES_REGION_PREFIX",
+    "REGION_PREFIX_PROFILES",
+    "REGION_PREFIX_ENV",
     "AmazonModel",
 ]

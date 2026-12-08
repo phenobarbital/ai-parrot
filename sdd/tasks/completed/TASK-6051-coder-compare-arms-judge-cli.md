@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6049, TASK-6048
@@ -509,10 +509,16 @@ See the appended tests in the blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6051
+- Feature: amazon-ergo-code-seat
+- Implementation SHA: cbf734c70f6d88337554f591a1c6c4547382bd13
+- Closed at (UTC): 2026-12-04T20:57:24+00:00
+- Fix commits: cbf734c70f6d88337554f591a1c6c4547382bd13
 
-**Deviations from spec**: `report.py` functions named here (spec left them unnamed); codex/agy flags added as listed.
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| notes | Review fixes cbf734c70f: process-group kill on timeout (blueprint prescribed a plain kill), unreadable models.py scores zero (coder-feedback:ea26c0dff972e73027ba4984), --output-dir resolved early. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 489.352s · Tokens: n/a |

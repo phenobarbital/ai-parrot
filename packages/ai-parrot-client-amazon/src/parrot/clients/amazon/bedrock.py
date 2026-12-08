@@ -57,7 +57,7 @@ from ...core.exceptions import BudgetAccountingError, BudgetError, BudgetExhaust
 from ...exceptions import InvokeError
 from ...models.basic import CompletionUsage, ToolCall
 from .budget import BedrockBudgetAdapter
-from .models import translate as translate_bedrock_model, AmazonModel
+from .models import translate as translate_bedrock_model, AmazonModel, RETIRED_MODELS
 from ...models.responses import AIMessage, AIMessageFactory, InvokeResult
 from ...models.outputs import StructuredOutputConfig
 from ...tools.manager import ToolFormat
@@ -2361,7 +2361,7 @@ class BedrockConverseBase(AbstractClient):
         except InvokeError:
             raise
         except Exception as exc:
-            raise self._handle_invoke_error(exc)
+            raise self._handle_invoke_error(exc) from exc
 
 
 class BedrockConverseClient(BedrockConverseBase):
@@ -2381,6 +2381,7 @@ class BedrockConverseClient(BedrockConverseBase):
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("bedrock-converse",)
     models: type[Enum] = AmazonModel
+    deprecated_models: dict = RETIRED_MODELS
 
     _default_model: str = "claude-sonnet-4-5"
     _fallback_model: str = "claude-haiku-4-5"

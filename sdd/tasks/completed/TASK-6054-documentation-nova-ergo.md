@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-964 — Amazon Ergo 1.0 as a Bedrock model and sdd-coder code seat
 **Spec**: `sdd/specs/amazon-ergo-code-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6048, TASK-6053
@@ -157,8 +157,13 @@ None — documentation.
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (written by hand, with the user's approval)
+**Date**: 2026-12-05
+**Notes**: Both pages updated (e7e358a5cd); `parrot sdd techwiki check` reports `Docs: required — ok`.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**:
+- Not dispatched to a coder: the engine refused it (`task_not_in_plan`) because it does not treat TASK-6053's
+  `done-with-issues` as satisfying the dependency (issue:3f8642ed541c).
+- Gate false, so the blueprint's operator step (add the `ergo` line to `.parrot/mcp-toolkits.yaml`) is replaced
+  by a statement that the seat did not ship and there is no line to add.
+- Also corrected the nearby sentence that limited the dev seat to `bedrock-mantle`.
