@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.catalog import SlugCatalog, TenantGuard
@@ -92,20 +93,20 @@ def fake_repo(monkeypatch):
 
 
 async def test_catalog_get_tenant_uses_definition_repository(fake_repo):
-    catalog = SlugCatalog("postgres://fake", TenantGuard(None))
+    catalog = SlugCatalog("postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL)
     rec = await catalog.get("epson_field_activity", tenant="acme")
     assert fake_repo.identities[-1].slug == "epson_field_activity"
     assert rec.program_slug == "acme"  # program_slug == schema for tenant stores
 
 
 async def test_catalog_tenant_allowlist_applies(fake_repo):
-    catalog = SlugCatalog("postgres://fake", TenantGuard(["epson"]))
+    catalog = SlugCatalog("postgres://fake", TenantGuard(["epson"]), data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(TenantDeniedError):
         await catalog.get_allowed("epson_field_activity", tenant="acme")
 
 
 async def test_catalog_tenant_errors_map_to_slug_not_found(fake_repo):
-    catalog = SlugCatalog("postgres://fake", TenantGuard(None))
+    catalog = SlugCatalog("postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(SlugNotFoundError):
         await catalog.get("epson_field_activity", tenant="unknown-tenant")
     with pytest.raises(SlugNotFoundError):
@@ -113,12 +114,14 @@ async def test_catalog_tenant_errors_map_to_slug_not_found(fake_repo):
 
 
 async def test_catalog_list_tenant(fake_repo):
-    catalog = SlugCatalog("postgres://fake", TenantGuard(None))
+    catalog = SlugCatalog("postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL)
     records = await catalog.list(search=None, program=None, limit=10, tenant="acme")
     assert [r.slug for r in records] == sorted(r.slug for r in records)
     assert all(r.program_slug == "acme" for r in records)
 
 
 async def test_catalog_tenant_none_keeps_query_model_path(patched_qs):
-    rec = await SlugCatalog("postgres://fake", TenantGuard(None)).get("epson_field_activity")
+    rec = await SlugCatalog(
+        "postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL
+    ).get("epson_field_activity")
     assert rec.program_slug == "epson" and patched_qs["get"]
