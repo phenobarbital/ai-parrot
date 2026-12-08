@@ -1726,18 +1726,14 @@ async def test_terminal_result_updates_every_delivery(
     }
     assert all(call.kwargs["state"] == PromptState.APPROVED for call in channel.update_interaction.await_args_list)
     assert all(call.kwargs["respondent"] == "Alice Approver" for call in channel.update_interaction.await_args_list)
-    assert all(
-        call.kwargs["decided_at"].tzinfo == timezone.utc for call in channel.update_interaction.await_args_list
-    )
+    assert all(call.kwargs["decided_at"].tzinfo == timezone.utc for call in channel.update_interaction.await_args_list)
 
     losing_result = InteractionResult(
         interaction_id=interaction.interaction_id,
         status=InteractionStatus.CANCELLED,
     )
     losing_event = mgr_with_redis._terminal_event(interaction=interaction, result=losing_result)
-    assert (
-        await mgr_with_redis._persist_result(losing_result, interaction=interaction, events=[losing_event]) is False
-    )
+    assert await mgr_with_redis._persist_result(losing_result, interaction=interaction, events=[losing_event]) is False
     await mgr_with_redis._drain_detached_tasks(1.0)
     assert channel.update_interaction.await_count == 2
 
@@ -1747,48 +1743,66 @@ def test_cancel_and_timeout_states() -> None:
     approval = HumanInteraction(question="Approve?", interaction_type=InteractionType.APPROVAL)
     free_text = HumanInteraction(question="Answer?", interaction_type=InteractionType.FREE_TEXT)
 
-    assert HumanInteractionManager._prompt_state_for(
-        approval,
-        InteractionResult(
-            interaction_id=approval.interaction_id,
-            status=InteractionStatus.COMPLETED,
-            consolidated_value=True,
-        ),
-    ) == PromptState.APPROVED
-    assert HumanInteractionManager._prompt_state_for(
-        approval,
-        InteractionResult(
-            interaction_id=approval.interaction_id,
-            status=InteractionStatus.COMPLETED,
-            consolidated_value=False,
-        ),
-    ) == PromptState.REJECTED
-    for value in ({"conflict": True}, "approved"):
-        assert HumanInteractionManager._prompt_state_for(
+    assert (
+        HumanInteractionManager._prompt_state_for(
             approval,
             InteractionResult(
                 interaction_id=approval.interaction_id,
                 status=InteractionStatus.COMPLETED,
-                consolidated_value=value,
+                consolidated_value=True,
             ),
-        ) == PromptState.COMPLETED
-    assert HumanInteractionManager._prompt_state_for(
-        free_text,
-        InteractionResult(
-            interaction_id=free_text.interaction_id,
-            status=InteractionStatus.COMPLETED,
-            consolidated_value=True,
-        ),
-    ) == PromptState.COMPLETED
-    assert HumanInteractionManager._prompt_state_for(
-        approval,
-        InteractionResult(interaction_id=approval.interaction_id, status=InteractionStatus.CANCELLED),
-    ) == PromptState.CANCELLED
-    for status in (InteractionStatus.TIMEOUT, InteractionStatus.ESCALATED):
-        assert HumanInteractionManager._prompt_state_for(
+        )
+        == PromptState.APPROVED
+    )
+    assert (
+        HumanInteractionManager._prompt_state_for(
             approval,
-            InteractionResult(interaction_id=approval.interaction_id, status=status),
-        ) == PromptState.EXPIRED
+            InteractionResult(
+                interaction_id=approval.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                consolidated_value=False,
+            ),
+        )
+        == PromptState.REJECTED
+    )
+    for value in ({"conflict": True}, "approved"):
+        assert (
+            HumanInteractionManager._prompt_state_for(
+                approval,
+                InteractionResult(
+                    interaction_id=approval.interaction_id,
+                    status=InteractionStatus.COMPLETED,
+                    consolidated_value=value,
+                ),
+            )
+            == PromptState.COMPLETED
+        )
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            free_text,
+            InteractionResult(
+                interaction_id=free_text.interaction_id,
+                status=InteractionStatus.COMPLETED,
+                consolidated_value=True,
+            ),
+        )
+        == PromptState.COMPLETED
+    )
+    assert (
+        HumanInteractionManager._prompt_state_for(
+            approval,
+            InteractionResult(interaction_id=approval.interaction_id, status=InteractionStatus.CANCELLED),
+        )
+        == PromptState.CANCELLED
+    )
+    for status in (InteractionStatus.TIMEOUT, InteractionStatus.ESCALATED):
+        assert (
+            HumanInteractionManager._prompt_state_for(
+                approval,
+                InteractionResult(interaction_id=approval.interaction_id, status=status),
+            )
+            == PromptState.EXPIRED
+        )
 
 
 @pytest.mark.asyncio
