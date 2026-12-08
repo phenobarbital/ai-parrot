@@ -18,6 +18,9 @@ from ..models import (
     TableMetadata,
 )
 from ..retries import QueryRetryConfig
+from parrot.datacatalog.caller import bind_caller, current_caller
+from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 
 #: Regex for safe SQL identifiers (letters, digits, underscores).
 _SAFE_IDENTIFIER = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
@@ -118,8 +121,31 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         database_type: str = "postgresql",
         use_pool: bool = False,
         pool_params: Optional[Dict[str, Any]] = None,
+        data_catalog: Any = None,
+        catalog_connection: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
+        """Initialize connection configuration and data catalog binding.
+
+        Args:
+            dsn: Database connection string.
+            allowed_schemas: Schemas visible for discovery.
+            primary_schema: Default schema used for unqualified table names.
+            tables: Optional list of tables to pre-warm in the metadata cache.
+            read_only: When True, disallow non-read statements.
+            cache_partition: Optional shared metadata cache partition.
+            retry_config: Optional query retry configuration.
+            origin: Schema-plane origin alias; defaults to ``database_type``.
+            database_type: Logical database type (e.g. ``"postgresql"``).
+            use_pool: Whether to use ``asyncdb.AsyncPool``.
+            pool_params: Extra pool constructor kwargs.
+            data_catalog: A ``DataCatalog``, ``CatalogGrant`` (or dict),
+                ``TRUSTED_INTERNAL``, or ``None`` (default deny).
+            catalog_connection: The ``connection_env`` name this toolkit's DSN
+                corresponds to; ``table`` entries match only when their
+                ``connection_env`` equals it (both ``None`` = the default DSN).
+            **kwargs: Forwarded to ``AbstractToolkit.__init__``.
+        """
         # Hard-fail if caller passes the removed `backend=` kwarg.
         # (FEAT-118: SQLAlchemy backend was deleted; zero production callers.)
         if "backend" in kwargs:
@@ -128,6 +154,11 @@ class DatabaseToolkit(AbstractToolkit, ABC):
                 "argument 'backend'. The 'backend' parameter was removed in "
                 "FEAT-118. All connections now use asyncdb exclusively."
             )
+        # Normalize catalog binding before super().__init__ exposes any tool.
+        self.data_catalog: Any = (
+            TRUSTED_INTERNAL if data_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(data_catalog)
+        )
+        self.catalog_connection: Optional[str] = catalog_connection
         super().__init__(**kwargs)
 
         # Connection config (lazy — no I/O in __init__)
@@ -148,6 +179,29 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         # Connection state (populated by start())
         self._connection: Any = None
         self._connected: bool = False
+
+    # ------------------------------------------------------------------
+    # Data catalog caller binding & view resolution
+    # ------------------------------------------------------------------
+
+    async def _pre_execute(self, tool_name: str, /, **kwargs: Any) -> None:
+        """Bind the current caller on every wrapped tool call."""
+        bind_caller(kwargs.get("_permission_context"))
+
+    async def _catalog_view(self) -> Optional[CatalogView]:
+        """Return None when trusted; the caller's view otherwise.
+
+        Raises ``CatalogAccessDenied`` when ``data_catalog`` is ``None``.
+        Subclasses call it at every data entry point.
+        """
+        catalog = getattr(self, "data_catalog", None)
+        if catalog is TRUSTED_INTERNAL:
+            return None
+        if catalog is None:
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
+        if not isinstance(catalog, DataCatalog):
+            catalog = DataCatalog.from_config(catalog)
+        return await catalog.resolve(current_caller())
 
     # ------------------------------------------------------------------
     # Identifier safety
