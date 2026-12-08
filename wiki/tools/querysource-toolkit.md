@@ -36,6 +36,7 @@ toolkit = QuerysourceToolkit(programs=["pokemon"], allow_write=True)
 [`CatalogGrant`](ref:parrot.datacatalog.models.CatalogGrant), and `allow_uncataloged`. With `data_catalog`
 configured, each slug read and execution is authorized by the caller's catalog view as well as the existing
 `programs` allowlist. A matching active catalog entry is therefore required even when `programs=None`.
+A toolkit built **without** `data_catalog`, such as the constructor examples above, denies every slug.
 
 Configure the grant and the bounded migration fallback in the toolkit declaration; provision the matching
 catalog rows first:

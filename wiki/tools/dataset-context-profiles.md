@@ -258,8 +258,9 @@ same name; a caller with several FEAT-989 tenants receives tenant-prefixed names
 
 This reverses the FEAT-535 assumption that a session has one readable tenant: catalog reads use the caller's
 entire tenant set, while writes still require one tenant. FEAT-989 `RequestScope.tenants` is therefore a
-prerequisite for server and session hydration. A missing permission context is public-only (FEAT-228), and
-catalog entries can remain visible for up to the 30-second cache window after a cross-worker revoke. See
+prerequisite for server and session hydration. A request without a resolvable caller is public-only
+(FEAT-228). A revoked entry stays in an existing session until that session ends. Declared `contexts` are
+not loaded while `data_catalog` is configured. See
 [Data Catalog](data-catalog.md) for the REST workflow, clearance policy, hard-cut migration, and
 `TRUSTED_INTERNAL` restriction.
 

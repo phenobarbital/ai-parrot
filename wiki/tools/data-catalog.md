@@ -49,9 +49,10 @@ The shipped [catalog clearance policy](../../policies/datasets/catalog-clearance
 groups and roles. Adapt those subjects for the deployment. A missing permission context is an anonymous
 caller and can see `public` entries only.
 
-Catalog rows are cached for up to 30 seconds per worker. Local catalog mutations invalidate that worker's
-cache, but a cross-worker revoke can take the full 30-second window. Do not treat the catalog as an
-instantaneous distributed revocation service.
+Each `DataCatalog` caches rows for up to 30 seconds (`DATA_CATALOG_TTL`). REST writes do not invalidate
+that cache, so a revoke can take the full window, on the same worker too. A session `DatasetManager`
+already built from the catalog is reused until the session ends or the caller's identity, roles or tenants
+change: deleting or reclassifying an entry does not remove its dataset from that session.
 
 ## Usage Examples
 
@@ -89,6 +90,9 @@ widen it.
 
 ## Gotchas
 
+- **Entry authors are trusted with the data.** A caller with `may_administer` can publish, for their tenant,
+  an entry with any `connection_env`, SQL text or file path; the catalog does not limit what it reads. Grant
+  that role only to people who may read everything the server can reach.
 - **Hard-cut migration.** Catalog-gated QuerySource, SQL, DatabaseQuery, and DatasetManager paths deny data
   unless a matching active catalog entry exists. Provision entries before enabling an agent grant; there is
   no SQL migration bypass.
