@@ -916,7 +916,9 @@ class TestComplexityDispatchAdmission:
         roster = RosterConfig(
             seats=[RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol")],
             complexity=ComplexityPolicy(
-                strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
             ),
         )
         engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
@@ -953,7 +955,9 @@ class TestComplexityDispatchAdmission:
                 RosterSeat(label="plain", backend="nova", model="qwen"),
             ],
             complexity=ComplexityPolicy(
-                strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
             ),
         )
         engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
@@ -977,7 +981,9 @@ class TestComplexityDispatchAdmission:
         restricted_roster = RosterConfig(
             seats=seats,
             complexity=ComplexityPolicy(
-                strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
             ),
         )
         restricted_engine = SddCoderEngine(
@@ -999,7 +1005,9 @@ class TestComplexityDispatchAdmission:
                 RosterSeat(label="plain-a", backend="nova", model="qwen"),
             ],
             complexity=ComplexityPolicy(
-                strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
             ),
         )
         single_plain_engine = SddCoderEngine(
@@ -1032,7 +1040,9 @@ class TestComplexityDispatchAdmission:
         roster = RosterConfig(
             seats=[RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol")],
             complexity=ComplexityPolicy(
-                strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
             ),
         )
         engine = SddCoderEngine(
@@ -1060,9 +1070,7 @@ class TestComplexityDispatchAdmission:
         assert builder.dispatchers == {}, "the strong seat's dispatcher must never have been constructed"
         assert not Path(task_result.worktree_path).exists(), "no sub-worktree may be created on admission refusal"
 
-    async def test_prepare_native_refuses_standard_on_strong_seat(
-        self, git_sandbox_feature, noop_probe, monkeypatch
-    ):
+    async def test_prepare_native_refuses_standard_on_strong_seat(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-987 AC8: native preparation refuses a standard task on a native strong seat."""
         worktree, feature_branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(

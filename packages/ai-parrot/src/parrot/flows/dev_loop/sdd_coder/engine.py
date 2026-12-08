@@ -4882,9 +4882,7 @@ class SddCoderEngine:
                     else "complex_model_unavailable"
                 )
                 if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
-                    no_retry_error = (
-                        f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
-                    )
+                    no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
                 else:
                     no_retry_error = f"{no_retry_code}: no eligible retry seat for {task.task_id}"
                 rec = rec.model_copy(
