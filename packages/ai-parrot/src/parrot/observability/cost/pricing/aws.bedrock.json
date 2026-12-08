@@ -1,6 +1,6 @@
 {
   "pricing": {
-    "last_updated": "2026-11-01",
+    "last_updated": "2026-12-08",
     "source": "https://aws.amazon.com/es/bedrock/pricing/",
     "currency": "USD"
   },
@@ -24,6 +24,14 @@
     "us.amazon.ergo-1.0": {
       "input_per_1m": 1.1,
       "output_per_1m": 3.3
+    },
+    "qwen.qwen3-coder-next": {
+      "input_per_1m": 0.15,
+      "output_per_1m": 1.2
+    },
+    "moonshotai.kimi-k3": {
+      "input_per_1m": 3.0,
+      "output_per_1m": 15.0
     }
   }
 }
