@@ -1,4 +1,5 @@
 import pytest
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.querysource.errors import TenantDeniedError
@@ -7,6 +8,7 @@ from parrot_tools.querysource.errors import TenantDeniedError
 @pytest.fixture
 def tk(patched_qs):
     def make(**kw):
+        kw.setdefault("data_catalog", TRUSTED_INTERNAL)
         return QuerysourceToolkit(dsn="postgres://fake", **kw)
 
     return make
