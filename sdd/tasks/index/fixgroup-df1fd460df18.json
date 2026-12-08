@@ -1,0 +1,92 @@
+{
+  "feature": "fixgroup-df1fd460df18",
+  "feature_id": "FEAT-994",
+  "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08T22:46:22+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_executor.py",
+          "packages/ai-parrot/tests/outputs/a2ui/linked/test_derive_conditions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      },
+      {
+        "kind": "vitest",
+        "targets": [
+          "src/lib/components/agents/canvas/a2ui/linked/fetch.test.ts",
+          "src/lib/components/agents/canvas/a2ui/linked/conditions.test.ts"
+        ],
+        "settings": {
+          "cwd": "packages/ai-parrot-server/ui"
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e9fecd9626dee71ca85b24470850ed27232b636f308af46f2b2d3c191a340a26"
+  },
+  "ledger_issue": "issue:7054d70e4d2d",
+  "ledger_issues": [
+    "issue:7054d70e4d2d"
+  ],
+  "claim_actor": "agent:sdd-fix:16e7746d",
+  "tasks": [
+    {
+      "id": "TASK-6258",
+      "slug": "linked-fetch-limit-parity",
+      "title": "Align linked-source fetch limits with shared parity fixtures",
+      "feature_id": "FEAT-994",
+      "feature": "fixgroup-df1fd460df18",
+      "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Root task creates fetch_limits.json and updates the two consumer tests and existing browser fetch site; no dependencies or shared resources.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6258-linked-fetch-limit-parity.md"
+    },
+    {
+      "id": "TASK-6259",
+      "slug": "linked-limit-contract-docs",
+      "title": "Documentation — linked-source limit and offset contract",
+      "feature_id": "FEAT-994",
+      "feature": "fixgroup-df1fd460df18",
+      "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6258"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6258 creates contract/fixtures/fetch_limits.json; documentation consumes that exact fixture and its implementation commit for the executable contract reference.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6259-linked-limit-contract-docs.md"
+    }
+  ]
+}
