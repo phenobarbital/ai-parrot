@@ -814,6 +814,4 @@ async def test_second_click_after_decision_is_not_recorded() -> None:
 
     # The late click is ignored: no card update, "not recorded" text.
     second_click.update_activity.assert_not_called()
-    second_click.send_activity.assert_awaited_once_with(
-        channel._renderer.text("reply_not_recorded")
-    )
+    second_click.send_activity.assert_awaited_once_with(channel._renderer.text("reply_not_recorded"))

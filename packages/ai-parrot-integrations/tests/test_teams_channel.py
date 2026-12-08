@@ -164,6 +164,7 @@ async def test_send_interaction_true_on_success() -> None:
 
 # ── on_turn / inbound demux ───────────────────────────────────────────────────
 
+
 def _make_turn_context(
     aad_object_id: str = "sender-aad-001",
     value: dict | None = None,
@@ -513,9 +514,7 @@ async def test_on_turn_ignored_response_leaves_card() -> None:
         await channel.on_turn(turn_ctx)
 
     turn_ctx.update_activity.assert_not_called()
-    turn_ctx.send_activity.assert_awaited_once_with(
-        channel._renderer.text("reply_not_recorded")
-    )
+    turn_ctx.send_activity.assert_awaited_once_with(channel._renderer.text("reply_not_recorded"))
     # Card record untouched.
     assert await channel._sent_store.get("itr-ignored", "del-1") is not None
 
@@ -544,9 +543,7 @@ async def test_on_turn_update_failure_falls_back_to_text() -> None:
     with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
         await channel.on_turn(turn_ctx)
 
-    turn_ctx.send_activity.assert_awaited_once_with(
-        channel._renderer.text("reply_recorded")
-    )
+    turn_ctx.send_activity.assert_awaited_once_with(channel._renderer.text("reply_recorded"))
     # Failed replacement keeps the record so lifecycle calls can retry.
     assert await channel._sent_store.get("itr-fail", "del-1") is not None
 
@@ -681,9 +678,7 @@ async def test_cancel_interaction_recipient_guard() -> None:
     """a record of another recipient is not updated."""
     redis = _make_redis()
     channel = _make_channel(redis=redis)
-    await _seed_sent_record(
-        channel, "itr-guard", None, recipient="owner@contoso.com"
-    )
+    await _seed_sent_record(channel, "itr-guard", None, recipient="owner@contoso.com")
 
     from botbuilder.schema import (
         ChannelAccount as CA,

@@ -330,9 +330,7 @@ class TeamsHumanChannel(HumanChannel):
         response_id = activity_id if isinstance(activity_id, str) and activity_id else None
         raw_delivery_id = value.get("delivery_id")
         delivery_id = raw_delivery_id if isinstance(raw_delivery_id, str) and raw_delivery_id else None
-        respondent_name = (
-            getattr(activity.from_property, "name", None) if activity.from_property else None
-        )
+        respondent_name = getattr(activity.from_property, "name", None) if activity.from_property else None
 
         if tombstone and delivery_id is None:
             await turn_context.send_activity(self._renderer.text("reply_not_recorded"))
@@ -714,9 +712,7 @@ class TeamsHumanChannel(HumanChannel):
             )
             return False
 
-        disabled_card = self._renderer.render_disabled(
-            interaction_id, reason="withdrawn"
-        )
+        disabled_card = self._renderer.render_disabled(interaction_id, reason="withdrawn")
 
         if not await self._replace_card(recipient, sent["activity_id"], disabled_card):
             return False
