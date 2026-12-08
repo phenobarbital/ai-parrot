@@ -340,7 +340,9 @@ def _derived_view(from_: str, key: str, ops: list[dict]) -> DerivedDataSource:
 async def test_probe_derived_view_is_validated_over_the_probed_parent(fake_qs, linked_source):
     """Under probe the parent is fetched once with one row and the derived view is computed from that row."""
     fake_qs.registry[linked_source.slug] = pd.DataFrame({"program": ["x"], "visits": [3]})
-    view = _derived_view("activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}])
+    view = _derived_view(
+        "activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}]
+    )
 
     outcome = await execute_sources({"activity": linked_source, "by_program": view}, probe=True)
 
@@ -369,7 +371,9 @@ async def test_probe_empty_parent_leaves_the_derived_view_unvalidated(fake_qs, l
     from querysource.exceptions import DataNotFound
 
     fake_qs.registry[linked_source.slug] = DataNotFound("no rows")
-    view = _derived_view("activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}])
+    view = _derived_view(
+        "activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}]
+    )
 
     outcome = await execute_sources({"activity": linked_source, "by_program": view}, probe=True)
 
