@@ -1111,18 +1111,12 @@ async def test_session_catalog_independent_callers_and_active_tenant_narrowing(
         tenants=frozenset({"Epson"}),
     )
 
-    dm_epson = await handler.configure_dataset_manager(
-        shared_session, agent, request=_make_scoped_request(scope_epson)
-    )
+    dm_epson = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_epson))
     dm_hisense = await handler.configure_dataset_manager(
         shared_session, agent, request=_make_scoped_request(scope_hisense)
     )
-    dm_both = await handler.configure_dataset_manager(
-        shared_session, agent, request=_make_scoped_request(scope_both)
-    )
-    dm_upper = await handler.configure_dataset_manager(
-        shared_session, agent, request=_make_scoped_request(scope_upper)
-    )
+    dm_both = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_both))
+    dm_upper = await handler.configure_dataset_manager(shared_session, agent, request=_make_scoped_request(scope_upper))
 
     assert len({id(dm_epson), id(dm_hisense), id(dm_both), id(dm_upper)}) == 4
     assert dm_epson.get_dataset_entry("sales").source.slug == "epson_sales_override"  # type: ignore[union-attr]
