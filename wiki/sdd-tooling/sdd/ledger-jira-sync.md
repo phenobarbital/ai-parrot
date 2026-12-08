@@ -126,7 +126,7 @@ wikitoolkit ledger jira push --close-only --issue <ledger_issue>
 - **First-run volume**: A full push of ~450 creates runs sequentially. Upgrade to concurrent calls when it becomes routine.
 - **Upgrading `wikitoolkit`**: an older version skips `issue.linked` events but still moves past them. After upgrading, restart long-running MCP servers and run `wikitoolkit ledger rebuild`, or a closed issue can look unlinked and its Task is never finished.
 - **Dry run and Epics**: a dry run lists `new-epic` for each group with no recorded Epic. It does not call Jira, so an Epic that Jira already has is still listed.
-- **Repeated pushes**: an identical close comment is not posted twice.
+- **Repeated pushes**: an identical close comment is not posted twice. This does not hold with a Jira `comment.j2` template (`JIRA_TEMPLATES_DIR`): the posted text then differs from the one compared, so a retry can comment again.
 - **Epic stability**: An issue keeps the Epic it was created under, even when its `feature_id` changes later.
 
 ## Related
