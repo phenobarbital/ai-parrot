@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-987 — Strong models are strong-only in the sdd-coder roster
 **Spec**: `sdd/specs/strong-only-seats.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6210, TASK-6211
@@ -348,10 +348,16 @@ The seven test stubs in the blueprint; each must contain real assertions.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6212
+- Feature: strong-only-seats
+- Implementation SHA: c0cba4df394e19be68f784f77ff213a1e328547e
+- Closed at (UTC): 2026-12-08T01:16:53+00:00
+- Fix commits: c0cba4df394e19be68f784f77ff213a1e328547e
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:63bfb5e490567929968022fb (stale docstring/comment, fixed in c0cba4df39) |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 2 (attempt 1 on kimi-k3 failed: model not found, 404) · Duration: 444.3s · Tokens: 155062/26273 |

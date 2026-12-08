@@ -83,7 +83,7 @@
       "feature_id": "FEAT-987",
       "feature": "strong-only-seats",
       "spec": "sdd/specs/strong-only-seats.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -94,8 +94,9 @@
       "parallelism_notes": "Uses the standard_seat_unavailable code from TASK-6210 (complexity_models.py, models.py); imports is_strong_seat from TASK-6211 (sdd_coder/roster.py) and modifies test_engine_dispatch.py after it.",
       "assigned_to": null,
       "started_at": "2026-12-08T00:52:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6212-engine-admission-standard-on-strong-seat.md"
+      "completed_at": "2026-12-08T01:16:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6212-engine-admission-standard-on-strong-seat.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6213",
