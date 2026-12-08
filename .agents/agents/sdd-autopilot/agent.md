@@ -452,10 +452,17 @@ echo "PR created: $PR_URL"
 # Extract Jira key from spec metadata
 JIRA_KEY=$(grep -oP '(?<=jira:\s)\S+' sdd/specs/*.spec.md || echo "")
 
-if [[ -n "$JIRA_KEY" ]]; then
+# /pr-review is optional: `parrot sdd install` does not ship it, so the stage runs only where the repository has it.
+if [[ -z "$JIRA_KEY" ]]; then
+    PR_REVIEW="⏭ skipped (no Jira key)"
+elif [[ ! -f .agent/workflows/pr-review.md ]]; then
+    PR_REVIEW="⏭ skipped (/pr-review not installed)"
+else
     agy --dangerously-skip-permissions -p "/pr-review $PR_URL $JIRA_KEY --auto-draft" \
       2>&1 | tee .autopilot/pr-review-output.log
+    PR_REVIEW="✅"
 fi
+echo "Jira AC review: $PR_REVIEW"
 
 # ──────────────────────────────────────────────
 # Stage 6: NOTIFY
@@ -468,7 +475,7 @@ echo "
 ║  Review:      ✅ Approved (iter: $REVIEW_ITERATION)║
 ║  QA:          ✅ $QA_VERDICT                       ║
 ║  PR:          $PR_URL                             ║
-║  Jira review: $([ -n "$JIRA_KEY" ] && echo "✅" || echo "⏭ skipped") ║
+║  Jira review: $PR_REVIEW ║
 ╚══════════════════════════════════════════════════╝
 
 Next: Review and merge the PR.
@@ -739,7 +746,7 @@ agy --agent code-reviewer --dangerously-skip-permissions -p "Review feat-071"
 
 # Human reviews code, then:
 /sdd-done FEAT-071
-/pr-review <PR_URL> PROJ-123
+/pr-review <PR_URL> PROJ-123   # optional: only where the repository provides /pr-review
 ```
 
 ### Background Execution (tmux)
@@ -810,7 +817,7 @@ curl -s -X POST "$SLACK_WEBHOOK_URL" \
 | `.agents/agents/sdd-autopilot/agent.md` | Agent | Autonomous orchestrator (this doc) | exists |
 | `.agents/agents/code-reviewer/agent.md` | Agent | Code review with structured verdict | exists |
 | `.agents/agents/qa-runner/agent.md` | Agent | Test execution & reporting | exists |
-| `/pr-review` | Prompt | PR vs Jira AC review | see `pr-review` skill |
+| `/pr-review` | Prompt | PR vs Jira AC review | optional — not shipped by `parrot sdd install` |
 
 ---
 

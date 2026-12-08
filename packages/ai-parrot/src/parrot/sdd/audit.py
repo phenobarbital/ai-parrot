@@ -136,8 +136,12 @@ HOST_COMMANDS: tuple[str, ...] = (
     "usr",
     "var",
 )
+#: Non-`sdd-*` slash commands `parrot sdd install` itself ships on every host (FEAT-795: `/remove-worktree`).
+SHIPPED_COMMANDS: tuple[str, ...] = ("remove-worktree",)
 UNSHIPPED_COMMAND_RE = re.compile(
-    r"(?<![\w`])`/(?!(?:sdd-(?!insight\b)[a-z0-9-]*|sdd-|" + "|".join(map(re.escape, HOST_COMMANDS)) + r")(?=[\s`]))"
+    r"(?<![\w`])`/(?!(?:sdd-(?!insight\b)[a-z0-9-]*|sdd-|"
+    + "|".join(map(re.escape, HOST_COMMANDS + SHIPPED_COMMANDS))
+    + r")(?=[\s`]))"
     r"(?P<cmd>[a-z][a-z0-9-]*)(?=[\s`])"
 )
 #: Commands the assets tell an agent to run that exist nowhere (`parrot jiratoolkit` has only auth/status/logout).
