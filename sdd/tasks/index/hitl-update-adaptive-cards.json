@@ -81,7 +81,7 @@
       "feature_id": "FEAT-993",
       "feature": "hitl-update-adaptive-cards",
       "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -89,8 +89,9 @@
       "parallelism_notes": "Independent extension of SentActivityStore plus the explicitly specified storage test file; consumes no new feature symbols and changes no shared service configuration.",
       "assigned_to": null,
       "started_at": "2026-12-08T19:09:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6254-hitl-sent-activity-deliveries.md"
+      "completed_at": "2026-12-08T19:18:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6254-hitl-sent-activity-deliveries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6255",
