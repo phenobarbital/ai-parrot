@@ -11,6 +11,7 @@ import pytest
 
 from parrot.bots.database.agent import DatabaseAgent
 from parrot.bots.database.models import OutputComponent
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +204,7 @@ class TestNoRegression:
         """One PostgresToolkit(tool_prefix='db') must expose exactly the same
         toolkit tools as before: db_search_schema, db_generate_query,
         db_validate_query, db_explain_query."""
+        assert postgres_toolkit_fixture.data_catalog is TRUSTED_INTERNAL
         agent = agent_factory(toolkits=[postgres_toolkit_fixture])
         tools = agent._compute_active_tools(
             OutputComponent.SQL_QUERY
