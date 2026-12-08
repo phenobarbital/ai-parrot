@@ -19,6 +19,7 @@ from parrot.handlers.scope import (
     scope_grants_read,
 )
 
+
 class _Resolver:
     def __init__(self, tag: str) -> None:
         self.tag = tag
