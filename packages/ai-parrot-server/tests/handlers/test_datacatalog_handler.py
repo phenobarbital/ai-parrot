@@ -458,9 +458,15 @@ async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> Non
 
     # Audit logs carry identity and record identifiers only — never payload or secrets.
     info_messages = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO]
-    assert any("admin-epson" in msg and epson_id in msg and "sales" in msg and "created" in msg for msg in info_messages)
-    assert any("admin-epson" in msg and epson_id in msg and "sales" in msg and "updated" in msg for msg in info_messages)
-    assert any("admin-epson" in msg and epson_id in msg and "sales" in msg and "deleted" in msg for msg in info_messages)
+    assert any(
+        "admin-epson" in msg and epson_id in msg and "sales" in msg and "created" in msg for msg in info_messages
+    )
+    assert any(
+        "admin-epson" in msg and epson_id in msg and "sales" in msg and "updated" in msg for msg in info_messages
+    )
+    assert any(
+        "admin-epson" in msg and epson_id in msg and "sales" in msg and "deleted" in msg for msg in info_messages
+    )
     joined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "SUPER_SECRET_PASS" not in joined_logs
     assert cred_secret not in joined_logs
@@ -786,4 +792,3 @@ def test_manager_registers_datacatalog_routes() -> None:
     refresh_pos = source.index('router.add_view("/api/v1/datacatalog/{entry_id}/refresh", DataCatalogHandler)')
     item_pos = source.index('router.add_view("/api/v1/datacatalog/{entry_id}", DataCatalogHandler)')
     assert list_pos < refresh_pos < item_pos
-
