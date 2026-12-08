@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-07T22:44:38+00:00",
-  "completed_at": "2026-12-08T02:17:59+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -202,6 +202,67 @@
       "completed_at": "2026-12-08T02:17:59+00:00",
       "file": "sdd/tasks/completed/TASK-6209-ledger-jira-sync-wiki-page.md",
       "verification": "verified"
+    },
+    {
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "id": "TASK-6245",
+      "slug": "jira-export-finish-fixes",
+      "title": "`jira_export` — transition before commenting, keep the created key, clean Task input",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6205",
+        "TASK-6206"
+      ],
+      "parallelism_notes": "modifies push (TASK-6205) and JiraToolkitWriter.finish/create (TASK-6206) in ledger/jira_export.py and their tests in test_ledger_jira_export.py",
+      "file": "sdd/tasks/active/TASK-6245-jira-export-finish-fixes.md"
+    },
+    {
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "id": "TASK-6246",
+      "slug": "ledger-jira-push-cli-fixes",
+      "title": "`ledger jira push` — build the Jira client only when there is work; reject unknown ids",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6207"
+      ],
+      "parallelism_notes": "modifies ledger_jira_push created by TASK-6207 (knowledge/wiki/cli.py) and its tests in test_cli_ledger_jira.py",
+      "file": "sdd/tasks/active/TASK-6246-ledger-jira-push-cli-fixes.md"
+    },
+    {
+      "feature_id": "FEAT-986",
+      "feature": "wikitoolkit-ledger-sync-jira",
+      "spec": "sdd/specs/wikitoolkit-ledger-sync-jira.spec.md",
+      "status": "pending",
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "id": "TASK-6247",
+      "slug": "close-resolved-issues-hardening",
+      "title": "`close_resolved_issues` — refuse any undecodable index cleanly; keep the tail of Jira stderr",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6208"
+      ],
+      "parallelism_notes": "modifies _reconcile_jira created by TASK-6208 (sdd/scripts/close_resolved_issues.py) and tests/sdd_scripts/test_close_resolved_issues.py",
+      "file": "sdd/tasks/active/TASK-6247-close-resolved-issues-hardening.md"
     }
   ]
 }
