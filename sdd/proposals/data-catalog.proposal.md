@@ -4,7 +4,7 @@ title: Data Catalog — a persisted, curated list of datasets that is the only p
 slug: data-catalog
 type: feature
 mode: enrichment
-status: review
+status: accepted
 source:
   kind: inline
   jira_key: null
