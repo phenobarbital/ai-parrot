@@ -1,6 +1,8 @@
 """Tests for DatabaseAgent rewrite (TASK-1128 — FEAT-164)."""
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -30,6 +32,40 @@ def test_database_agent_inherits_basicagent():
 
 def test_database_agent_has_prompt_builder_attr():
     assert isinstance(DatabaseAgent._prompt_builder, PromptBuilder)
+
+
+def test_data_access_examples_use_explicit_catalogs():
+    """Every catalog-gated example compiles and supplies an explicit empty grant."""
+    repo_root = Path(__file__).resolve().parents[5]
+    python_examples = {
+        "examples/a2ui/dashboard.py": 1,
+        "examples/a2ui/server.py": 1,
+        "examples/a2ui_finance/finance_dashboard.py": 1,
+        "examples/a2ui_finance/finance_server.py": 1,
+        "examples/agents/a2ui/linked_e2e/agent.py": 1,
+        "examples/agents/a2ui/linked_e2e/seed_staging.py": 3,
+    }
+
+    for relative_path, expected_calls in python_examples.items():
+        path = repo_root / relative_path
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        compile(tree, str(path), "exec")
+        constructors = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "QuerysourceToolkit"
+        ]
+        assert len(constructors) == expected_calls, relative_path
+        for constructor in constructors:
+            catalog_keyword = next((keyword for keyword in constructor.keywords if keyword.arg == "data_catalog"), None)
+            assert catalog_keyword is not None, relative_path
+            assert isinstance(catalog_keyword.value, ast.Dict) and not catalog_keyword.value.keys, relative_path
+
+    readme = (repo_root / "examples/benchmarks/README.md").read_text(encoding="utf-8")
+    assert 'PostgresToolkit(dsn="postgresql://unused", data_catalog={})' in readme
 
 
 def test_database_agent_no_legacy_prompt_constant():

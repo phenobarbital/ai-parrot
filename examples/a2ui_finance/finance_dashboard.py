@@ -122,7 +122,9 @@ def agent_prompt() -> str:
 
 def build_dashboard_agent(llm: str | None = None) -> Agent:
     """Build the deterministic finance dashboard agent (tenant-restricted to the ``troc`` program)."""
-    toolkit = QuerysourceToolkit(programs=[PROGRAM])
+    # Provision CatalogEntry rows and set connection_env to the name of the environment variable holding the DSN.
+    # The empty grant matches visible entries but remains default-deny until those entries are provisioned.
+    toolkit = QuerysourceToolkit(programs=[PROGRAM], data_catalog={})
     return Agent(
         name="finance-dashboard",
         llm=llm or DEFAULT_LLM,
