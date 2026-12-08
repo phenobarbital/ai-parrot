@@ -569,7 +569,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -595,8 +595,9 @@
       "parallelism_notes": "Documentation — data catalog, QuerySource, MCP-local, dataset contexts: TASK-6218: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/datacatalog/models.py, packages/ai-parrot/src/parrot/datacatalog/__init__.py; TASK-6219: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/datacatalog/caller.py; TASK-6220: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/datacatalog/store.py, packages/ai-parrot/src/parrot/datacatalog/pg.py; TASK-6221: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/datacatalog/catalog.py; TASK-6222: document implemented interfaces/configuration in packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py; TASK-6223: document implemented interfaces/configuration in packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py, packages/ai-parrot-tools/src/parrot_tools/querysource/config.py, packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml; TASK-6224: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/bots/database/toolkits/base.py, packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py; TASK-6225: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/bots/database/toolkits/postgres.py, packages/ai-parrot/src/parrot/bots/database/toolkits/influx.py, packages/ai-parrot/src/parrot/bots/database/toolkits/elastic.py, packages/ai-parrot/src/parrot/bots/database/toolkits/documentdb.py; TASK-6226: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/tools/databasequery/toolkit.py; TASK-6227: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py, packages/ai-parrot/src/parrot/tools/dataset_manager/config.py; TASK-6228: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/datacatalog/refresh.py; TASK-6229: document implemented interfaces/configuration in packages/ai-parrot-server/src/parrot/server/migrations/providers.py, packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/001_baseline.sql, packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/001_baseline.check.sql; TASK-6230: document implemented interfaces/configuration in packages/ai-parrot-server/src/parrot/handlers/datacatalog.py, packages/ai-parrot-server/src/parrot/manager/manager.py; TASK-6231: document implemented interfaces/configuration in packages/ai-parrot-server/src/parrot/handlers/user_objects.py; TASK-6232: document implemented interfaces/configuration in packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py, packages/ai-parrot/src/parrot/knowledge/wiki/schema/producers/live.py, packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py, packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py, packages/ai-parrot-semantic/src/parrot/semantic/accounting/toolkit.py; TASK-6233: document implemented interfaces/configuration in packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py; TASK-6239: document implemented interfaces/configuration in policies/datasets/catalog-clearance.yaml.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6241-catalog-documentation.md"
+      "completed_at": "2026-12-08T05:44:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6241-catalog-documentation.md",
+      "verification": "verified"
     }
   ]
 }
