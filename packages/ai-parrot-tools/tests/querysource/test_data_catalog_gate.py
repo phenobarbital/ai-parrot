@@ -162,7 +162,8 @@ async def test_slug_tenant_is_program_slug(monkeypatch) -> None:
     data_catalog.resolve.return_value = _view(catalogued=True)
     with pytest.raises(CatalogAccessDenied):
         await template.get_allowed("shared_sales")
-    assert template.forced_tenant_conditions("shared_sales", tenant=None) == {}
+    with pytest.raises(CatalogAccessDenied):
+        template.forced_tenant_conditions("shared_sales", tenant=None)
 
 
 @pytest.mark.asyncio

@@ -367,7 +367,13 @@ class SlugCatalog:
         )
 
     def forced_tenant_conditions(self, slug: str, *, tenant: str | None) -> dict[str, Any]:
-        """Return forced template tenant conditions from the current authorized call."""
+        """Return forced template tenant conditions from the current authorized call.
+
+        Must follow a successful :meth:`get_allowed` for the same slug and tenant in the same task.
+
+        Raises:
+            CatalogAccessDenied: No matching authorization is bound (never under ``TRUSTED_INTERNAL``).
+        """
         authorized = _authorized_slug.get()
         if (
             authorized is None
@@ -375,7 +381,10 @@ class SlugCatalog:
             or authorized.slug != slug
             or authorized.source_tenant != tenant
         ):
-            return {}
+            if self._trusted_internal:
+                return {}
+            # Fail closed: an empty mapping here would silently drop a template's tenant filter.
+            raise CatalogAccessDenied("Query slug denied: no authorization is bound for this call")
         return {key: list(values) for key, values in authorized.forced_conditions}
 
     async def _list_tenant(
