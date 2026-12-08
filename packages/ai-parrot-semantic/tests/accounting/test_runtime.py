@@ -13,6 +13,7 @@ import pyarrow as pa
 import pytest
 import yaml
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.semantic.accounting.compiler import compile_metric
 from parrot.semantic.accounting.errors import AccountingExecutionError
 from parrot.semantic.accounting.loader import load_model
@@ -213,7 +214,7 @@ async def test_runtimes_agree(troc_pnl_yaml, chart_snapshot, journal_frame, jour
     frame_model = load_model(troc_pnl_yaml, chart_snapshot)
     table_model = _table_model(troc_pnl_yaml, chart_snapshot)
     env = {f"PARROT_SEMANTIC_CONN_{_CONNECTION.upper()}_DATABASE": str(journal_duckdb_file)}
-    database = DatabaseRuntime(Executor(DatabaseQueryToolkit(), ConnectionResolver(env)))
+    database = DatabaseRuntime(Executor(DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL), ConnectionResolver(env)))
     assert database.dialect_for(table_model) == "duckdb"
 
     async def provider(name: str) -> pa.Table:

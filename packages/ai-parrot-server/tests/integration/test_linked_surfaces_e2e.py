@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 from parrot.bots.mixins import InfographicAuthoringMixin
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.handlers.models import ui_surfaces as store_module
 from parrot.handlers.models.ui_surfaces import PgUISurfaceStore
 from parrot.handlers.ui_surfaces import UISurfacesHandler
@@ -310,7 +311,7 @@ def patched_catalog(monkeypatch):
 
 async def _build_envelope(snapshot: bool) -> CreateSurface:
     """Build one linked chart through the real QuerysourceToolkit."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_surface(
         "epson_field_activity",
         {"component": "Chart", "type": "bar", "x": "day", "y": ["visits"]},
@@ -353,9 +354,9 @@ class TestLinkedSurfacesE2E:
         assert updated is not None
         after = updated.envelope["metadata"]["extensions"]["parrot_data_sources"]["epson_field_activity"]["snapshot_at"]
         assert after >= before
-        # validate_for_persistence (service.py:117) + ensure_snapshot re-check
-        # (service.py:127, since ff066c3ae) + refresh (service.py:159)
-        assert allow_guard.calls == [("query_slug", "public:epson_field_activity")] * 3
+        # validate_for_persistence + ensure_snapshot re-check (since ff066c3ae)
+        # + refresh pre-check + AuthorizingDataSource.fetch (since a44cf79608)
+        assert allow_guard.calls == [("query_slug", "public:epson_field_activity")] * 4
         assert all(kwargs["conditions"]["querylimit"] == 5000 for kwargs in fake_core_qs.kwargs)
         assert fake_core_qs.closed == 2
 
