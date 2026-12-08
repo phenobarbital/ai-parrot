@@ -81,7 +81,7 @@
       "feature_id": "FEAT-992",
       "feature": "sdd-test-installer-fixes",
       "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -89,8 +89,9 @@
       "parallelism_notes": "No dependency: owns scripts/sdd/check_asset_sync.py and tests/sdd_scripts/test_check_asset_sync.py; TASK-6248 only runs the script's unchanged --write path.",
       "assigned_to": null,
       "started_at": "2026-12-08T16:10:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6250-packaged-twin-divergence-check.md"
+      "completed_at": "2026-12-08T16:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6250-packaged-twin-divergence-check.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6251",
