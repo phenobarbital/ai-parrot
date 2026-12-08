@@ -122,7 +122,7 @@
       "feature_id": "FEAT-993",
       "feature": "hitl-update-adaptive-cards",
       "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -135,8 +135,9 @@
       "parallelism_notes": "Consumes HumanChannel.update_interaction/PromptState from TASK-6252, manager verdicts from TASK-6253 for the two-recipient integration tests, delivery-aware SentActivityStore from TASK-6254, and render_resolved/text from TASK-6255.",
       "assigned_to": null,
       "started_at": "2026-12-08T19:09:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6256-hitl-teams-card-updates.md"
+      "completed_at": "2026-12-08T19:57:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6256-hitl-teams-card-updates.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6257",
