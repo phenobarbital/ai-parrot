@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -370,4 +370,15 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+
+- Task: TASK-6218
+- Feature: data-catalog
+- Implementation SHA: fb7b91952c4a897068e7ada555c021be9e13f281
+- Closed at (UTC): 2026-12-08T02:31:32+00:00
+- Fix commits: fb7b91952c4a897068e7ada555c021be9e13f281
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (attempt 1 kimi-k3 rejected: invalid DevelopmentOutput) · Duration: 692.5s · Tokens: n/a (attempt 1: 2342710/10506) · review fix: grant tenant pin keeps global entries (spec ambiguity, not model feedback) |
