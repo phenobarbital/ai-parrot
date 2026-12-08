@@ -64,7 +64,7 @@
       "feature_id": "FEAT-987",
       "feature": "strong-only-seats",
       "spec": "sdd/specs/strong-only-seats.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -72,8 +72,9 @@
       "parallelism_notes": "No dependency: creates is_strong_seat and changes eligible_seats in sdd_coder/roster.py; touches test_roster.py and test_engine_dispatch.py only.",
       "assigned_to": null,
       "started_at": "2026-12-08T00:52:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6211-strong-seats-excluded-from-standard.md"
+      "completed_at": "2026-12-08T01:02:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6211-strong-seats-excluded-from-standard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6212",
