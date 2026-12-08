@@ -1,0 +1,140 @@
+{
+  "feature": "strong-only-seats",
+  "feature_id": "FEAT-987",
+  "spec": "sdd/specs/strong-only-seats.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08T00:41:04Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py",
+          "packages/ai-parrot/tests/mcp/test_toolkit_seed_install_metadata.py",
+          "packages/ai-parrot/tests/tools/test_optimizations_core.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:b2ff5e45bdfe80bc1ebb70c2a233a70eaef9a3a628bca450d491bf1f47b4525f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6210",
+      "slug": "standard-seat-unavailable-code",
+      "title": "Add the standard_seat_unavailable error code",
+      "feature_id": "FEAT-987",
+      "feature": "strong-only-seats",
+      "spec": "sdd/specs/strong-only-seats.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: only extends the two error-code sets (sdd_coder/models.py, sdd_coder/complexity_models.py) and test_models.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6210-standard-seat-unavailable-code.md"
+    },
+    {
+      "id": "TASK-6211",
+      "slug": "strong-seats-excluded-from-standard",
+      "title": "Exclude strong seats from standard tasks in eligible_seats",
+      "feature_id": "FEAT-987",
+      "feature": "strong-only-seats",
+      "spec": "sdd/specs/strong-only-seats.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates is_strong_seat and changes eligible_seats in sdd_coder/roster.py; touches test_roster.py and test_engine_dispatch.py only.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6211-strong-seats-excluded-from-standard.md"
+    },
+    {
+      "id": "TASK-6212",
+      "slug": "engine-admission-standard-on-strong-seat",
+      "title": "Engine admission and warnings for standard tasks on strong seats",
+      "feature_id": "FEAT-987",
+      "feature": "strong-only-seats",
+      "spec": "sdd/specs/strong-only-seats.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6210",
+        "TASK-6211"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses the standard_seat_unavailable code from TASK-6210 (complexity_models.py, models.py); imports is_strong_seat from TASK-6211 (sdd_coder/roster.py) and modifies test_engine_dispatch.py after it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6212-engine-admission-standard-on-strong-seat.md"
+    },
+    {
+      "id": "TASK-6213",
+      "slug": "roster-copies-strong-plain-split",
+      "title": "Apply the strong / plain split to the tracked roster copies",
+      "feature_id": "FEAT-987",
+      "feature": "strong-only-seats",
+      "spec": "sdd/specs/strong-only-seats.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6211"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Its template test relies on the standard-task rule of eligible_seats from TASK-6211 (sdd_coder/roster.py) and modifies test_roster.py after it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6213-roster-copies-strong-plain-split.md"
+    },
+    {
+      "id": "TASK-6214",
+      "slug": "documentation-sdd-coder-orchestrator",
+      "title": "Documentation — wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+      "feature_id": "FEAT-987",
+      "feature": "strong-only-seats",
+      "spec": "sdd/specs/strong-only-seats.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6212",
+        "TASK-6213"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the admission behaviour and warning text of TASK-6212 (engine.py, pool.py) and copies the seat table from the template changed by TASK-6213 (sdd-coder.yaml).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6214-documentation-sdd-coder-orchestrator.md"
+    }
+  ]
+}
