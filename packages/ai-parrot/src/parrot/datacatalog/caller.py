@@ -119,16 +119,20 @@ def bind_caller(pctx: PermissionContext | None) -> None:
 
 
 def current_caller(anonymous_tenants: Iterable[str] = ()) -> CallerScope:
-    """Resolve bound caller, permission ContextVar, then configured anonymous scope."""
-    bound = _caller.get()
-    if bound is not None:
-        return bound
+    """Resolve bound caller, permission ContextVar, then configured anonymous scope.
 
-    pctx = _pctx_var.get()
-    if pctx is not None:
-        return CallerScope.from_permission_context(pctx)
+    A caller bound or derived without any permission context is a missing caller: it takes the
+    tenants the toolkit configuration declares.
+    """
+    caller = _caller.get()
+    if caller is None:
+        pctx = _pctx_var.get()
+        if pctx is not None:
+            caller = CallerScope.from_permission_context(pctx)
 
-    return CallerScope.anonymous_caller(anonymous_tenants)
+    if caller is None or (caller.anonymous and caller.permission_context is None):
+        return CallerScope.anonymous_caller(anonymous_tenants)
+    return caller
 
 
 class ClearanceResolver(Protocol):

@@ -139,7 +139,7 @@ async def test_current_caller_fallbacks() -> None:
 
     rebound = await asyncio.create_task(bound_anonymous(), context=Context())
     assert rebound.anonymous is True
-    assert rebound.tenants == frozenset()
+    assert rebound.tenants == frozenset({"configured-tenant"})
 
     ready = asyncio.Event()
 
