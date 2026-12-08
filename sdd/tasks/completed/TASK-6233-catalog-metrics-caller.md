@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -225,4 +225,8 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 266.0s.
+Reviewed with no corrections; catalog gate and handler tests pass.
+The combined TASK-6230/6233 merge validation was RED only on querysource and linked-surface tests, which TASK-6234,
+TASK-6235 and TASK-6237 migrate.
+Closed with `close_task.sh`: the task merge was no longer HEAD after TASK-6230, so `finalize` could not run.

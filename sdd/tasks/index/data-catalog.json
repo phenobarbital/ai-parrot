@@ -393,7 +393,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -403,8 +403,9 @@
       "parallelism_notes": "MetricsToolkit caller propagation to QuerySource: TASK-6223: serialize writes to packages/ai-parrot-tools/tests/querysource/test_data_catalog_gate.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6233-catalog-metrics-caller.md"
+      "completed_at": "2026-12-08T05:03:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6233-catalog-metrics-caller.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6234",
