@@ -25,7 +25,6 @@ from parrot_tools.querysource.models import DashboardSource, SlugDetail
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.metrics.toolkit import MetricsToolkit
 
-
 def _caller(*tenants: str, anonymous: bool = True) -> MagicMock:
     caller = MagicMock()
     caller.anonymous = anonymous
