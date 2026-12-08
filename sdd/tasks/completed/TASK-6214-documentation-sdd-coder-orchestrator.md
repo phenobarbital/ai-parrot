@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-987 — Strong models are strong-only in the sdd-coder roster
 **Spec**: `sdd/specs/strong-only-seats.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6212, TASK-6213
@@ -183,10 +183,16 @@ No code tests; the techwiki check is the gate.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6214
+- Feature: strong-only-seats
+- Implementation SHA: 1f9124284ed5b8a98df27ad1329ab589977c0cdb
+- Closed at (UTC): 2026-12-08T01:20:00+00:00
+- Fix commits: 1f9124284ed5b8a98df27ad1329ab589977c0cdb
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:e78bfe3fcb9ee3d650ce577e (3 doc defects, fixed in 1f9124284e) |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 2 (attempt 1 on kimi-k3 failed: model not found, 404) · Duration: 78.2s · Tokens: 946157/5077 |

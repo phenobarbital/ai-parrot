@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-08T00:41:04Z",
-  "completed_at": null,
+  "completed_at": "2026-12-08T01:20:00+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -126,7 +126,7 @@
       "feature_id": "FEAT-987",
       "feature": "strong-only-seats",
       "spec": "sdd/specs/strong-only-seats.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -137,8 +137,9 @@
       "parallelism_notes": "Documents the admission behaviour and warning text of TASK-6212 (engine.py, pool.py) and copies the seat table from the template changed by TASK-6213 (sdd-coder.yaml).",
       "assigned_to": null,
       "started_at": "2026-12-08T00:52:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6214-documentation-sdd-coder-orchestrator.md"
+      "completed_at": "2026-12-08T01:20:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6214-documentation-sdd-coder-orchestrator.md",
+      "verification": "verified"
     }
   ]
 }
