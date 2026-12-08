@@ -20,7 +20,7 @@ _TOJIRA = ("claude/commands/sdd-tojira.md", "agent/workflows/sdd-tojira.md")
 _SLASH_CALL = re.compile(r'-p "/(?P<cmd>[a-z][a-z0-9-]*)')
 _GUARD_WINDOW = 3
 #: autopilot -> the CLI its Stage 5 runs; the test below executes that stage with a stub of it.
-_STAGE5 = {"agents/agents/sdd-autopilot/agent.md": "agy"}
+_STAGE5 = {"agents/agents/sdd-autopilot/agent.md": "agy", "claude/agents/sdd-autopilot.md": "claude"}
 
 
 def _targets() -> set[str]:
