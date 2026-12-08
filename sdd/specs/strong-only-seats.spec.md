@@ -542,8 +542,9 @@ Coverage:
       2026-12-08*: every model under `strong_models` is strong-only; no flag.
 - [x] Which seats are strong? — *Resolved by the owner, 2026-12-08*: `gemini-4-neon-high`, `opus`, `gpt-5.6-sol`
       (and `kimi-k3`) are strong; `sonnet`, `haiku` and `gpt-5.6-terra` are plain.
-- [ ] `gpt-5.6-luna` is not in the shipped template; it is strong in the operator-local roster. Keep it out of
-      the template? — *Owner: Jesus Lara* (does not block implementation).
+- [x] Is `gpt-5.6-luna` a strong model? — *Resolved by the owner, 2026-12-08*: no. It is a normal
+      (non-thinking) model and never belongs in `strong_models`. The shipped template has no `gpt-5.6-luna`
+      seat and this spec adds none.
 
 ---
 
@@ -586,3 +587,4 @@ Status: skipped (no accepted exploration document — the spec was written from 
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Jesus Lara | Initial draft (per-seat `strong_only` flag) |
 | 0.2 | 2026-12-08 | Jesus Lara | Simplified: every `strong_models` entry is exclusive; owner's strong / plain split |
+| 0.3 | 2026-12-08 | Jesus Lara | `gpt-5.6-luna` resolved as a plain model |
