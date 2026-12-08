@@ -121,7 +121,7 @@ async def test_catalog_list_tenant(fake_repo):
 
 
 async def test_catalog_tenant_none_keeps_query_model_path(patched_qs):
-    rec = await SlugCatalog(
-        "postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL
-    ).get("epson_field_activity")
+    rec = await SlugCatalog("postgres://fake", TenantGuard(None), data_catalog=TRUSTED_INTERNAL).get(
+        "epson_field_activity"
+    )
     assert rec.program_slug == "epson" and patched_qs["get"]

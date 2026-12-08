@@ -157,9 +157,7 @@ async def test_slug_tenant_is_program_slug(monkeypatch) -> None:
     forced = template.forced_tenant_conditions("shared_sales", tenant=None)
     assert forced == {"program_slug": ["epson", "pokemon"]}
     forced["program_slug"].append("mutated")
-    assert template.forced_tenant_conditions("shared_sales", tenant=None) == {
-        "program_slug": ["epson", "pokemon"]
-    }
+    assert template.forced_tenant_conditions("shared_sales", tenant=None) == {"program_slug": ["epson", "pokemon"]}
 
     data_catalog.resolve.return_value = _view(catalogued=True)
     with pytest.raises(CatalogAccessDenied):
@@ -171,7 +169,9 @@ async def test_slug_tenant_is_program_slug(monkeypatch) -> None:
 async def test_model_tenant_argument_checked(monkeypatch) -> None:
     """Reject a model-selected tenant before either tenant-store read path."""
     caller = _caller("epson", "acme", anonymous=False)
-    caller.effective_tenants.side_effect = lambda grant=None: frozenset({grant}) if grant else frozenset({"epson", "acme"})
+    caller.effective_tenants.side_effect = lambda grant=None: (
+        frozenset({grant}) if grant else frozenset({"epson", "acme"})
+    )
     monkeypatch.setattr("parrot_tools.querysource.catalog.current_caller", lambda _: caller)
     data_catalog = _data_catalog(_view(catalogued=True))
     data_catalog.grant = MagicMock(tenant="epson")
