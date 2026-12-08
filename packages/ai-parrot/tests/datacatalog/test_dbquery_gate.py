@@ -760,3 +760,37 @@ async def test_direct_call_equals_tool_call(monkeypatch: pytest.MonkeyPatch) -> 
         await toolkit.test_connection("pg")
 
     assert source.total_io_calls == io_before_denials
+
+
+@pytest.mark.asyncio
+async def test_cross_path_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wrapped caller cannot reuse a prior direct caller's connection authority."""
+    sales_dsn = "postgresql://catalog-user@db/epson"
+    monkeypatch.setenv("CROSS_PATH_DSN", sales_dsn)
+    catalog = await _make_catalog(
+        _table_entry(
+            "orders",
+            "public.orders",
+            tenant="epson",
+            confidentiality=Confidentiality.INTERNAL,
+            connection_env="CROSS_PATH_DSN",
+        )
+    )
+    source = _RecordingSource("pg")
+    toolkit = DatabaseQueryToolkit(data_catalog=catalog)
+    toolkit.get_source = MagicMock(return_value=source)  # type: ignore[method-assign]
+
+    bind_caller(_pctx("epson-user", "epson"))
+    direct = await toolkit.execute_database_query("pg", "SELECT * FROM public.orders")
+    assert isinstance(direct, QueryResult)
+    assert source.query_calls[-1][0] == {"dsn": sales_dsn}
+
+    calls_before_denial = source.total_io_calls
+    execute_tool = {tool.name: tool for tool in toolkit.get_tools()}["dq_execute_database_query"]
+    denied = await execute_tool.execute(
+        driver="pg",
+        query="SELECT * FROM public.orders",
+        _permission_context=_pctx("hisense-user", "hisense"),
+    )
+    assert denied.status == "error"
+    assert source.total_io_calls == calls_before_denial

@@ -357,3 +357,37 @@ async def test_authorize_sql_allows_catalogued_reads(query: str) -> None:
     view = await DataCatalog(store).resolve(CallerScope("analyst", frozenset({"epson"})))
 
     assert view.authorize_sql(query, driver="pg", dialect="postgres", connection_env=None) == query
+
+
+@pytest.mark.asyncio
+async def test_cross_path_matrix() -> None:
+    """Keep anonymous, tenant-scoped, narrowed, and low-clearance views isolated."""
+    regions = _table_entry("regions", "public.regions", connection_env=None)
+    epson_orders = _table_entry(
+        "orders",
+        "public.orders",
+        tenant="epson",
+        confidentiality=Confidentiality.INTERNAL,
+        connection_env=None,
+    )
+    hisense_ledger = _table_entry(
+        "ledger",
+        "finance.ledger",
+        tenant="hisense",
+        confidentiality=Confidentiality.CONFIDENTIAL,
+        connection_env=None,
+    )
+    store = await _saved_store(regions, epson_orders, hisense_ledger)
+    catalog = DataCatalog(store)
+
+    anonymous = await catalog.resolve(CallerScope.anonymous_caller())
+    epson = await catalog.resolve(CallerScope("epson-user", frozenset({"epson"})))
+    multi_tenant = await catalog.resolve(CallerScope("analyst", frozenset({"epson", "hisense"})))
+    narrowed = await DataCatalog(store, grant=CatalogGrant(tenant="epson")).resolve(
+        CallerScope("analyst", frozenset({"epson", "hisense"}))
+    )
+
+    assert [item.exposed_name for item in anonymous.entries] == ["regions"]
+    assert [item.exposed_name for item in epson.entries] == ["orders", "regions"]
+    assert [item.exposed_name for item in multi_tenant.entries] == ["epson.orders", "regions"]
+    assert [item.exposed_name for item in narrowed.entries] == ["orders", "regions"]

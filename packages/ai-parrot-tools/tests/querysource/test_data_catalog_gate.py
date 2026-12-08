@@ -428,6 +428,21 @@ async def test_anonymous_tool_call_rebinds_and_preserves_configured_tenants(patc
 
 
 @pytest.mark.asyncio
+async def test_cross_path_matrix(patched_qs, monkeypatch) -> None:
+    """Reject a catalogued slug when its retrieved tenant does not match the view."""
+    caller = _caller("epson", anonymous=False)
+    monkeypatch.setattr("parrot_tools.querysource.catalog.current_caller", lambda _: caller)
+    data_catalog = _data_catalog(_view(_resolved(fixed_tenant="epson", effective_tenant="epson"), catalogued=True))
+    catalog = SlugCatalog("postgres://fake", TenantGuard(["epson"]), data_catalog=data_catalog)
+    catalog.get = AsyncMock(return_value=MagicMock(slug="shared_sales", program_slug="hisense"))
+
+    with pytest.raises((CatalogAccessDenied, TenantDeniedError)):
+        await catalog.get_allowed("shared_sales")
+
+    data_catalog.resolve.assert_awaited_once_with(caller)
+
+
+@pytest.mark.asyncio
 async def test_metrics_toolkit_internal_querysource_is_gated(patched_qs, monkeypatch) -> None:
     """Bind every metrics caller before direct QuerySource access without replacing its catalog."""
     executed: list[str] = []
