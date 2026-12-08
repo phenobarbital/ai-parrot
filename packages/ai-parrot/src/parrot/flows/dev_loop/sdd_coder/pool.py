@@ -25,7 +25,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     SeatKind,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats
+from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_strong_seat
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     SuspensionReceipt,
@@ -305,15 +305,18 @@ class ExecutionPool:
         if not self._complexity.strong_models:
             return ["Roster has no strong models; every complex/unknown task will block at admission."]
 
+        warnings: List[str] = []
         restricted_assessment = ComplexityAssessment.model_construct(classification="complex")
         restricted_seats = eligible_seats(restricted_assessment, self._seats, self._complexity)
         retry_capable_seats = [seat for seat in restricted_seats if seat.kind != "native"]
         if len(retry_capable_seats) < 2:
-            return [
+            warnings.append(
                 "Roster has fewer than two MCP retry-capable strong seats; a failed complex/unknown "
                 "attempt has no MCP seat to retry on."
-            ]
-        return []
+            )
+        if not any(not is_strong_seat(seat, self._complexity) for seat in self._seats):
+            warnings.append("Roster has only strong seats; every standard task will block at admission.")
+        return warnings
 
     def snapshot(self) -> ExecutionSnapshot:
         """Return a durable snapshot for journaling/restoration (TASK-3282 owns the filesystem side).
