@@ -76,9 +76,7 @@ async def test_policy_restricted(fake_registry):
 
 
 async def test_policy_permissive_and_external(fake_registry):
-    tk = QuerysourceToolkit(
-        dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL
-    )
+    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL)
     assert (
         await tk.validate_pipeline({"queries": {"a": {"slug": "epson_field_activity"}}, "files": {"f": "x.csv"}})
     ).valid
