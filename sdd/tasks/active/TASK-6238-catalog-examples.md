@@ -54,10 +54,13 @@ Update each example constructor and README snippet with a declarative data_catal
 
 | `examples/benchmarks/README.md` | MODIFY | Scoped module deliverable |
 
-| `examples/benchmarks/agent_factory.py` | MODIFY | Scoped module deliverable |
 
 | `packages/ai-parrot/tests/bots/database/test_database_agent.py` | MODIFY | Acceptance tests |
 
+
+> **Worker note (orchestrator)**: `examples/benchmarks/agent_factory.py` was removed from this task. `.gitignore` (`examples/**/*.py`) excludes it and it
+> was never committed, so no worktree has it. Instead, `examples/benchmarks/README.md` must say that the commented
+> `PostgresToolkit` block in that file now needs `data_catalog=` (a toolkit built without one denies everything).
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -89,7 +92,6 @@ declared feature output `packages/ai-parrot/src/parrot/datacatalog/models.py`; a
 
 - `examples/agents/a2ui/linked_e2e/seed_staging.py:30` — `logger = logging.getLogger("FEAT611.seed")`; symbol `sym:examples/agents/a2ui/linked_e2e/seed_staging.py#logger`.
 
-- `examples/benchmarks/agent_factory.py:34` — `class _MockInventoryBot()`; symbol `sym:examples/benchmarks/agent_factory.py#_MockInventoryBot`.
 
 - `packages/ai-parrot/tests/bots/database/test_database_agent.py:19` — `def test_database_agent_inherits_basicagent()`; symbol `sym:packages/ai-parrot/tests/bots/database/test_database_agent.py#test_database_agent_inherits_basicagent`.
 
@@ -142,10 +144,6 @@ declared feature output `packages/ai-parrot/src/parrot/datacatalog/models.py`; a
       "action": "MODIFY"
     },
     {
-      "path": "examples/benchmarks/agent_factory.py",
-      "action": "MODIFY"
-    },
-    {
       "path": "packages/ai-parrot/tests/bots/database/test_database_agent.py",
       "action": "MODIFY"
     }
@@ -157,7 +155,6 @@ declared feature output `packages/ai-parrot/src/parrot/datacatalog/models.py`; a
     "sym:examples/a2ui_finance/finance_server.py#HERE",
     "sym:examples/agents/a2ui/linked_e2e/agent.py#EpsonLinkedAgent",
     "sym:examples/agents/a2ui/linked_e2e/seed_staging.py#logger",
-    "sym:examples/benchmarks/agent_factory.py#_MockInventoryBot",
     "sym:packages/ai-parrot/tests/bots/database/test_database_agent.py#test_database_agent_inherits_basicagent"
   ]
 }
@@ -311,24 +308,6 @@ Constructor sites verified at lines 126. Inspect multiline arguments at every si
 **Why**: This preserves the existing call site and behavior while applying the task scope; no other file is authorized.
 
 
-### `examples/benchmarks/agent_factory.py` (MODIFY)
-
-
-- `examples/benchmarks/agent_factory.py:102`; occurrences: 1; exact anchor:
-```text
-#         toolkit = PostgresToolkit(dsn="postgresql://unused")  # DSN never opened
-```
-Constructor sites verified at lines 102. Inspect multiline arguments at every site.
-
-```python
-# FILL IN: add the explicit constructor keyword data_catalog={} to the shown example.
-# Explain provisioning CatalogEntry rows and configuring connection_env before running.
-# Preserve existing example flags, imports, tenant choices and all unrelated content.
-```
-
-**Why**: This preserves the existing call site and behavior while applying the task scope; no other file is authorized.
-
-
 ### `packages/ai-parrot/tests/bots/database/test_database_agent.py` (MODIFY)
 
 
@@ -367,7 +346,6 @@ from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 - [ ] `examples/benchmarks/README.md` — complete the scoped behavior and edge cases described above; bounded by this task’s acceptance criteria.
 
-- [ ] `examples/benchmarks/agent_factory.py` — complete the scoped behavior and edge cases described above; bounded by this task’s acceptance criteria.
 
 - [ ] `packages/ai-parrot/tests/bots/database/test_database_agent.py` — complete the scoped behavior and edge cases described above; bounded by this task’s acceptance criteria.
 
