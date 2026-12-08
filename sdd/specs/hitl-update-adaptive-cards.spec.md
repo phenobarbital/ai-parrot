@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-993
 **Date**: 2026-12-08
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor release
 
 Source: `sdd/proposals/hitl-update-adaptive-cards.proposal.md` (research state in `sdd/state/FEAT-993/`),
