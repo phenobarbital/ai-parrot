@@ -45,6 +45,7 @@ from ..toolkit import AbstractToolkit
 from ...conf import REDIS_DATASET_URL
 from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
 from .sources.base import DataSource
+from parrot.datacatalog.caller import CallerScope, current_caller
 
 # Runtime import (not TYPE_CHECKING): these contracts are referenced as string
 # forward refs in tool method signatures (e.g. spatial_filter). Because this
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
     from ...auth.dataplane_guard import DataPlanePolicyGuard
     from ...auth.permission import PermissionContext
     from ...auth.resolver import AbstractPermissionResolver
+    from parrot.datacatalog.catalog import DataCatalog
 
 # _pctx_var is the module-level ContextVar that isolates the per-call
 # PermissionContext for each asyncio task on a shared DatasetManager instance.
@@ -712,7 +714,13 @@ class DatasetManager(AbstractToolkit):
     #: FEAT-593 — JSON Schema source for Agent Studio; datasources are replayed in memory.
     config_model = DatasetManagerConfig
     secret_params = frozenset({"dsn", "credentials", "api_key", "access_token"})
-    _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = ("setup", "add_dataset", "list_available", "replay_datasources")
+    _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = (
+        "setup",
+        "add_dataset",
+        "list_available",
+        "replay_datasources",
+        "load_catalog",
+    )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
     _ADMIN_AND_INTERNAL_TOOLS: Tuple[str, ...] = (
@@ -772,6 +780,7 @@ class DatasetManager(AbstractToolkit):
         usage_rules: Optional[str] = None,
         expose_admin_tools: bool = False,
         contexts: Optional[Dict[str, List[Any]]] = None,
+        data_catalog: Any = None,
         **kwargs,
     ):
         """Initialize the dataset manager and its agent-level configuration.
@@ -785,9 +794,24 @@ class DatasetManager(AbstractToolkit):
             dataplane_guard: Optional data-plane policy guard.
             usage_rules: Optional instructions supplied to an LLM using the toolkit.
             expose_admin_tools: Whether datasource registration tools are LLM-accessible.
+                Cannot be ``True`` when ``data_catalog`` is attached.
             contexts: Context names mapped to datasource descriptors, activated per session.
+            data_catalog: Optional ``DataCatalog``, ``CatalogGrant``, or grant dict normalized
+                via ``DataCatalog.from_config``. When set, ``expose_admin_tools=True`` raises
+                ``ValueError``.
             **kwargs: Additional AbstractToolkit constructor arguments.
+
+        Raises:
+            ValueError: If ``expose_admin_tools=True`` is combined with a ``data_catalog``.
         """
+        normalized_catalog: Optional["DataCatalog"] = None
+        if data_catalog is not None:
+            from parrot.datacatalog.catalog import DataCatalog
+
+            normalized_catalog = DataCatalog.from_config(data_catalog)
+        if expose_admin_tools and normalized_catalog is not None:
+            raise ValueError("expose_admin_tools=True cannot be combined with data_catalog")
+        self.data_catalog: Optional["DataCatalog"] = normalized_catalog
         # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
         # default stays trimmed. Must be set before tools are generated.
         self.expose_admin_tools: bool = expose_admin_tools
@@ -2440,6 +2464,27 @@ class DatasetManager(AbstractToolkit):
             catalog_params=catalog_params,
             description=description,
         )
+
+    async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:
+        """Resolve the view for ``caller`` and replay its descriptors on this manager.
+
+        Resolves the catalog view for ``caller`` (default: ``current_caller()``) and registers
+        its ``datasources()`` through ``replay_datasources``. Returns the registered names.
+        With no catalog returns ``[]``. An anonymous caller gets public entries only. Never
+        registers on a shared instance for a specific user: callers use it on the per-session
+        manager (FEAT-949).
+
+        Args:
+            caller: Optional caller scope. Defaults to ``current_caller()``.
+
+        Returns:
+            Names of datasource descriptors registered successfully on this manager.
+        """
+        if self.data_catalog is None:
+            return []
+        resolved_caller = caller if caller is not None else current_caller()
+        view = await self.data_catalog.resolve(resolved_caller)
+        return await self.replay_datasources(view.datasources())
 
     async def replay_datasources(self, datasources: Sequence[Any]) -> list[str]:
         """Register agent-level datasource descriptors (FEAT-593). Returns registered names.
