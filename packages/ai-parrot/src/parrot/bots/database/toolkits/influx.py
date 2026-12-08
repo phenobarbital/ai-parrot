@@ -12,7 +12,6 @@ from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
 from parrot.datacatalog.models import CatalogAccessDenied
 
-
 class InfluxDBToolkit(DatabaseToolkit):
     """InfluxDB toolkit with Flux query language support.
 

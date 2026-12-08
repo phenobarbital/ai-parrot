@@ -25,7 +25,6 @@ from .sql import SQLToolkit
 from . import _crud
 from parrot.datacatalog.models import CatalogAccessDenied
 
-
 class PostgresToolkit(SQLToolkit):
     """PostgreSQL-specific toolkit with first-class CRUD tools.
 
@@ -415,9 +414,7 @@ class PostgresToolkit(SQLToolkit):
         if "." in table:
             parts = table.split(".")
             if len(parts) > 2:
-                raise CatalogAccessDenied(
-                    f"{type(self).__name__} denied: database-qualified tables are not allowed"
-                )
+                raise CatalogAccessDenied(f"{type(self).__name__} denied: database-qualified tables are not allowed")
             schema = self._parse_crud_identifier(parts[0])
             table_name = self._parse_crud_identifier(parts[1])
         else:
@@ -472,15 +469,11 @@ class PostgresToolkit(SQLToolkit):
             )
 
         if self.tables:
-            whitelist = {
-                entry.lower().replace('"', "").replace(" ", "")
-                for entry in self.tables
-            }
+            whitelist = {entry.lower().replace('"', "").replace(" ", "") for entry in self.tables}
             if lookup_key not in whitelist:
                 visible_allowed = sorted(whitelist & set(available))
                 raise ValueError(
-                    f"Table {lookup_key!r} is not in the allowed table list. "
-                    f"Allowed: {visible_allowed}"
+                    f"Table {lookup_key!r} is not in the allowed table list. " f"Allowed: {visible_allowed}"
                 )
 
         schema, table_name, meta = self._resolve_table(table)
@@ -496,18 +489,14 @@ class PostgresToolkit(SQLToolkit):
 
         tenant_keys = {item.entry.tenant_key for item in matches}
         if len(tenant_keys) != 1:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: ambiguous tenant key for global template table"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: ambiguous tenant key for global template table")
         tenant_key = tenant_keys.pop()
         if tenant_key is None:
             return schema, table_name, meta, None
         try:
             self._validate_identifier(tenant_key)
         except ValueError as exc:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: invalid tenant key configured for table"
-            ) from exc
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: invalid tenant key configured for table") from exc
 
         tenants = tuple(sorted({item.tenant for item in matches if item.tenant is not None}))
         if not tenants:
@@ -803,9 +792,7 @@ class PostgresToolkit(SQLToolkit):
         assert effective_data is not None
         Model = self._get_or_build_pydantic_model(meta)
         if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: table schema is missing catalog tenant column")
         validated = Model(**effective_data).model_dump(exclude_none=True)
         if enforced_tenant is not None:
             tk, eff_tenant = enforced_tenant
@@ -874,9 +861,7 @@ class PostgresToolkit(SQLToolkit):
         assert effective_data is not None
         Model = self._get_or_build_pydantic_model(meta)
         if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: table schema is missing catalog tenant column")
         validated = Model(**effective_data).model_dump(exclude_none=True)
         if enforced_tenant is not None:
             tk, eff_tenant = enforced_tenant
@@ -983,9 +968,7 @@ class PostgresToolkit(SQLToolkit):
         assert effective_data is not None and effective_where is not None
         Model = self._get_or_build_pydantic_model(meta)
         if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: table schema is missing catalog tenant column")
         validated_data = Model(**effective_data).model_dump(exclude_none=True)
         validated_where = Model(**effective_where).model_dump(exclude_none=True)
         if enforced_tenant is not None:
@@ -1066,9 +1049,7 @@ class PostgresToolkit(SQLToolkit):
         assert effective_where is not None
         Model = self._get_or_build_pydantic_model(meta)
         if enforced_tenant is not None and enforced_tenant[0] not in Model.model_fields:
-            raise CatalogAccessDenied(
-                f"{type(self).__name__} denied: table schema is missing catalog tenant column"
-            )
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: table schema is missing catalog tenant column")
         validated_where = Model(**effective_where).model_dump(exclude_none=True)
         if enforced_tenant is not None:
             tk, eff_tenant = enforced_tenant
@@ -1151,9 +1132,7 @@ class PostgresToolkit(SQLToolkit):
             tenant_key, tenants = tenant_constraint
             if meta.columns:
                 col_names = {
-                    col["name"]
-                    for col in meta.columns
-                    if isinstance(col, dict) and isinstance(col.get("name"), str)
+                    col["name"] for col in meta.columns if isinstance(col, dict) and isinstance(col.get("name"), str)
                 }
                 if col_names and tenant_key not in col_names:
                     raise CatalogAccessDenied(

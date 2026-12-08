@@ -12,7 +12,6 @@ from ..models import QueryExecutionResponse, TableMetadata
 from .base import DatabaseToolkit
 from parrot.datacatalog.models import CatalogAccessDenied
 
-
 class DocumentDBToolkit(DatabaseToolkit):
     """DocumentDB/MongoDB toolkit with MQL support.
 
