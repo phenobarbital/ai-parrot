@@ -54,6 +54,7 @@ from ..handlers.datasets import DatasetManagerHandler
 from ..handlers.infographic_recipes import RecipeHandler
 from ..handlers.ui_surfaces import UISurfacesHandler
 from ..handlers.metric_definitions import MetricDefinitionsHandler
+from parrot.handlers.datacatalog import DataCatalogHandler
 from ..handlers.database import (
     DatabaseDriversHandler,
     DatabaseFormatsHandler,
@@ -2783,6 +2784,10 @@ class BotManager:
         router.add_view("/api/v1/metrics", MetricDefinitionsHandler)
         router.add_view("/api/v1/metrics/schema", MetricDefinitionsHandler)
         router.add_view("/api/v1/metrics/{metric_id}", MetricDefinitionsHandler)
+        # FEAT-988: data catalog administration and refresh routes — /refresh before /{entry_id}.
+        router.add_view("/api/v1/datacatalog", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}/refresh", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}", DataCatalogHandler)
         # Agent knowledge index (PageIndex / GraphIndex) management.
         # Literal action sub-route ({action}: search|ask) MUST be registered
         # before the bare {agent_id} route so aiohttp resolves /search and /ask
