@@ -89,7 +89,7 @@
       "feature_id": "FEAT-988",
       "feature": "data-catalog",
       "spec": "sdd/specs/data-catalog.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -99,8 +99,9 @@
       "parallelism_notes": "Caller identity and fail-closed PBAC clearance: TASK-6218: consume packages/ai-parrot/src/parrot/datacatalog/models.py, packages/ai-parrot/src/parrot/datacatalog/__init__.py.",
       "assigned_to": null,
       "started_at": "2026-12-08T02:10:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6219-catalog-caller.md"
+      "completed_at": "2026-12-08T02:42:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6219-catalog-caller.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6220",
