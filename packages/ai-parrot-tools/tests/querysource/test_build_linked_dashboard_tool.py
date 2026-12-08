@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.outputs.a2ui.catalog import ProducerOrigin, validate_envelope
 from parrot.outputs.a2ui.models import CreateSurface
 from parrot_tools.querysource.errors import InvalidConditionsError, QuerysourceToolkitError
@@ -76,7 +77,7 @@ def _reachable(components: list[dict]) -> set[str]:
 
 async def test_build_linked_dashboard_one_envelope(fake_core_qs):
     """Eight widgets yield one TOOL-origin surface with eight sources."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_dashboard(_widgets(), title="Dash")
 
     env = result["a2ui_envelope"]
@@ -95,7 +96,7 @@ async def test_build_linked_dashboard_one_envelope(fake_core_qs):
 
 
 async def test_build_linked_dashboard_reachability(fake_core_qs):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_dashboard(_widgets())
     env = result["a2ui_envelope"]
     comps = env["components"]
@@ -108,7 +109,7 @@ async def test_build_linked_dashboard_reachability(fake_core_qs):
 
 
 async def test_build_linked_dashboard_kpi_bindings(fake_core_qs):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_dashboard(_widgets())
     by_id = {c["id"]: c for c in result["a2ui_envelope"]["components"]}
     assert by_id["kpi_2"]["value"] == {"path": "/kpi_2/rows/0/total"}
@@ -116,7 +117,7 @@ async def test_build_linked_dashboard_kpi_bindings(fake_core_qs):
 
 @pytest.mark.parametrize("bad", ["kpi_0", "bad-key", "1abc", "root"])
 async def test_build_linked_dashboard_duplicate_key(fake_core_qs, bad):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     widgets = _widgets()
     widgets[-1]["key"] = bad
     with pytest.raises(InvalidConditionsError):
@@ -125,7 +126,7 @@ async def test_build_linked_dashboard_duplicate_key(fake_core_qs, bad):
 
 
 async def test_build_linked_dashboard_kpi_needs_column(fake_core_qs):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     widgets = [{"key": "k", "slug": SLUG, "component": {"component": "KPICard"}}]
     with pytest.raises(InvalidConditionsError):
         await toolkit.build_linked_dashboard(widgets)
@@ -133,7 +134,7 @@ async def test_build_linked_dashboard_kpi_needs_column(fake_core_qs):
 
 async def test_build_linked_dashboard_source_failure(fake_core_qs):
     fake_core_qs["fail"].append(True)
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(
         QuerysourceToolkitError, match=r"source\(s\) failed while building the linked dashboard: 'kpi_0'"
     ):
@@ -177,7 +178,7 @@ def _shared_dashboard() -> tuple[dict, list[dict]]:
 
 async def test_build_linked_dashboard_shared_sources(fake_core_qs):
     """Two dashboard sources + one own-slug widget → three QuerySource calls for nine widgets."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     sources, widgets = _shared_dashboard()
     result = await toolkit.build_linked_dashboard(widgets, sources=sources, title="Shared", snapshot=True)
 
@@ -207,7 +208,7 @@ async def test_build_linked_dashboard_shared_sources(fake_core_qs):
 async def test_build_linked_dashboard_shared_sources_definition_only(fake_core_qs):
     """Default (snapshot=False): shared and own sources are probed once each; derived views and query sources carry
     no rows, inline data is still baked in."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     sources, widgets = _shared_dashboard()
     result = await toolkit.build_linked_dashboard(widgets, sources=sources)
 
@@ -246,7 +247,7 @@ async def test_build_linked_dashboard_shared_sources_definition_only(fake_core_q
     ],
 )
 async def test_build_linked_dashboard_rejects_bad_origins(fake_core_qs, widget):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(InvalidConditionsError):
         await toolkit.build_linked_dashboard([widget], sources={"kpis": {"slug": SLUG}})
     assert fake_core_qs["qs"] == []
@@ -254,7 +255,7 @@ async def test_build_linked_dashboard_rejects_bad_origins(fake_core_qs, widget):
 
 async def test_build_linked_dashboard_derived_failure_reported(fake_core_qs):
     """A derived view over a missing column fails the build with a 'derived from' label."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     widgets = [
         {
             "key": "view",
@@ -269,7 +270,7 @@ async def test_build_linked_dashboard_derived_failure_reported(fake_core_qs):
 
 async def test_build_linked_dashboard_tool_schema():
     """The generated tool schema exposes `sources` as an object of objects."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     tool = next(t for t in toolkit.get_tools() if t.name == "qs_build_linked_dashboard")
     schema = tool.args_schema.model_json_schema()
     assert "sources" in schema["properties"]
@@ -277,7 +278,7 @@ async def test_build_linked_dashboard_tool_schema():
 
 
 async def test_build_linked_dashboard_jsonb_kpi(fake_core_qs):
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     widgets = [
         {
             "key": "pilates",
@@ -293,7 +294,7 @@ async def test_build_linked_dashboard_jsonb_kpi(fake_core_qs):
 
 async def test_build_linked_dashboard_snapshot_true_embeds_rows(fake_core_qs):
     """snapshot=True runs every query in full and embeds the rows."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_dashboard(_widgets(), snapshot=True)
     env = result["a2ui_envelope"]
     assert all(call["conditions"]["querylimit"] == 5000 for call in fake_core_qs["qs"])
@@ -302,7 +303,7 @@ async def test_build_linked_dashboard_snapshot_true_embeds_rows(fake_core_qs):
 
 async def test_build_linked_dashboard_manual_policy_warns_without_snapshot(fake_core_qs, caplog):
     """A manual-refresh widget without a snapshot renders empty in the admin lane, so the toolkit warns."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     widgets = _widgets()
     widgets[0]["refresh"] = {"policy": "manual"}
     with caplog.at_level("WARNING"):
