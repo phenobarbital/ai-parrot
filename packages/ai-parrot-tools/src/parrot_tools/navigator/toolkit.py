@@ -92,6 +92,7 @@ class NavigatorToolkit(PostgresToolkit):
         confirm_execution: bool = False,
         page_index: Optional[Any] = None,
         builder_groups: Optional[List[str]] = None,
+        allow_raw_sql: bool = False,
         **kwargs: Any,
     ) -> None:
         # Reject the removed parameter early with a helpful error
@@ -104,10 +105,10 @@ class NavigatorToolkit(PostgresToolkit):
 
         # Block raw CRUD + schema tools inherited from PostgresToolkit/SQLToolkit.
         # NavigatorToolkit exposes only its own business-logic tools.
-        # execute_sql is NOT in this list: NavigatorToolkit.execute_sql provides a
-        # clean LLM-facing override (just sql + returning) that shadows the parent's
-        # version (which has tuple/Any params incompatible with JSON schema).
-        # Python MRO ensures getattr(self, 'execute_sql') always returns the override.
+        # execute_sql stays callable from this class but is a model tool only with
+        # allow_raw_sql=True: this toolkit bypasses the data catalog, so raw SQL would
+        # let a model read anything and rewrite the catalog itself. When exposed, the
+        # override below supplies the LLM-facing schema.
         # CRITICAL: must be set before super().__init__ which calls _generate_tools().
         _raw_inherited: tuple[str, ...] = (
             "insert_row", "upsert_row", "update_row", "delete_row", "select_rows",
@@ -117,6 +118,7 @@ class NavigatorToolkit(PostgresToolkit):
         self.exclude_tools = (
             *getattr(type(self), "exclude_tools", ()),
             *_raw_inherited,
+            *(() if allow_raw_sql else ("execute_sql",)),
         )
 
         # Navigator-specific state (before super().__init__)

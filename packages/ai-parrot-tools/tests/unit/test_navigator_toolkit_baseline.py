@@ -379,3 +379,10 @@ class TestConfirmExecutionFalseAssign:
         )
         assert result["status"] == "confirm_execution"
         _assert_no_writes(tk)
+
+
+def test_raw_sql_is_a_model_tool_only_on_opt_in() -> None:
+    """The toolkit bypasses the data catalog, so raw SQL is hidden unless the operator asks for it."""
+    default = {t.name for t in NavigatorToolkit(dsn="postgres://stub", user_id=1).get_tools()}
+    opted_in = {t.name for t in NavigatorToolkit(dsn="postgres://stub", user_id=1, allow_raw_sql=True).get_tools()}
+    assert opted_in - default == {"nav_execute_sql"}
