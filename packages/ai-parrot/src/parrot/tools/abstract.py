@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from datamodel.parsers.json import json_decoder, json_encoder, JSONContent  # noqa  pylint: disable=E0611
 from navconfig.logging import logging
 from ..conf import BASE_STATIC_URL, STATIC_DIR, OUTPUT_DIR
+from ..auth.context import _pctx_var
 from ..auth.retry_safety import current_turn_tracker
 
 # FEAT-176: Lifecycle Events System
@@ -1210,6 +1211,7 @@ class AbstractTool(EventEmitterMixin, ABC):
             # AND a broker is available.  Tools without credential_provider
             # (the vast majority) are unaffected — this branch is never entered.
             _cred_token = _CREDENTIAL_VAR.set(None)  # establish reset point
+            _pctx_token = None
             _a2ui_token = (
                 _A2UI_SURFACE_STATE_VAR.set(_a2ui_surface_state_explicit)
                 if _a2ui_surface_state_explicit is not None
@@ -1252,6 +1254,8 @@ class AbstractTool(EventEmitterMixin, ABC):
                     _turn.mark_body_started()
 
                 # ── Remote execution dispatch (executor= or policy route) ─────
+                # Expose this call's identity to nested data gates; reset below.
+                _pctx_token = _pctx_var.set(pctx) if pctx is not None else None
                 # When the call is routed to an executor we package it as an
                 # envelope and hand it off; permission checks, lifecycle
                 # events and result normalisation continue to run here so
@@ -1276,6 +1280,8 @@ class AbstractTool(EventEmitterMixin, ABC):
                 # Always reset the ContextVar so the credential never leaks
                 # to other concurrent tasks sharing the same context.
                 _CREDENTIAL_VAR.reset(_cred_token)
+                if _pctx_token is not None:
+                    _pctx_var.reset(_pctx_token)
                 if _a2ui_token is not None:
                     _A2UI_SURFACE_STATE_VAR.reset(_a2ui_token)
 

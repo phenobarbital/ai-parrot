@@ -17,6 +17,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the data-plane guard, not the default-deny data catalog."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.tools.databasequery.tool import DatabaseQueryTool
+
+    original = DatabaseQueryTool.__init__
+
+    def _init(self, **kwargs):
+        kwargs.setdefault("data_catalog", TRUSTED_INTERNAL)
+        original(self, **kwargs)
+
+    monkeypatch.setattr(DatabaseQueryTool, "__init__", _init)
+
+
 @pytest.fixture
 def mock_guard() -> MagicMock:
     """Mock DataPlanePolicyGuard that allows everything by default."""

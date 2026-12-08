@@ -794,3 +794,18 @@ async def test_cross_path_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert denied.status == "error"
     assert source.total_io_calls == calls_before_denial
+
+
+@pytest.mark.asyncio
+async def test_database_query_tool_is_default_deny() -> None:
+    """The single-tool form applies the same catalog gate as the toolkit."""
+    from parrot.datacatalog.models import CatalogAccessDenied
+    from parrot.tools.databasequery.tool import DatabaseQueryTool
+
+    tool = DatabaseQueryTool()
+    with pytest.raises(CatalogAccessDenied):
+        await tool._catalog_gate("pg", "SELECT * FROM public.sales", None, None)
+
+    gated = DatabaseQueryTool(data_catalog={"names": ["sales"]})
+    with pytest.raises(CatalogAccessDenied):
+        await gated._catalog_gate("pg", "SELECT * FROM public.sales", None, "postgresql://h/db")

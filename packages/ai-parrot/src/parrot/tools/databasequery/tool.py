@@ -11,6 +11,9 @@ from pathlib import Path
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 from asyncdb import AsyncDB
+from parrot.auth.context import _pctx_var
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 from parrot.security import QueryLanguage, QueryValidator
 from parrot.tools.databasequery.base import add_row_limit as _add_row_limit_free
 from parrot.tools.databasequery.sources import normalize_driver
@@ -227,6 +230,9 @@ class DatabaseQueryTool(AbstractTool):
     - Aggregating and summarizing information
     - Filtering and searching database records
     - Joining data from multiple tables for analysis
+
+    Data catalog: ``data_catalog=None`` (the default) denies every query. Pass a ``DataCatalog``
+    or grant config to enforce the caller's catalog view, or ``TRUSTED_INTERNAL`` from trusted code.
     """
 
     name = "database_query"
@@ -251,12 +257,45 @@ class DatabaseQueryTool(AbstractTool):
                 ``_execute()`` call is gated through the guard before the query
                 reaches the database.  ``None`` → no enforcement (fail-open,
                 backwards-compat default).
+            data_catalog: ``DataCatalog``, grant config, ``TRUSTED_INTERNAL`` or ``None`` (deny).
             **kwargs: Forwarded to ``AbstractTool.__init__``.
         """
         # FEAT-228: pop before forwarding to avoid AbstractTool ctor rejecting it.
         self._dataplane_guard = kwargs.pop("dataplane_guard", None)
+        data_catalog = kwargs.pop("data_catalog", None)
         super().__init__(**kwargs)
+        self.data_catalog: Any = data_catalog
+        self._catalog_gate_toolkit: Any = None
         self.default_credentials = {}
+
+    async def _catalog_gate(
+        self,
+        driver: str,
+        query: str,
+        credentials: Optional[Dict[str, Any]],
+        dsn: Optional[str],
+    ) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+        """Apply the ``DatabaseQueryToolkit`` catalog gate; return ``(query, credentials, dsn)``.
+
+        Raises:
+            CatalogAccessDenied: No catalog, a caller-supplied connection, or an unauthorized query.
+        """
+        if self.data_catalog is TRUSTED_INTERNAL:
+            return query, credentials, dsn
+        if self.data_catalog is None:
+            raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
+        if dsn is not None:
+            raise CatalogAccessDenied(
+                f"{type(self).__name__} denied: a caller-supplied DSN is not allowed under a data catalog"
+            )
+        if self._catalog_gate_toolkit is None:
+            # Imported lazily: the toolkit package imports this module.
+            from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+
+            self._catalog_gate_toolkit = DatabaseQueryToolkit(data_catalog=self.data_catalog)
+        bind_caller(_pctx_var.get(None))
+        query, connection = await self._catalog_gate_toolkit._gate(driver, query, credentials)
+        return query, None, (connection or {}).get("dsn")
 
     def _default_output_dir(self) -> Optional[Path]:
         """Get the default output directory for database query results."""
@@ -581,6 +620,9 @@ class DatabaseQueryTool(AbstractTool):
                 f"Starting query on {driver} "
                 f"(language: {driver_query_language.value})"
             )
+
+            # Default-deny: nothing below runs for a query the catalog does not allow.
+            query, credentials, dsn = await self._catalog_gate(driver, query, credentials, dsn)
 
             # ── FEAT-228: Data-plane authorization gate (L2) ─────────────
             # Run the authorization + RLS chain before touching credentials
