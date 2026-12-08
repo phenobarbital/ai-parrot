@@ -31,9 +31,11 @@ Usage:
         --index sdd/tasks/index/<slug>.json --base origin/<base_branch> \
         [--feature-id FEAT-<NNN>] [--actor agent:sdd-done] [--dry-run]
 
-Prints a JSON report on stdout and exits 0 unless invoked wrongly; a ledger
-write failure is reported per issue (``read-only`` when the shared ledger is
-not writable), never raised — closing is bookkeeping and must not fail
+Prints a JSON report on stdout and exits 0. It exits 2, printing one line to
+stderr and nothing to stdout, when invoked wrongly or when the index cannot be
+read (missing, unreadable, not JSON, or not a JSON object). A ledger write
+failure is reported per issue (``read-only`` when the shared ledger is not
+writable), never raised — closing is bookkeeping and must not fail
 ``/sdd-done``.
 """
 
@@ -43,6 +45,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -71,6 +74,21 @@ class IssueOutcome(BaseModel):
     tasks: list[str] = Field(default_factory=list)
     resolved_by: str | None = None
     detail: str = ""
+
+
+class IndexReadError(ValueError):
+    """The ``--index`` file is missing, unreadable, not JSON, or not a JSON object."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        """Record the index path and the reason it could not be read.
+
+        Args:
+            path: The index file the helper tried to read.
+            reason: One-line description of the failure.
+        """
+        self.path = path
+        self.reason = reason
+        super().__init__(f"cannot read index {path}: {reason}")
 
 
 class CloseReport(BaseModel):
@@ -152,6 +170,33 @@ def _default_runner(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["wikitoolkit", "ledger", *args], capture_output=True, text=True, check=False)
 
 
+def _load_index(index_file: Path) -> dict:
+    """Read and parse a per-spec or brief index.
+
+    Args:
+        index_file: The index file to read.
+
+    Returns:
+        The parsed index object.
+
+    Raises:
+        IndexReadError: The file is missing or unreadable, is not UTF-8 JSON, or is not a JSON object.
+    """
+    try:
+        text = index_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise IndexReadError(index_file, str(exc)) from exc
+    except OSError as exc:
+        raise IndexReadError(index_file, exc.strerror or str(exc)) from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise IndexReadError(index_file, str(exc)) from exc
+    if not isinstance(data, dict):
+        raise IndexReadError(index_file, f"expected a JSON object, got {type(data).__name__}")
+    return data
+
+
 def close_resolved_issues(
     *,
     worktree: Path,
@@ -177,9 +222,12 @@ def close_resolved_issues(
 
     Returns:
         The per-issue report.
+
+    Raises:
+        IndexReadError: The index file is missing, unreadable, not JSON, or not a JSON object.
     """
     index_file = index_path if index_path.is_absolute() else worktree / index_path
-    index = json.loads(index_file.read_text(encoding="utf-8"))
+    index = _load_index(index_file)
     feature_id = feature_id or index.get("feature_id")
     report = CloseReport(feature_id=feature_id, base=base)
 
@@ -261,14 +309,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--actor", default="agent:sdd-done")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    report = close_resolved_issues(
-        worktree=args.worktree.resolve(),
-        index_path=args.index,
-        base=args.base,
-        feature_id=args.feature_id,
-        actor=args.actor,
-        dry_run=args.dry_run,
-    )
+    try:
+        report = close_resolved_issues(
+            worktree=args.worktree.resolve(),
+            index_path=args.index,
+            base=args.base,
+            feature_id=args.feature_id,
+            actor=args.actor,
+            dry_run=args.dry_run,
+        )
+    except IndexReadError as exc:
+        sys.stderr.write(f"close_resolved_issues: {exc}\n")
+        return 2
     print(report.model_dump_json(indent=2))  # noqa: T201 — CLI output contract
     return 0
 
