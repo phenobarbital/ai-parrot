@@ -61,7 +61,7 @@
       "feature_id": "FEAT-993",
       "feature": "hitl-update-adaptive-cards",
       "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,8 +71,9 @@
       "parallelism_notes": "Consumes PromptState and HumanChannel.update_interaction from TASK-6252; owns manager.py and existing manager/tier-callback tests without overlapping another task's writers.",
       "assigned_to": null,
       "started_at": "2026-12-08T19:09:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6253-hitl-manager-prompt-verdicts.md"
+      "completed_at": "2026-12-08T19:42:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6253-hitl-manager-prompt-verdicts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6254",
