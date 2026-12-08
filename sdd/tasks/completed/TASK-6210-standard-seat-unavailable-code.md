@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-987 — Strong models are strong-only in the sdd-coder roster
 **Spec**: `sdd/specs/strong-only-seats.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -184,10 +184,16 @@ The two tests in the blueprint are the full specification.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6210
+- Feature: strong-only-seats
+- Implementation SHA: e16aacd81f47af0f7a45aaad1b6dd8a14b9d1eb6
+- Closed at (UTC): 2026-12-08T01:02:42+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| contract_note | models.py needed no edit: ERROR_CODES unions COMPLEXITY_ERROR_CODES (models.py:112). |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 2 (attempt 1 on kimi-k3 failed: model not found, 404) · Duration: 158.3s · Tokens: 89376/9790 |
