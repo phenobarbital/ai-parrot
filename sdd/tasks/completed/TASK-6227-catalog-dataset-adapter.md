@@ -4,7 +4,7 @@
 
 **Spec**: `sdd/specs/data-catalog.spec.md`
 
-**Status**: pending
+**Status**: done
 
 **Priority**: high
 
@@ -291,4 +291,8 @@ Use the blueprint cases and the acceptance matrix above. Record denied backend c
 ## Completion Note
 
 
-Pending implementation; the finalizer owns this section.
+Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 312.4s · Tokens: 161691/27981.
+Reviewed with no corrections. `tests/datacatalog/test_dataset_manager_catalog.py`: 9 passed.
+The combined TASK-6223/6227 merge validation was RED only on default-deny failures in querysource, database toolkit and
+linked-surface tests, which TASK-6234 to TASK-6237 migrate.
+Closed with `close_task.sh`: the task merge was no longer HEAD after the TASK-6223 commits, so `finalize` could not run.
