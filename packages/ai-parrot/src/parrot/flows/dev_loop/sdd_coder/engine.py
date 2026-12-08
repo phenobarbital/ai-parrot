@@ -2316,11 +2316,12 @@ class SddCoderEngine:
     ) -> Optional[Set[str]]:
         """Current eligible seat labels for `task`'s retry, or `None` when unrestricted.
 
-        `None` means "standard classification, no restriction" and must be passed
-        straight through to `ChunkAssigner.retry_seat`'s `eligible_labels` (which
-        applies no filter for `None`) -- an empty `set()` would instead mean
-        "no seat is eligible," which is only correct once we know the task IS
-        restricted.
+        `None` means "standard task and `complexity.strong_models` is empty" and
+        must be passed straight through to `ChunkAssigner.retry_seat`'s
+        `eligible_labels` (which applies no filter for `None`) -- an empty `set()`
+        would instead mean "no seat is eligible." Every other case returns the
+        labels of `eligible_seats()`: plain seats for a standard task, strong
+        seats for a complex/unknown one (FEAT-987).
 
         `execution_id` (FEAT-559), when given, must match `_cached_plan`'s and
         looks the seats up from that execution's own pool (not the legacy
@@ -4817,10 +4818,9 @@ class SddCoderEngine:
                     job_id=job_id,
                 )
 
-            # FEAT-561: a restricted (complex/unknown) task's retry must stay
-            # within the same strong-model eligible set as attempt 1 (spec:
-            # "a failed strong-model attempt cannot retry through a weak
-            # seat"). `None` means unrestricted (standard classification).
+            # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
+            # strong seats for complex/unknown, plain seats for standard. `None`
+            # means unrestricted (standard task with no strong models configured).
             eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
 
             # FEAT-559: Select retry from healthy not-yet-tried seats,
