@@ -38,9 +38,7 @@ class TestDDLGuard:
     async def test_validate_rejects_ddl(self, toolkit, bad_query):
         """validate_query returns valid=False for every DDL/DML query."""
         result = await toolkit.validate_query(driver="pg", query=bad_query)
-        assert result.valid is False, (
-            f"Expected valid=False for query {bad_query!r}, got {result}"
-        )
+        assert result.valid is False, f"Expected valid=False for query {bad_query!r}, got {result}"
         assert result.error, "Expected non-empty error message"
 
     @pytest.mark.asyncio
@@ -74,9 +72,7 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="postgresql")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_query(
-                driver="pg", query="SELECT 1"
-            )
+            result = await toolkit.validate_query(driver="pg", query="SELECT 1")
         assert result.valid is True
 
     @pytest.mark.asyncio
@@ -88,9 +84,7 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="postgresql")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_query(
-                driver="pg", query="WITH cte AS (SELECT 1) SELECT * FROM cte"
-            )
+            result = await toolkit.validate_query(driver="pg", query="WITH cte AS (SELECT 1) SELECT * FROM cte")
         assert result.valid is True
 
     @pytest.mark.asyncio
@@ -135,9 +129,7 @@ class TestDDLGuard:
     @pytest.mark.asyncio
     async def test_result_has_dialect_field(self, toolkit):
         """DDL rejection result includes the dialect field."""
-        result = await toolkit.validate_query(
-            driver="pg", query="DROP TABLE users"
-        )
+        result = await toolkit.validate_query(driver="pg", query="DROP TABLE users")
         assert result.dialect == "sql"
 
 

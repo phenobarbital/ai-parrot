@@ -9,7 +9,6 @@ from parrot.bots.database.models import Completeness, TableMetadata
 from parrot.bots.database.toolkits.sql import SQLToolkit
 from parrot.datacatalog.models import TRUSTED_INTERNAL
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

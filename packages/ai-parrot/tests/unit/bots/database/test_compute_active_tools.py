@@ -13,7 +13,6 @@ from parrot.bots.database.agent import DatabaseAgent
 from parrot.bots.database.models import OutputComponent
 from parrot.datacatalog.models import TRUSTED_INTERNAL
 
-
 # ---------------------------------------------------------------------------
 # Shared helper fixtures
 # ---------------------------------------------------------------------------

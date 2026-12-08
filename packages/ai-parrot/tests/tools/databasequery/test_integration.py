@@ -83,17 +83,13 @@ class TestThreeStepFlow:
                 return_value=ValidationResult(valid=True, dialect="postgres")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_query(
-                driver="pg", query="SELECT id, name FROM users WHERE id = 1"
-            )
+            result = await toolkit.validate_query(driver="pg", query="SELECT id, name FROM users WHERE id = 1")
         assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_validate_invalid_sql_ddl(self, toolkit):
         """Step 2: validate_query with DDL returns valid=False (DDL guard)."""
-        result = await toolkit.validate_query(
-            driver="pg", query="DROP TABLE users"
-        )
+        result = await toolkit.validate_query(driver="pg", query="DROP TABLE users")
         assert result.valid is False
         assert result.error is not None
 
@@ -106,9 +102,7 @@ class TestThreeStepFlow:
                 return_value=ValidationResult(valid=False, error="Parse error", dialect="postgres")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_query(
-                driver="pg", query="SELECT WHERE"
-            )
+            result = await toolkit.validate_query(driver="pg", query="SELECT WHERE")
         assert result.valid is False
         assert result.error is not None
 

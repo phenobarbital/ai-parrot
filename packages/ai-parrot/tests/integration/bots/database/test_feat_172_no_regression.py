@@ -26,7 +26,6 @@ from parrot.bots.database.models import OutputComponent, QueryExecutionResponse
 from parrot.bots.database.toolkits.base import DatabaseToolkit, TableMetadata
 from parrot.datacatalog.models import TRUSTED_INTERNAL
 
-
 # ---------------------------------------------------------------------------
 # Inline stub — mirrors the canonical sql_analyst PostgresToolkit surface.
 # Kept here so this integration test is fully self-contained (following the
