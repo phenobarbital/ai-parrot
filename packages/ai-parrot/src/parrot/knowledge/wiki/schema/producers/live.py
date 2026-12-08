@@ -29,6 +29,7 @@ def toolkit_for(cfg: SchemaSourceConfig, dsn: str) -> SQLToolkit:
     from parrot.bots.database.toolkits.bigquery import BigQueryToolkit
     from parrot.bots.database.toolkits.postgres import PostgresToolkit
     from parrot.bots.database.toolkits.sql import SQLToolkit
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
 
     toolkits: dict[str, type[SQLToolkit]] = {
         "postgres": PostgresToolkit,
@@ -42,6 +43,7 @@ def toolkit_for(cfg: SchemaSourceConfig, dsn: str) -> SQLToolkit:
         "primary_schema": cfg.allowed_schemas[0],
         "tables": cfg.tables,
         "read_only": True,
+        "data_catalog": TRUSTED_INTERNAL,
     }
     if toolkit_class is SQLToolkit:
         # Dialect-specific subclasses (PostgresToolkit, BigQueryToolkit)

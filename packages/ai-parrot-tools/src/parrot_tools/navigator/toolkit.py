@@ -19,6 +19,7 @@ import os
 import uuid as _uuid
 from typing import Any, Dict, List, Optional
 from parrot.bots.database.toolkits.postgres import PostgresToolkit
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.decorators import tool_schema
 from .schemas import (
     ExecuteSqlInput,
@@ -142,6 +143,7 @@ class NavigatorToolkit(PostgresToolkit):
             primary_schema="navigator",
             tables=self._NAVIGATOR_TABLES,
             read_only=False,
+            data_catalog=TRUSTED_INTERNAL,
             **kwargs,
         )
 
