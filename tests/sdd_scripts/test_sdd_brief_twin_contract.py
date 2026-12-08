@@ -14,6 +14,14 @@ _SHARED_TOKENS = (
     "Ledger-sourced briefs always base on the configured base_branch; --base-branch <hotfix_base> is refused.",
     "path:line",
 )
+_LAUNCHER = _ROOT / "packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py"
+_AGY_REFUSAL = "network domain restrictions are not supported with --host google"
+_AGY_FALLBACK_RULE = (
+    f"If the launcher refuses with `{_AGY_REFUSAL}`, no agy worker was started:\n"
+    "run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the "
+    "configured\ndomains; report that a Claude worker is building, and treat a failure of that launch like any other "
+    "launch failure.\nNever remove or override the configured domains to get an agy worker."
+)
 
 
 def test_frontmatter_name_is_sdd_brief() -> None:
@@ -37,19 +45,28 @@ def test_twin_has_no_manual_worktree_or_id_reservation() -> None:
 
 
 def test_agy_preserves_full_procedure_with_native_handoff() -> None:
-    """Only metadata and the two Claude launch examples differ for agy."""
+    """Only metadata, the two launch commands (``--host google``, FEAT-991) and the fallback rule differ for agy."""
     original = _CLAUDE.read_text(encoding="utf-8")
     expected = original.replace(
         "```bash\nparrot sdd launch worker <KEY> --tmux --detach\n```",
-        "```text\nOpen <wt> in agy and ask: Use the sdd-worker subagent to implement <KEY>.\n```",
+        "```bash\nparrot sdd launch worker <KEY> --host google --tmux --detach\n```",
     ).replace(
         "`parrot sdd launch worker <KEY> --tmux --detach`,",
-        "open `<wt>` in agy and ask the `sdd-worker` subagent to implement `<KEY>`,",
+        "`parrot sdd launch worker <KEY> --host google --tmux --detach`,",
     )
+    assert expected != original
     agy = _AGY.read_text(encoding="utf-8")
     assert agy.startswith("---\ndescription:")
-    assert agy.split("---\n", 2)[2].lstrip("\n") == expected
+    assert agy.count(_AGY_FALLBACK_RULE) == 1
+    assert agy.split("---\n", 2)[2].lstrip("\n").replace(_AGY_FALLBACK_RULE + "\n\n", "") == expected
     assert "claude --agent" not in agy
+    assert "Open <wt> in agy" not in agy
+    assert "parrot sdd launch worker <KEY> --host google --tmux --detach" in agy
+
+
+def test_agy_fallback_matches_the_launcher_refusal() -> None:
+    """The text agy keys the Claude fallback on must still be what the launcher raises."""
+    assert _AGY_REFUSAL in _LAUNCHER.read_text(encoding="utf-8")
 
 
 def test_codex_handoff_stays_in_codex() -> None:

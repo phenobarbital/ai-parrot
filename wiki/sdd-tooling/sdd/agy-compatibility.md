@@ -53,6 +53,37 @@ Expected refusals include:
 - File operations outside the checkout boundary
 - Unapproved risky commands in interactive mode
 
+## Delegated briefs and fixes
+
+The agy `/sdd-brief` and `/sdd-fix` twins hand the implementation to a detached agy worker, the way the Claude
+twins hand it to a Claude worker:
+
+```bash
+parrot sdd launch worker <KEY> --host google --tmux --detach
+```
+
+`<KEY>` is the brief key, or `FEAT-<NNN>` for an SDD-lane fix group. The session prints the tmux session name and
+ends. When the worker is done, run `/sdd-done <KEY>`, or `/sdd-done FEAT-<NNN>` for an SDD-lane group, which
+closes issues from its verified tasks.
+
+For a brief, the Brief Lane opens the PR. Before the push it checks each id in `ledger_issues`: ids that fail the
+check are unclaimed. A PR-only finish closes nothing and prints one `wikitoolkit ledger close` command per
+remaining id, with the recorded `claim_actor`, to run after the merge. Only a confirmed `--merge` into a dev-based
+brief runs those commands itself.
+
+The agy `/sdd-done` twin is derived from the Claude command: only the frontmatter, the closeout-hook subagent
+line and the background-command note differ, and `tests/sdd_scripts/test_sdd_done_brief_contract.py` fails when they drift (FEAT-991).
+
+**Network domains fall back to a Claude worker.** `--host google` is refused when `sandbox_allowed_domains` is set in
+the primary checkout's `pyproject.toml`, because the Bubblewrap wrapper does not isolate the network. The agy twins
+then run the same command once without `--host google`: a Claude worker, whose sandbox enforces the domains, builds
+the work. The AI-Parrot repository sets the domains, so delegated work launched from agy there runs on Claude. The
+configured domains are never removed to get an agy worker.
+
+A launch also fails when the snap `agy` is installed, Bubblewrap is missing, or `parrot sdd install --host google`
+was not run. In every failed launch the brief and the ledger claim stay in place, and the session prints the
+command and reports `launch pending`.
+
 ## Gotchas
 
 - Hook `allow` approves nothing; permission rules in `~/.gemini/antigravity-cli/settings.json` control actual approvals

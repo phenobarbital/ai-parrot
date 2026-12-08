@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-991 — Antigravity twins finish a delegated fix
 **Spec**: `sdd/specs/fixgroup-74bab832a88c.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -245,8 +245,15 @@ written.
 
 ## Completion Note
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-6242
+- Feature: fixgroup-74bab832a88c
+- Implementation SHA: bb28695d1aeae74e13592378eb67e91ae5532473
+- Closed at (UTC): 2026-12-08T02:22:32+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 (rejected: fidelity violation, undeclared scratch scripts) + orchestrator attempt (bb28695d1a) · Duration: 133.9s · Tokens: 1516020/5506 · Feedback: coder-feedback:0fb714c58111cba074226728 |
