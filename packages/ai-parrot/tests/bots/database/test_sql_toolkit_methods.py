@@ -7,7 +7,7 @@ import pytest
 
 from parrot.bots.database.models import Completeness, TableMetadata
 from parrot.bots.database.toolkits.sql import SQLToolkit
-
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -40,6 +40,7 @@ def _make_toolkit(cache=None, allowed_schemas=None):
     tk.logger = logging.getLogger("test.methods")
     tk.cache_partition = cache
     tk.allowed_schemas = allowed_schemas or ["pokemon", "altice"]
+    tk.data_catalog = TRUSTED_INTERNAL
     return tk
 
 

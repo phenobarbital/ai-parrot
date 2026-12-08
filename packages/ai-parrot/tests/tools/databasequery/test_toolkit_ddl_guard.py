@@ -8,6 +8,7 @@ Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 import pytest
 from unittest.mock import AsyncMock, patch
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery import DatabaseQueryToolkit, ValidationResult
 
 
@@ -26,7 +27,7 @@ DDL_QUERIES = [
 @pytest.fixture
 def toolkit():
     """Fresh DatabaseQueryToolkit instance (no DB connection needed)."""
-    return DatabaseQueryToolkit()
+    return DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL)
 
 
 class TestDDLGuard:
@@ -35,12 +36,10 @@ class TestDDLGuard:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bad_query", DDL_QUERIES)
     async def test_validate_rejects_ddl(self, toolkit, bad_query):
-        """validate_database_query returns valid=False for every DDL/DML query."""
-        result = await toolkit.validate_database_query(driver="pg", query=bad_query)
-        assert result["valid"] is False, (
-            f"Expected valid=False for query {bad_query!r}, got {result}"
-        )
-        assert result.get("error"), "Expected non-empty error message"
+        """validate_query returns valid=False for every DDL/DML query."""
+        result = await toolkit.validate_query(driver="pg", query=bad_query)
+        assert result.valid is False, f"Expected valid=False for query {bad_query!r}, got {result}"
+        assert result.error, "Expected non-empty error message"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bad_query", DDL_QUERIES)
@@ -50,7 +49,7 @@ class TestDDLGuard:
             mock_source = AsyncMock()
             mock_get_source.return_value = mock_source
             result = await toolkit.execute_database_query(driver="pg", query=bad_query)
-        assert result["valid"] is False
+        assert result.valid is False
         mock_source.query.assert_not_called()
 
     @pytest.mark.asyncio
@@ -61,7 +60,7 @@ class TestDDLGuard:
             mock_source = AsyncMock()
             mock_get_source.return_value = mock_source
             result = await toolkit.fetch_database_row(driver="pg", query=bad_query)
-        assert result["valid"] is False
+        assert result.valid is False
         mock_source.query_row.assert_not_called()
 
     @pytest.mark.asyncio
@@ -73,10 +72,8 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="postgresql")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
-                driver="pg", query="SELECT 1"
-            )
-        assert result["valid"] is True
+            result = await toolkit.validate_query(driver="pg", query="SELECT 1")
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_validate_passes_select_with_clause(self, toolkit):
@@ -87,10 +84,8 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="postgresql")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
-                driver="pg", query="WITH cte AS (SELECT 1) SELECT * FROM cte"
-            )
-        assert result["valid"] is True
+            result = await toolkit.validate_query(driver="pg", query="WITH cte AS (SELECT 1) SELECT * FROM cte")
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_flux_query_allowed(self, toolkit):
@@ -101,20 +96,20 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="flux")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="influx",
                 query='from(bucket: "my-bucket") |> range(start: -1h)',
             )
-        assert result["valid"] is True
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_flux_drop_rejected(self, toolkit):
         """Flux drop() function is rejected by the safety check."""
-        result = await toolkit.validate_database_query(
+        result = await toolkit.validate_query(
             driver="influx",
             query='drop(bucket: "my-bucket")',
         )
-        assert result["valid"] is False
+        assert result.valid is False
 
     @pytest.mark.asyncio
     async def test_mongo_find_allowed(self, toolkit):
@@ -125,20 +120,17 @@ class TestDDLGuard:
                 return_value=ValidationResult(valid=True, dialect="mql")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="mongo",
                 query='{"status": "active"}',
             )
-        assert result["valid"] is True
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_result_has_dialect_field(self, toolkit):
         """DDL rejection result includes the dialect field."""
-        result = await toolkit.validate_database_query(
-            driver="pg", query="DROP TABLE users"
-        )
-        assert "dialect" in result
-        assert result["dialect"] == "sql"
+        result = await toolkit.validate_query(driver="pg", query="DROP TABLE users")
+        assert result.dialect == "sql"
 
 
 class TestDriverLanguageMapping:

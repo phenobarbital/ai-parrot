@@ -24,7 +24,7 @@ import pytest
 from parrot.bots.database.agent import DatabaseAgent
 from parrot.bots.database.models import OutputComponent, QueryExecutionResponse
 from parrot.bots.database.toolkits.base import DatabaseToolkit, TableMetadata
-
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 # ---------------------------------------------------------------------------
 # Inline stub — mirrors the canonical sql_analyst PostgresToolkit surface.
@@ -56,6 +56,7 @@ class _SqlAnalystMockToolkit(DatabaseToolkit):
             database_type=database_type,
             allowed_schemas=["public"],
             primary_schema="public",
+            data_catalog=TRUSTED_INTERNAL,
             **kwargs,
         )
 

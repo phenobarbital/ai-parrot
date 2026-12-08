@@ -43,8 +43,8 @@ def restore_extension_stubs() -> object:
 
 @pytest.fixture
 def dm(monkeypatch: pytest.MonkeyPatch) -> DatasetManager:
-    """Provide a manager whose registration methods are isolated mocks."""
-    manager = DatasetManager()
+    """Provide an uncatalogued manager whose registration methods are isolated mocks."""
+    manager = DatasetManager(data_catalog=None)
     for method in (
         "add_dataset",
         "load_file",
@@ -204,4 +204,5 @@ async def test_failure_continues_without_logging_secret(dm: DatasetManager, capl
 def test_config_schema_and_replay_exclusion() -> None:
     """Dataset configuration comes from its model and replay is not LLM-callable."""
     assert DatasetManager.config_schema("dataset_manager")["source"] == "model"
-    assert not any("replay_datasources" in tool.name for tool in DatasetManager().get_tools_sync())
+    manager = DatasetManager(data_catalog=None)
+    assert not any("replay_datasources" in tool.name for tool in manager.get_tools_sync())

@@ -6,8 +6,14 @@ Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery import DatabaseQueryToolkit
 from parrot.tools.toolkit import AbstractToolkit
+
+
+def _toolkit() -> DatabaseQueryToolkit:
+    """Build a trusted toolkit for internal contract regression tests."""
+    return DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL)
 
 
 class TestAbstractToolkitContract:
@@ -15,23 +21,25 @@ class TestAbstractToolkitContract:
 
     def test_inherits_abstract_toolkit(self):
         """isinstance check confirms AbstractToolkit inheritance."""
-        assert isinstance(DatabaseQueryToolkit(), AbstractToolkit)
+        assert isinstance(_toolkit(), AbstractToolkit)
 
-    def test_tool_count_is_four(self):
-        """get_tools() returns exactly 4 AbstractTool instances."""
-        tk = DatabaseQueryToolkit()
+    def test_tool_count_is_six(self):
+        """get_tools() returns exactly six configured AbstractTool instances."""
+        tk = _toolkit()
         tools = tk.get_tools()
-        assert len(tools) == 4, f"Expected 4 tools, got {len(tools)}: {[t.name for t in tools]}"
+        assert len(tools) == 6, f"Expected 6 tools, got {len(tools)}: {[t.name for t in tools]}"
 
     def test_tool_names_prefixed_with_dq(self):
         """Tool names are prefixed with 'dq_' (Q2 decision)."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         names = {t.name for t in tk.get_tools()}
         expected = {
             "dq_get_database_metadata",
-            "dq_validate_database_query",
+            "dq_validate_query",
             "dq_execute_database_query",
             "dq_fetch_database_row",
+            "dq_get_table_metadata",
+            "dq_test_connection",
         }
         assert names == expected, f"Unexpected tool names: {names}"
 
@@ -41,14 +49,14 @@ class TestAbstractToolkitContract:
 
     def test_exclude_tools_hides_get_source(self):
         """get_source does NOT appear in get_tools() output."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         names = {t.name for t in tk.get_tools()}
         assert "get_source" not in names
         assert "dq_get_source" not in names
 
     def test_exclude_tools_hides_cleanup(self):
         """cleanup does NOT appear in get_tools() output."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         names = {t.name for t in tk.get_tools()}
         assert "cleanup" not in names
         assert "dq_cleanup" not in names
@@ -74,7 +82,7 @@ class TestAbstractToolkitContract:
 
     def test_each_tool_has_docstring_description(self):
         """Every auto-generated tool has a non-empty description (from method docstring)."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         for tool in tk.get_tools():
             schema = tool.get_schema()
             desc = schema.get("description", "")
@@ -82,7 +90,7 @@ class TestAbstractToolkitContract:
 
     def test_each_tool_has_driver_parameter(self):
         """Every tool has a 'driver' parameter in its schema."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         for tool in tk.get_tools():
             schema = tool.get_schema()
             props = schema.get("parameters", {}).get("properties", {})
@@ -90,7 +98,7 @@ class TestAbstractToolkitContract:
 
     def test_get_tools_is_idempotent(self):
         """Calling get_tools() multiple times returns the same set."""
-        tk = DatabaseQueryToolkit()
+        tk = _toolkit()
         names1 = {t.name for t in tk.get_tools()}
         names2 = {t.name for t in tk.get_tools()}
         assert names1 == names2
