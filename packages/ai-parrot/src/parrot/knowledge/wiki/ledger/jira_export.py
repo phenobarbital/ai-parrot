@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from pydantic import BaseModel, Field
+
+from parrot.knowledge.wiki.ledger.events import IssueLinkedPayload
+
+if TYPE_CHECKING:
+    from parrot.knowledge.wiki.ledger.service import LedgerService
+    from parrot.sdd.config import JiraSyncSettings
+
+logger = logging.getLogger(__name__)
 
 UNASSIGNED_GROUP: Final[str] = "unassigned"
 _OPEN_STATUSES: Final[frozenset[str]] = frozenset({"open", "claimed"})
@@ -122,3 +131,278 @@ def plan_sync(
             )
         )
     return actions
+
+
+_ALL_STATUSES: Final[tuple[str, ...]] = ("open", "claimed", "closed", "superseded")
+
+
+def _task_summary(row: Mapping[str, Any]) -> str:
+    """Return ``[<12 hex>] <title>`` cut to 255 characters."""
+    short_id = str(row["issue_id"]).removeprefix("issue:")
+    title = str(row.get("title") or "")
+    return f"[{short_id}] {title}"[:255]
+
+
+def _task_description(row: Mapping[str, Any], body: str) -> str:
+    """Return the Task description: the issue body, then kind, severity, discovered_from, about and the issue id."""
+    about = ", ".join(str(item) for item in (row.get("about") or ()))
+    meta = "\n".join(
+        [
+            f"Kind: {row.get('kind') or ''}",
+            f"Severity: {row.get('severity') or ''}",
+            f"Discovered from: {row.get('discovered_from') or ''}",
+            f"About: {about}",
+            f"Issue ID: {row['issue_id']}",
+        ]
+    )
+    stripped_body = body.strip()
+    return f"{stripped_body}\n\n{meta}" if stripped_body else meta
+
+
+def _finish_comment(row: Mapping[str, Any]) -> str:
+    """Return the closing comment: ledger status, ``closed_reason``, ``resolved_by`` and ``closed_by`` when set."""
+    lines = [f"Closed in the work ledger ({row.get('status')})."]
+    if row.get("closed_reason") is not None:
+        lines.append(f"Reason: {row['closed_reason']}")
+    if row.get("resolved_by") is not None:
+        lines.append(f"Resolved by: {row['resolved_by']}")
+    if row.get("closed_by") is not None:
+        lines.append(f"Closed by: {row['closed_by']}")
+    return "\n".join(lines)
+
+
+async def _resolve_epic(
+    group: str, known: dict[str, str], writer: JiraWriter, settings: JiraSyncSettings
+) -> str:
+    """Return the Epic key of ``group``, creating the Epic when Jira has none; cache it in ``known``.
+
+    Raises:
+        RuntimeError: More than one Jira issue carries the group label (ambiguous — nothing is created).
+    """
+    if group in known:
+        return known[group]
+    label = group_label(settings.label_prefix, group)
+    matches = await writer.find_by_label(label)
+    if len(matches) > 1:
+        raise RuntimeError(f"ambiguous epic for label {label}: {', '.join(matches)}")
+    if len(matches) == 1:
+        epic_key = matches[0]
+    else:
+        # shortcut: no feature title, upgrade when the board is triaged by people who do not know the ids
+        summary = settings.unassigned_epic_title if group == UNASSIGNED_GROUP else f"[{group}] Ledger issues"
+        description = (
+            "Work ledger issues without a feature group."
+            if group == UNASSIGNED_GROUP
+            else f"Work ledger issues for {group}."
+        )
+        epic_key = await writer.create(
+            issue_type=settings.epic_issue_type,
+            summary=summary,
+            description=description,
+            labels=[label],
+            parent_key=None,
+        )
+    known[group] = epic_key
+    return epic_key
+
+
+async def push(
+    service: LedgerService,
+    writer: JiraWriter | None,
+    settings: JiraSyncSettings,
+    *,
+    features: Collection[str] = (),
+    issue_ids: Collection[str] = (),
+    close_only: bool = False,
+    dry_run: bool = False,
+    actor: str = "agent:ledger-jira",
+) -> PushReport:
+    """Create missing Epics/Tasks and finish the Tasks of closed issues; never raises for a Jira or ledger error.
+
+    Args:
+        service: The ledger to read issues from and record links in.
+        writer: The Jira writer; may be ``None`` only when ``dry_run`` is true.
+        settings: The ``jira`` block of ``sdd/config.json``.
+        features: Limit the run to these groups.
+        issue_ids: Limit the run to these canonical issue ids.
+        close_only: Only finish Tasks; create nothing.
+        dry_run: Report ``would-create`` / ``would-finish`` and call neither Jira nor the ledger writer.
+        actor: Ledger actor recorded on the link events.
+
+    Returns:
+        The per-issue report. Issues that need no action are not listed.
+    """
+    if not dry_run and writer is None:
+        raise ValueError("writer is required when dry_run is False")
+    rows = await service.list_issues(_ALL_STATUSES)
+    by_id = {row["issue_id"]: row for row in rows}
+    report = PushReport(project=settings.project, dry_run=dry_run)
+    # Epic keys already known from link events of ANY issue (not only the filtered ones).
+    known: dict[str, str] = {}
+    for row in rows:
+        link = row.get("jira") or {}
+        if link.get("parent_key"):
+            known.setdefault(link.get("group") or UNASSIGNED_GROUP, link["parent_key"])
+    failed_groups: dict[str, str] = {}
+    aborted: str | None = None
+    # shortcut: sequential, upgrade when pushes of ~450 creates become routine
+    for action in plan_sync(rows, features=features, issue_ids=issue_ids, close_only=close_only):
+        if action.action == "none":
+            continue
+        if aborted is not None:
+            report.outcomes.append(
+                PushOutcome(
+                    issue_id=action.issue_id,
+                    group=action.group,
+                    outcome="skipped",
+                    jira_key=action.jira_key,
+                    detail=aborted,
+                )
+            )
+            continue
+        if dry_run:
+            report.outcomes.append(
+                PushOutcome(
+                    issue_id=action.issue_id,
+                    group=action.group,
+                    outcome="would-create" if action.action == "create" else "would-finish",
+                    jira_key=action.jira_key,
+                )
+            )
+            continue
+        if writer is None:
+            raise ValueError("writer is required when dry_run is False")
+        row = by_id[action.issue_id]
+        try:
+            if action.action == "create":
+                if action.group in failed_groups:
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="error",
+                            detail=failed_groups[action.group],
+                        )
+                    )
+                    continue
+                try:
+                    epic_key = await _resolve_epic(action.group, known, writer, settings)
+                except JiraSyncUnavailable:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    detail = str(exc)[:200]
+                    failed_groups[action.group] = detail
+                    logger.warning("Failed to resolve Epic for group %s: %s", action.group, detail)
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="error",
+                            detail=detail,
+                        )
+                    )
+                    continue
+
+                t_label = issue_label(settings.label_prefix, action.issue_id)
+                matches = await writer.find_by_label(t_label)
+                if len(matches) > 1:
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="error",
+                            detail=f"ambiguous: {', '.join(matches)}"[:200],
+                        )
+                    )
+                    continue
+                if len(matches) == 1:
+                    task_key = matches[0]
+                    outcome_kind: Literal["created", "linked-existing"] = "linked-existing"
+                else:
+                    body = (await service.get_issue(action.issue_id) or {}).get("body", "")
+                    task_key = await writer.create(
+                        issue_type=settings.task_issue_type,
+                        summary=_task_summary(row),
+                        description=_task_description(row, body),
+                        labels=[t_label],
+                        parent_key=epic_key,
+                    )
+                    outcome_kind = "created"
+                await service.link_issue(
+                    action.issue_id,
+                    IssueLinkedPayload(key=task_key, parent_key=epic_key, group=action.group),
+                    actor,
+                )
+                report.epics[action.group] = epic_key
+                report.outcomes.append(
+                    PushOutcome(
+                        issue_id=action.issue_id,
+                        group=action.group,
+                        outcome=outcome_kind,
+                        jira_key=task_key,
+                    )
+                )
+            elif action.action == "finish" and action.jira_key is not None:
+                statuses = (
+                    (settings.superseded_statuses or settings.done_statuses)
+                    if action.status == "superseded"
+                    else settings.done_statuses
+                )
+                reached = await writer.finish(action.jira_key, statuses, _finish_comment(row))
+                if reached is None:
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="error",
+                            jira_key=action.jira_key,
+                            detail=f"no matching transition (tried: {', '.join(statuses)})"[:200],
+                        )
+                    )
+                else:
+                    link_group = (row.get("jira") or {}).get("group") or action.group
+                    await service.link_issue(
+                        action.issue_id,
+                        IssueLinkedPayload(
+                            key=action.jira_key,
+                            parent_key=action.parent_key,
+                            group=link_group,
+                            done=True,
+                        ),
+                        actor,
+                    )
+                    report.outcomes.append(
+                        PushOutcome(
+                            issue_id=action.issue_id,
+                            group=action.group,
+                            outcome="finished",
+                            jira_key=action.jira_key,
+                            detail=reached,
+                        )
+                    )
+        except JiraSyncUnavailable as exc:
+            detail = str(exc)[:200]
+            aborted = detail
+            logger.warning("Jira sync unavailable while processing %s: %s", action.issue_id, detail)
+            report.outcomes.append(
+                PushOutcome(
+                    issue_id=action.issue_id,
+                    group=action.group,
+                    outcome="error",
+                    jira_key=action.jira_key,
+                    detail=detail,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            detail = str(exc)[:200]
+            logger.warning("Jira sync failed for %s: %s", action.issue_id, detail)
+            report.outcomes.append(
+                PushOutcome(
+                    issue_id=action.issue_id,
+                    group=action.group,
+                    outcome="error",
+                    jira_key=action.jira_key,
+                    detail=detail,
+                )
+            )
+    return report
