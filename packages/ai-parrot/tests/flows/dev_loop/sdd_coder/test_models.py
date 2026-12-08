@@ -683,3 +683,15 @@ def test_strong_model_identity_effort():
     assert ident.effort == "high"
     with pytest.raises(ValidationError):
         StrongModelIdentity(canonical_model="x", backend="codex", model="m", bogus=1)
+
+
+def test_standard_seat_unavailable_is_a_known_error_code():
+    """FEAT-987: the code is in both closed sets."""
+    assert "standard_seat_unavailable" in ERROR_CODES
+    assert "standard_seat_unavailable" in COMPLEXITY_ERROR_CODES
+
+
+def test_complexity_block_accepts_standard_seat_unavailable():
+    """FEAT-987: a routing block may carry the new code."""
+    block = ComplexityBlock(task_id="TASK-1", code="standard_seat_unavailable", message="no plain seat")
+    assert block.code == "standard_seat_unavailable"
