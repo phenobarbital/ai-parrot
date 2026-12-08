@@ -141,7 +141,7 @@ id, backend, or provider key appears in Python or in either the
 | `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — | plain |
 | `minimax` | mcp | `nova` | `minimax.minimax-m2.5` | — | plain |
 | `gemini` | mcp | `google-compat` | `gemini-3.6-flash` | — | plain |
-| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | `gpt-5.3-codex` | plain |
+| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | — | plain |
 | `gpt-5.6-terra` | mcp | `codex` | `gpt-5.6-terra` | — | plain |
 | `haiku` | native | — | `haiku` | — | plain |
 | `sonnet` | native | — | `sonnet` | — | plain |
@@ -297,8 +297,6 @@ encounters a strong-only roster.
 
 ### Scoring system
 
-### Scoring system
-
 Five signal families, each rated 0–2 points (inclusive at thresholds):
 
 | Signal | 0 points | 1 point | 2 points | Notes |
@@ -364,15 +362,15 @@ this feature landed; `SddCoderToolkit.__init__` never had a `policy` kwarg, so t
 shape was inert. Superseded by the `complexity:` block above.
 
 **Operator responsibility**: An operator may maintain a local identity mapping that
-connects the canonical candidate (e.g., `sonnet-5`) to the exact provider model ID
+connects the canonical candidate (e.g., `opus-4`) to the exact provider model ID
 deployed in their environment. Example mapping (operator-maintained, not in spec):
 
 ```
-canonical: sonnet-5       → deployed: Claude-Sonnet-5-20260916
-canonical: gpt-5.6-terra  → deployed: gpt-5.6-terra-2025-09
+canonical: opus-4       → deployed: opus
+canonical: gpt-5.6-sol  → deployed: gpt-5.6-sol
 ```
 
-**Important**: Never silently equate `sonnet`, `haiku` or other aliases with `sonnet-5`.
+**Important**: A seat matches only by the exact `(backend, model)` pair listed.
 The candidate names are fixed by policy; aliases are not validated as equivalents.
 If an operator's environment does not have an exact match for a canonical candidate,
 that candidate is unavailable and tasks remain blocked (no silent degradation).
