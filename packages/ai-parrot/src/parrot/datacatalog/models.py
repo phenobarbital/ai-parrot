@@ -74,10 +74,7 @@ class CatalogEntry(BaseModel):
         if re.fullmatch(r"^[a-z][a-z0-9_-]{0,62}$", self.name) is None:
             raise ValueError("Catalog entry name must be a lowercase identifier without dots")
 
-        if (
-            self.connection_env is not None
-            and re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", self.connection_env) is None
-        ):
+        if self.connection_env is not None and re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", self.connection_env) is None:
             raise ValueError("connection_env must be an uppercase environment variable name")
 
         if getattr(self.payload, "dsn", None) is not None or getattr(self.payload, "credentials", None) is not None:

@@ -129,9 +129,4 @@ def test_no_catalog_denies_trusted_passes() -> None:
     assert TRUSTED_INTERNAL is TRUSTED_INTERNAL
     assert TRUSTED_INTERNAL is not object()
     assert issubclass(CatalogAccessDenied, PermissionError)
-    assert (
-        Confidentiality.PUBLIC
-        < Confidentiality.INTERNAL
-        < Confidentiality.CONFIDENTIAL
-        < Confidentiality.RESTRICTED
-    )
+    assert Confidentiality.PUBLIC < Confidentiality.INTERNAL < Confidentiality.CONFIDENTIAL < Confidentiality.RESTRICTED
