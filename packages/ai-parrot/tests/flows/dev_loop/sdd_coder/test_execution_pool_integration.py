@@ -1411,8 +1411,9 @@ def test_single_retry_capable_strong_seat_is_reported(tmp_path: Path) -> None:
     """FEAT-588 AC-1: a native strong seat cannot provide an MCP retry."""
     mcp_seat = RosterSeat(label="mcp-strong", backend="codex", model="gpt-5.6-terra")
     native_seat = RosterSeat(label="native-strong", kind="native", model="haiku")
+    plain_seat = RosterSeat(label="plain", backend="nova", model="qwen")
     roster = RosterConfig(
-        seats=[mcp_seat, native_seat],
+        seats=[mcp_seat, native_seat, plain_seat],
         complexity=ComplexityPolicy(
             strong_models=(
                 StrongModelIdentity(canonical_model="terra", backend="codex", model="gpt-5.6-terra"),
@@ -1433,6 +1434,7 @@ def test_two_mcp_strong_seats_produce_no_warning(tmp_path: Path) -> None:
         seats=[
             RosterSeat(label="mcp-one", backend="codex", model="gpt-5.6-terra"),
             RosterSeat(label="mcp-two", backend="codex", model="gpt-5.6-luna"),
+            RosterSeat(label="plain", backend="nova", model="qwen"),
         ],
         complexity=ComplexityPolicy(
             strong_models=(
@@ -1443,3 +1445,45 @@ def test_two_mcp_strong_seats_produce_no_warning(tmp_path: Path) -> None:
     )
 
     assert _pool_for_roster_warning(tmp_path, roster).view().roster_warnings == []
+
+
+def test_only_strong_seats_produce_standard_warning(tmp_path: Path) -> None:
+    """FEAT-987 AC9: a roster with no plain seat warns that standard tasks will block."""
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="mcp-one", backend="codex", model="gpt-5.6-terra"),
+            RosterSeat(label="mcp-two", backend="codex", model="gpt-5.6-luna"),
+        ],
+        complexity=ComplexityPolicy(
+            strong_models=(
+                StrongModelIdentity(canonical_model="terra", backend="codex", model="gpt-5.6-terra"),
+                StrongModelIdentity(canonical_model="luna", backend="codex", model="gpt-5.6-luna"),
+            )
+        ),
+    )
+
+    view = _pool_for_roster_warning(tmp_path, roster).view()
+
+    assert "Roster has only strong seats; every standard task will block at admission." in view.roster_warnings
+    assert len(view.roster_warnings) == 1
+
+
+def test_plain_seat_suppresses_standard_warning(tmp_path: Path) -> None:
+    """FEAT-987 AC9: one plain seat is enough to suppress the warning."""
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="mcp-one", backend="codex", model="gpt-5.6-terra"),
+            RosterSeat(label="mcp-two", backend="codex", model="gpt-5.6-luna"),
+            RosterSeat(label="plain", backend="nova", model="qwen"),
+        ],
+        complexity=ComplexityPolicy(
+            strong_models=(
+                StrongModelIdentity(canonical_model="terra", backend="codex", model="gpt-5.6-terra"),
+                StrongModelIdentity(canonical_model="luna", backend="codex", model="gpt-5.6-luna"),
+            )
+        ),
+    )
+
+    view = _pool_for_roster_warning(tmp_path, roster).view()
+
+    assert "Roster has only strong seats; every standard task will block at admission." not in view.roster_warnings

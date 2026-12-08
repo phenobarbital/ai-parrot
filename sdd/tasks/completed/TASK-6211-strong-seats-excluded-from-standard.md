@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-987 — Strong models are strong-only in the sdd-coder roster
 **Spec**: `sdd/specs/strong-only-seats.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -320,10 +320,15 @@ See the blueprint blocks for `test_roster.py`; the three `FILL IN` tests must ea
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6211
+- Feature: strong-only-seats
+- Implementation SHA: e16aacd81f47af0f7a45aaad1b6dd8a14b9d1eb6
+- Closed at (UTC): 2026-12-08T01:02:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 413.5s · Tokens: n/a |

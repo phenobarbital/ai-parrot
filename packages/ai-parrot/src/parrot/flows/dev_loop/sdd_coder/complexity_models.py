@@ -300,10 +300,11 @@ COMPLEXITY_ERROR_CODES: frozenset[str] = frozenset(
         "complexity_contract_invalid",
         "complexity_plan_stale",
         "complex_model_unavailable",
+        "standard_seat_unavailable",
         "complexity_audit_failed",
     }
 )
-"""The four complexity-specific error codes (spec §2). Mirrored into
+"""The five complexity-specific error codes (spec §2). Mirrored into
 `sdd_coder.models.ERROR_CODES` (the closed set for `CoderError.code`); kept
 local here, rather than imported back from `models.py`, because `models.py`
 imports from this module and a reverse import would create a cycle.
