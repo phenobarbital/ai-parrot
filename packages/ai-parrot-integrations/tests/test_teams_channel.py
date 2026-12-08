@@ -491,6 +491,27 @@ async def test_on_turn_replaces_clicked_card() -> None:
 
 
 @pytest.mark.asyncio
+async def test_on_turn_terminal_without_record_still_closes_card() -> None:
+    """A terminal verdict replaces the clicked card even when no sent record exists."""
+    channel = _make_channel(redis=_make_redis())
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    value = {"hitl": True, "interaction_id": "itr-norecord", "delivery_id": "del-1", "value": "approve"}
+    turn_ctx = _make_turn_context(value=value, reply_to_id="clicked-activity-1")
+
+    with patch.object(channel._messenger, "capture_reference", new=AsyncMock()):
+        await channel.on_turn(turn_ctx)
+
+    turn_ctx.update_activity.assert_awaited_once()
+    assert turn_ctx.update_activity.await_args.args[0].id == "clicked-activity-1"
+    turn_ctx.send_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_on_turn_ignored_response_leaves_card() -> None:
     """callback returns None: no `update_activity`, the "not recorded" text is sent."""
     redis = _make_redis()

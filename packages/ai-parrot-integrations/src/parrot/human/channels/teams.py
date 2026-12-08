@@ -412,42 +412,34 @@ class TeamsHumanChannel(HumanChannel):
         if not (isinstance(reply_to_id, str) and reply_to_id):
             return False
         record = await self._sent_store.get(interaction_id, delivery_id)
-        if record is None:
-            if verdict.is_terminal:
-                self.logger.warning(
-                    "No sent record for terminal verdict on interaction %r "
-                    "(delivery %r); falling back to a text acknowledgment.",
-                    interaction_id,
-                    delivery_id,
-                )
-            # A non-terminal verdict without a record must not touch the card.
+        if record is None and not verdict.is_terminal:
+            # A terminal update already removed the record: never overwrite the final card.
             return False
-        card = self._renderer.render_resolved(
-            interaction_id,
-            verdict,
-            question=record.get("question"),
-            respondent=respondent_name or respondent,
-            decided_at=decided_at,
-        )
-        update = Activity(
-            id=reply_to_id,
-            type=ActivityTypes.message,
-            attachments=[CardFactory.adaptive_card(card)],
-        )
         try:
+            card = self._renderer.render_resolved(
+                interaction_id,
+                verdict,
+                question=(record or {}).get("question"),
+                respondent=respondent_name or respondent,
+                decided_at=decided_at,
+            )
+            update = Activity(
+                id=reply_to_id,
+                type=ActivityTypes.message,
+                attachments=[CardFactory.adaptive_card(card)],
+            )
             await turn_context.update_activity(update)
         except Exception:  # noqa: BLE001
             self.logger.exception(
-                "update_activity failed for interaction %r; falling back to a text acknowledgment.",
+                "Card replacement failed for interaction %r; falling back to a text acknowledgment.",
                 interaction_id,
             )
             return False
         if verdict.is_terminal:
             # Delete the per-delivery record only after the terminal card is on
             # screen, so a failed replacement stays retryable by lifecycle calls.
-            # The manager's own terminal pass (update_interaction) then finds no
-            # record for this delivery and skips it; the legacy latest-send record
-            # is intentionally kept for those other lifecycle calls.
+            # The legacy latest-send record is kept, so SentActivityStore.get may
+            # still fall back to it for this delivery.
             await self._sent_store.delete(interaction_id, delivery_id)
         # RECORDED/ESCALATED keep the record so the final result can replace it.
         return True
