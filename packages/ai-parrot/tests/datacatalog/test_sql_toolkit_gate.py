@@ -627,3 +627,18 @@ async def test_prompt_discovery_and_system_prompt_respect_catalog() -> None:
     )
     assert "public.orders" in prompt
     assert "public.secret" not in prompt
+
+
+async def test_discovery_does_not_match_case_variant_relations() -> None:
+    """A quoted mixed-case relation is a different table and stays hidden."""
+    catalog = await _make_catalog(_table_entry("orders", "public.orders"))
+    toolkit = SQLToolkit(
+        dsn="postgresql://unused", allowed_schemas=["public"], primary_schema="public", data_catalog=catalog
+    )
+    introspect_mock = AsyncMock(return_value=_meta("public", "Orders"))
+    toolkit._introspect_table_full = introspect_mock  # type: ignore[method-assign]
+    toolkit._search_in_database = AsyncMock(return_value=[_meta("public", "Orders")])  # type: ignore[method-assign]
+
+    assert await toolkit.describe_table("public", '"Orders"') is None
+    introspect_mock.assert_not_awaited()
+    assert await toolkit.search_schema("orders") == []

@@ -182,7 +182,11 @@ class SQLToolkit(DatabaseToolkit):
         return tree.sql(dialect=dialect) if changed else sql
 
     async def _allowed_catalog_tables(self) -> Optional[set[str]]:
-        """Return visible ``schema.table`` keys for this connection, or ``None`` when trusted."""
+        """Return visible ``schema.table`` keys for this connection, or ``None`` when trusted.
+
+        Keys are lower case and callers compare real object names exactly: a quoted mixed-case
+        relation such as ``public."Orders"`` is a different table and is never matched.
+        """
         view = await self._catalog_view()
         if view is None:
             return None
@@ -286,9 +290,7 @@ class SQLToolkit(DatabaseToolkit):
                 merged[key] = m
 
         if allowed_tables is not None:
-            merged = {
-                key: meta for key, meta in merged.items() if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables
-            }
+            merged = {key: meta for key, meta in merged.items() if f"{meta.schema}.{meta.tablename}" in allowed_tables}
 
         if not merged:
             return []
@@ -335,7 +337,7 @@ class SQLToolkit(DatabaseToolkit):
         if allowed_tables is not None:
             norm_schema = schema.strip().strip('"')
             norm_table = table.strip().strip('"')
-            if f"{norm_schema}.{norm_table}".lower() not in allowed_tables:
+            if f"{norm_schema}.{norm_table}" not in allowed_tables:
                 return None
 
         if self.cache_partition is not None:
@@ -345,18 +347,14 @@ class SQLToolkit(DatabaseToolkit):
                 required=Completeness.FULL,
             )
             if cached is not None:
-                if allowed_tables is not None and f"{cached.schema}.{cached.tablename}".lower() not in allowed_tables:
+                if allowed_tables is not None and f"{cached.schema}.{cached.tablename}" not in allowed_tables:
                     return None
                 return cached
 
         meta = await self._introspect_table_full(schema, table)
         if meta is not None and self.cache_partition is not None:
             await self.cache_partition.store_table_metadata(meta)
-        if (
-            meta is not None
-            and allowed_tables is not None
-            and f"{meta.schema}.{meta.tablename}".lower() not in allowed_tables
-        ):
+        if meta is not None and allowed_tables is not None and f"{meta.schema}.{meta.tablename}" not in allowed_tables:
             return None
         return meta
 
@@ -412,7 +410,7 @@ class SQLToolkit(DatabaseToolkit):
                     resolved.append(full)
 
         if allowed_tables is not None:
-            resolved = [meta for meta in resolved if f"{meta.schema}.{meta.tablename}".lower() in allowed_tables]
+            resolved = [meta for meta in resolved if f"{meta.schema}.{meta.tablename}" in allowed_tables]
 
         if not resolved:
             return (
@@ -448,7 +446,7 @@ class SQLToolkit(DatabaseToolkit):
                     ref_column = fk.get("ref_column")
                     if not (column and ref_schema and ref_table and ref_column):
                         continue
-                    if allowed_tables is not None and f"{ref_schema}.{ref_table}".lower() not in allowed_tables:
+                    if allowed_tables is not None and f"{ref_schema}.{ref_table}" not in allowed_tables:
                         continue
                     join_path_lines.append(
                         f"JOIN PATHS: {meta.schema}.{meta.tablename}.{column} -> "
