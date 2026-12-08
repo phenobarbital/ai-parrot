@@ -42,7 +42,7 @@
       "feature_id": "FEAT-993",
       "feature": "hitl-update-adaptive-cards",
       "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -50,8 +50,9 @@
       "parallelism_notes": "Independent channel contract; owns models, base channel, lazy package exports and its new contract tests. No shared external resource.",
       "assigned_to": null,
       "started_at": "2026-12-08T19:09:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6252-hitl-prompt-state-contract.md"
+      "completed_at": "2026-12-08T19:18:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6252-hitl-prompt-state-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6253",

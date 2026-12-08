@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-993 — Update Sent HITL Adaptive Cards in Teams
 **Spec**: `sdd/specs/hitl-update-adaptive-cards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -382,4 +382,15 @@ Use the per-file test blueprints and scope cases above. Keep existing regression
 
 ## Completion Note
 
-Pending; written by the finalization command after implementation and validation.
+
+- Task: TASK-6252
+- Feature: hitl-update-adaptive-cards
+- Implementation SHA: 29acec74f80105e3f740d0de39709cad5af7df46
+- Closed at (UTC): 2026-12-08T19:18:00+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 116.0s · Tokens: 313694/3898 |
