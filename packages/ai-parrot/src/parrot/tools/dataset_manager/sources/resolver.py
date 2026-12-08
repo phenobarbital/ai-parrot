@@ -35,6 +35,8 @@ import sqlglot
 from sqlglot import exp
 from pydantic import BaseModel, Field
 
+from parrot.utils.sql_cte import is_cte_reference
+
 
 class ReadOnlyViolation(Exception):
     """Raised when a SQL statement is not read-only (DML/DDL detected).
@@ -103,12 +105,9 @@ def physical_tables(sql: str, dialect: str) -> set[str]:
             "only SELECT/UNION/SUBQUERY/WITH are allowed"
         )
 
-    # Collect CTE alias names so we can exclude them from physical tables.
-    cte_names: set[str] = {c.alias_or_name for c in tree.find_all(exp.CTE)}
-
     tables: set[str] = set()
     for t in tree.find_all(exp.Table):
-        if t.name in cte_names:
+        if is_cte_reference(t, dialect):
             continue
         # Build a qualified name: catalog.schema.table, schema.table, or table.
         parts = [p for p in (t.catalog, t.db, t.name) if p]

@@ -14,6 +14,7 @@ from sqlglot import exp
 
 from parrot.auth.rls_registry import RlsPredicate
 from parrot.tools.dataset_manager.sources.resolver import ReadOnlyViolation, physical_tables
+from parrot.utils.sql_cte import FOLDING_DIALECTS, is_cte_reference
 from parrot.tools.dataset_manager.sources.rls import inject_rls_sql
 
 from .caller import CallerScope, ClearanceResolver, current_caller
@@ -124,8 +125,6 @@ _SAFE_FUNCTIONS = frozenset(
     }
 )
 
-_FOLDING_DIALECTS = frozenset({"postgres", "redshift"})
-
 # T-SQL needs no statement separator, and sqlglot reads these trailing statements as table aliases.
 _TSQL_STATEMENT_WORDS = frozenset(
     {"checkpoint", "commit", "dbcc", "exec", "execute", "kill", "reconfigure", "revert", "rollback", "shutdown", "waitfor"}
@@ -137,33 +136,10 @@ def _resolved_identifier(node: exp.Expression | None, dialect: str) -> str | Non
     if node is None:
         return ""
     name = node.name
-    case_preserved = bool(node.args.get("quoted")) or dialect not in _FOLDING_DIALECTS
+    case_preserved = bool(node.args.get("quoted")) or dialect not in FOLDING_DIALECTS
     if case_preserved and name != name.lower():
         return None
     return name.lower()
-
-
-def _is_cte_reference(table: exp.Table, name: str, dialect: str) -> bool:
-    """True when an unqualified table name refers to a CTE that is in scope at that point."""
-
-    def _defines(ctes: list[exp.Expression]) -> bool:
-        return any(_resolved_identifier(cte.args["alias"].this, dialect) == name for cte in ctes)
-
-    node: exp.Expression = table
-    parent = node.parent
-    while parent is not None:
-        if isinstance(parent, exp.With):
-            # Inside a CTE body only earlier CTEs are visible (and itself when RECURSIVE).
-            ctes = parent.expressions
-            index = next(position for position, cte in enumerate(ctes) if cte is node)
-            if _defines(ctes[: index + 1] if parent.args.get("recursive") else ctes[:index]):
-                return True
-        else:
-            clause = next((value for value in parent.args.values() if isinstance(value, exp.With)), None)
-            if clause is not None and clause is not node and _defines(clause.expressions):
-                return True
-        node, parent = parent, parent.parent
-    return False
 
 
 def _referenced_tables(sql: str, dialect: str) -> set[str]:
@@ -220,8 +196,7 @@ def _referenced_tables(sql: str, dialect: str) -> set[str]:
         parts = [_resolved_identifier(table.args.get(key), dialect) for key in ("catalog", "db", "this")]
         if any(part is None or "." in part for part in parts):
             raise CatalogAccessDenied("SQL denied by data catalog: query references an unauthorized table")
-        catalog_name, schema, name = parts
-        if not schema and not catalog_name and _is_cte_reference(table, name, dialect):
+        if is_cte_reference(table, dialect):
             continue
         tables.add(".".join(part for part in parts if part))
     return tables
@@ -288,7 +263,7 @@ class DataCatalog:
         if self._slug_key_cache is not None and self._slug_key_cache[0] > now:
             return self._slug_key_cache[1], self._slug_key_cache[2]
 
-        rows = await self.store.list(tenants=None, grant=None, include_inactive=True)
+        rows = await self.store.list(tenants=None, grant=None, include_inactive=True, guards_only=True)
         keys = frozenset((row.source_tenant, row.payload.slug) for row in rows if row.payload.kind == "query_slug")
         shared = frozenset(
             (_normalize_driver(row.payload.driver), row.connection_env, row.payload.table.lower(), row.tenant_key)

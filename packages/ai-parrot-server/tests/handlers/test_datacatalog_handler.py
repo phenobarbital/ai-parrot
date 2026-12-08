@@ -132,8 +132,11 @@ class _RecordingStore:
         tenants: Any,
         grant: CatalogGrant | None = None,
         include_inactive: bool = False,
+        guards_only: bool = False,
     ) -> list[CatalogEntry]:
-        return await self.inner.list(tenants=tenants, grant=grant, include_inactive=include_inactive)
+        return await self.inner.list(
+            tenants=tenants, grant=grant, include_inactive=include_inactive, guards_only=guards_only
+        )
 
     async def save(
         self,

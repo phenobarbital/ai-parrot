@@ -256,6 +256,7 @@ class PgCatalogStore:
         tenants: Iterable[str] | None,
         grant: CatalogGrant | None = None,
         include_inactive: bool = False,
+        guards_only: bool = False,
     ) -> list[CatalogEntry]:
         """Select globals and allowed namespaces with bound ``ANY`` predicates.
 
@@ -269,6 +270,9 @@ class PgCatalogStore:
 
         if not include_inactive:
             clauses.append("is_active IS TRUE")
+
+        if guards_only:
+            clauses.append("(kind = 'query_slug' OR (tenant IS NULL AND tenant_key IS NOT NULL))")
 
         if tenants is not None:
             params.append(list(tenants))

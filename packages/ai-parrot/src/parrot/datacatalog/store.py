@@ -27,9 +27,13 @@ class CatalogStore(Protocol):
         tenants: Iterable[str] | None,
         grant: CatalogGrant | None = None,
         include_inactive: bool = False,
+        guards_only: bool = False,
     ) -> list[CatalogEntry]:
         """Global entries plus the entries of ``tenants`` (``None`` = every tenant, superuser
-        listing only), filtered by ``grant`` in the store. No clearance filtering here."""
+        listing only), filtered by ``grant`` in the store. No clearance filtering here.
+
+        ``guards_only`` keeps only rows that restrict access to other entries: query slugs and
+        shared rows with a tenant filter."""
         ...
 
     async def save(
@@ -79,6 +83,7 @@ class InMemoryCatalogStore:
         tenants: Iterable[str] | None,
         grant: CatalogGrant | None = None,
         include_inactive: bool = False,
+        guards_only: bool = False,
     ) -> list[CatalogEntry]:
         """Apply namespace, grant, and active filters without clearance decisions."""
         allowed_tenants = None if tenants is None else set(tenants)
@@ -89,6 +94,10 @@ class InMemoryCatalogStore:
             if allowed_tenants is not None and stored.tenant is not None and stored.tenant not in allowed_tenants:
                 continue
             if grant is not None and not grant.matches(stored):
+                continue
+            if guards_only and not (
+                stored.payload.kind == "query_slug" or (stored.tenant is None and stored.tenant_key is not None)
+            ):
                 continue
             matched.append(stored)
         matched.sort(key=lambda item: (item.name, item.tenant is not None, item.tenant or "", item.entry_id or ""))
