@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.sdd.close_resolved_issues import _task_file, close_resolved_issues, collect_links
+from scripts.sdd.close_resolved_issues import IndexReadError, _task_file, close_resolved_issues, collect_links, main
 
 ISSUE_A = "issue:aaaaaaaaaaaa"
 ISSUE_B = "issue:bbbbbbbbbbbb"
@@ -228,3 +228,54 @@ def test_resolve_issues_dry_run_on_brief_worktree(tmp_path: Path) -> None:
     assert outcomes[ISSUE_B].outcome == "skipped"
     assert "files" in outcomes[ISSUE_B].detail
     assert ledger.closed == []
+
+
+def _run_main(worktree: Path, index: str) -> int:
+    return main(["--worktree", str(worktree), "--index", index, "--base", "HEAD", "--dry-run"])
+
+
+def test_main_refuses_missing_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = _run_main(tmp_path, "sdd/briefs/missing.index.json")
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("close_resolved_issues: cannot read index ")
+    assert str(tmp_path.resolve() / "sdd/briefs/missing.index.json") in lines[0]
+
+
+def test_main_refuses_malformed_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path / INDEX, '{"tasks": [')
+    rc = _run_main(tmp_path, INDEX)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("close_resolved_issues: cannot read index ")
+
+
+def test_main_refuses_non_object_index(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path / INDEX, "[]")
+    rc = _run_main(tmp_path, INDEX)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 1
+    assert "expected a JSON object, got list" in lines[0]
+
+
+def test_close_resolved_issues_raises_index_read_error(tmp_path: Path) -> None:
+    with pytest.raises(IndexReadError) as error:
+        close_resolved_issues(
+            worktree=tmp_path,
+            index_path=Path("sdd/missing.json"),
+            base="HEAD",
+            dry_run=True,
+        )
+
+    assert isinstance(error.value, ValueError)
+    assert error.value.path == tmp_path / "sdd/missing.json"
+    assert isinstance(error.value.__cause__, FileNotFoundError)
