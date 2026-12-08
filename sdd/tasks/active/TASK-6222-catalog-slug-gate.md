@@ -128,6 +128,14 @@ verified current source `packages/ai-parrot-tools/src/parrot_tools/querysource/c
     {
       "path": "packages/ai-parrot-tools/tests/querysource/test_data_catalog_gate.py",
       "action": "CREATE"
+    },
+    {
+      "path": "packages/ai-parrot-tools/tests/querysource/test_catalog.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-tools/tests/querysource/test_catalog_tenant.py",
+      "action": "MODIFY"
     }
   ],
   "contract_symbols": [
