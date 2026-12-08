@@ -3862,8 +3862,7 @@ def _render_jira_push(report: Any) -> str:
     counts = Counter(outcome.outcome for outcome in report.outcomes)
     lines = [
         (
-            f"{outcome.outcome}  {outcome.issue_id}  {outcome.group}  "
-            f"{outcome.jira_key or '-'}  {outcome.detail}"
+            f"{outcome.outcome}  {outcome.issue_id}  {outcome.group}  " f"{outcome.jira_key or '-'}  {outcome.detail}"
         ).rstrip()
         for outcome in report.outcomes
     ]
@@ -3893,9 +3892,7 @@ def ledger_jira_push(
     except SddConfigError as exc:
         raise click.ClickException(str(exc)) from exc
     if settings is None:
-        raise click.ClickException(
-            'sdd/config.json has no "jira" block (FEAT-986); add {"jira": {"project": "<KEY>"}}'
-        )
+        raise click.ClickException('sdd/config.json has no "jira" block (FEAT-986); add {"jira": {"project": "<KEY>"}}')
     try:
         writer = None if dry_run else build_writer(settings)
     except JiraSyncUnavailable as exc:
@@ -3947,8 +3944,7 @@ def ledger_jira_status(features: tuple[str, ...], as_json: bool) -> None:
         for group, counts in groups.items()
     ]
     totals = {
-        name: sum(counts[name] for counts in groups.values())
-        for name in ("linked", "unlinked", "pending_finish")
+        name: sum(counts[name] for counts in groups.values()) for name in ("linked", "unlinked", "pending_finish")
     }
     lines.append(
         f"Totals: linked {totals['linked']}, unlinked {totals['unlinked']}, "
