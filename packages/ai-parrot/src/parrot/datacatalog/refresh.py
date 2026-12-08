@@ -29,7 +29,13 @@ async def refresh_metadata(entry: CatalogEntry, *, tenant: str | None = None) ->
         registered = manager.get_dataset_entry(names[0])
         if registered is None or registered.source is None:
             raise ValueError("The catalog source is unavailable")
-        columns = await registered.source.prefetch_schema()
+        try:
+            columns = await registered.source.prefetch_schema()
+        except Exception:  # noqa: BLE001 - driver errors can quote the DSN
+            raise ValueError("The catalog source schema could not be read") from None
+        # Query-slug sources swallow failures and return {}; saving that would erase a good snapshot.
+        if not columns:
+            raise ValueError("The catalog source schema could not be read")
         return {"columns": columns, "kind": descriptor.kind, "source": descriptor.name}
     finally:
         await manager.cleanup()

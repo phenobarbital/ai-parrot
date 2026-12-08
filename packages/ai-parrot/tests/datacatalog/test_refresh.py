@@ -97,3 +97,19 @@ async def test_refresh_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="source is unavailable"):
         await refresh_metadata(_entry())
     missing_manager.cleanup.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_schema_is_a_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Driver errors and silently empty schemas both fail without leaking their message."""
+    for outcome in ({"side_effect": ConnectionError("postgresql://user:password@db")}, {"return_value": {}}):
+        source = MagicMock()
+        source.prefetch_schema = AsyncMock(**outcome)
+        manager = _manager(names=["sales"], registered=MagicMock(source=source))
+        monkeypatch.setitem(refresh_metadata.__globals__, "DatasetManager", MagicMock(return_value=manager))
+
+        with pytest.raises(ValueError, match="could not be read") as raised:
+            await refresh_metadata(_entry())
+
+        assert "password" not in str(raised.value)
+        manager.cleanup.assert_awaited_once_with()
