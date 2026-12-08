@@ -111,9 +111,10 @@ widen it.
   `filter_options` and `qry_options` are refused.
 - **Raw SQL elsewhere.** The `database_query` tool is gated like the toolkit, so it needs `data_catalog=`.
   `NavigatorToolkit` bypasses the catalog; its raw SQL tool is exposed only with `allow_raw_sql=True`.
-- **Who the caller is.** The agent chat, agent talk and A2UI POST handlers bind the authenticated user for the
-  request. Other entry points (A2A, OpenAI-compatible, streaming and voice handlers, MCP HTTP mounts) pass no
-  user to the catalog, so their callers see `public` entries only.
+- **Who the caller is.** Chat, agent talk, A2UI, streaming (SSE, NDJSON, chunked, WebSocket), knowledge, voice
+  note, crew and studio handlers bind the signed-in user for the request. Channels without a server-verified
+  user see `public` entries only, by design: the OpenAI-compatible API (one shared bearer token), A2A (the
+  identity is asserted by the client), MCP HTTP mounts and background services.
 - **Hard-cut migration.** Catalog-gated QuerySource, SQL, DatabaseQuery, and DatasetManager paths deny data
   unless a matching active catalog entry exists. Provision entries before enabling an agent grant; there is
   no SQL migration bypass.
