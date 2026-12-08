@@ -39,7 +39,7 @@ an `AbstractBot`.
 - [`parrot.handlers.infographic`](ref:parrot.handlers.infographic) — `InfographicTalk(AgentTalk)`: infographic generation, templates, themes, render jobs.
 - [`parrot.handlers.crew`](ref:parrot.handlers.crew) — `CrewHandler`, `CrewExecutionHandler`, `CrewExecutionHistoryHandler`, `CrewToolCatalogHandler`, `CrewSpecialNodeCatalogHandler`.
 - [`parrot.handlers.studio`](ref:parrot.handlers.studio) — Agent Studio route registration: `setup_studio_routes`, `STUDIO_PREFIX`.
-- [`parrot.handlers.scope`](ref:parrot.handlers.scope) — `RequestScope`, `ScopeResolver`, `SessionScopeResolver`, `get_scope_resolver`, `resolve_request_tenant`.
+- [`parrot.handlers.scope`](ref:parrot.handlers.scope) — `RequestScope`, `ScopeResolver`, `SessionScopeResolver`, `get_scope_resolver`, `resolve_request_tenant`, `scope_grants`, `scope_grants_read`.
 - `parrot.server` — distribution metadata only (`__version__`).
 
 Key `BotManager` methods (all verified in `manager/manager.py`):
@@ -169,6 +169,26 @@ returned; `AgentAccessDenied` propagates.
 - `resolve_request_tenant` returns `None` (global view) unless a host installed a resolver at `app["scope_resolver"]` (legacy key `app["ui_surfaces_scope_resolver"]`). Denials (`web.HTTPException`) are re-raised; other resolver errors fall back to `None`.
 - The default `SessionScopeResolver` reads the navigator-auth session object and yields a tenant only when `programs` has exactly one entry.
 - `BotManager` itself keys crews as `"{tenant}:{name}"` with `"global"` as the default tenant.
+
+`RequestScope.tenants` is the immutable set of non-empty tenant memberships for
+read filters that explicitly opt in through `scope_grants_read`. Membership
+input is normalized to a `frozenset`; empty strings are dropped, while a
+string/bytes collection or a non-string member raises `TypeError`. Every
+non-empty `scope.tenant` belongs to this set; `tenant=None` and `tenant=""`
+add nothing and remain unchanged. A host resolver supplying only a non-empty
+`tenant` therefore gets a singleton set. The default `SessionScopeResolver`
+populates memberships from every non-empty string program while preserving
+its exactly-one-program rule for `tenant`. `scope_grants_read` first denies
+missing or non-member record tenants, even for superusers. Within the set,
+superusers bypass visibility; `may_administer` bypasses it only for
+`scope.tenant`. Otherwise tenant visibility grants, groups visibility requires
+an intersection, and private or unknown visibility denies; ownership is
+handled separately by callers. Writes and partition keys continue to use
+the single `tenant`, never an arbitrary member of `tenants`; existing
+`scope_grants`, UI surfaces, Studio and metrics keep their behavior. The
+membership set can feed the planned FEAT-442 active `TenantContext` by
+validating a selected tenant; it does not replace that context or introduce
+an active-tenant parameter.
 
 ### Scoped AgentTalk instances (FEAT-969)
 
