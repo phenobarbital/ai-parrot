@@ -11,9 +11,10 @@ It implements two capabilities that do not exist anywhere else in the repo:
    bootstrap again.
 
 2. **SentActivityStore** — Redis map
-   ``hitl:teams:sent:{interaction_id}`` that records
-   ``{conversation_reference, activity_id, recipient}`` for every sent
-   card.  Used by ``cancel_interaction`` (``update_activity``) and for
+   ``hitl:teams:sent:{interaction_id}`` for the latest card and
+   ``hitl:teams:sent:{interaction_id}:{delivery_id}`` for each delivery.
+   Records contain ``{conversation_reference, activity_id, recipient}``
+   plus the question when supplied. Used by card updates and for
    cross-worker stateless delivery.
 
 3. **ProactiveMessenger** — orchestrates the proactive 1:1:
@@ -162,8 +163,10 @@ _DEFAULT_SENT_TTL = 86_400 * 7  # 7 days (interactions expire well before this)
 class SentActivityStore:
     """Redis-backed map of sent HITL activities.
 
-    Keys: ``hitl:teams:sent:{interaction_id}`` → JSON dict with
-    ``{conversation_reference, activity_id, recipient}``.
+    Keys: ``hitl:teams:sent:{interaction_id}`` for the latest send and
+    ``hitl:teams:sent:{interaction_id}:{delivery_id}`` for one delivery.
+    Values are JSON dicts containing ``conversation_reference``,
+    ``activity_id``, ``recipient`` and, when supplied, ``question``.
 
     Used by ``cancel_interaction`` to call ``update_activity`` on the
     exact card that was sent, and by cross-worker deployments to look up
@@ -179,8 +182,10 @@ class SentActivityStore:
         self._ttl = ttl
         self.logger = logging.getLogger(__name__)
 
-    def _key(self, interaction_id: str) -> str:
-        return f"{_SENT_PREFIX}{interaction_id}"
+    def _key(self, interaction_id: str, delivery_id: Optional[str] = None) -> str:
+        """Return the legacy key or one delivery's key."""
+        key = f"{_SENT_PREFIX}{interaction_id}"
+        return f"{key}:{delivery_id}" if delivery_id is not None else key
 
     async def set(
         self,
@@ -188,14 +193,18 @@ class SentActivityStore:
         conversation_reference: ConversationReference,
         activity_id: str,
         recipient: str,
+        delivery_id: Optional[str] = None,
+        question: Optional[str] = None,
     ) -> None:
-        """Store the sent-activity metadata for an interaction.
+        """Store latest-send metadata and, when supplied, one delivery.
 
         Args:
             interaction_id: The HITL interaction UUID.
             conversation_reference: The conversation reference used to send.
             activity_id: The ``activity.id`` returned by the send call.
             recipient: The recipient email address.
+            delivery_id: Delivery attempt identifier for a recipient card.
+            question: Original interaction question, when available.
         """
         try:
             payload = {
@@ -203,26 +212,36 @@ class SentActivityStore:
                 "activity_id": activity_id,
                 "recipient": recipient,
             }
-            await self._redis.setex(
-                self._key(interaction_id), self._ttl, json.dumps(payload)
-            )
+            if question is not None:
+                payload["question"] = question
+            serialized = json.dumps(payload)
+            await self._redis.setex(self._key(interaction_id), self._ttl, serialized)
+            if delivery_id is not None:
+                await self._redis.setex(self._key(interaction_id, delivery_id), self._ttl, serialized)
         except Exception:  # noqa: BLE001
             self.logger.exception(
                 "Error storing sent activity for interaction %r", interaction_id
             )
 
-    async def get(self, interaction_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve the sent-activity metadata for an interaction.
+    async def get(
+        self, interaction_id: str, delivery_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Retrieve metadata for a delivery or the latest send.
 
         Args:
             interaction_id: The HITL interaction UUID.
+            delivery_id: Delivery to retrieve. A missing delivery falls back
+                to the legacy latest-send record.
 
         Returns:
             Dict with keys ``conversation_reference`` (deserialized),
-            ``activity_id``, and ``recipient``; or ``None`` on miss.
+            ``activity_id``, ``recipient`` and optional ``question``; or
+            ``None`` on miss.
         """
         try:
-            raw = await self._redis.get(self._key(interaction_id))
+            raw = await self._redis.get(self._key(interaction_id, delivery_id))
+            if raw is None and delivery_id is not None:
+                raw = await self._redis.get(self._key(interaction_id))
             if raw is None:
                 return None
             data = json.loads(raw)
@@ -236,14 +255,18 @@ class SentActivityStore:
             )
             return None
 
-    async def delete(self, interaction_id: str) -> None:
-        """Delete a sent-activity entry (e.g. after successful cancel).
+    async def delete(
+        self, interaction_id: str, delivery_id: Optional[str] = None
+    ) -> None:
+        """Delete one delivery or the legacy latest-send entry.
 
         Args:
             interaction_id: The HITL interaction UUID.
+            delivery_id: Delivery to delete. When omitted, delete only the
+                legacy latest-send record.
         """
         try:
-            await self._redis.delete(self._key(interaction_id))
+            await self._redis.delete(self._key(interaction_id, delivery_id))
         except Exception:  # noqa: BLE001
             self.logger.exception(
                 "Error deleting sent activity for %r", interaction_id
