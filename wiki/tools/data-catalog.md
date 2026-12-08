@@ -50,9 +50,11 @@ groups and roles. Adapt those subjects for the deployment. A missing permission 
 caller and can see `public` entries only.
 
 Each `DataCatalog` caches rows for up to 30 seconds (`DATA_CATALOG_TTL`). REST writes do not invalidate
-that cache, so a revoke can take the full window, on the same worker too. A session `DatasetManager`
-already built from the catalog is reused until the session ends or the caller's identity, roles or tenants
-change: deleting or reclassifying an entry does not remove its dataset from that session.
+that cache, so a revoke can take the full window, on the same worker too. A session `DatasetManager` is
+checked against the caller's current view each time it is reused, so revoked or changed entries are dropped.
+`data_catalog` cannot be combined with dataset `contexts`.
+
+`DATA_CATALOG_TTL` and `DATA_CATALOG_DEFAULT_CLEARANCE` are defaults; explicit constructor arguments win.
 
 ## Usage Examples
 
@@ -90,15 +92,21 @@ widen it.
 
 ## Gotchas
 
-- **Entry authors are trusted with the data.** A caller with `may_administer` can publish, for their tenant,
-  an entry with any `connection_env`, SQL text or file path; the catalog does not limit what it reads. Grant
-  that role only to people who may read everything the server can reach.
+- **Who may publish what.** A superuser may publish anything. A tenant administrator (`may_administer`) writes
+  only to their own `scope.tenant`, and may publish only a `query_slug` entry whose `source_tenant` is that
+  tenant, with no `connection_env`. They can still edit descriptive fields of entries a superuser published.
+- **Filters need a slug that applies them.** A raw (`is_raw`) or non-SQL slug is refused when a tenant or
+  operator filter applies to it.
 - **Shared tables stay filtered.** A table covered by a global entry with `tenant_key` is filtered by tenant
   for every entry over it, including a tenant-owned one that declares no `tenant_key`.
 - **Model input is restricted.** Under a catalog, SQL with comments, row locks or file-reading table functions
   is denied; QuerySource `fields`, `grouping` and `ordering` accept column names only, and `where_cond`,
   `filter_options` and `qry_options` are refused.
-- **Not covered.** The `database_query` tool and `NavigatorToolkit` do not go through the catalog.
+- **Raw SQL elsewhere.** The `database_query` tool is gated like the toolkit, so it needs `data_catalog=`.
+  `NavigatorToolkit` bypasses the catalog; its raw SQL tool is exposed only with `allow_raw_sql=True`.
+- **Who the caller is.** The agent chat, agent talk and A2UI POST handlers bind the authenticated user for the
+  request. Other entry points (A2A, OpenAI-compatible, streaming and voice handlers, MCP HTTP mounts) pass no
+  user to the catalog, so their callers see `public` entries only.
 - **Hard-cut migration.** Catalog-gated QuerySource, SQL, DatabaseQuery, and DatasetManager paths deny data
   unless a matching active catalog entry exists. Provision entries before enabling an agent grant; there is
   no SQL migration bypass.
