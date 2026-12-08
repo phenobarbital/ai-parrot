@@ -405,8 +405,12 @@ class CatalogView:
 
     def _shared_keys(self, driver: str, connection_env: str | None, table: str) -> set[str]:
         """Return the tenant columns of the global templates covering one physical table."""
-        wanted = (_normalize_driver(driver), connection_env, table.lower())
-        return {key for *identity, key in self._shared_tables if tuple(identity) == wanted}
+        wanted = (_normalize_driver(driver), connection_env, table.lower().removeprefix("public."))
+        return {
+            key
+            for name, env, shared, key in self._shared_tables
+            if (name, env, shared.removeprefix("public.")) == wanted
+        }
 
     def shared_slug_keys(self, slug: str, source_tenant: str | None) -> set[str]:
         """Return the tenant columns of the global templates over one stored query slug."""

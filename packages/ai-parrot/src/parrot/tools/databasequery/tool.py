@@ -176,6 +176,10 @@ class DatabaseQueryArgs(BaseModel):
         return v
 
 
+# The one statement ``test_connection`` runs.
+_CONNECTION_PROBE = "SELECT 1 as test_column"
+
+
 class DatabaseQueryTool(AbstractTool):
     """
     Multi-language Database Query Tool for executing queries across multiple database systems.
@@ -284,6 +288,8 @@ class DatabaseQueryTool(AbstractTool):
             return query, credentials, dsn
         if self.data_catalog is None:
             raise CatalogAccessDenied(f"{type(self).__name__} denied: no data catalog configured")
+        if query == _CONNECTION_PROBE and credentials is None and dsn is None:
+            return query, credentials, dsn  # reads no table
         if dsn is not None:
             raise CatalogAccessDenied(
                 f"{type(self).__name__} denied: a caller-supplied DSN is not allowed under a data catalog"
@@ -801,7 +807,7 @@ class DatabaseQueryTool(AbstractTool):
 
         try:
             # Simple test query
-            test_query = "SELECT 1 as test_column"
+            test_query = _CONNECTION_PROBE
 
             result = await self._execute(
                 driver=driver,

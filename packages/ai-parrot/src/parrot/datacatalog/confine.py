@@ -19,6 +19,8 @@ _RAW_OPTION_KEYS = frozenset({"where_cond", "filter_options", "qry_options"})
 # Parser options copied into the statement text; under a catalog they may only name columns.
 _PROJECTION_KEYS = frozenset({"fields", "grouping", "group_by", "ordering", "order_by"})
 _COLUMN_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?( +(asc|desc))?$", re.IGNORECASE)
+# Parquet column names may hold spaces, dots and hyphens, but no quotes, commas or brackets.
+_FILE_COLUMN_RE = re.compile(r"^\w[\w .\-]*$")
 _DIALECTS = {
     "pg": "postgres",
     "postgresql": "postgres",
@@ -192,7 +194,7 @@ def check_file_source_params(params: Mapping[str, Any]) -> None:
     """
     columns = params.get("columns") or []
     if params.get("sql") or params.get("filter") or not all(
-        isinstance(column, str) and _COLUMN_RE.match(column) for column in columns
+        isinstance(column, str) and _FILE_COLUMN_RE.match(column) for column in columns
     ):
         raise CatalogAccessDenied("Request denied by data catalog: only column selection is allowed here")
 

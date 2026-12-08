@@ -4531,9 +4531,10 @@ class DatasetManager(AbstractToolkit):
                 elif info.source_type == "iceberg":
                     table_id = getattr(entry.source, "_table_id", ds_name)
                     guide_parts.append(f'\n- **To use** (full table): `fetch_dataset("{ds_name}")`')
-                    guide_parts.append(
-                        f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_id} WHERE ...")`'
-                    )
+                    if not getattr(getattr(entry.source, "_inner", entry.source), "catalog_confined", False):
+                        guide_parts.append(
+                            f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_id} WHERE ...")`'
+                        )
                     if info.table_size_warning:
                         guide_parts.append(f"- **⚠️ Size warning**: {info.table_size_warning}")
                 elif info.source_type == "mongo":
@@ -4546,9 +4547,10 @@ class DatasetManager(AbstractToolkit):
                 elif info.source_type == "deltatable":
                     table_alias = getattr(entry.source, "_table_name", ds_name.upper())
                     guide_parts.append(f'\n- **To use** (full table): `fetch_dataset("{ds_name}")`')
-                    guide_parts.append(
-                        f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_alias} WHERE ...")`'
-                    )
+                    if not getattr(getattr(entry.source, "_inner", entry.source), "catalog_confined", False):
+                        guide_parts.append(
+                            f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_alias} WHERE ...")`'
+                        )
                     guide_parts.append(
                         f'- **To use** (columns): `fetch_dataset("{ds_name}", columns=["col1", "col2"])`'
                     )

@@ -103,3 +103,36 @@ async def test_operator_value_may_fill_a_placeholder_but_a_tenant_column_may_not
     await assert_filters_applied(definition, forced, forced, tenant_keys={"company_id"})
     with pytest.raises(CatalogAccessDenied):
         await assert_filters_applied(definition, forced, forced, tenant_keys={"company_id", "since"})
+
+
+@pytest.mark.asyncio
+async def test_unqualified_template_covers_the_public_table() -> None:
+    found = await _datasources(
+        _entry("template", {"kind": "table", "table": "public.orders", "driver": "pg"}, tenant_key="company_id"),
+        _entry("everything", {"kind": "table", "table": "public.orders", "driver": "pg"}),
+    )
+    assert set(found) == {"template"}
+    store = InMemoryCatalogStore()
+    await store.save(
+        _entry("template", {"kind": "table", "table": "public.orders", "driver": "pg"}, tenant_key="company_id")
+    )
+    view = await DataCatalog(store).resolve(CallerScope.anonymous_caller(()))
+    assert view._shared_keys("pg", None, "public.orders") == {"company_id"}
+    assert view._shared_keys("pg", None, "archive.orders") == set()
+
+
+def test_catalog_file_sources_accept_spaced_column_names() -> None:
+    check_file_source_params({"columns": ["unit price", "store-id"]})
+
+
+@pytest.mark.asyncio
+async def test_connection_probe_is_the_only_statement_exempt_from_the_gate() -> None:
+    from parrot.tools.databasequery.tool import _CONNECTION_PROBE, DatabaseQueryTool
+
+    tool = DatabaseQueryTool(data_catalog=DataCatalog(InMemoryCatalogStore()))
+
+    assert (await tool._catalog_gate("pg", _CONNECTION_PROBE, None, None))[0] == _CONNECTION_PROBE
+    with pytest.raises(CatalogAccessDenied):
+        await tool._catalog_gate("pg", "SELECT * FROM public.secrets", None, None)
+    with pytest.raises(CatalogAccessDenied):
+        await tool._catalog_gate("pg", _CONNECTION_PROBE, None, "postgres://elsewhere")
