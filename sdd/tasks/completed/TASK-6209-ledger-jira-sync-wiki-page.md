@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-986 — Ledger → Jira sync (Epic per feature, Task per ledger issue)
 **Spec**: `sdd/specs/wikitoolkit-ledger-sync-jira.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6202, TASK-6203, TASK-6207, TASK-6208
@@ -198,10 +198,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6209
+- Feature: wikitoolkit-ledger-sync-jira
+- Implementation SHA: 2128d4a7e6b30687ee6871406db64208d681160e
+- Closed at (UTC): 2026-12-08T02:17:59+00:00
+- Fix commits: 2128d4a7e6b30687ee6871406db64208d681160e
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:2c32425ed40aa0f4c06c5237 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 120.8s · Tokens: 1070448/3240 |
+| validation_note | Docs-only change: every selected test target was cached green; techwiki check passed |

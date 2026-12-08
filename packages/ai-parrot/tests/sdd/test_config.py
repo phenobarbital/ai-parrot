@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from parrot import conf
 from parrot.sdd.config import (
     DEFAULT_WORKTREE_ROOT,
+    JiraSyncSettings,
     LEGACY_WORKTREE_ROOT,
     SddConfig,
     SddConfigError,
@@ -219,6 +220,39 @@ def test_ledger_destination_follows_base_branch_unless_set() -> None:
     assert ledger_destination(SddConfig(base_branch="develop", ledger_branch="ledger")) == "ledger"
     with pytest.raises(ValidationError):
         SddConfig(ledger_branch="origin/dev")
+
+
+def test_jira_block_defaults() -> None:
+    """FEAT-986: only ``project`` is required; every other setting has a default."""
+    settings = JiraSyncSettings(project="nav")
+    assert settings.project == "NAV"
+    assert settings.done_statuses == ["Done"] and settings.superseded_statuses is None
+    assert (settings.epic_issue_type, settings.task_issue_type, settings.parent_field) == ("Epic", "Task", "parent")
+    assert settings.label_prefix == "ledger"
+
+
+def test_jira_block_rejects_unknown_key() -> None:
+    """Reject misspelled or unsupported settings inside the Jira block."""
+    with pytest.raises(ValidationError):
+        SddConfig.model_validate({"jira": {"project": "NAV", "x": 1}})
+
+
+def test_jira_block_validators() -> None:
+    """Reject invalid required values, status lists and label prefixes."""
+    with pytest.raises(ValidationError):
+        JiraSyncSettings(project=" ")
+    with pytest.raises(ValidationError):
+        JiraSyncSettings(project="NAV", done_statuses=[])
+    with pytest.raises(ValidationError):
+        JiraSyncSettings(project="NAV", label_prefix="a b")
+
+
+def test_config_without_jira_block() -> None:
+    """Keep Jira sync optional while loading this repository's configured block."""
+    assert SddConfig().jira is None
+    loaded = load_sdd_config(Path(__file__).resolve().parents[4])
+    assert loaded.jira is not None
+    assert loaded.jira.project == "NAV"
 
 
 def _git_repo(tmp_path: Path) -> Path:
