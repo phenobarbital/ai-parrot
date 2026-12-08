@@ -119,6 +119,7 @@ parrot_studio_user_llm_keys = "parrot.handlers.studio.storage.vault_targets:user
 ui_surfaces = "parrot.server.migrations.providers:ui_surfaces_set"
 crew_definitions = "parrot.server.migrations.providers:crew_definitions_set"
 metric_definitions = "parrot.server.migrations.providers:metric_definitions_set"
+data_catalog = "parrot.server.migrations.providers:data_catalog_set"
 recipes = "parrot.server.migrations.providers:recipes_set"
 scheduler = "parrot.server.migrations.providers:scheduler_set"
 

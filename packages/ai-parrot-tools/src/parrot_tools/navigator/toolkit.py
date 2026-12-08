@@ -14,11 +14,13 @@ This toolkit provides tools for:
 Refactored (FEAT-106 / TASK-744): inherits PostgresToolkit instead of AbstractToolkit.
 DB plumbing delegated to parent (asyncdb pool via _acquire_asyncdb_connection).
 """
+
 import json
 import os
 import uuid as _uuid
 from typing import Any, Dict, List, Optional
 from parrot.bots.database.toolkits.postgres import PostgresToolkit
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.decorators import tool_schema
 from .schemas import (
     ExecuteSqlInput,
@@ -91,6 +93,7 @@ class NavigatorToolkit(PostgresToolkit):
         confirm_execution: bool = False,
         page_index: Optional[Any] = None,
         builder_groups: Optional[List[str]] = None,
+        allow_raw_sql: bool = False,
         **kwargs: Any,
     ) -> None:
         # Reject the removed parameter early with a helpful error
@@ -103,19 +106,28 @@ class NavigatorToolkit(PostgresToolkit):
 
         # Block raw CRUD + schema tools inherited from PostgresToolkit/SQLToolkit.
         # NavigatorToolkit exposes only its own business-logic tools.
-        # execute_sql is NOT in this list: NavigatorToolkit.execute_sql provides a
-        # clean LLM-facing override (just sql + returning) that shadows the parent's
-        # version (which has tuple/Any params incompatible with JSON schema).
-        # Python MRO ensures getattr(self, 'execute_sql') always returns the override.
+        # execute_sql stays callable from this class but is a model tool only with
+        # allow_raw_sql=True: this toolkit bypasses the data catalog, so raw SQL would
+        # let a model read anything and rewrite the catalog itself. When exposed, the
+        # override below supplies the LLM-facing schema.
         # CRITICAL: must be set before super().__init__ which calls _generate_tools().
         _raw_inherited: tuple[str, ...] = (
-            "insert_row", "upsert_row", "update_row", "delete_row", "select_rows",
-            "execute_query", "search_schema", "explain_query",
-            "generate_query", "validate_query", "reload_metadata",
+            "insert_row",
+            "upsert_row",
+            "update_row",
+            "delete_row",
+            "select_rows",
+            "execute_query",
+            "search_schema",
+            "explain_query",
+            "generate_query",
+            "validate_query",
+            "reload_metadata",
         )
         self.exclude_tools = (
             *getattr(type(self), "exclude_tools", ()),
             *_raw_inherited,
+            *(() if allow_raw_sql else ("execute_sql",)),
         )
 
         # Navigator-specific state (before super().__init__)
@@ -130,8 +142,7 @@ class NavigatorToolkit(PostgresToolkit):
         self._user_modules: Optional[set] = None
         self._user_clients: Optional[set] = None
         self._builder_group_names: set = set(
-            builder_groups
-            or json.loads(os.environ.get("NAVIGATOR_BUILDER_GROUPS", "[]"))
+            builder_groups or json.loads(os.environ.get("NAVIGATOR_BUILDER_GROUPS", "[]"))
         )
         self._is_builder: bool = False
         self._builder_programs: set = set()
@@ -142,6 +153,7 @@ class NavigatorToolkit(PostgresToolkit):
             primary_schema="navigator",
             tables=self._NAVIGATOR_TABLES,
             read_only=False,
+            data_catalog=TRUSTED_INTERNAL,
             **kwargs,
         )
 
@@ -158,9 +170,7 @@ class NavigatorToolkit(PostgresToolkit):
         """Store pending confirmation state when a tool returns confirm_execution."""
         if isinstance(result, dict) and result.get("status") == self._CONFIRM_STATUS:
             self._pending_confirmations[tool_name] = dict(kwargs)
-            self.logger.debug(
-                "Stored pending confirmation for %s: %s", tool_name, list(kwargs.keys())
-            )
+            self.logger.debug("Stored pending confirmation for %s: %s", tool_name, list(kwargs.keys()))
         elif tool_name in self._pending_confirmations:
             del self._pending_confirmations[tool_name]
         return result
@@ -314,7 +324,9 @@ class NavigatorToolkit(PostgresToolkit):
             # ANY($1::varchar[]) is not expressible via select_rows — uses execute_sql directly
             result = await self.execute_sql(
                 "SELECT client_id FROM auth.clients WHERE client_slug = ANY($1::varchar[])",
-                (client_slugs,), returning=True, single_row=False,
+                (client_slugs,),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
             if not rows:
@@ -355,8 +367,7 @@ class NavigatorToolkit(PostgresToolkit):
         """
         if self.user_id is None:
             raise PermissionError(
-                "No user_id configured. NavigatorToolkit requires a user_id "
-                "to enforce authorization guardrails."
+                "No user_id configured. NavigatorToolkit requires a user_id " "to enforce authorization guardrails."
             )
         if self._user_groups is not None:
             return  # already loaded
@@ -367,7 +378,9 @@ class NavigatorToolkit(PostgresToolkit):
             "FROM auth.user_groups ug "
             "JOIN auth.groups g ON ug.group_id = g.group_id "
             "WHERE ug.user_id = $1",
-            (self.user_id,), returning=True, single_row=False,
+            (self.user_id,),
+            returning=True,
+            single_row=False,
         )
         groups = result if isinstance(result, list) else []
         self._user_groups = {r["group_id"] for r in groups}
@@ -390,9 +403,10 @@ class NavigatorToolkit(PostgresToolkit):
                 if gname.endswith("_builder"):
                     slug = gname[: -len("_builder")]
                     _result = await self.execute_sql(
-                        "SELECT program_id FROM auth.programs "
-                        "WHERE program_slug = $1",
-                        (slug,), returning=True, single_row=True,
+                        "SELECT program_id FROM auth.programs " "WHERE program_slug = $1",
+                        (slug,),
+                        returning=True,
+                        single_row=True,
                     )
                     row = _result if isinstance(_result, dict) and _result else None
                     if row:
@@ -404,7 +418,9 @@ class NavigatorToolkit(PostgresToolkit):
             """SELECT DISTINCT pg.program_id
                FROM auth.program_groups pg
                WHERE pg.group_id = ANY($1::bigint[])""",
-            (list(self._user_groups),), returning=True, single_row=False,
+            (list(self._user_groups),),
+            returning=True,
+            single_row=False,
         )
         programs = _prog_result if isinstance(_prog_result, list) else []
         self._user_programs = {r["program_id"] for r in programs}
@@ -415,14 +431,13 @@ class NavigatorToolkit(PostgresToolkit):
             """SELECT DISTINCT module_id, program_id, client_id
                FROM navigator.modules_groups
                WHERE group_id = ANY($1::bigint[]) AND active = true""",
-            (list(self._user_groups),), returning=True, single_row=False,
+            (list(self._user_groups),),
+            returning=True,
+            single_row=False,
         )
         module_access = _mod_result if isinstance(_mod_result, list) else []
         # Store as set of tuples for fast lookup
-        self._user_modules = {
-            (r["module_id"], r["program_id"], r["client_id"])
-            for r in module_access
-        }
+        self._user_modules = {(r["module_id"], r["program_id"], r["client_id"]) for r in module_access}
         # Also derive accessible clients
         self._user_clients = {r["client_id"] for r in module_access}
 
@@ -479,17 +494,16 @@ class NavigatorToolkit(PostgresToolkit):
         else:
             # Check if module is accessible in any context
             accessible = any(
-                m_id == module_id and
-                (program_id is None or p_id == program_id) and
-                (client_id is None or c_id == client_id)
+                m_id == module_id
+                and (program_id is None or p_id == program_id)
+                and (client_id is None or c_id == client_id)
                 for m_id, p_id, c_id in self._user_modules
             )
             if not accessible:
                 raise PermissionError(
                     f"Access denied: user {self.user_id} "
                     f"(groups={sorted(self._user_groups)}) "
-                    f"is not assigned to module_id={module_id}"
-                    + (f" in program_id={program_id}" if program_id else "")
+                    f"is not assigned to module_id={module_id}" + (f" in program_id={program_id}" if program_id else "")
                 )
 
     async def _check_dashboard_access(self, dashboard_id: str) -> None:
@@ -501,9 +515,10 @@ class NavigatorToolkit(PostgresToolkit):
         if self._is_superuser:
             return
         _result = await self.execute_sql(
-            "SELECT program_id, module_id FROM navigator.dashboards "
-            "WHERE dashboard_id = $1",
-            (self._to_uuid(dashboard_id),), returning=True, single_row=True,
+            "SELECT program_id, module_id FROM navigator.dashboards " "WHERE dashboard_id = $1",
+            (self._to_uuid(dashboard_id),),
+            returning=True,
+            single_row=True,
         )
         row = _result if isinstance(_result, dict) and _result else None
         if not row:
@@ -521,9 +536,10 @@ class NavigatorToolkit(PostgresToolkit):
         if self._is_superuser:
             return
         _result = await self.execute_sql(
-            "SELECT program_id, dashboard_id, module_id FROM navigator.widgets "
-            "WHERE widget_id = $1",
-            (self._to_uuid(widget_id),), returning=True, single_row=True,
+            "SELECT program_id, dashboard_id, module_id FROM navigator.widgets " "WHERE widget_id = $1",
+            (self._to_uuid(widget_id),),
+            returning=True,
+            single_row=True,
         )
         row = _result if isinstance(_result, dict) and _result else None
         if not row:
@@ -577,9 +593,7 @@ class NavigatorToolkit(PostgresToolkit):
             return None
         return sorted({m for m, _, _ in self._user_modules}) if self._user_modules else []
 
-    def _apply_scope_filter(
-        self, conds: list, params: list, idx: int, entity: str = "program"
-    ) -> int:
+    def _apply_scope_filter(self, conds: list, params: list, idx: int, entity: str = "program") -> int:
         """Append parameterized scope filter to query conditions.
 
         Returns the next parameter index.
@@ -626,9 +640,7 @@ class NavigatorToolkit(PostgresToolkit):
         DDL statements (CREATE, ALTER, DROP) return None on success — that is normal.
         For queries that return rows (SELECT or INSERT … RETURNING), pass returning=True.
         """
-        return await super().execute_sql(
-            sql, params, conn=conn, returning=returning, single_row=single_row
-        )
+        return await super().execute_sql(sql, params, conn=conn, returning=returning, single_row=single_row)
 
     # =========================================================================
     # PROGRAMS
@@ -671,7 +683,9 @@ class NavigatorToolkit(PostgresToolkit):
         if client_ids:
             result = await self.execute_sql(
                 "SELECT client_id, client_slug FROM auth.clients WHERE client_id = ANY($1::int[])",
-                (client_ids,), returning=True, single_row=False,
+                (client_ids,),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
             client_slugs_map = {r["client_id"]: r["client_slug"] for r in rows}
@@ -681,7 +695,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación. No procedas sin confirmación 100% explícita.",
                 "action": f"CREAR PROGRAMA '{program_name}' (slug: {program_slug}) Asignando clientes: {client_ids}",
-                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True."
+                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
 
         # Idempotent: if program with same slug already exists, return it
@@ -743,7 +757,13 @@ class NavigatorToolkit(PostgresToolkit):
                             # modules_groups: true UPSERT (DO UPDATE SET active) — uses upsert_row
                             await self.upsert_row(
                                 "navigator.modules_groups",
-                                data={"group_id": gid, "module_id": mid, "program_id": pid, "client_id": cid, "active": True},
+                                data={
+                                    "group_id": gid,
+                                    "module_id": mid,
+                                    "program_id": pid,
+                                    "client_id": cid,
+                                    "active": True,
+                                },
                                 conflict_cols=["group_id", "module_id", "client_id", "program_id"],
                                 update_cols=["active"],
                                 conn=tx,
@@ -752,7 +772,7 @@ class NavigatorToolkit(PostgresToolkit):
             return {
                 "status": "success",
                 "result": {"program_id": pid, "program_slug": program_slug, "already_existed": True},
-                "metadata": {"clients": client_ids, "groups": group_ids}
+                "metadata": {"clients": client_ids, "groups": group_ids},
             }
 
         async with self.transaction() as tx:
@@ -814,13 +834,11 @@ class NavigatorToolkit(PostgresToolkit):
         return {
             "status": "success",
             "result": {"program_id": pid, "program_slug": program_slug},
-            "metadata": {"clients": client_ids, "groups": group_ids}
+            "metadata": {"clients": client_ids, "groups": group_ids},
         }
 
     @tool_schema(ProgramUpdateInput)
-    async def update_program(
-        self, program_id: int, **kwargs
-    ) -> Dict[str, Any]:
+    async def update_program(self, program_id: int, **kwargs) -> Dict[str, Any]:
         """Update an existing Navigator program. Only provided fields are changed.
         Requires access to the program.
         """
@@ -841,7 +859,10 @@ class NavigatorToolkit(PostgresToolkit):
             try:
                 schema, tbl, meta = self._resolve_table("auth.programs")
                 sql_plan, _ = self._get_or_build_template(
-                    "update", schema, tbl, meta,
+                    "update",
+                    schema,
+                    tbl,
+                    meta,
                     set_columns=tuple(clean.keys()),
                     where_columns=(pk_col,),
                     returning=None,
@@ -857,10 +878,7 @@ class NavigatorToolkit(PostgresToolkit):
                 ),
                 "query": sql_plan,
                 "params": [str(v) for v in list(clean.values()) + [pk_val]],
-                "action_required": (
-                    "Call this tool again with confirm_execution=True "
-                    "only if the user approves."
-                ),
+                "action_required": ("Call this tool again with confirm_execution=True " "only if the user approves."),
             }
 
         await self.update_row("auth.programs", data=clean, where=where)
@@ -871,10 +889,7 @@ class NavigatorToolkit(PostgresToolkit):
 
     @tool_schema(EntityLookupInput)
     async def get_program(
-        self,
-        entity_id: Optional[int] = None,
-        entity_slug: Optional[str] = None,
-        **kwargs
+        self, entity_id: Optional[int] = None, entity_slug: Optional[str] = None, **kwargs
     ) -> Dict[str, Any]:
         """Get a program by ID or slug. Requires access to the program."""
         if entity_id is not None:
@@ -900,12 +915,7 @@ class NavigatorToolkit(PostgresToolkit):
         return {"status": "success", "result": row}
 
     @tool_schema(EntityLookupInput)
-    async def list_programs(
-        self,
-        active_only: bool = True,
-        limit: int = 50,
-        **kwargs
-    ) -> Dict[str, Any]:
+    async def list_programs(self, active_only: bool = True, limit: int = 50, **kwargs) -> Dict[str, Any]:
         """List Navigator programs the current user has access to."""
         await self._load_user_permissions()
         prog_ids = self._get_accessible_program_ids()
@@ -921,7 +931,9 @@ class NavigatorToolkit(PostgresToolkit):
             result = await self.execute_sql(
                 f"SELECT program_id, program_name, program_slug, abbrv, is_active "
                 f"FROM auth.programs {where} ORDER BY program_name LIMIT ${idx}",
-                tuple(params), returning=True, single_row=False,
+                tuple(params),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
         else:
@@ -1005,14 +1017,19 @@ class NavigatorToolkit(PostgresToolkit):
         if client_ids:
             result = await self.execute_sql(
                 "SELECT client_id, client_slug FROM auth.clients WHERE client_id = ANY($1::int[])",
-                (client_ids,), returning=True, single_row=False,
+                (client_ids,),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
             client_slugs_map = {r["client_id"]: r["client_slug"] for r in rows}
 
         attrs = attributes or {
-            "icon": "mdi:chart-bar", "color": "#1E90FF",
-            "order": "1", "quick": "true", "layout_style": "min"
+            "icon": "mdi:chart-bar",
+            "color": "#1E90FF",
+            "order": "1",
+            "quick": "true",
+            "layout_style": "min",
         }
         group_ids = group_ids or [1]
 
@@ -1021,7 +1038,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación. No procedas sin confirmación 100% explícita.",
                 "action": f"CREAR MÓDULO '{module_name}' (slug: {module_slug}) en Programa {program_id}. Asignando a clientes: {client_ids}",
-                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True."
+                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
 
         # Idempotent: if module with same slug+program already exists, return it
@@ -1070,7 +1087,13 @@ class NavigatorToolkit(PostgresToolkit):
                         # modules_groups: true UPSERT (DO UPDATE SET active) — uses upsert_row
                         await self.upsert_row(
                             "navigator.modules_groups",
-                            data={"group_id": gid, "module_id": mid, "program_id": program_id, "client_id": cid, "active": True},
+                            data={
+                                "group_id": gid,
+                                "module_id": mid,
+                                "program_id": program_id,
+                                "client_id": cid,
+                                "active": True,
+                            },
                             conflict_cols=["group_id", "module_id", "client_id", "program_id"],
                             update_cols=["active"],
                             conn=tx,
@@ -1078,7 +1101,7 @@ class NavigatorToolkit(PostgresToolkit):
             return {
                 "status": "success",
                 "result": {"module_id": mid, "module_slug": existing["module_slug"], "already_existed": True},
-                "metadata": {"program_id": program_id}
+                "metadata": {"program_id": program_id},
             }
 
         async with self.transaction() as tx:
@@ -1146,7 +1169,13 @@ class NavigatorToolkit(PostgresToolkit):
                     # modules_groups: true UPSERT (DO UPDATE SET active) — uses upsert_row
                     await self.upsert_row(
                         "navigator.modules_groups",
-                        data={"group_id": gid, "module_id": mid, "program_id": program_id, "client_id": cid, "active": True},
+                        data={
+                            "group_id": gid,
+                            "module_id": mid,
+                            "program_id": program_id,
+                            "client_id": cid,
+                            "active": True,
+                        },
                         conflict_cols=["group_id", "module_id", "client_id", "program_id"],
                         update_cols=["active"],
                         conn=tx,
@@ -1155,7 +1184,7 @@ class NavigatorToolkit(PostgresToolkit):
         return {
             "status": "success",
             "result": {"module_id": mid, "module_slug": row["module_slug"]},
-            "metadata": {"program_id": program_id, "clients": client_ids, "groups": group_ids}
+            "metadata": {"program_id": program_id, "clients": client_ids, "groups": group_ids},
         }
 
     @tool_schema(ModuleUpdateInput)
@@ -1163,7 +1192,9 @@ class NavigatorToolkit(PostgresToolkit):
         """Update an existing Navigator module. Requires write access."""
         _result = await self.execute_sql(
             "SELECT program_id FROM navigator.modules WHERE module_id = $1",
-            (module_id,), returning=True, single_row=True,
+            (module_id,),
+            returning=True,
+            single_row=True,
         )
         mod = _result if isinstance(_result, dict) and _result else None
         if not mod:
@@ -1186,7 +1217,10 @@ class NavigatorToolkit(PostgresToolkit):
             try:
                 schema, tbl, meta = self._resolve_table("navigator.modules")
                 sql_plan, _ = self._get_or_build_template(
-                    "update", schema, tbl, meta,
+                    "update",
+                    schema,
+                    tbl,
+                    meta,
                     set_columns=tuple(clean.keys()),
                     where_columns=(pk_col,),
                     returning=None,
@@ -1202,10 +1236,7 @@ class NavigatorToolkit(PostgresToolkit):
                 ),
                 "query": sql_plan,
                 "params": [str(v) for v in list(clean.values()) + [pk_val]],
-                "action_required": (
-                    "Call this tool again with confirm_execution=True "
-                    "only if the user approves."
-                ),
+                "action_required": ("Call this tool again with confirm_execution=True " "only if the user approves."),
             }
 
         await self.update_row("navigator.modules", data=clean, where=where)
@@ -1216,10 +1247,7 @@ class NavigatorToolkit(PostgresToolkit):
 
     @tool_schema(EntityLookupInput)
     async def get_module(
-        self,
-        entity_id: Optional[int] = None,
-        entity_slug: Optional[str] = None,
-        **kwargs
+        self, entity_id: Optional[int] = None, entity_slug: Optional[str] = None, **kwargs
     ) -> Dict[str, Any]:
         """Get a module by ID or Slug. Requires access to the module."""
         mid = entity_id or kwargs.get("module_id")
@@ -1249,7 +1277,7 @@ class NavigatorToolkit(PostgresToolkit):
         active_only: bool = True,
         limit: int = 50,
         sort_by_newest: bool = False,
-        **kwargs
+        **kwargs,
     ) -> Dict[str, Any]:
         """List Navigator modules the current user has access to."""
         await self._load_user_permissions()
@@ -1281,7 +1309,9 @@ class NavigatorToolkit(PostgresToolkit):
                 f"inserted_at::text, updated_at::text "
                 f"FROM navigator.modules {where} "
                 f"{order_clause} LIMIT ${idx}",
-                tuple(params), returning=True, single_row=False,
+                tuple(params),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
         elif sort_by_newest:
@@ -1295,9 +1325,17 @@ class NavigatorToolkit(PostgresToolkit):
                 "navigator.modules",
                 where=where_dict if where_dict else None,
                 columns=[
-                    "module_id", "module_name", "module_slug", "classname", "description",
-                    "program_id", "parent_module_id", "active", "attributes",
-                    "inserted_at", "updated_at",
+                    "module_id",
+                    "module_name",
+                    "module_slug",
+                    "classname",
+                    "description",
+                    "program_id",
+                    "parent_module_id",
+                    "active",
+                    "attributes",
+                    "inserted_at",
+                    "updated_at",
                 ],
                 order_by=["inserted_at DESC"],
                 limit=limit,
@@ -1321,7 +1359,9 @@ class NavigatorToolkit(PostgresToolkit):
                 f"inserted_at::text, updated_at::text "
                 f"FROM navigator.modules {where} "
                 f"ORDER BY program_id, (attributes->>'order')::numeric NULLS LAST LIMIT ${idx}",
-                tuple(params), returning=True, single_row=False,
+                tuple(params),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
         return {"status": "success", "result": rows}
@@ -1373,7 +1413,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación.",
                 "action": f"CREAR DASHBOARD '{name}' en module_id {module_id} (program_id {program_id})",
-                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True."
+                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
 
         # Idempotent: if dashboard with same name+module+program exists, return it
@@ -1394,13 +1434,16 @@ class NavigatorToolkit(PostgresToolkit):
                     "slug": existing.get("slug"),
                     "already_existed": True,
                 },
-                "metadata": {"module_id": module_id, "program_id": program_id}
+                "metadata": {"module_id": module_id, "program_id": program_id},
             }
 
         params = params or {"closable": False, "sortable": False, "showSettingsBtn": True}
         attributes = attributes or {
-            "cols": "12", "icon": "mdi:view-dashboard",
-            "color": "#1E90FF", "explorer": "v3", "widget_location": {}
+            "cols": "12",
+            "icon": "mdi:view-dashboard",
+            "color": "#1E90FF",
+            "explorer": "v3",
+            "widget_location": {},
         }
 
         async with self.transaction() as tx:
@@ -1437,11 +1480,8 @@ class NavigatorToolkit(PostgresToolkit):
 
         return {
             "status": "success",
-            "result": {
-                "dashboard_id": str(row["dashboard_id"]),
-                "name": row["name"], "slug": row.get("slug")
-            },
-            "metadata": {"module_id": module_id, "program_id": program_id}
+            "result": {"dashboard_id": str(row["dashboard_id"]), "name": row["name"], "slug": row.get("slug")},
+            "metadata": {"module_id": module_id, "program_id": program_id},
         }
 
     @tool_schema(DashboardUpdateInput)
@@ -1450,7 +1490,9 @@ class NavigatorToolkit(PostgresToolkit):
         await self._check_dashboard_access(dashboard_id)
         _result = await self.execute_sql(
             "SELECT program_id FROM navigator.dashboards WHERE dashboard_id = $1",
-            (self._to_uuid(dashboard_id),), returning=True, single_row=True,
+            (self._to_uuid(dashboard_id),),
+            returning=True,
+            single_row=True,
         )
         dash = _result if isinstance(_result, dict) and _result else None
         if dash:
@@ -1470,7 +1512,10 @@ class NavigatorToolkit(PostgresToolkit):
             try:
                 schema, tbl, meta = self._resolve_table("navigator.dashboards")
                 sql_plan, _ = self._get_or_build_template(
-                    "update", schema, tbl, meta,
+                    "update",
+                    schema,
+                    tbl,
+                    meta,
                     set_columns=tuple(clean.keys()),
                     where_columns=(pk_col,),
                     returning=None,
@@ -1486,10 +1531,7 @@ class NavigatorToolkit(PostgresToolkit):
                 ),
                 "query": sql_plan,
                 "params": [str(v) for v in list(clean.values()) + [pk_val]],
-                "action_required": (
-                    "Call this tool again with confirm_execution=True "
-                    "only if the user approves."
-                ),
+                "action_required": ("Call this tool again with confirm_execution=True " "only if the user approves."),
             }
 
         await self.update_row("navigator.dashboards", data=clean, where=where)
@@ -1499,7 +1541,9 @@ class NavigatorToolkit(PostgresToolkit):
         }
 
     @tool_schema(EntityLookupInput)
-    async def get_dashboard(self, entity_uuid: Optional[str] = None, entity_slug: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    async def get_dashboard(
+        self, entity_uuid: Optional[str] = None, entity_slug: Optional[str] = None, **kwargs
+    ) -> Dict[str, Any]:
         """Get a dashboard by UUID or Name. Requires access to the dashboard."""
         did = entity_uuid or kwargs.get("dashboard_id")
         dname = entity_slug or kwargs.get("dashboard_name")
@@ -1526,7 +1570,7 @@ class NavigatorToolkit(PostgresToolkit):
         module_id: Optional[int] = None,
         active_only: bool = True,
         limit: int = 50,
-        **kwargs
+        **kwargs,
     ) -> Dict[str, Any]:
         """List dashboards the current user has access to."""
         await self._load_user_permissions()
@@ -1554,7 +1598,9 @@ class NavigatorToolkit(PostgresToolkit):
                 f"SELECT dashboard_id, name, slug, module_id, program_id, "
                 f"dashboard_type, position, enabled, published, is_system "
                 f"FROM navigator.dashboards {where} ORDER BY module_id, position LIMIT ${idx}",
-                tuple(params), returning=True, single_row=False,
+                tuple(params),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
         else:
@@ -1570,8 +1616,16 @@ class NavigatorToolkit(PostgresToolkit):
                 "navigator.dashboards",
                 where=where_dict if where_dict else None,
                 columns=[
-                    "dashboard_id", "name", "slug", "module_id", "program_id",
-                    "dashboard_type", "position", "enabled", "published", "is_system",
+                    "dashboard_id",
+                    "name",
+                    "slug",
+                    "module_id",
+                    "program_id",
+                    "dashboard_type",
+                    "position",
+                    "enabled",
+                    "published",
+                    "is_system",
                 ],
                 order_by=["module_id", "position"],
                 limit=limit,
@@ -1614,8 +1668,7 @@ class NavigatorToolkit(PostgresToolkit):
         rows = await self.select_rows(
             "navigator.dashboards",
             where={"dashboard_id": dash_uuid},
-            columns=["dashboard_id", "name", "program_id", "module_id",
-                     "is_system", "user_id"],
+            columns=["dashboard_id", "name", "program_id", "module_id", "is_system", "user_id"],
             limit=1,
         )
         if not rows:
@@ -1630,13 +1683,11 @@ class NavigatorToolkit(PostgresToolkit):
             owner_id = dash.get("user_id")
             if owner_id is None:
                 raise PermissionError(
-                    "Dashboard has no owner (user_id is NULL); "
-                    "only superusers can publish orphan drafts."
+                    "Dashboard has no owner (user_id is NULL); " "only superusers can publish orphan drafts."
                 )
             if self.user_id is None or int(owner_id) != int(self.user_id):
                 raise PermissionError(
-                    f"Only the owner (user_id={owner_id}) or a superuser "
-                    f"can publish this dashboard."
+                    f"Only the owner (user_id={owner_id}) or a superuser " f"can publish this dashboard."
                 )
 
         # 3. Idempotency — already published
@@ -1728,7 +1779,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación.",
                 "action": f"CLONAR DASHBOARD source_id {source_dashboard_id} a nuevo target '{new_name}' (target_module: {target_module_id})",
-                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True."
+                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
 
         # Fetch the source dashboard to copy its columns
@@ -1736,10 +1787,20 @@ class NavigatorToolkit(PostgresToolkit):
             "navigator.dashboards",
             where={"dashboard_id": self._to_uuid(source_dashboard_id)},
             columns=[
-                "description", "module_id", "program_id",
-                "enabled", "shared", "allow_filtering", "allow_widgets",
-                "dashboard_type", "position", "params", "attributes",
-                "conditions", "render_partials", "save_filtering",
+                "description",
+                "module_id",
+                "program_id",
+                "enabled",
+                "shared",
+                "allow_filtering",
+                "allow_widgets",
+                "dashboard_type",
+                "position",
+                "params",
+                "attributes",
+                "conditions",
+                "render_partials",
+                "save_filtering",
             ],
             limit=1,
         )
@@ -1752,11 +1813,28 @@ class NavigatorToolkit(PostgresToolkit):
             "navigator.widgets",
             where={"dashboard_id": self._to_uuid(source_dashboard_id), "active": True},
             columns=[
-                "widget_name", "title", "description", "url", "params", "embed",
-                "attributes", "conditions", "cond_definition", "where_definition",
-                "format_definition", "query_slug", "save_filtering", "master_filtering",
-                "allow_filtering", "module_id", "program_id", "widgetcat_id",
-                "widget_type_id", "active", "published", "template_id",
+                "widget_name",
+                "title",
+                "description",
+                "url",
+                "params",
+                "embed",
+                "attributes",
+                "conditions",
+                "cond_definition",
+                "where_definition",
+                "format_definition",
+                "query_slug",
+                "save_filtering",
+                "master_filtering",
+                "allow_filtering",
+                "module_id",
+                "program_id",
+                "widgetcat_id",
+                "widget_type_id",
+                "active",
+                "published",
+                "template_id",
             ],
         )
 
@@ -1836,7 +1914,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "source_id": source_dashboard_id,
                 "name": new_name,
                 "widgets_cloned": cloned_count,
-            }
+            },
         }
 
     # =========================================================================
@@ -1901,7 +1979,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación.",
                 "action": f"CREAR WIDGET '{widget_name}' ({widget_type_id}) en dashboard {dashboard_id}. Grid Pos: {grid_position}",
-                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True."
+                "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
 
         async with self.transaction() as tx:
@@ -1973,7 +2051,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "widget_name": widget_row.get("widget_name"),
                 "dashboard_id": dashboard_id,
             },
-            "metadata": {"widget_type": widget_type_id, "has_template": template_id is not None}
+            "metadata": {"widget_type": widget_type_id, "has_template": template_id is not None},
         }
 
     @tool_schema(WidgetUpdateInput)
@@ -1984,7 +2062,9 @@ class NavigatorToolkit(PostgresToolkit):
         await self._check_widget_access(widget_id)
         _wgt_result = await self.execute_sql(
             "SELECT program_id FROM navigator.widgets WHERE widget_id = $1",
-            (self._to_uuid(widget_id),), returning=True, single_row=True,
+            (self._to_uuid(widget_id),),
+            returning=True,
+            single_row=True,
         )
         wgt = _wgt_result if isinstance(_wgt_result, dict) and _wgt_result else None
         if wgt:
@@ -2005,7 +2085,10 @@ class NavigatorToolkit(PostgresToolkit):
             try:
                 schema, tbl, meta = self._resolve_table("navigator.widgets")
                 sql_plan, _ = self._get_or_build_template(
-                    "update", schema, tbl, meta,
+                    "update",
+                    schema,
+                    tbl,
+                    meta,
                     set_columns=tuple(clean.keys()),
                     where_columns=(pk_col,),
                     returning=None,
@@ -2021,10 +2104,7 @@ class NavigatorToolkit(PostgresToolkit):
                 ),
                 "query": sql_plan,
                 "params": [str(v) for v in list(clean.values()) + [pk_val]],
-                "action_required": (
-                    "Call this tool again with confirm_execution=True "
-                    "only if the user approves."
-                ),
+                "action_required": ("Call this tool again with confirm_execution=True " "only if the user approves."),
             }
             if grid_pos:
                 result["message"] += " \n[+] También actualizará param 'widget_location' en el Dashboard contenedor."
@@ -2039,7 +2119,9 @@ class NavigatorToolkit(PostgresToolkit):
         if grid_pos:
             _widget_result = await self.execute_sql(
                 "SELECT title, widget_name, dashboard_id FROM navigator.widgets WHERE widget_id = $1",
-                (self._to_uuid(widget_id),), returning=True, single_row=True,
+                (self._to_uuid(widget_id),),
+                returning=True,
+                single_row=True,
             )
             widget = _widget_result if isinstance(_widget_result, dict) and _widget_result else None
             if widget and widget.get("dashboard_id"):
@@ -2059,7 +2141,9 @@ class NavigatorToolkit(PostgresToolkit):
         return result
 
     @tool_schema(EntityLookupInput)
-    async def get_widget(self, entity_uuid: Optional[str] = None, entity_slug: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    async def get_widget(
+        self, entity_uuid: Optional[str] = None, entity_slug: Optional[str] = None, **kwargs
+    ) -> Dict[str, Any]:
         """Get a widget by UUID or Name. Requires access to the widget."""
         wid = entity_uuid or kwargs.get("entity_id") or kwargs.get("widget_id")
 
@@ -2068,7 +2152,9 @@ class NavigatorToolkit(PostgresToolkit):
             # select_rows.where (equality-only, no OR). Uses execute_sql directly.
             _result = await self.execute_sql(
                 "SELECT widget_id FROM navigator.widgets WHERE widget_name = $1 OR title = $1 LIMIT 1",
-                (str(entity_slug),), returning=True, single_row=True,
+                (str(entity_slug),),
+                returning=True,
+                single_row=True,
             )
             row = _result if isinstance(_result, dict) and _result else None
             if row:
@@ -2094,7 +2180,7 @@ class NavigatorToolkit(PostgresToolkit):
         program_id: Optional[int] = None,
         active_only: bool = True,
         limit: int = 50,
-        **kwargs
+        **kwargs,
     ) -> Dict[str, Any]:
         """List widgets the current user has access to."""
         await self._load_user_permissions()
@@ -2120,7 +2206,9 @@ class NavigatorToolkit(PostgresToolkit):
                 f"SELECT widget_id, widget_name, title, widget_type_id, "
                 f"dashboard_id, template_id, program_id, active "
                 f"FROM navigator.widgets {where} ORDER BY inserted_at DESC LIMIT ${idx}",
-                tuple(params), returning=True, single_row=False,
+                tuple(params),
+                returning=True,
+                single_row=False,
             )
             rows = result if isinstance(result, list) else []
         else:
@@ -2136,8 +2224,14 @@ class NavigatorToolkit(PostgresToolkit):
                 "navigator.widgets",
                 where=where_dict if where_dict else None,
                 columns=[
-                    "widget_id", "widget_name", "title", "widget_type_id",
-                    "dashboard_id", "template_id", "program_id", "active",
+                    "widget_id",
+                    "widget_name",
+                    "title",
+                    "widget_type_id",
+                    "dashboard_id",
+                    "template_id",
+                    "program_id",
+                    "active",
                 ],
                 order_by=["inserted_at DESC"],
                 limit=limit,
@@ -2167,8 +2261,7 @@ class NavigatorToolkit(PostgresToolkit):
                 "status": "confirm_execution",
                 "message": "PLAN GENERADO: Muestra este plan al usuario para su aprobación.",
                 "action": (
-                    f"ASIGNAR módulo {module_id} al cliente {client_id} "
-                    f"en programa {program_id} (active={active})."
+                    f"ASIGNAR módulo {module_id} al cliente {client_id} " f"en programa {program_id} (active={active})."
                 ),
                 "action_required": "Si el usuario aprueba, llama de nuevo pasando confirm_execution=True.",
             }
@@ -2213,7 +2306,13 @@ class NavigatorToolkit(PostgresToolkit):
 
         row = await self.upsert_row(
             "navigator.modules_groups",
-            data={"group_id": group_id, "module_id": module_id, "program_id": program_id, "client_id": client_id, "active": active},
+            data={
+                "group_id": group_id,
+                "module_id": module_id,
+                "program_id": program_id,
+                "client_id": client_id,
+                "active": active,
+            },
             conflict_cols=["group_id", "module_id", "client_id", "program_id"],
             update_cols=["active"],
         )
@@ -2300,9 +2399,10 @@ class NavigatorToolkit(PostgresToolkit):
         """
         # Get widget type definition
         _wtype_result = await self.execute_sql(
-            "SELECT widget_type, description, classbase, enabled "
-            "FROM navigator.widget_types WHERE widget_type = $1",
-            (widget_type_id,), returning=True, single_row=True,
+            "SELECT widget_type, description, classbase, enabled " "FROM navigator.widget_types WHERE widget_type = $1",
+            (widget_type_id,),
+            returning=True,
+            single_row=True,
         )
         wtype = _wtype_result if isinstance(_wtype_result, dict) and _wtype_result else None
         if not wtype:
@@ -2317,7 +2417,9 @@ class NavigatorToolkit(PostgresToolkit):
                FROM navigator.widgets_templates
                WHERE widget_type_id = $1 AND active = true
                ORDER BY inserted_at DESC LIMIT 1""",
-            (widget_type_id,), returning=True, single_row=True,
+            (widget_type_id,),
+            returning=True,
+            single_row=True,
         )
         template = _tmpl_result if isinstance(_tmpl_result, dict) and _tmpl_result else None
 
@@ -2330,14 +2432,18 @@ class NavigatorToolkit(PostgresToolkit):
                WHERE widget_type_id = $1 AND active = true
                  AND params IS NOT NULL
                ORDER BY inserted_at DESC LIMIT 1""",
-            (widget_type_id,), returning=True, single_row=True,
+            (widget_type_id,),
+            returning=True,
+            single_row=True,
         )
         widget_example = _wex_result if isinstance(_wex_result, dict) and _wex_result else None
 
         # Count usage
         _usage_result = await self.execute_sql(
             "SELECT count(*) as total FROM navigator.widgets WHERE widget_type_id = $1 AND active = true",
-            (widget_type_id,), returning=True, single_row=True,
+            (widget_type_id,),
+            returning=True,
+            single_row=True,
         )
         usage = _usage_result if isinstance(_usage_result, dict) and _usage_result else None
 
@@ -2351,8 +2457,8 @@ class NavigatorToolkit(PostgresToolkit):
                 "notes": (
                     f"Base loader: {'API (fetches data from query_slug)' if widget_type_id.startswith('api-') else 'Media (static data from format_definition/params)' if widget_type_id.startswith('media-') else 'Check classbase'}. "
                     f"99.9% of widgets use a template_id. Only override fields that differ from the template."
-                )
-            }
+                ),
+            },
         }
 
     async def find_widget_templates(
@@ -2384,7 +2490,9 @@ class NavigatorToolkit(PostgresToolkit):
                        params, attributes, conditions, format_definition, query_slug
                 FROM navigator.widgets_templates {where}
                 ORDER BY inserted_at DESC LIMIT ${idx}""",
-            tuple(params), returning=True, single_row=False,
+            tuple(params),
+            returning=True,
+            single_row=False,
         )
         rows = result if isinstance(result, list) else []
         return {"status": "success", "result": rows}
@@ -2425,10 +2533,7 @@ class NavigatorToolkit(PostgresToolkit):
 
     @tool_schema(EntityLookupInput)
     async def get_full_program_structure(
-        self,
-        entity_id: Optional[int] = None,
-        entity_slug: Optional[str] = None,
-        **kwargs
+        self, entity_id: Optional[int] = None, entity_slug: Optional[str] = None, **kwargs
     ) -> Dict[str, Any]:
         """Get the complete structure of a program: modules, dashboards, and widget count.
 
@@ -2439,7 +2544,9 @@ class NavigatorToolkit(PostgresToolkit):
         if entity_slug and not pid:
             _prog_result = await self.execute_sql(
                 "SELECT program_id FROM auth.programs WHERE program_slug = $1",
-                (entity_slug,), returning=True, single_row=True,
+                (entity_slug,),
+                returning=True,
+                single_row=True,
             )
             prog = _prog_result if isinstance(_prog_result, dict) and _prog_result else None
             pid = prog["program_id"] if prog else None
@@ -2449,27 +2556,34 @@ class NavigatorToolkit(PostgresToolkit):
 
         _program_result = await self.execute_sql(
             "SELECT * FROM auth.programs WHERE program_id = $1",
-            (pid,), returning=True, single_row=True,
+            (pid,),
+            returning=True,
+            single_row=True,
         )
         program = _program_result if isinstance(_program_result, dict) and _program_result else None
         _modules_result = await self.execute_sql(
             "SELECT module_id, module_name, module_slug, description, attributes, active "
             "FROM navigator.modules WHERE program_id = $1 AND active = true "
             "ORDER BY (attributes->>'order')::numeric NULLS LAST",
-            (pid,), returning=True, single_row=False,
+            (pid,),
+            returning=True,
+            single_row=False,
         )
         modules = _modules_result if isinstance(_modules_result, list) else []
         _dashboards_result = await self.execute_sql(
             "SELECT dashboard_id, name, slug, module_id, dashboard_type, position, enabled "
             "FROM navigator.dashboards WHERE program_id = $1 AND enabled = true "
             "ORDER BY module_id, position",
-            (pid,), returning=True, single_row=False,
+            (pid,),
+            returning=True,
+            single_row=False,
         )
         dashboards = _dashboards_result if isinstance(_dashboards_result, list) else []
         _wcount_result = await self.execute_sql(
-            "SELECT count(*) as total FROM navigator.widgets "
-            "WHERE program_id = $1 AND active = true",
-            (pid,), returning=True, single_row=True,
+            "SELECT count(*) as total FROM navigator.widgets " "WHERE program_id = $1 AND active = true",
+            (pid,),
+            returning=True,
+            single_row=True,
         )
         wcount = _wcount_result if isinstance(_wcount_result, dict) and _wcount_result else None
 
@@ -2479,8 +2593,8 @@ class NavigatorToolkit(PostgresToolkit):
                 "program": program,
                 "modules": modules,
                 "dashboards": dashboards,
-                "widget_count": wcount["total"] if wcount else 0
-            }
+                "widget_count": wcount["total"] if wcount else 0,
+            },
         }
 
     @tool_schema(SearchInput)
@@ -2510,7 +2624,9 @@ class NavigatorToolkit(PostgresToolkit):
             _res = await self.execute_sql(
                 f"SELECT program_id, program_name, program_slug FROM auth.programs "
                 f"WHERE (program_name ILIKE $1 OR program_slug ILIKE $1) {scope} LIMIT $2",
-                tuple([pattern, limit] + sp), returning=True, single_row=False,
+                tuple([pattern, limit] + sp),
+                returning=True,
+                single_row=False,
             )
             results["programs"] = _res if isinstance(_res, list) else []
         if not entity_type or entity_type == "module":
@@ -2518,7 +2634,9 @@ class NavigatorToolkit(PostgresToolkit):
             _res = await self.execute_sql(
                 f"SELECT module_id, module_name, module_slug, program_id FROM navigator.modules "
                 f"WHERE (module_name ILIKE $1 OR module_slug ILIKE $1) {scope} LIMIT $2",
-                tuple([pattern, limit] + sp), returning=True, single_row=False,
+                tuple([pattern, limit] + sp),
+                returning=True,
+                single_row=False,
             )
             results["modules"] = _res if isinstance(_res, list) else []
         if not entity_type or entity_type == "dashboard":
@@ -2526,7 +2644,9 @@ class NavigatorToolkit(PostgresToolkit):
             _res = await self.execute_sql(
                 f"SELECT dashboard_id, name, slug, program_id, module_id FROM navigator.dashboards "
                 f"WHERE (name ILIKE $1 OR slug ILIKE $1) {scope} LIMIT $2",
-                tuple([pattern, limit] + sp), returning=True, single_row=False,
+                tuple([pattern, limit] + sp),
+                returning=True,
+                single_row=False,
             )
             results["dashboards"] = _res if isinstance(_res, list) else []
         if not entity_type or entity_type == "widget":
@@ -2534,7 +2654,9 @@ class NavigatorToolkit(PostgresToolkit):
             _res = await self.execute_sql(
                 f"SELECT widget_id, widget_name, title, widget_type_id, program_id FROM navigator.widgets "
                 f"WHERE (widget_name ILIKE $1 OR title ILIKE $1) {scope} LIMIT $2",
-                tuple([pattern, limit] + sp), returning=True, single_row=False,
+                tuple([pattern, limit] + sp),
+                returning=True,
+                single_row=False,
             )
             results["widgets"] = _res if isinstance(_res, list) else []
 

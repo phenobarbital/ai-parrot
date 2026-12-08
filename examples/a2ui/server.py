@@ -56,7 +56,9 @@ async def check_slugs(app: web.Application) -> None:
     try:
         from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
-        toolkit = QuerysourceToolkit(programs=["polestar"])
+        # Provision CatalogEntry rows and set connection_env to the name of the environment variable holding the DSN.
+        # The empty grant matches visible entries but remains default-deny until those entries are provisioned.
+        toolkit = QuerysourceToolkit(programs=["polestar"], data_catalog={})
     except Exception as exc:  # noqa: BLE001
         logger.warning("slug check skipped: %s", exc)
         return
@@ -143,7 +145,9 @@ def create_app(*, with_agent_api: bool = False, llm: str | None = None) -> web.A
 def main() -> None:
     """CLI entry point."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback; the server reads production data)")
+    parser.add_argument(
+        "--host", default="127.0.0.1", help="bind address (default: loopback; the server reads production data)"
+    )
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--with-agent-api", action="store_true")
     parser.add_argument("--llm", default=DEFAULT_LLM)

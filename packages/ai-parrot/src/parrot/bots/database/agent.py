@@ -21,6 +21,7 @@ from ...outputs.a2ui.artifacts import attach_structured_artifact
 from ...stores.abstract import AbstractStore
 from ..agent import BasicAgent
 from ..base import with_call_identity
+from parrot.datacatalog.caller import with_call_caller
 from ..prompts.builder import PromptBuilder
 from ..prompts.layers import LayerPriority, PromptLayer, RenderPhase
 from .cache import CacheManager, CachePartitionConfig
@@ -585,6 +586,7 @@ class DatabaseAgent(BasicAgent):
         return get_default_components(user_role)
 
     @with_call_identity
+    @with_call_caller
     async def ask(
         self,
         question: str,

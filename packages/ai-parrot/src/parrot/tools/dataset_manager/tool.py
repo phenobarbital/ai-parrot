@@ -45,6 +45,7 @@ from ..toolkit import AbstractToolkit
 from ...conf import REDIS_DATASET_URL
 from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
 from .sources.base import DataSource
+from parrot.datacatalog.caller import CallerScope, current_caller
 
 # Runtime import (not TYPE_CHECKING): these contracts are referenced as string
 # forward refs in tool method signatures (e.g. spatial_filter). Because this
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
     from ...auth.dataplane_guard import DataPlanePolicyGuard
     from ...auth.permission import PermissionContext
     from ...auth.resolver import AbstractPermissionResolver
+    from parrot.datacatalog.catalog import DataCatalog
 
 # _pctx_var is the module-level ContextVar that isolates the per-call
 # PermissionContext for each asyncio task on a shared DatasetManager instance.
@@ -712,7 +714,13 @@ class DatasetManager(AbstractToolkit):
     #: FEAT-593 — JSON Schema source for Agent Studio; datasources are replayed in memory.
     config_model = DatasetManagerConfig
     secret_params = frozenset({"dsn", "credentials", "api_key", "access_token"})
-    _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = ("setup", "add_dataset", "list_available", "replay_datasources")
+    _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = (
+        "setup",
+        "add_dataset",
+        "list_available",
+        "replay_datasources",
+        "load_catalog",
+    )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
     _ADMIN_AND_INTERNAL_TOOLS: Tuple[str, ...] = (
@@ -772,6 +780,7 @@ class DatasetManager(AbstractToolkit):
         usage_rules: Optional[str] = None,
         expose_admin_tools: bool = False,
         contexts: Optional[Dict[str, List[Any]]] = None,
+        data_catalog: Any = None,
         **kwargs,
     ):
         """Initialize the dataset manager and its agent-level configuration.
@@ -785,9 +794,27 @@ class DatasetManager(AbstractToolkit):
             dataplane_guard: Optional data-plane policy guard.
             usage_rules: Optional instructions supplied to an LLM using the toolkit.
             expose_admin_tools: Whether datasource registration tools are LLM-accessible.
+                Cannot be ``True`` when ``data_catalog`` is attached.
             contexts: Context names mapped to datasource descriptors, activated per session.
+            data_catalog: Optional ``DataCatalog``, ``CatalogGrant``, or grant dict normalized
+                via ``DataCatalog.from_config``. When set, ``expose_admin_tools=True`` raises
+                ``ValueError``.
             **kwargs: Additional AbstractToolkit constructor arguments.
+
+        Raises:
+            ValueError: If ``expose_admin_tools=True`` is combined with a ``data_catalog``.
         """
+        normalized_catalog: Optional["DataCatalog"] = None
+        if data_catalog is not None:
+            from parrot.datacatalog.catalog import DataCatalog
+
+            normalized_catalog = DataCatalog.from_config(data_catalog)
+        if expose_admin_tools and normalized_catalog is not None:
+            raise ValueError("expose_admin_tools=True cannot be combined with data_catalog")
+        if normalized_catalog is not None and contexts:
+            # Context profiles are not catalog-governed, so one of the two would be silently ignored.
+            raise ValueError("contexts cannot be combined with data_catalog")
+        self.data_catalog: Optional["DataCatalog"] = normalized_catalog
         # FEAT-931: opt back in to LLM-driven source registration. Instance-level override; the class
         # default stays trimmed. Must be set before tools are generated.
         self.expose_admin_tools: bool = expose_admin_tools
@@ -1243,6 +1270,8 @@ class DatasetManager(AbstractToolkit):
         permanent_filter: Optional[Dict[str, Any]] = None,
         computed_columns: Optional[List[Any]] = None,
         usage_guidance: Optional[Dict[str, List[str]]] = None,
+        tenant: Optional[str] = None,
+        require_filterable: bool = False,
     ) -> str:
         """Fetch data from any source and register the result as an in-memory DataFrame.
 
@@ -1281,6 +1310,8 @@ class DatasetManager(AbstractToolkit):
                 always applied when fetching data. For ``query_slug`` mode,
                 merged into QS conditions. For ``table`` mode, injected as
                 a WHERE clause. Ignored for ``dataframe`` and ``query`` modes.
+            tenant: QuerySource tenant that owns the slug (``query_slug`` mode only).
+            require_filterable: Refuse a slug that would ignore ``permanent_filter``.
 
         Returns:
             Confirmation message with shape.
@@ -1307,6 +1338,8 @@ class DatasetManager(AbstractToolkit):
                 QuerySlugSource(
                     slug=query_slug,
                     permanent_filter=permanent_filter,
+                    tenant=tenant,
+                    require_filterable=require_filterable,
                 )
             )
             params = dict(conditions) if conditions else {}
@@ -2441,6 +2474,44 @@ class DatasetManager(AbstractToolkit):
             description=description,
         )
 
+    async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:
+        """Resolve the view for ``caller`` and replay its descriptors on this manager.
+
+        Resolves the catalog view for ``caller`` (default: ``current_caller()``) and registers
+        its ``datasources()`` through ``replay_datasources``. Returns the registered names.
+        With no catalog returns ``[]``. An anonymous caller gets public entries only. Never
+        registers on a shared instance for a specific user: callers use it on the per-session
+        manager (FEAT-949).
+
+        Args:
+            caller: Optional caller scope. Defaults to ``current_caller()``.
+
+        Returns:
+            Names of datasource descriptors registered successfully on this manager.
+        """
+        if self.data_catalog is None:
+            return []
+        resolved_caller = caller if caller is not None else current_caller()
+        view = await self.data_catalog.resolve(resolved_caller)
+        return await self.replay_datasources(view.datasources())
+
+    def bind_catalog_source(self, name: str, metadata: Optional[Dict[str, Any]]) -> None:
+        """Apply a catalog entry's restrictions to the source registered under ``name``.
+
+        A no-op for datasources that did not come from the data catalog.
+        """
+        if not (metadata or {}).get("catalog_entry_id") or name not in self._datasets:
+            return
+        from .sources.query_slug import QuerySlugSource
+
+        source = self._datasets[name].source
+        source = getattr(source, "_inner", source)  # look through the data-plane guard wrapper
+        if hasattr(source, "catalog_confined"):
+            source.catalog_confined = True
+        if isinstance(source, QuerySlugSource):
+            source.tenant = metadata.get("catalog_source_tenant")
+            source.require_filterable = bool(metadata.get("catalog_filtered"))
+
     async def replay_datasources(self, datasources: Sequence[Any]) -> list[str]:
         """Register agent-level datasource descriptors (FEAT-593). Returns registered names.
 
@@ -2465,6 +2536,8 @@ class DatasetManager(AbstractToolkit):
                         query_slug=ds.slug,
                         permanent_filter=ds.permanent_filter,
                         is_active=ds.is_active,
+                        tenant=(ds.metadata or {}).get("catalog_source_tenant"),
+                        require_filterable=bool((ds.metadata or {}).get("catalog_filtered")),
                         **common,
                     )
                 elif ds.kind == "sql":
@@ -2549,6 +2622,7 @@ class DatasetManager(AbstractToolkit):
                         is_active=ds.is_active,
                         **common,
                     )
+                self.bind_catalog_source(ds.name, ds.metadata)
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
                 name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")
@@ -4457,9 +4531,10 @@ class DatasetManager(AbstractToolkit):
                 elif info.source_type == "iceberg":
                     table_id = getattr(entry.source, "_table_id", ds_name)
                     guide_parts.append(f'\n- **To use** (full table): `fetch_dataset("{ds_name}")`')
-                    guide_parts.append(
-                        f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_id} WHERE ...")`'
-                    )
+                    if not getattr(getattr(entry.source, "_inner", entry.source), "catalog_confined", False):
+                        guide_parts.append(
+                            f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_id} WHERE ...")`'
+                        )
                     if info.table_size_warning:
                         guide_parts.append(f"- **⚠️ Size warning**: {info.table_size_warning}")
                 elif info.source_type == "mongo":
@@ -4472,9 +4547,10 @@ class DatasetManager(AbstractToolkit):
                 elif info.source_type == "deltatable":
                     table_alias = getattr(entry.source, "_table_name", ds_name.upper())
                     guide_parts.append(f'\n- **To use** (full table): `fetch_dataset("{ds_name}")`')
-                    guide_parts.append(
-                        f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_alias} WHERE ...")`'
-                    )
+                    if not getattr(getattr(entry.source, "_inner", entry.source), "catalog_confined", False):
+                        guide_parts.append(
+                            f'- **To use** (SQL): `fetch_dataset("{ds_name}", sql="SELECT ... FROM {table_alias} WHERE ...")`'
+                        )
                     guide_parts.append(
                         f'- **To use** (columns): `fetch_dataset("{ds_name}", columns=["col1", "col2"])`'
                     )

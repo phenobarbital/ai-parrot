@@ -24,13 +24,14 @@ A2A messages; absence means an unexpected client).
 """
 
 from __future__ import annotations
-from typing import Dict, List, Optional, Any, Union, TYPE_CHECKING
+from typing import Dict, Iterator, List, Optional, Any, Union, TYPE_CHECKING
 import uuid
 import json
 import contextlib
 import asyncio
 from aiohttp import web
 from navconfig.logging import logging
+from parrot.datacatalog.caller import UNVERIFIED_IDENTITY, request_caller
 from parrot.models.outputs import OutputMode
 from parrot.outputs.formats.text import markdown_to_plain
 from parrot.a2a.models import (
@@ -567,6 +568,8 @@ class A2AServer:
             return task
 
         permission_context = build_principal_context(principal=user_id, channel="a2ui")
+        # The sender names itself in the message, so the data catalog treats it as anonymous.
+        permission_context.session.metadata[UNVERIFIED_IDENTITY] = True
 
         runtime, store = self._build_a2ui_runtime(user_id)
         ctx = A2UICallContext(
@@ -1069,6 +1072,16 @@ class A2AServer:
             task.complete(tool_result)
             return False
 
+    @contextlib.contextmanager
+    def _unverified_caller(self, user_id: Optional[str]) -> Iterator[None]:
+        """Bind the sender as unverified, so no context built later from its name gains catalog access."""
+        from parrot.auth.permission import build_principal_context
+
+        pctx = build_principal_context(principal=user_id or "a2a-anonymous", channel="a2a")
+        pctx.session.metadata[UNVERIFIED_IDENTITY] = True
+        with request_caller(pctx):
+            yield
+
     async def _ask_agent(
         self,
         question: str,
@@ -1099,14 +1112,15 @@ class A2AServer:
             kwargs["user_id"] = user_id
 
         # Use ask() method (most compatible)
-        if hasattr(self.agent, "ask"):
-            response = await self.agent.ask(question, **kwargs)
-        elif hasattr(self.agent, "chat"):
-            response = await self.agent.chat(question, **kwargs)
-        elif hasattr(self.agent, "conversation"):
-            response = await self.agent.conversation(question, **kwargs)
-        else:
-            raise NotImplementedError(f"Agent {self.agent.name} doesn't have ask/chat/conversation method")
+        with self._unverified_caller(user_id):
+            if hasattr(self.agent, "ask"):
+                response = await self.agent.ask(question, **kwargs)
+            elif hasattr(self.agent, "chat"):
+                response = await self.agent.chat(question, **kwargs)
+            elif hasattr(self.agent, "conversation"):
+                response = await self.agent.conversation(question, **kwargs)
+            else:
+                raise NotImplementedError(f"Agent {self.agent.name} doesn't have ask/chat/conversation method")
 
         return response
 
@@ -1149,7 +1163,11 @@ class A2AServer:
             NotImplementedError: If the tool has no known executable method.
         """
         if hasattr(tool, "_execute"):
-            return await tool._execute(**params)
+            # A direct call carries no authenticated end user: drop any identity left on the tool.
+            if hasattr(tool, "_current_pctx"):
+                tool._current_pctx = None
+            with request_caller(None):
+                return await tool._execute(**params)
         elif hasattr(tool, "run"):
             return await tool.run(**params)
         elif hasattr(tool, "_arun"):
@@ -1503,19 +1521,20 @@ class A2AServer:
                 last_flush = asyncio.get_event_loop().time()
 
         try:
-            async for chunk in self.agent.ask_stream(question, **kwargs):
-                chunk_text = self._extract_chunk_text(chunk)
+            with self._unverified_caller(kwargs.get("user_id")):
+                async for chunk in self.agent.ask_stream(question, **kwargs):
+                    chunk_text = self._extract_chunk_text(chunk)
 
-                if chunk_text:
-                    buffer.append(chunk_text)
-                    buffer_size += len(chunk_text)
+                    if chunk_text:
+                        buffer.append(chunk_text)
+                        buffer_size += len(chunk_text)
 
-                    current_time = asyncio.get_event_loop().time()
-                    time_since_flush = current_time - last_flush
+                        current_time = asyncio.get_event_loop().time()
+                        time_since_flush = current_time - last_flush
 
-                    # Flush on size OR time threshold
-                    if buffer_size >= MIN_CHUNK_SIZE or time_since_flush >= MAX_BUFFER_TIME:
-                        await flush_buffer()
+                        # Flush on size OR time threshold
+                        if buffer_size >= MIN_CHUNK_SIZE or time_since_flush >= MAX_BUFFER_TIME:
+                            await flush_buffer()
 
             # Flush remaining
             await flush_buffer()

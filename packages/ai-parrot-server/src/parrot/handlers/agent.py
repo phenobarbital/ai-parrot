@@ -35,6 +35,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
+from parrot.handlers.caller_context import with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -1462,7 +1463,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         try:
             dataset_manager = await handler.configure_dataset_manager(
-                request_session, agent, agent_name=agent.name, context=context
+                request_session, agent, agent_name=agent.name, context=context, request=self.request
             )
             # Before any change: a policy that cannot be evaluated must leave the session as it was.
             await self._filter_datasets_for_user(dataset_manager)
@@ -1604,7 +1605,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if not isinstance(agent, PandasAgent):
             return
         user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-            request_session, agent, agent_name=agent.name, context=dataset_context
+            request_session,
+            agent,
+            agent_name=agent.name,
+            context=dataset_context,
+            request=getattr(self, "request", None),
         )
         if user_dataset_manager:
             # PBAC dataset filtering — remove denied datasets before agent receives them
@@ -2240,6 +2245,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             client_message_id=None,
         )
 
+    @with_request_caller
     async def post(self):
         """
         POST handler for agent interaction. PBAC-guarded via requires_permission.
@@ -2483,9 +2489,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if manager is None:
             return None
         tenant = await resolve_request_tenant(self.request.app, self.request)
-        user_context = UserContext(
-            channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant
-        )
+        user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
@@ -2506,6 +2510,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         session_id = user_session
         agent_name = agent.name
 
+        data.pop("permission_context", None)
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
         if "persist_turn" in data:

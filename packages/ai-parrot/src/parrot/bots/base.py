@@ -61,6 +61,7 @@ from parrot.core.events.lifecycle.events import (
 # current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
 from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
 from parrot.observability.cost import last_call_cost as _last_call_cost
+from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
 from parrot.observability.context import (
     current_agent_name,
     current_memory_key_id,
@@ -1539,6 +1540,7 @@ class BaseBot(AbstractBot):
                 return surface_id
         return None
 
+    @scoped_permission_context
     async def ask(
         self,
         question: str,
@@ -1978,8 +1980,7 @@ class BaseBot(AbstractBot):
                 # credential resolvers (e.g. Jira OAuth2 3LO) can look up
                 # the right token. Attached as an instance attribute so it
                 # survives across tool-loop iterations inside the client.
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-469 (spec §3 Module 8): surface the A2UI SurfaceState
                 # to any tool invoked during this call's tool loop. Cannot
@@ -2474,6 +2475,7 @@ class BaseBot(AbstractBot):
         """
         return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
 
+    @scoped_permission_context
     async def ask_stream(
         self,
         question: str,
@@ -2792,8 +2794,7 @@ class BaseBot(AbstractBot):
                 # look up the right token — mirrors the propagation in
                 # ask() (client._permission_context, consumed by
                 # tool_manager.execute_tool's permission_context= kwarg).
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-550: bind the whole-question token budget scope before LLM
                 # kwargs are assembled (spec §2.1). Child (inherited) scopes re-raise
@@ -2857,9 +2858,13 @@ class BaseBot(AbstractBot):
                     async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None:
                         """Persist the (possibly partial) streamed turn exactly once (FEAT-524 single writer)."""
                         nonlocal _stream_saved
-                        if _stream_saved or not persist_turn or not (
-                            (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
-                            and full_response
+                        if (
+                            _stream_saved
+                            or not persist_turn
+                            or not (
+                                (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
+                                and full_response
+                            )
                         ):
                             return
                         _stream_saved = True

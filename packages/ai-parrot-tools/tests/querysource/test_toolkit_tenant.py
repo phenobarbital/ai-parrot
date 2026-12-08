@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
@@ -76,7 +77,7 @@ def fake_engines(monkeypatch):
 
 def _toolkit_with_catalog(record: SimpleNamespace, calls: list[tuple[str, str | None]]) -> QuerysourceToolkit:
     """Create a toolkit with a catalog fake that records tenant-aware lookups."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
 
     async def get_allowed(slug: str, *, tenant: str | None = None):
         calls.append((slug, tenant))
@@ -85,7 +86,15 @@ def _toolkit_with_catalog(record: SimpleNamespace, calls: list[tuple[str, str | 
     async def open_catalog() -> None:
         return None
 
-    toolkit._catalog = SimpleNamespace(get_allowed=get_allowed)
+    def forced_tenant_conditions(slug: str, *, tenant: str | None = None) -> dict[str, object]:
+        """Return no extra conditions for this trusted test catalog."""
+        return {}
+
+    toolkit._catalog = SimpleNamespace(
+        get_allowed=get_allowed,
+        forced_tenant_conditions=forced_tenant_conditions,
+    )
+    toolkit._components_cache = []
     toolkit._open = open_catalog
     return toolkit
 
@@ -145,7 +154,7 @@ async def test_placeholder_info_required_accepts_keywords(monkeypatch):
             build_variables=lambda *_args: {"variables": variables, "variables_supported": True}, KEYWORD_TYPES=set()
         ),
     )
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     detail, supported = toolkit._placeholders_detail(_record())
 
     by_name = {item.name: item for item in detail}
@@ -187,7 +196,7 @@ async def test_run_multiquery_tenant_threads_all_sites(fake_engines):
 
 async def test_list_slugs_forwards_tenant():
     """Catalog listing receives the requested tenant schema."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     captured: dict[str, str | None] = {}
 
     async def list_records(*, search, program, limit, tenant):

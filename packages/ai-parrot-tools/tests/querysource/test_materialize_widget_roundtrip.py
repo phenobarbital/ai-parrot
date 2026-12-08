@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pandas as pd
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.memory import ConversationHistory, ConversationTurn
 from parrot.memory.compaction.models import ToolInvocation
 from parrot.outputs.a2ui.linked import has_data_sources
@@ -78,7 +79,7 @@ async def test_materialize_then_refresh_roundtrip(fake_core_qs):
     service.ensure_snapshot = AsyncMock(side_effect=lambda envelope, **kwargs: envelope)
 
     tool_manager = ToolManager()
-    tool_manager.register_toolkit(QuerysourceToolkit(dsn="postgres://fake"))
+    tool_manager.register_toolkit(QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL))
     tool_manager.register_tool(
         PublishSurfaceTool(surface_store=store, linked_service=service, user_id="u1", agent_id="agent")
     )
@@ -131,7 +132,7 @@ async def test_materialize_forbidden_slug_build_failed_no_save(fake_core_qs, mon
     service.validate_for_persistence = AsyncMock()
     service.ensure_snapshot = AsyncMock(side_effect=lambda envelope, **kwargs: envelope)
 
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     original_describe = toolkit.describe_slug
 
     async def _fail_on_forbidden(slug, **kwargs):
@@ -151,9 +152,7 @@ async def test_materialize_forbidden_slug_build_failed_no_save(fake_core_qs, mon
         user_id="u1",
         user_message="payroll data",
         assistant_response="…",
-        tool_invocations=[
-            ToolInvocation(tool_name="qs_execute_slug", input={"slug": FORBIDDEN_SLUG, "limit": 100})
-        ],
+        tool_invocations=[ToolInvocation(tool_name="qs_execute_slug", input={"slug": FORBIDDEN_SLUG, "limit": 100})],
     )
     history = ConversationHistory(session_id="s1", user_id="u1", turns=[turn])
     bot = SimpleNamespace(conversation_memory=_Memory(history), memory_key_id="agent", tool_manager=tool_manager)

@@ -1,0 +1,66 @@
+# AI-Parrot Data Catalog PBAC Clearance Sample Policies (FEAT-988)
+# =================================================================
+# Loaded by setup_pbac() from policies/datasets/ alongside dataset policies.
+#
+# Clearance uses four fixed ResourceType.DATASOURCE resources rather than
+# dataset:* so the baseline allow-datasets-authenticated policy in sample.yml
+# can never elevate catalog clearance:
+#   - datasource:catalog:public
+#   - datasource:catalog:internal
+#   - datasource:catalog:confidential
+#   - datasource:catalog:restricted
+#
+# Action:
+#   - datasource:read
+#
+# Sample role assignments: adapt subjects to your deployment's roles or groups.
+# Never use dataset:* or per-entry policies here; credentials never belong in
+# policy files.
+
+version: "1.0"
+
+policies:
+  - name: catalog-public
+    effect: allow
+    description: >
+      Sample baseline assignment allowing authenticated callers to read PUBLIC
+      data catalog entries. Adapt subjects to your deployment.
+    resources: ["datasource:catalog:public"]
+    actions: ["datasource:read"]
+    subjects:
+      groups: ["*"]
+    priority: 5
+    enforcing: true
+
+  - name: catalog-internal
+    effect: allow
+    description: >
+      Sample deployment role assignment granting INTERNAL catalog clearance.
+    resources: ["datasource:catalog:internal"]
+    actions: ["datasource:read"]
+    subjects:
+      roles: ["catalog-internal"]
+    priority: 10
+    enforcing: true
+
+  - name: catalog-confidential
+    effect: allow
+    description: >
+      Sample deployment role assignment granting CONFIDENTIAL catalog clearance.
+    resources: ["datasource:catalog:confidential"]
+    actions: ["datasource:read"]
+    subjects:
+      roles: ["catalog-confidential"]
+    priority: 10
+    enforcing: true
+
+  - name: catalog-restricted
+    effect: allow
+    description: >
+      Sample deployment role assignment granting RESTRICTED catalog clearance.
+    resources: ["datasource:catalog:restricted"]
+    actions: ["datasource:read"]
+    subjects:
+      roles: ["catalog-restricted"]
+    priority: 10
+    enforcing: true

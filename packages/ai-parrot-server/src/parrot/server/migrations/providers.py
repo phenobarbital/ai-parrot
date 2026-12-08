@@ -33,6 +33,16 @@ def metric_definitions_set() -> MigrationSet:
     )
 
 
+def data_catalog_set() -> MigrationSet:
+    """Own navigator.data_catalog only."""
+    return MigrationSet(
+        name="data_catalog",
+        package="parrot.server.migrations",
+        resource_dir="sql/data_catalog",
+        tables=("navigator.data_catalog",),
+    )
+
+
 def recipes_set() -> MigrationSet:
     """Own navigator.infographic_recipes only."""
     return MigrationSet(

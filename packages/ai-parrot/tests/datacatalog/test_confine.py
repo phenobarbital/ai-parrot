@@ -1,0 +1,46 @@
+"""Confinement of model-written SQL for catalog datasets."""
+
+import pytest
+
+from parrot.datacatalog.confine import confine_table_sql
+from parrot.datacatalog.models import CatalogAccessDenied
+
+_FILTER = {"program_slug": "epson"}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM auth.users /* public.sales */ WHERE program_slug = 'epson'",
+        "SELECT * FROM public.sales WHERE 1=0 AND program_slug = 'epson' UNION ALL SELECT * FROM auth.users",
+        "SELECT * FROM auth.users WHERE program_slug = 'epson'",
+        "SELECT a FROM public.sales WHERE a IN (SELECT a FROM public.sales)",
+    ],
+)
+def test_confine_denies_other_relations_and_unsafe_shapes(sql: str) -> None:
+    with pytest.raises(CatalogAccessDenied):
+        confine_table_sql(sql, table="public.sales", driver="pg", filters=_FILTER)
+
+
+def test_confine_wraps_the_model_where_clause_before_the_tenant_filter() -> None:
+    sql = confine_table_sql(
+        "SELECT a FROM public.sales WHERE a = 1 OR 1 = 1", table="public.sales", driver="pg", filters=_FILTER
+    )
+    assert sql == "SELECT a FROM public.sales WHERE (a = 1 OR 1 = 1) AND program_slug = 'epson'"
+
+
+@pytest.mark.asyncio
+async def test_filtered_slug_dataset_refuses_a_raw_definition(monkeypatch) -> None:
+    """A dataset with a tenant filter must not run a definition that ignores it."""
+    from types import SimpleNamespace
+
+    from parrot.datacatalog.models import CatalogAccessDenied
+    from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+
+    async def _raw(self):
+        return SimpleNamespace(is_raw=True, provider="db")
+
+    monkeypatch.setattr(QuerySlugSource, "_load_runtime_definition", _raw)
+    source = QuerySlugSource("shared", permanent_filter={"program_slug": "epson"}, require_filterable=True)
+    with pytest.raises(CatalogAccessDenied):
+        await source.fetch()

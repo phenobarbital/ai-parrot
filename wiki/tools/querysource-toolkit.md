@@ -30,6 +30,38 @@ toolkit = QuerysourceToolkit()
 toolkit = QuerysourceToolkit(programs=["pokemon"], allow_write=True)
 ```
 
+## Data catalog authorization
+
+`QuerysourceToolkit` accepts `data_catalog`, a declarative
+[`CatalogGrant`](ref:parrot.datacatalog.models.CatalogGrant), and `allow_uncataloged`. With `data_catalog`
+configured, each slug read and execution is authorized by the caller's catalog view as well as the existing
+`programs` allowlist. A matching active catalog entry is therefore required even when `programs=None`.
+A toolkit built **without** `data_catalog`, such as the constructor examples above, denies every slug.
+
+Configure the grant and the bounded migration fallback in the toolkit declaration; provision the matching
+catalog rows first:
+
+```yaml
+toolkits:
+  querysource:
+    class: parrot_tools.querysource.toolkit.QuerysourceToolkit
+    kwargs:
+      data_catalog:
+        categories: [finance]
+      programs: [acme]
+      allow_uncataloged: true
+```
+
+`allow_uncataloged` is temporary migration compatibility only. It requires an explicit non-empty `programs`
+list and admits only uncatalogued slugs inside that list; it does not grant access to an already catalogued
+but hidden slug. Remove it after cataloguing the intended slugs. Do not configure `TRUSTED_INTERNAL`: it is a
+code-only object and cannot be represented in YAML.
+
+This reverses the FEAT-558 U4 operational assumption that `programs=None` made all data reachable. Under the
+hard cut it only leaves the legacy program allowlist unrestricted; the data catalog still decides visibility.
+See [Data Catalog](data-catalog.md) for clearance, multi-tenant names, connection references, and the other
+reversed rules.
+
 ## Tools
 
 Generated tool names use the `qs` prefix (`tool_prefix="qs"`). Nine tools are always present; the tenth

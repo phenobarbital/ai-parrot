@@ -25,6 +25,8 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import traverse_scope
 
 from parrot.bots.database.toolkits.postgres import PostgresToolkit
+from parrot.datacatalog.models import TRUSTED_INTERNAL
+from parrot.utils.sql_cte import is_cte_reference
 from parrot.knowledge.wiki.schema.graph_models import (
     CatalogScan,
     ColumnFact,
@@ -168,12 +170,11 @@ def _referenced_tables(
                     raise GraphError("unsupported_source", "Every physical source must be schema-qualified.")
     except SqlglotError:
         raise GraphError("unsupported_sql", "The query sources could not be resolved.") from None
-    ctes = {cte.alias_or_name for cte in tree.find_all(exp.CTE)}
     known = {(table.ref.schema_name, table.ref.table): table for table in expected.tables}
     found: dict[str, TableNode] = {}
     for source in list(tree.find_all(exp.Table)):
         if not source.db:
-            if source.name in ctes and not source.catalog:
+            if is_cte_reference(source, dialect):
                 continue
             raise GraphError("unsupported_source", "Every physical source must be schema-qualified.")
         table = known.get((source.db, source.name))
@@ -277,6 +278,7 @@ class PgGraphAdapter:
             allowed_schemas=list(connection.schemas),
             primary_schema=connection.schemas[0],
             read_only=True,
+            data_catalog=TRUSTED_INTERNAL,
         )
         # The unpooled asyncdb connection is replaced on every acquire, so sessions must not overlap.
         self._lock = asyncio.Lock()

@@ -237,6 +237,33 @@ curl "http://<host>/api/v1/agents/datasets/sales_agent?dataset_context=verizon"
 With `?dataset_context=` the endpoint lists and mutates that context's catalog. Without the parameter it
 uses the active context of the session, if there is one, and otherwise the default catalog.
 
+## Data catalog authorization
+
+`DatasetManagerConfig.data_catalog` is a declarative
+[`CatalogGrant`](ref:parrot.datacatalog.models.CatalogGrant). When it is configured, the session-owned
+[`DatasetManager`](ref:parrot.tools.dataset_manager.DatasetManager) builds its datasets by resolving the
+current caller's catalog view and replaying those descriptors. The normal `datasources` and context profile
+lists do not grant a path around that catalog view.
+
+```yaml
+dataset_manager:
+  data_catalog:
+    categories: [finance]
+    products: [dashboard]
+```
+
+Add the active catalog rows first, then configure this grant. The catalog supplies `connection_env` at
+runtime and never persists the DSN inside a descriptor. A fixed tenant entry shadows a global entry of the
+same name; a caller with several FEAT-989 tenants receives tenant-prefixed names for tenant-bound entries.
+
+This reverses the FEAT-535 assumption that a session has one readable tenant: catalog reads use the caller's
+entire tenant set, while writes still require one tenant. FEAT-989 `RequestScope.tenants` is therefore a
+prerequisite for server and session hydration. A request without a resolvable caller is public-only
+(FEAT-228). A revoked entry stays in an existing session until that session ends. Declared `contexts` are
+not loaded while `data_catalog` is configured. See
+[Data Catalog](data-catalog.md) for the REST workflow, clearance policy, hard-cut migration, and
+`TRUSTED_INTERNAL` restriction.
+
 ## Gotchas
 
 - **One `session_id` per dashboard.** Conversation history is keyed by `session_id`, and the server does
