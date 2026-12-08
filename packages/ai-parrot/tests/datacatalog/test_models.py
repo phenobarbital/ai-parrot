@@ -132,3 +132,17 @@ def test_no_catalog_denies_trusted_passes() -> None:
     assert TRUSTED_INTERNAL is not object()
     assert issubclass(CatalogAccessDenied, PermissionError)
     assert Confidentiality.PUBLIC < Confidentiality.INTERNAL < Confidentiality.CONFIDENTIAL < Confidentiality.RESTRICTED
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"kind": "airtable", "base_id": "app1", "table": "t", "api_key": "s3cr3t"},
+        {"kind": "smartsheet", "sheet_id": "1", "access_token": "s3cr3t"},
+    ],
+)
+def test_entry_rejects_api_tokens(payload: dict[str, str]) -> None:
+    """Entries are readable over REST, so no payload kind may persist a token."""
+    with pytest.raises(ValueError, match="cannot persist connection secrets") as raised:
+        CatalogEntry.model_validate({"name": "sheet", "category": "ops", "payload": {"name": "sheet", **payload}})
+    assert "s3cr3t" not in str(raised.value)

@@ -47,6 +47,9 @@ class CatalogGrant(BaseModel):
 # This position supports config.py importing CatalogGrant after its DatasourceSpec alias.
 from parrot.tools.dataset_manager.config import DatasourceSpec  # noqa: E402
 
+# Every payload field that `dataset_manager.config` marks as secret.
+_SECRET_PAYLOAD_FIELDS = ("dsn", "credentials", "api_key", "access_token")
+
 
 class CatalogEntry(BaseModel):
     """A curated descriptor without persisted credentials."""
@@ -80,7 +83,7 @@ class CatalogEntry(BaseModel):
         if self.connection_env is not None and re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", self.connection_env) is None:
             raise ValueError("connection_env must be an uppercase environment variable name")
 
-        if getattr(self.payload, "dsn", None) is not None or getattr(self.payload, "credentials", None) is not None:
+        if any(getattr(self.payload, field, None) is not None for field in _SECRET_PAYLOAD_FIELDS):
             raise ValueError("Catalog payloads cannot persist connection secrets; use connection_env")
 
         if self.tenant_key is not None:
