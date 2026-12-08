@@ -1309,3 +1309,33 @@ async def test_startup_hook_runs_and_handler_stays_authenticated() -> None:
 
     assert not hasattr(register_catalog_clearance, "__wrapped__")
     assert DataCatalogHandler.__dict__.keys() >= {"get", "post", "put", "delete"}
+
+
+@pytest.mark.parametrize(
+    "change", [{"confidentiality": 0}, {"is_active": True}, {"category": "other"}, {"name": "renamed"}]
+)
+def test_tenant_admin_cannot_widen_a_superuser_entry(change) -> None:
+    """Only the description of an entry a tenant admin could not publish is theirs to edit."""
+    from types import SimpleNamespace
+
+    from parrot.datacatalog.models import CatalogEntry
+    from parrot.handlers.datacatalog import DataCatalogHandler
+
+    existing = CatalogEntry.model_validate(
+        {
+            "name": "ledger",
+            "tenant": "acme",
+            "category": "finance",
+            "confidentiality": 3,
+            "is_active": False,
+            "payload": {"kind": "table", "name": "ledger", "table": "public.ledger", "driver": "pg"},
+        }
+    )
+    handler = SimpleNamespace(_error=lambda message, status: status)
+    scope = SimpleNamespace(is_superuser=False)
+
+    widened = CatalogEntry.model_validate({**existing.model_dump(), **change})
+    described = CatalogEntry.model_validate({**existing.model_dump(), "description": "Ledger"})
+
+    assert DataCatalogHandler._authorize_source(handler, widened, scope, existing) == 403
+    assert DataCatalogHandler._authorize_source(handler, described, scope, existing) is None

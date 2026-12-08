@@ -179,7 +179,7 @@ def _is_privilege_error(exc: Exception) -> bool:
 def _guards_other_entries(row: Any) -> bool:
     """True when dropping this row could loosen access: it carries a tenant filter or names a slug."""
     try:
-        return bool(row["tenant_key"]) or _decode_jsonb(row["payload"]).get("kind") == "query_slug"
+        return bool(row["tenant"] or row["tenant_key"]) or _decode_jsonb(row["payload"]).get("kind") == "query_slug"
     except Exception:  # noqa: BLE001 - an unreadable row is treated as guarding
         return True
 

@@ -234,6 +234,9 @@ class DeltaTableSource(DataSource):
 
         return self._row_count_estimate
 
+    #: Set for datasets registered from the data catalog (FEAT-988).
+    catalog_confined: bool = False
+
     async def fetch(self, **params) -> pd.DataFrame:
         """Query the Delta table and return a DataFrame.
 
@@ -257,6 +260,10 @@ class DeltaTableSource(DataSource):
         Raises:
             RuntimeError: If the query fails.
         """
+        if self.catalog_confined:
+            from parrot.datacatalog.confine import check_file_source_params
+
+            check_file_source_params(params)
         sql: Optional[str] = params.get("sql")
         columns: Optional[List[str]] = params.get("columns")
         filter_expr: Optional[str] = params.get("filter")

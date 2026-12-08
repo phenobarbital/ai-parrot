@@ -337,6 +337,12 @@ class SlugCatalog:
                 entry = resolved.entry
                 if entry.tenant is None and entry.tenant_key is not None and resolved.tenant is not None:
                     forced.setdefault(entry.tenant_key, set()).add(resolved.tenant)
+            # A template's tenant column also covers every other entry over the same stored slug.
+            tenants = {resolved.tenant for resolved in valid if resolved.tenant is not None}
+            for key in view.shared_slug_keys(record.slug, tenant):
+                if not tenants:
+                    return None
+                forced.setdefault(key, set()).update(tenants)
             if forced and not record.is_multiquery and not applies_filters(record):
                 logger.warning("Query slug cannot apply its tenant filter: slug=%s", record.slug)
                 return None

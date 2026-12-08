@@ -22,8 +22,8 @@ from parrot.datacatalog.store import CatalogStore, CatalogVersionConflict
 from parrot.handlers.caller_context import permission_context_for
 from parrot.handlers.scope import RequestScope, get_scope_resolver
 
-# What an entry reads. A tenant administrator may keep these, but not choose them freely.
-_SOURCE_FIELDS = ("tenant", "payload", "connection_env", "tenant_key", "source_tenant")
+# What a tenant administrator may change on an entry they could not have published themselves.
+_DESCRIPTIVE_FIELDS = frozenset({"description", "version", "owner", "metadata", "refreshed_at", "entry_id"})
 
 
 def _format_validation_errors(exc: ValidationError) -> list[dict[str, Any]]:
@@ -139,12 +139,14 @@ class DataCatalogHandler(BaseView):
 
         A tenant administrator may publish only a query slug owned by their own tenant, with no
         connection override. Anything else (connections, SQL, tables, files) needs a superuser,
-        although descriptive fields of an existing entry stay editable.
+        although the description of an existing entry stays editable.
         """
         if scope.is_superuser:
             return None
         if existing is not None and all(
-            getattr(entry, name) == getattr(existing, name) for name in _SOURCE_FIELDS
+            getattr(entry, name) == getattr(existing, name)
+            for name in CatalogEntry.model_fields
+            if name not in _DESCRIPTIVE_FIELDS
         ):
             return None
         allowed = (
@@ -368,6 +370,7 @@ class DataCatalogHandler(BaseView):
             update={"metadata": metadata, "refreshed_at": refreshed_at},
         )
         try:
+            CatalogEntry.model_validate(candidate.model_dump())  # never store what cannot be read back
             saved = await self.store.save(candidate, expected_version=existing.version)
         except CatalogVersionConflict as exc:
             return self._error(str(exc), status=409)

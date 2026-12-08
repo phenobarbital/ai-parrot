@@ -284,7 +284,7 @@ class DataCatalog:
     async def _catalogued_slug_keys(
         self, now: float
     ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
-        """Return cached slug identities and shared-table keys without retaining their rows."""
+        """Return cached slug identities and shared table/slug keys without retaining their rows."""
         if self._slug_key_cache is not None and self._slug_key_cache[0] > now:
             return self._slug_key_cache[1], self._slug_key_cache[2]
 
@@ -294,6 +294,11 @@ class DataCatalog:
             (_normalize_driver(row.payload.driver), row.connection_env, row.payload.table.lower(), row.tenant_key)
             for row in rows
             if row.payload.kind == "table" and row.tenant is None and row.tenant_key is not None
+        )
+        shared |= frozenset(
+            ("query_slug", row.source_tenant, row.payload.slug, row.tenant_key)
+            for row in rows
+            if row.payload.kind == "query_slug" and row.tenant is None and row.tenant_key is not None
         )
         self._slug_key_cache = (now + self.ttl, keys, shared)
         return keys, shared
@@ -401,6 +406,11 @@ class CatalogView:
     def _shared_keys(self, driver: str, connection_env: str | None, table: str) -> set[str]:
         """Return the tenant columns of the global templates covering one physical table."""
         wanted = (_normalize_driver(driver), connection_env, table.lower())
+        return {key for *identity, key in self._shared_tables if tuple(identity) == wanted}
+
+    def shared_slug_keys(self, slug: str, source_tenant: str | None) -> set[str]:
+        """Return the tenant columns of the global templates over one stored query slug."""
+        wanted = ("query_slug", source_tenant, slug)
         return {key for *identity, key in self._shared_tables if tuple(identity) == wanted}
 
     def tenant_constraint(
@@ -526,7 +536,15 @@ class CatalogView:
             tenant_keys = {entry.tenant_key} - {None}
             if entry.payload.kind == "table":
                 tenant_keys |= self._shared_keys(entry.payload.driver, entry.connection_env, entry.payload.table)
-            if tenant_keys and resolved.tenant is not None and "permanent_filter" in type(payload).model_fields:
+            elif entry.payload.kind == "query_slug":
+                tenant_keys |= self.shared_slug_keys(entry.payload.slug, entry.source_tenant)
+            if tenant_keys and resolved.tenant is None:
+                # No tenant to filter by: registering it would expose every tenant's rows.
+                logging.getLogger(__name__).warning(
+                    "Catalog datasource %s skipped: its data is tenant-filtered elsewhere", resolved.exposed_name
+                )
+                continue
+            if tenant_keys and "permanent_filter" in type(payload).model_fields:
                 permanent_filter = dict(getattr(payload, "permanent_filter", None) or {})
                 permanent_filter.update(dict.fromkeys(tenant_keys, resolved.tenant))
                 updates["permanent_filter"] = permanent_filter
@@ -535,7 +553,7 @@ class CatalogView:
             metadata["catalog_entry_id"] = entry.entry_id
             metadata["catalog_tenant"] = resolved.tenant
             metadata["catalog_source_tenant"] = entry.source_tenant
-            metadata["catalog_filtered"] = bool(tenant_keys and resolved.tenant is not None)
+            metadata["catalog_filtered"] = bool(tenant_keys)
             updates["metadata"] = metadata
             datasources.append(payload.model_copy(deep=True, update=updates))
 

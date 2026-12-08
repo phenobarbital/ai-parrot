@@ -154,6 +154,19 @@ async def assert_filters_applied(definition: Any, conditions: Mapping[str, Any],
             raise denied
 
 
+def check_file_source_params(params: Mapping[str, Any]) -> None:
+    """Refuse model-written expressions against a catalog Delta or Iceberg dataset.
+
+    Raises:
+        CatalogAccessDenied: ``sql`` or ``filter`` was given, or ``columns`` holds more than names.
+    """
+    columns = params.get("columns") or []
+    if params.get("sql") or params.get("filter") or not all(
+        isinstance(column, str) and _COLUMN_RE.match(column) for column in columns
+    ):
+        raise CatalogAccessDenied("Request denied by data catalog: only column selection is allowed here")
+
+
 def confine_table_sql(sql: str, *, table: str, driver: str, filters: Mapping[str, Any] | None) -> str:
     """Return ``sql`` only if it reads ``table`` and nothing else, with ``filters`` enforced.
 
