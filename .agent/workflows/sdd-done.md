@@ -1,22 +1,20 @@
 ---
-description: Verify that a feature's tasks were implemented, check for merge blockers, snapshot ledger issues, push the branch, optionally resolve the linked Jira ticket, and clean up the worktree.
+description: Verify that a feature's tasks were implemented, check for merge blockers, snapshot ledger issues, push the branch, and clean up the worktree.
 ---
 
 # /sdd-done — Verify, Check Blockers, Snapshot, Push, and Cleanup a Feature
 
 Verify that a feature's tasks were implemented in its worktree, check for merge
 blockers scoped to the current feature, snapshot ledger issues on base branch,
-ensure the branch is pushed, and clean up the worktree. Optionally transitions
-the linked Jira ticket to "Done" / "Resolved".
+ensure the branch is pushed, and clean up the worktree.
 
 **This command runs on the spec's `base_branch`** — read from the spec's
 YAML frontmatter (FEAT-145). For `type: feature` that is the `base_branch` (default)
 or the `staging_branch` (during a release freeze); for `type: hotfix` that is the `hotfix_base` — all from `sdd/config.json`.
-NOT inside a worktree. It looks INTO the worktree to verify work, but
-modifies state only on `base_branch`.
-
-**Run it on the host, never from inside a sandboxed `sdd-worker` session** — pushing needs
-`github.com`, which that sandbox deliberately cannot reach.
+It may be invoked from the main repo or from inside the feature worktree, but
+**always on the host — never from inside a sandboxed `sdd-worker` session**: pushing needs
+`github.com`, which that sandbox deliberately cannot reach. It looks INTO the worktree to
+verify work, but modifies state only on `base_branch`.
 
 ## Usage
 ```
@@ -25,7 +23,6 @@ modifies state only on `base_branch`.
 /sdd-done FEAT-014 --dry-run           # show what would change, don't change anything
 /sdd-done FEAT-014 --merge             # direct merge into base_branch (checks blockers)
 /sdd-done FEAT-014 --force             # mark done even if some checks fail, bypass blockers
-/sdd-done FEAT-014 --resolve-jira      # also transition the Jira ticket to Done
 /sdd-done FEAT-014 --sync-down         # for hotfixes: after the user merges the PR
                                        # to the hotfix base, propagate the change to staging + integration
                                        # (mostly redundant with a sync-down automation, if you run one)
@@ -33,7 +30,7 @@ modifies state only on `base_branch`.
 ```
 
 ## Guardrails
-- **Must run on the spec's `base_branch`** (read from spec frontmatter — the configured `base_branch` for features, the `hotfix_base` for hotfixes), not inside a worktree.
+- **Targets the spec's `base_branch`** (read from spec frontmatter — the configured `base_branch` for features, the `hotfix_base` for hotfixes). From the main repo it must be checked out on that branch; from inside the feature worktree (`IN_WORKTREE=1`, Step 1) every primary-checkout path goes through `$MAIN_ROOT` / `$WORKTREES_DIR`.
 - Do NOT mark tasks as done unless evidence exists in the worktree (commits, files).
 - Do NOT modify the spec — only task statuses and task files.
 - If a task has no evidence of implementation, flag it explicitly.
@@ -44,17 +41,13 @@ modifies state only on `base_branch`.
   partial/missing evidence (Step 6) and ledger merge blockers (Step 9) —
   it never bypasses a required E2E gate (spec AC9).
 
-> **CRITICAL — `/sdd-done` NEVER pushes to the `hotfix_base` and NEVER opens a PR against it by itself (FEAT-145).**
-> Hotfixes go to the `hotfix_base` (in `sdd/config.json`) ONLY via a manually-opened PR. This rule is non-negotiable
-> and applies to every flag combination — including `--merge`, `--force`, and `--resolve-jira`.
-> For hotfixes, this command pushes the hotfix branch and prints a `gh pr create
-> --base <hotfix_base>` snippet. After the user merges the PR, any sync-down automation your repo runs
-> propagates the change to the staging and integration branches. If it fails, you have none, or you are
-> offline, re-run with `--sync-down` to propagate the change back to both branches manually.
-> (`--sync-dev` is a deprecated alias for `--sync-down`.)
->
-> **Default behavior for features**: `/sdd-done` opens a PR against `BASE_BRANCH`
-> (the `base_branch` or `staging_branch` from `sdd/config.json`). Pass `--merge` to merge directly instead.
+> **CRITICAL — `/sdd-done` NEVER pushes to the `hotfix_base` and NEVER merges into it (FEAT-145, FEAT-698).**
+> It opens the PR itself in every flow, against the flow's `base_branch` — the `hotfix_base` for a
+> hotfix brief, the `base_branch`/`staging_branch` for a feature. Merging a hotfix-base PR is the human act:
+> `--merge` with `BASE_BRANCH == $HOTFIX_BASE` is refused before anything is pushed, under every
+> flag combination — including `--force`. After a `main` PR merges,
+> any sync-down automation your repo runs propagates it to the staging and integration branches; if it
+> fails or you are offline, re-run with `--sync-down`. (`--sync-dev` is a deprecated alias.)
 
 ## Steps
 
@@ -79,19 +72,33 @@ BASE_BRANCH=$(echo "$META" | awk '{print $2}')
 # Branch names come from sdd/config.json: hotfix_base, staging_branch, base_branch
 HOTFIX_BASE=<hotfix_base>; STAGING_BRANCH=<staging_branch>; INTEGRATION_BRANCH=<base_branch>
 CURRENT_BRANCH=$(git branch --show-current)
+
+# /sdd-done runs either from the main repo or from inside the feature worktree
+# (the sdd-worker agent runs it from its own worktree). Resolve the primary
+# checkout once and address it ONLY through these variables afterwards.
+MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
+IN_WORKTREE=0
+if [[ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]]; then
+    IN_WORKTREE=1
+fi
 ```
 
-If `CURRENT_BRANCH != BASE_BRANCH`, abort:
+If `IN_WORKTREE=0` and `CURRENT_BRANCH != BASE_BRANCH`, abort:
 ```
 ⚠️  /sdd-done must run on the spec's base_branch (got <CURRENT_BRANCH>, expected <BASE_BRANCH>).
    Switch: git checkout <BASE_BRANCH>
 ```
 
-If `git rev-parse --git-dir` differs from `--git-common-dir` (a linked worktree), abort:
-```
-⚠️  /sdd-done must run from the main repo, not inside a worktree.
-   cd back to the main repo and re-run.
-```
+If `IN_WORKTREE=1`, the current branch is the feature branch — that is expected,
+skip the base-branch check. Only the PR flow is available from here: `--merge`
+and `--sync-down` are refused in Steps 9.2 / 9.5 because they need a writable
+checkout of `BASE_BRANCH`. The worktree sandbox keeps the primary checkout
+read-only except its `.git` and `$WORKTREES_DIR`, so: never `cd` to
+`$MAIN_ROOT`, never write anywhere else under it, and reference every
+primary-checkout path through `$MAIN_ROOT` / `$WORKTREES_DIR` (never relative
+to the worktree's cwd). Ledger writes that need the primary checkout fall back
+to `(NOT filed: shared ledger is read-only)` as documented in `sdd-worker`.
 
 ### 2. Resolve the Feature
 1. Glob `sdd/tasks/index/*.json` (excluding `_orphans.json`) and find the
@@ -103,6 +110,34 @@ If `git rev-parse --git-dir` differs from `--git-common-dir` (a linked worktree)
    If no match, list available features (one per per-spec index file) and ask the user to clarify.
 2. Read the spec file referenced by the per-spec index header.
 3. The list of tasks for this feature is the `tasks[]` array in the matched per-spec index file.
+
+### 2b. Brief Lane (FEAT-698)
+
+A brief (`/sdd-brief`) has no FEAT/TASK ids and lives only in its worktree, so it
+gets its own lane instead of conditionals threaded through the feature lane.
+
+1. If the input is not a `FEAT-*` id/slug, treat it as a brief KEY or slug. Scan
+   `$WORKTREES_DIR` for `hotfix-*` / `fix-*` worktrees containing
+   `sdd/briefs/<slug>.index.json`. This works from inside the worktree and from the
+   main repo **on any branch** — the brief lane never checks out `BASE_BRANCH` and
+   never runs `git checkout` in the shared checkout.
+2. Read `base_branch` and `ledger_issue` from `sdd/briefs/<slug>.brief.md`
+   frontmatter. Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
+3. Verify every task in the per-brief index is `done`, then run the brief's
+   `## Validation Commands` from the worktree root. Any failure aborts.
+4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
+   does). Briefs close in place — there is no `active/` → `completed/` move.
+5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
+6. **Fix-group issues (FEAT-965).** Read `ledger_issues` (fallback `[ledger_issue]`) and `claim_actor` (fallback
+   `agent:sdd-brief`) from the brief frontmatter. Before any push, evaluate the two keys:
+   ```bash
+   parrot sdd closeout resolve-issues --worktree "$WORKTREE_PATH" --index sdd/briefs/<slug>.index.json \
+       --base "origin/$BASE_BRANCH" --actor "<claim_actor>" --dry-run
+   ```
+   Keep the `would-close` ids for the brief ledger close in Step 9.2: after the merge the diff against the base is
+   empty, so the close uses this result and never evaluates the keys a second time. For every `skipped` id run
+   `wikitoolkit ledger unclaim <id> --reason "<detail>" --actor <claim_actor>` and report it; never fail `/sdd-done`.
+   A brief without `ledger_issue` skips this step.
 
 ### 3. Locate the Worktree
 Find the feature's worktree:
@@ -173,6 +208,41 @@ violations in a touched file included — that is deliberate code improvement):
   Residual syntax errors / undefined names (`E9`, `F63`, `F7`, `F82`) are merge
   blockers: they turn Step 6 into the "issues" branch. Other residue does not.
 
+#### Hook-context helper (FEAT-764)
+
+The hook-context writer is used by §4.6, §4.8 and later abort paths.
+Define it once, before the first call site:
+
+```bash
+# Hook-context writer (FEAT-764). $1 = abort_reason ("" when not aborting).
+write_hook_context() {
+  HOOKS_DIR="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID"; mkdir -p "$HOOKS_DIR"
+  FEAT_ID="$FEAT_ID" BRANCH="$BRANCH" BASE_BRANCH="$BASE_BRANCH" WORKTREE_PATH="$WORKTREE_PATH" \
+  SPEC_PATH="${SPEC_PATH:-sdd/specs/<feature-slug>.spec.md}" TEST_REPORT_MD="${TEST_REPORT_MD:-}" \
+  GATE_JSON="${GATE_JSON:-}" PR_URL="${PR_URL:-}" MERGE_SHA="${MERGE_SHA:-}" \
+  HOOK_ABORT_REASON="$1" DRY_RUN="${DRY_RUN:-}" python3 - "$HOOKS_DIR/context.json" <<'PY'
+import json, os, pathlib, sys
+env = os.environ
+def _text(path):
+    p = pathlib.Path(path) if path else None
+    return p.read_text(encoding="utf-8") if p and p.is_file() else None
+def _gate(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+ctx = {
+    "feat_id": env["FEAT_ID"], "spec_path": env["SPEC_PATH"], "branch": env["BRANCH"],
+    "base_branch": env["BASE_BRANCH"], "worktree": env["WORKTREE_PATH"],
+    "pr_url": env["PR_URL"] or None, "merge_sha": env["MERGE_SHA"] or None,
+    "test_report_md": _text(env["TEST_REPORT_MD"]), "e2e_gate": _gate(env["GATE_JSON"]),
+    "abort_reason": env["HOOK_ABORT_REASON"] or None, "dry_run": env["DRY_RUN"] == "1",
+}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(ctx), encoding="utf-8")
+PY
+}
+```
+
 ### 4.6. Verify E2E Evidence (FEAT-581)
 
 Before any closeout mutation — Step 5's report is descriptive, but Step 7's
@@ -214,6 +284,8 @@ JSON object: `policy`, `status`, `gate_satisfied`, `reason_codes`, `allowed`.
   ```
   Exit nonzero. `--dry-run` still shows this refusal and stops the same way
   it stops after Step 5 — it never proceeds to a mutating step.
+  Before exiting, run the `on_failure` hooks (FEAT-764; non-blocking, never changes this abort, exit code ignored):
+  `write_hook_context "E2E gate <status>"; parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true`
 
 The decision table itself — policy resolution (a missing `e2e` key defaults to
 `optional`; a present but malformed value is never coerced to a safe default),
@@ -280,6 +352,54 @@ parrot sdd tests report render --index "$IDX" --worktree "$WT" --out "$TEST_REPO
 `render` always writes `$TEST_REPORT_MD` and exits 0 — an unusable index yields a visible
 `## Tests — no data` section instead of an error, so no later step can fail on a missing file
 (issue:326c8c0da36c). Only a malformed invocation exits 2.
+
+### 4.8. Closeout Hooks — pre_pr (FEAT-764)
+
+Repository-defined hooks from `.parrot/sdd_hooks.toml` (absent file ⇒ no-op). The dispatcher is
+code; **its exit code is the contract** — do not re-derive it here. A blocking `pre_pr` failure is
+never bypassed by `--force`. `pre_pr` runs under `--dry-run` too. The dispatcher prints one JSON
+object on stdout (`event`, `results[]`, `pending_agents[]`, `blocking_failed`, `evidence_md`).
+
+The hook context is one JSON file written by `write_hook_context` (defined in the
+Hook-context helper section above §4.6). Fields not yet known at early call sites
+(`test_report_md`, `pr_url`, `merge_sha`) are null.
+
+```bash
+write_hook_context ""
+HOOKS_OUT=$(parrot sdd closeout run --event pre_pr \
+    --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" ${DRY_RUN:+--dry-run})
+HOOKS_EXIT=$?
+```
+
+`DRY_RUN` is `1` when the command was invoked with `--dry-run`, otherwise empty.
+
+| `HOOKS_EXIT` | Meaning | Action |
+|---|---|---|
+| `0` | every blocking hook passed (non-blocking failures allowed) | `EVIDENCE_MD=$(jq -r '.evidence_md' <<<"$HOOKS_OUT")`; count `results[]` by status for Step 12's `Hooks:` line; continue to §5 |
+| `3` | agent hooks pending | run the agent loop below |
+| `1` | a `blocking` pre_pr hook failed | run on_failure (below), then abort before Step 7 |
+| `2` | config or usage error (a malformed `.parrot/sdd_hooks.toml` fails closed) | run on_failure, then abort before Step 7 |
+
+**Agent loop (exit 3).** For each entry of `pending_agents[]` in `HOOKS_OUT`, in order:
+1. Launch it: ask the `<agent>` subagent to run `<prompt>`.
+2. Record its outcome:
+   ```bash
+   parrot sdd closeout run --event pre_pr --feat-id "$FEAT_ID" --root "$WORKTREE_PATH" \
+       --record "<name>" --status pass|fail --summary "<one line>"
+   ```
+After all entries are recorded, finalize (unrecorded pending hooks become failures):
+```bash
+HOOKS_OUT=$(parrot sdd closeout run --event pre_pr --feat-id "$FEAT_ID" --root "$WORKTREE_PATH" --finalize)
+HOOKS_EXIT=$?
+```
+`--finalize` returns `0` (continue as above) or `1` (abort as below).
+
+**Abort (exit 1 or 2 after finalize):** `write_hook_context "pre_pr blocking hook failed"` (or the
+config-error reason), then
+`parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true`,
+and stop. `on_failure` never changes the abort; its exit code is ignored.
+
+The `EVIDENCE_MD` value is appended to the PR body in §9.2 as `## Evidence` when non-empty.
 
 ### 5. Build Verification Report
 Classify each task:
@@ -350,7 +470,7 @@ the feature-level `completed_at`.
 > original `completed_at` is preserved.
 
 ```bash
-WORKTREE_PATH="$WORKTREES_DIR/feat-<FEAT-ID>-<slug>"
+WORKTREE_PATH="$WORKTREES_DIR/feat-<FEAT-ID>-<slug>"   # absolute: valid from the main repo and from inside the worktree
 INDEX="sdd/tasks/index/${FEATURE_SLUG}.json"
 NOW="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
 
@@ -443,7 +563,19 @@ The JSON report lists each linked issue with `outcome`: `closed` /
 `/sdd-done`; carry every non-`closed` row into the Step 12 output.
 
 ### 8. Push the Feature Branch
-If the worktree branch hasn't been pushed yet:
+**Pre-push gate (FEAT-698):** a merge into the `hotfix_base` is never performed here. Refuse
+**before any push**, under every flag combination:
+```bash
+if [[ "$BASE_BRANCH" == "$HOTFIX_BASE" && "$MERGE_FLAG" == "--merge" ]]; then
+    echo "⚠️  --merge into '$HOTFIX_BASE' is refused. /sdd-done opens the PR; merging a $HOTFIX_BASE PR is the human act." >&2
+    # FEAT-764: on_failure hooks run before the abort; non-blocking, exit code ignored.
+    write_hook_context "--merge into $HOTFIX_BASE refused"
+    parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true
+    exit 1
+fi
+```
+If the worktree branch hasn't been pushed yet (`BRANCH` is the worktree branch —
+`feat-<FEAT-ID>-<slug>` for features, the brief's branch for briefs):
 ```bash
 wikitoolkit ledger outbox status --repo-root "<worktree-path>" --json
 STATUS_RC=$?
@@ -456,7 +588,7 @@ fi
 # (idempotent, a no-op when never enabled) so the host push below can reach origin.
 # Never use 'git remote set-url --push' or 'git config remote.origin.pushurl' to get past the guard: from a worktree they write the shared '.git/config' and block every checkout (issue:d0c89274743b). If 'push-protection disable' refuses, stop and report its message to the operator.
 parrot sdd worktree push-protection disable "<worktree-path>" || echo "⚠️  push-protection disable failed; push may be refused"
-git -C <worktree-path> push origin feat-<FEAT-ID>-<slug>
+git -C <worktree-path> push origin "$BRANCH"
 ```
 
 ### 9. Check Merge Blockers (FEAT-566)
@@ -481,6 +613,9 @@ if [[ "$MERGE_FLAG" == "--merge" ]]; then
         if [[ "$FORCE_FLAG" != "--force" ]]; then
             echo ""
             echo "Use --force to bypass blocker checks (not recommended)."
+            # FEAT-764: on_failure hooks run before the abort; non-blocking, exit code ignored.
+            write_hook_context "merge blocked by critical ledger issues"
+            parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true
             exit 1
         else
             echo ""
@@ -526,48 +661,23 @@ Pending delivery does NOT undo the code PR; it blocks Step 11 cleanup only.
 > **CRITICAL**: This is the step that brings the implementation code into the
 > base branch. The default is to open a PR; pass `--merge` to merge directly.
 
-**Hard refusal — `BASE_BRANCH == $HOTFIX_BASE`:**
+**`BASE_BRANCH == $HOTFIX_BASE` (hotfix brief):** `--merge` was already refused before any
+push (Step 8). The PR flow below opens the PR against `$HOTFIX_BASE` itself; merging it is the
+human act, and a sync-down automation (if you run one) propagates it afterwards (`--sync-down` is the fallback).
 
-Hotfixes ALWAYS go through a PR, regardless of flags (including `--merge`):
-
-```bash
-if [[ "$BASE_BRANCH" == "$HOTFIX_BASE" ]]; then
-    cat <<EOF
-⚠️ Hotfix merging into '$HOTFIX_BASE' MUST go through a PR. /sdd-done refuses to merge
-   into it directly, regardless of flags.
-
-   Open the PR manually:
-
-     # --body-file only when the rendered report is present (it may be unset in a fresh shell)
-     BODY=(--body "_Closed by /sdd-done_")
-     [ -s "$TEST_REPORT_MD" ] && BODY=(--body-file "$TEST_REPORT_MD")
-     gh pr create --base "$HOTFIX_BASE" --head feat-<FEAT-ID>-<slug> \\
-       --title "<hotfix title>" "\${BODY[@]}"
-
-   After the PR merges, any sync-down automation your repo runs propagates the change to
-   staging and integration. If it fails, you have none, or you are offline, re-run with
-   --sync-down to propagate the change manually:
-
-     /sdd-done <FEAT-ID> --sync-down
-
-EOF
-    exit 0   # NOT an error — the hotfix workflow continues outside this command
-fi
-```
-
-**Feature flow (`BASE_BRANCH != $HOTFIX_BASE`) — default: open a PR:**
+**Both lanes — default: open a PR against `$BASE_BRANCH`:**
 
 Unless `--merge` is passed, push the feature branch and open a PR against
 `BASE_BRANCH`:
 
 ```bash
 # Push the feature branch (already done in Step 8, but ensure it's up to date)
-git -C <worktree-path> push origin feat-<FEAT-ID>-<slug>
+git -C <worktree-path> push origin "$BRANCH"
 
 # Open a PR against the base branch
 gh pr create \
   --base "$BASE_BRANCH" \
-  --head "feat-<FEAT-ID>-<slug>" \
+  --head "$BRANCH" \
   --title "feat(<feature-slug>): FEAT-<ID> — <title>" \
   --body "$(cat <<EOF
 ## Summary
@@ -579,6 +689,7 @@ gh pr create \
 <N>/<total> tasks verified.
 
 $(cat "$TEST_REPORT_MD" 2>/dev/null)
+${EVIDENCE_MD:+$EVIDENCE_MD}
 
 ---
 _Closed by /sdd-done_
@@ -586,24 +697,56 @@ EOF
 )"
 ```
 
-If `gh` is not installed or not authenticated, print the manual command:
+If `gh` is missing, unauthenticated, or fails, fail closed: keep the worktree and branch
+(skip Step 11 cleanup), print the manual command, and exit non-zero:
 ```
 ℹ️  Could not create PR automatically. Run manually:
 
     # --body-file only when the rendered report is present (it may be unset in a fresh shell)
     BODY=(--body "_Closed by /sdd-done_")
     [ -s "$TEST_REPORT_MD" ] && BODY=(--body-file "$TEST_REPORT_MD")
-    gh pr create --base <BASE_BRANCH> --head feat-<FEAT-ID>-<slug> \
+    gh pr create --base "$BASE_BRANCH" --head "$BRANCH" \
       --title "feat(<feature-slug>): FEAT-<ID> — <title>" "${BODY[@]}"
 ```
 
+**Brief ledger close (FEAT-698, FEAT-965):** a brief with `ledger_issue` set closes its ledger issue — every
+`would-close` id of Step 2b.6 for a fix-group brief — only once the fix is confirmed merged, with the brief's
+`claim_actor` (fallback `agent:sdd-brief`). PR-only finish: print one command per id next to the PR URL and
+close nothing yet:
+```bash
+wikitoolkit ledger close <ledger_issue> --reason "fixed by <PR url>" --resolved-by commit:<merge-sha> --actor <claim_actor>
+```
+(`<ledger_issue>` stands for each id.) After a confirmed `--merge` on a dev-based brief, run those commands.
+
 **Feature flow with `--merge` — direct merge (old behavior):**
 
-When `--merge` is explicitly passed, perform a direct merge instead of a PR:
+When `--merge` is explicitly passed, perform a direct merge instead of a PR.
+
+**Hard refusal — `IN_WORKTREE=1`:** a direct merge needs a writable checkout of
+`BASE_BRANCH`, and inside the feature worktree HEAD *is* the feature branch:
+the merge below would be a no-op self-merge and `git push origin "$BASE_BRANCH"`
+would publish a stale base branch without the feature commits, while the
+command still reports success and removes the worktree. Refuse and fall back
+to the PR flow above:
 
 ```bash
-# We're already on $BASE_BRANCH (verified in Step 1)
-git merge --no-edit feat-<FEAT-ID>-<slug>
+if [[ "$IN_WORKTREE" == "1" && "$MERGE_FLAG" == "--merge" ]]; then
+    cat <<EOF
+⚠️  --merge is not available from inside the feature worktree (HEAD is the
+   feature branch, and the primary checkout is read-only here).
+   Either re-run /sdd-done from the main repo checked out on $BASE_BRANCH,
+   or drop --merge to open a PR instead.
+EOF
+    # FEAT-764: on_failure hooks run before the abort; non-blocking, exit code ignored.
+    write_hook_context "--merge from inside worktree refused"
+    parrot sdd closeout run --event on_failure --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH" || true
+    exit 1
+fi
+```
+
+```bash
+# We're on $BASE_BRANCH in the main repo (verified in Step 1, IN_WORKTREE=0)
+git merge --no-edit "$BRANCH"
 ```
 
 If the merge has conflicts (e.g. code-level changes to the same files):
@@ -633,12 +776,44 @@ After a successful merge and self-heal, push `<BASE_BRANCH>`:
 git push origin "$BASE_BRANCH"
 ```
 
+### 9.3. Closeout Hooks — post_pr (FEAT-764)
+
+Runs after §9.2, once the PR URL (PR flow) or the merge SHA (`--merge`) is known. Skipped under
+`--dry-run`. It **never aborts** closeout: its outcome is reported in Step 12 only. Agent hooks follow
+the same dispatch loop as §4.8 (exit 3 → launch each `pending_agents[]` entry → `--record` → `--finalize`),
+with `--event post_pr`.
+
+```bash
+if [[ -z "$DRY_RUN" ]]; then
+    PR_URL="<PR URL printed by §9.2>"                     # PR flow
+    # MERGE_SHA="$(git -C "$MAIN_ROOT" rev-parse HEAD)"   # --merge flow, after the merge
+    write_hook_context ""
+    HOOKS_POST_OUT=$(parrot sdd closeout run --event post_pr --context "$HOOKS_DIR/context.json" --root "$WORKTREE_PATH")
+    POST_EXIT=$?   # reported only; never fails closeout
+fi
+```
+
+The Jira transition is now the opt-in `jira.transition` builtin in `.parrot/sdd_hooks.toml`
+(a `post_pr` hook); it skips with a note when the spec has no Jira key.
+
 ### 9.5. Hotfix → Sync-down (FEAT-187, only with `--sync-down`)
 
 This sub-step runs ONLY when the user passes `--sync-down` (or the deprecated
 `--sync-dev` alias) AND `TYPE == "hotfix"`. It propagates a hotfix that has just
 been merged into the `hotfix_base` (via the manual PR from §9) back into `$STAGING_BRANCH` and `$INTEGRATION_BRANCH`
 so both stay in sync.
+
+**Hard refusal — `IN_WORKTREE=1`:** the sync-down below runs `git checkout
+"$STAGING_BRANCH"` / `git checkout "$INTEGRATION_BRANCH"` and merges in the current checkout. Inside a
+worktree those branches are checked out elsewhere (the primary checkout) and
+`git checkout` fails, so refuse and point at the main repo:
+
+```bash
+if [[ "$IN_WORKTREE" == "1" ]]; then
+    echo "⚠️  --sync-down must run from the main repo, not inside a worktree: cd to \$MAIN_ROOT and re-run."
+    exit 1
+fi
+```
 
 If `--sync-dev` is used instead of `--sync-down`, first emit:
 ```
@@ -731,129 +906,6 @@ else
 fi
 ```
 
-### 9.6. Closeout Hooks — Exit Codes
-
-`run_closeout_hooks.py` returns:
-- **Exit 0** — all hooks passed (or no hooks configured).
-- **Exit 1** — a blocking `pre_pr` hook failed or timed out.
-- **Exit 2** — configuration or usage error.
-- **Exit 3** — one or more agent hooks are **pending**. The caller must
-  dispatch them (the `pending_agents` list in the JSON output carries
-  each agent's name, prompt and artifact directory), then call
-  `--record <name> --status pass|fail` for each, and finally
-  `--finalize` to resolve any still-pending hooks as failures.
-  `--finalize` exits 1 if the resolved outcome has blocking failures.
-
-### 10. Transition Jira Ticket (if --resolve-jira)
-
-> **Note (FEAT-766):** Jira transition is now handled by the
-> `jira.transition` builtin closeout hook (FEAT-764). When the
-> `jira.transition` hook is configured in `.parrot/sdd_hooks.toml`,
-> it runs automatically during the `pre_pr` or `post_pr` event —
-> `--resolve-jira` is no longer needed. The manual procedure below is
-> retained as a fallback reference for environments without the hook.
-
-If `--resolve-jira` is passed AND the spec has a Jira key (set by `/sdd-tojira`):
-
-**a) Extract the Jira key from the spec:**
-```bash
-# Look for "**Jira**: [PROJ-123](...)" or a "jira:" metadata field in the spec
-JIRA_KEY=$(grep -oP '(?<=\*\*Jira\*\*: \[)[A-Z]+-\d+' sdd/specs/<feature>.spec.md)
-# Or from the brainstorm "## Jira Source" table
-if [[ -z "$JIRA_KEY" ]]; then
-    JIRA_KEY=$(grep -oP '(?<=\| Key \| )[A-Z]+-\d+' sdd/proposals/<key>-*.brainstorm.md)
-fi
-```
-
-If no Jira key is found, skip this step with a note:
-```
-ℹ️  No Jira key found in spec — skipping Jira transition.
-   To link a spec to Jira: /sdd-tojira <spec-path>
-```
-
-**b) Load Jira credentials:**
-```bash
-# Precondition: JIRA_INSTANCE, JIRA_USERNAME and JIRA_API_TOKEN are exported in the environment (see sdd/CONVENTIONS.md).
-JIRA_INSTANCE="${JIRA_INSTANCE%/}"
-```
-
-If `JIRA_INSTANCE` or `JIRA_API_TOKEN` are not set, warn and skip.
-
-**c) Get available transitions for the ticket:**
-
-Jira transitions are workflow-dependent — you cannot set a status directly.
-First, fetch the available transitions:
-
-**MCP path:**
-```
-jira_transition_issue(issue_key="<JIRA_KEY>")  # list available transitions
-```
-
-**curl fallback:**
-```bash
-TRANSITIONS=$(curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
-  "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY/transitions")
-echo "$TRANSITIONS" | jq '.transitions[] | {id, name}'
-```
-
-**d) Find and execute the "Done" / "Resolved" transition:**
-
-Look for a transition whose name matches (case-insensitive):
-`Done`, `Resolved`, `Close`, `Ready for UAT`, `Complete`.
-
-```bash
-# Find the transition ID
-TRANSITION_ID=$(echo "$TRANSITIONS" | jq -r '
-  .transitions[] |
-  select(.name | test("(?i)done|resolved|close|complete|ready for uat")) |
-  .id' | head -1)
-```
-
-If found, execute it:
-
-**MCP path:**
-```
-jira_transition_issue(issue_key="<JIRA_KEY>", transition_id="<TRANSITION_ID>")
-```
-
-**curl fallback:**
-```bash
-curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -X POST "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY/transitions" \
-  -d "{\"transition\": {\"id\": \"$TRANSITION_ID\"}}"
-```
-
-If multiple matching transitions exist, prefer in this order:
-1. "Done"
-2. "Resolved"
-3. "Ready for UAT"
-4. "Complete"
-5. "Close"
-
-If no matching transition is found:
-```
-⚠️  No "Done" or "Resolved" transition available for <JIRA_KEY>.
-   Current status: <current_status>
-   Available transitions: <list>
-   You may need to transition it manually in Jira.
-```
-
-**e) Optionally resolve subtasks too:**
-
-If the ticket has subtasks (created by `--with-subtasks` in `/sdd-tojira`),
-transition each one that is still open:
-```bash
-SUBTASKS=$(curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
-  "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY?fields=subtasks" \
-  | jq -r '.fields.subtasks[].key')
-
-for SUBTASK in $SUBTASKS; do
-    # Get transitions for this subtask, find "Done", execute
-    # Same logic as above
-done
-```
-
 ### 11. Cleanup the Worktree
 
 First run one more delivery pass to capture closures recorded after Step 9.1, including post-merge closures:
@@ -876,7 +928,7 @@ else
     if git -C "$WT" status --porcelain | grep -q '^[^?]'; then
         echo "⚠️  Worktree has uncommitted changes to tracked files — not removing it."
     else
-        LEFTOVERS="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/FEAT-<FEAT-ID>/worktree-leftovers"
+        LEFTOVERS="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID/worktree-leftovers"
         git -C "$WT" ls-files --others --exclude-standard -z | while IFS= read -r -d '' f; do
             mkdir -p "$LEFTOVERS/$(dirname "$f")" && mv "$WT/$f" "$LEFTOVERS/$f"
         done
@@ -886,6 +938,11 @@ else
 fi
 ```
 The removal runs ONLY inside the `else` above, i.e. when both delivery passes exited 0 and nothing is pending.
+This also works with `IN_WORKTREE=1` (git allows removing the current
+worktree, and the sandbox binds `$WORKTREES_DIR` writable), but the shell's
+cwd disappears with it — make this the LAST filesystem step and run any
+remaining git command as `git -C "$MAIN_ROOT" ...`.
+
 Untracked leftovers were already parked, so a refusal here means **tracked** files changed after the
 last commit. Warn and ask — never add `--force` on your own:
 ```
@@ -894,12 +951,12 @@ last commit. Warn and ask — never add `--force` on your own:
 
 If the worktree was already removed, prune stale metadata:
 ```bash
-git worktree prune
+git -C "$MAIN_ROOT" worktree prune
 ```
 
 Optionally delete the local feature branch (it's been merged):
 ```bash
-git branch -d feat-<FEAT-ID>-<slug>
+git -C "$MAIN_ROOT" branch -d feat-<FEAT-ID>-<slug>
 ```
 
 ### 12. Output
@@ -916,6 +973,8 @@ Index updated and committed.
 Branch pushed: feat-<ID>-<slug>
 PR opened: feat-<ID>-<slug> → <BASE_BRANCH>  <PR-URL>
 E2E: <policy> — <status>
+Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
+Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
 Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
 Local branch deleted: feat-<ID>-<slug>
 ```
@@ -932,6 +991,8 @@ Index updated and committed.
 Branch pushed: feat-<ID>-<slug>
 Merged into <BASE_BRANCH>: feat-<ID>-<slug> ✅
 E2E: <policy> — <status>
+Hooks: pre_pr <n pass / m fail>, post_pr <n pass / m fail, or skipped (--dry-run)>
+Hook evidence: <absolute artifact paths from §4.8 evidence_md, or none>
 Worktree removed: .parrot/worktrees/feat-<ID>-<slug>
 Local branch deleted: feat-<ID>-<slug>
 ```
@@ -942,12 +1003,6 @@ Ledger: closed issue:569e81756247 (task:TASK-3580)
         skipped issue:0306504b9917 — linked task(s) not verified: TASK-3601
 ```
 
-If `--resolve-jira` was used and succeeded:
-```
-Jira: PROJ-123 → Done ✅
-  Subtasks transitioned: 4/4
-```
-
 If ALL tasks were closed:
 ```
 ✅ FEAT-<ID> — <title>: all <N> tasks closed.
@@ -955,7 +1010,6 @@ If ALL tasks were closed:
 Branch pushed. PR opened → <BASE_BRANCH>.
 {if --merge} Merged into <BASE_BRANCH> directly. {end if}
 Worktree cleaned up. Feature branch deleted.
-{if --resolve-jira} Jira PROJ-123 → Done ✅ {end if}
 ```
 
 ## Reference
@@ -964,3 +1018,6 @@ Worktree cleaned up. Feature branch deleted.
 - Completed tasks: `sdd/tasks/completed/` (on `<base_branch>`)
 - Frontmatter parser: `parrot.sdd.scripts.sdd_meta`
 - SDD methodology: `sdd/WORKFLOW.md`
+- E2E plan (FEAT-581): `sdd/state/<FEAT-ID>/e2e-plan.md` (in the worktree);
+  validator: `parrot e2e verify --plan <path>` (`ai-parrot-server`, optional
+  install)

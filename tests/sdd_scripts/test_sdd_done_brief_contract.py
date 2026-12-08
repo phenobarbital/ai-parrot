@@ -8,6 +8,16 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 _DOC = _ROOT / ".claude/commands/sdd-done.md"
 _TWIN = _ROOT / ".agents/skills/sdd-done/SKILL.md"
+_AGY = _ROOT / ".agent/workflows/sdd-done.md"
+_CLAUDE_AGENT_LOOP_LINE = "1. Launch it: `Agent(subagent_type=<agent>, prompt=<prompt>)`."
+_AGY_AGENT_LOOP_LINE = "1. Launch it: ask the `<agent>` subagent to run `<prompt>`."
+
+
+def _split_frontmatter(text: str) -> tuple[str, str]:
+    """Return the frontmatter (both ``---`` lines included) and the body with leading newlines stripped."""
+    assert text.startswith("---\n")
+    end = text.index("\n---\n", 4) + len("\n---\n")
+    return text[:end], text[end:].lstrip("\n")
 
 
 def _doc() -> str:
@@ -71,3 +81,32 @@ def test_fix_group_brief_closes_with_claim_actor() -> None:
     twin = _TWIN.read_text(encoding="utf-8")
     assert "claim_actor" in twin
     assert "resolve-issues" in twin
+
+
+def test_agy_twin_is_claude_derivative() -> None:
+    """FEAT-991 D1: the agy twin is the Claude command with agy frontmatter and one host adaptation."""
+    claude_fm, claude_body = _split_frontmatter(_doc())
+    description = next(line for line in claude_fm.splitlines() if line.startswith("description:"))
+    assert claude_body.count(_CLAUDE_AGENT_LOOP_LINE) == 1
+    expected = f"---\n{description}\n---\n\n" + claude_body.replace(_CLAUDE_AGENT_LOOP_LINE, _AGY_AGENT_LOOP_LINE)
+    agy = _AGY.read_text(encoding="utf-8")
+    assert agy == expected
+    agy_fm, _ = _split_frontmatter(agy)
+    assert agy.startswith("---\ndescription:")
+    assert "model:" not in agy_fm
+    assert "Agent(subagent_type" not in agy
+
+
+def test_agy_twin_has_brief_lane_and_fix_group_close() -> None:
+    """FEAT-991 AC2: agy /sdd-done finishes a delegated brief and closes its issues like the Claude twin."""
+    agy = _AGY.read_text(encoding="utf-8")
+    for token in (
+        "### 2b. Brief Lane (FEAT-698)",
+        "ledger_issues",
+        "claim_actor",
+        "resolve-issues",
+        "**Brief ledger close",
+        '"$BASE_BRANCH" == "$HOTFIX_BASE" && "$MERGE_FLAG" == "--merge"',
+    ):
+        assert token in agy, token
+    assert "--resolve-jira" not in agy
