@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-990 — close_resolved_issues refuses an unreadable --index cleanly
 **Spec**: `sdd/specs/scripts-close-resolved-issues-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -381,10 +381,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6215
+- Feature: scripts-close-resolved-issues-fixes
+- Implementation SHA: 54e56ce5b2be1932a6167536980a68653f50a4c0
+- Closed at (UTC): 2026-12-08T01:34:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 · Duration: 228.6s · Tokens: n/a (attempt 1 on kimi-k3 failed: model not found, 404) |
