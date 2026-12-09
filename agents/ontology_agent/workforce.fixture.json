@@ -2,13 +2,18 @@
   "employees": [
     {
       "employee_id": "E001",
-      "name": "Alex Demo",
-      "department": "Operations"
+      "name": "Ana Demo",
+      "department": "Finance"
     },
     {
       "employee_id": "E002",
-      "name": "Sam Demo",
-      "department": "Finance"
+      "name": "Bruno Demo",
+      "department": "People"
+    },
+    {
+      "employee_id": "E003",
+      "name": "Carla Demo",
+      "department": "Operations"
     }
   ],
   "contracts": [
