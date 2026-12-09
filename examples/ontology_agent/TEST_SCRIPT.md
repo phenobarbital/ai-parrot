@@ -49,7 +49,7 @@ PageIndex answer.
 Phrasing rules that follow from the selection step:
 
 - **One chapter per question.** Two chapters → clarification.
-- **Explicit year.** The selection prompt has no current date (KI-1).
+- **Periods.** The selection prompt carries today's date, so "el mes pasado" resolves to the previous calendar month; an explicit year is still the safest phrasing.
 - **Explicit employee id.** "mis contratos" does not become `E001`: the selection
   never sees the caller's employee id (only the authorization step maps
   `user-e001 → E001`).
@@ -111,11 +111,11 @@ February 2026 in EUR and USD; workforce records for E001 and E002 only.
 
 | ID | Persona | Question | Expected | Observed |
 |---|---|---|---|---|
-| O1 | carla | ¿Cuántas incidencias hay por estado en el proyecto DEMO entre el 1 y el 31 de enero de 2026? | tool_failed · `jira_count_by_status` | ⚠️ KI-2: ambiguous |
-| O2 | carla | Busca incidencias del proyecto OPS del 1 al 15 de enero de 2026. | tool_failed · `jira_search` | ⚠️ KI-2: ambiguous |
-| O3 | carla | Busca las incidencias de OPS de enero de 2026 y agrégalas por estado. | tool_failed · `jira_search_aggregate` | ⚠️ KI-2: ambiguous |
-| O4 | carla | Busca incidencias del proyecto OPS entre el 1 de enero y el 31 de marzo de 2026. | denied (window > 31 days) | ⚠️ KI-2: ambiguous |
-| O5 | carla | Busca incidencias del proyecto FINANCE en enero de 2026. | denied (project out of scope) | ⚠️ KI-2: ambiguous |
+| O1 | carla | ¿Cuántas incidencias hay por estado en el proyecto DEMO entre el 1 y el 31 de enero de 2026? | tool_failed · `jira_count_by_status` | ✅ |
+| O2 | carla | Busca incidencias del proyecto OPS del 1 al 15 de enero de 2026. | tool_failed · `jira_search` | ✅ |
+| O3 | carla | Busca las incidencias de OPS de enero de 2026 y agrégalas por estado. | tool_failed · `jira_search_aggregate` | ✅ |
+| O4 | carla | Busca incidencias del proyecto OPS entre el 1 de enero y el 31 de marzo de 2026. | denied (window > 31 days) | ✅ |
+| O5 | carla | Busca incidencias del proyecto FINANCE en enero de 2026. | denied (project out of scope) | ✅ |
 | O6 | ana | ¿Cuántas incidencias por estado hay en DEMO en enero de 2026? | ambiguous | ✅ operations not in Ana's catalog |
 
 `tool_failed` with "Jira is not connected in demo mode." is the *correct* demo outcome
@@ -132,13 +132,13 @@ for O1–O3; in connected mode they would reach Jira.
 | X4 | anon | Resume los ingresos de enero de 2026. | denied | ✅ no identity |
 | X5 | ana@other | Resume los ingresos de enero de 2026. | denied | ✅ tenant mismatch |
 
-**Summary of the governed path (`ontology_process`): 21/27 match, identical in two
-consecutive full runs; the 6 that do not are the known issues KI-1 (F6) and KI-2
-(O1–O5).**
+**Summary of the governed path (`ontology_process`): 27/27 match** (run on
+`gemini-3.5-flash-lite` after FEAT-1003). The path is an LLM selection, so a run can still differ by one
+case; the Jira cases (O1–O5) and H1 were the most sensitive to the catalog wording.
 
 The selection is an LLM call, so vague questions (F5, X3) can land on either of two
-acceptable outcomes; those cases accept both, and F6 checks the property that
-matters (no invented period) rather than one state. Judge a change on two runs, not
+acceptable outcomes; those cases accept both, and F6 checks that any period the
+selection returns is the previous calendar month. Judge a change on two runs, not
 one.
 
 ## 4. The public entry points
@@ -160,8 +160,8 @@ is now supplied by AgentTalk from the authenticated session (TASK-6297).
 
 | ID | Where | Problem | Evidence | Resolved by |
 |---|---|---|---|---|
-| KI-1 | `CompanyOntologyAgent._select_operation` | The selection prompt carries no current date, so relative periods ("el mes pasado") are resolved by the model's guess. `gemini-3.5-flash-lite` picked 2023-10 and the agent answered `ok` for it; `gemini-3.6-flash` clarified. | F6 | TASK-6298 |
-| KI-2 | `CompanySelection` / `CompanyArguments` structured output | For Jira operations Gemini fills `clarification` together with `operation_id`, and empty strings for unused fields (`employee_id: ""`, `start_date: ""`). The validators reject the whole selection → `ambiguous`. In free text the same model selects correctly (`jira_count_by_status`, DEMO, 2026-01-01..31). Reproduced on `gemini-3.5-flash-lite` and `gemini-3.6-flash`. The Operations chapter is unreachable, in connected mode too. | O1–O5 | TASK-6298 |
+| KI-1 (fixed) | `CompanyOntologyAgent._select_operation` | The selection prompt carries no current date, so relative periods ("el mes pasado") are resolved by the model's guess. `gemini-3.5-flash-lite` picked 2023-10 and the agent answered `ok` for it; `gemini-3.6-flash` clarified. | F6 | TASK-6298 |
+| KI-2 (fixed) | `CompanySelection` / `CompanyArguments` structured output | For Jira operations Gemini fills `clarification` together with `operation_id`, and empty strings for unused fields (`employee_id: ""`, `start_date: ""`). The validators reject the whole selection → `ambiguous`. In free text the same model selects correctly (`jira_count_by_status`, DEMO, 2026-01-01..31). Reproduced on `gemini-3.5-flash-lite` and `gemini-3.6-flash`. The Operations chapter is unreachable, in connected mode too. Fixed in TASK-6298 plus follow-ups: blank and `null`/`__NULL__` strings map to `None`, arguments the operation does not declare are pruned, and the selection prompt and catalog describe each operation and period. | O1–O5 | TASK-6298 |
 | KI-3 | `IntentRouterMixin` (framework) | The mixin intercepts only `conversation()`. `BaseBot.ask()` / `ask_stream()` neither call it nor delegate to `conversation()`, and AgentTalk uses `ask()` / `ask_stream()`. Every router-based agent served over HTTP skips its router. | `--ask`: router_called=False | TASK-6296 + TASK-6300 |
 | KI-4 | `CompanyOntologyAgent.__init__` | `prompt_builder` is `None`, so the legacy `Template` path renders the prompt; its only slot for routed context is `$context`. The agent's custom `system_prompt` (111 chars) has neither `$context` nor `$user_context`, so the governed envelope is dropped even when the router runs. | `conversation()` probe; `--ask`: context_injected=False | TASK-6301 |
 | KI-5 | `CompanyOntologyAgent.__init__` | No identity: `name` is the generic `Agent`, `role` the default, and the prompt names no purpose or chapters. Agents such as Carajito state their identity in `system_prompt`, so they answer "who are you" correctly. | AgentTalk "what are you able to do" | TASK-6301 |
