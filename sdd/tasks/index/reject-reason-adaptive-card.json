@@ -135,7 +135,7 @@
       "feature_id": "FEAT-996",
       "feature": "reject-reason-adaptive-card",
       "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -145,8 +145,9 @@
       "parallelism_notes": "Needs from TASK-6266 (models.py) comment_requirement to decide whether to prompt, HumanResponse.comment to carry the answer and HitlCommentRequired to catch the strict refusal in channels/cli.py.",
       "assigned_to": null,
       "started_at": "2026-12-09T08:57:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6270-hitl-cli-comment-prompt.md"
+      "completed_at": "2026-12-09T13:00:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6270-hitl-cli-comment-prompt.md",
+      "verification": "verified"
     }
   ]
 }
