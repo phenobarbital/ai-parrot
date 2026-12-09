@@ -89,6 +89,11 @@ def test_neutral_result_compatibility(tmp_path: Path, monkeypatch: pytest.Monkey
     """Preserve UpsertResult defaults and identity without loading graph_store from contracts."""
     contracts_name = "parrot.knowledge.ontology.contracts"
     graph_store_name = "parrot.knowledge.ontology.graph_store"
+    package = importlib.import_module("parrot.knowledge.ontology")
+    # Restore the package attributes on teardown too: re-importing rebinds them,
+    # which would otherwise leave later tests with a second, divergent registry.
+    monkeypatch.setattr(package, "contracts", importlib.import_module(contracts_name), raising=False)
+    monkeypatch.setattr(package, "graph_store", importlib.import_module(graph_store_name), raising=False)
     monkeypatch.delitem(sys.modules, graph_store_name, raising=False)
     monkeypatch.delitem(sys.modules, contracts_name, raising=False)
 
