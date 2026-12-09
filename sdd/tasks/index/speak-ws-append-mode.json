@@ -37,14 +37,14 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: pure functions in agent_speak.py; no other task touches agent_speak.py or test_agent_speak.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:18:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6271-speech-segmenter.md"
     },
@@ -55,14 +55,14 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only _narrate's except branches in speak_ws.py; runs alongside TASK-6271 (disjoint files)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:18:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6272-legacy-speak-fixed-errors.md"
     },
@@ -73,7 +73,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -83,7 +83,7 @@
       "parallel": true,
       "parallelism_notes": "imports SpeechSegmenter from TASK-6271 (agent_speak.py); modifies speak_ws.py and test_speak_ws.py after TASK-6272 (same files, uses _MSG_* placement)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:18:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6273-streamed-narration-intake.md"
     },
@@ -94,7 +94,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -103,7 +103,7 @@
       "parallel": true,
       "parallelism_notes": "uses SpeakStreamOpen/SpeakAppend/_StreamedNarration/constants from TASK-6273 and _send_narration_error from TASK-6272 (speak_ws.py); same files as TASK-6273",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:18:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6274-streamed-narration-socket.md"
     },
@@ -114,7 +114,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -124,7 +124,7 @@
       "parallel": true,
       "parallelism_notes": "documents the shipped behaviour of TASK-6274 (protocol) and TASK-6272 (fixed error messages) in the wiki page",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:18:55+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6275-docs-streamed-narration.md"
     }
