@@ -2098,18 +2098,17 @@ async def test_update_prompts_serializes_and_skips_obsolete_nonterminal(
     )
     await asyncio.wait_for(escalated_started.wait(), timeout=1.0)
 
-    # The terminal pass queues behind the lock and commits its result first.
-    terminal_task = asyncio.create_task(mgr_with_redis.receive_response(response))
-    await asyncio.sleep(0)  # let the terminal pass reach the lock
+    # The result commits without waiting for the blocked card write.
+    verdict = await asyncio.wait_for(mgr_with_redis.receive_response(response), timeout=1.0)
+    assert verdict == PromptState.APPROVED
+    for _ in range(20):  # give the detached terminal pass every chance to overtake
+        await asyncio.sleep(0)
+    assert call_order == []
+
     release_escalated.set()
-    assert await asyncio.wait_for(terminal_task, timeout=1.0) == PromptState.APPROVED
     await escalated_pass
     await mgr_with_redis._drain_detached_tasks(1.0)
-
-    # The terminal pass finished after the stale pass released the lock, and
-    # no nonterminal update was applied after the terminal one.
-    assert PromptState.APPROVED in call_order
-    assert call_order[-1] == PromptState.APPROVED
+    assert call_order == [PromptState.ESCALATED, PromptState.APPROVED]
 
 
 @pytest.mark.asyncio
@@ -2167,7 +2166,7 @@ async def test_update_prompts_independent_interactions_and_idle_lock_cleanup(
     await mgr_with_redis._update_prompts(first.interaction_id, PromptState.ESCALATED)
     await mgr_with_redis._update_prompts(second.interaction_id, PromptState.ESCALATED)
     # The second interaction's records were still loaded (not skipped).
-    assert mgr_with_redis._delivery_records.await_count >= 1
+    mgr_with_redis._delivery_records.assert_any_await(second.interaction_id)
 
     # Idle lock entries do not grow: once no pass holds them, they vanish.
     gc.collect()

@@ -441,7 +441,7 @@ class HumanInteractionManager:
                 respondent = accepted.metadata.get("respondent_name") or accepted.respondent
                 decided_at = accepted.timestamp
             else:
-                decided_at = events[-1].occurred_at
+                decided_at = events[-1].occurred_at if events else None
         prompt_context: Dict[str, Any] = {
             "state": state.value,
             "respondent": respondent,
