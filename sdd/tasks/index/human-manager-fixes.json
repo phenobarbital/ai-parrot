@@ -1,0 +1,168 @@
+{
+  "feature": "human-manager-fixes",
+  "feature_id": "FEAT-995",
+  "spec": "sdd/specs/human-manager-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_human_manager.py",
+          "packages/ai-parrot-integrations/tests/test_hitl_cards.py",
+          "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+          "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_review_fixes.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_channels.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_subscriber.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:9b9f011e44c1da7442b735d99c085a75a44293b0a3c5fb929b450198be5620c1"
+  },
+  "claim_actor": "agent:sdd-fix:77dee2bc",
+  "ledger_issues": [
+    "issue:3af0209322eb",
+    "issue:532cc007f0b5",
+    "issue:56cfff70ca28",
+    "issue:0aba9bf0d977",
+    "issue:401b9eb21d8f",
+    "issue:97eef7bde99f"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-6260",
+      "slug": "hitl-terminal-prompt-context",
+      "title": "Canonical terminal prompt context and ordered manager updates",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent owner of manager.py and test_human_manager.py; no shared external resources.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6260-hitl-terminal-prompt-context.md"
+    },
+    {
+      "id": "TASK-6261",
+      "slug": "hitl-teams-terminal-rendering",
+      "title": "Consistent Teams card metadata, ordering and withdrawal text",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6260"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6260's persisted _prompt result contract. Owns Teams/card implementation and their tests; no overlap with TASK-6260's files.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6261-hitl-teams-terminal-rendering.md"
+    },
+    {
+      "id": "TASK-6262",
+      "slug": "hitl-manager-cancellation-audit",
+      "title": "Durable caller cancellation and legacy escalation correlation",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6260"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6260 because both modify manager.py. Owns test_hitl_audit_review_fixes.py; independent of the Teams renderer.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6262-hitl-manager-cancellation-audit.md"
+    },
+    {
+      "id": "TASK-6263",
+      "slug": "hitl-channel-retry-cleanup",
+      "title": "Retryable audit failure feedback and delivery-state cleanup",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6261"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6261 because both modify teams.py and hitl_cards.py. Owns Telegram and test_hitl_audit_channels.py; no external shared resource mutations.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6263-hitl-channel-retry-cleanup.md"
+    },
+    {
+      "id": "TASK-6264",
+      "slug": "hitl-audit-undecodable-pending",
+      "title": "Keep undecodable audit entries pending for recovery",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent audit.py and subscriber-test owner. No production DDL changes or dependency mutations; mock transport tests require no shared services.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6264-hitl-audit-undecodable-pending.md"
+    },
+    {
+      "id": "TASK-6265",
+      "slug": "hitl-fixes-documentation",
+      "title": "Documentation — HITL card decisions and audit recovery",
+      "feature_id": "FEAT-995",
+      "feature": "human-manager-fixes",
+      "spec": "sdd/specs/human-manager-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6260",
+        "TASK-6261",
+        "TASK-6262",
+        "TASK-6263",
+        "TASK-6264"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6260 (terminal snapshot), TASK-6261 (Teams rendering), TASK-6262 (cancellation/correlation), TASK-6263 (retry and cleanup), TASK-6264 (transport retention), all behavior documented by these pages.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6265-hitl-fixes-documentation.md"
+    }
+  ]
+}
