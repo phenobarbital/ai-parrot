@@ -36,9 +36,7 @@ def _reset_task_context() -> None:
 
 
 def _pctx(user_id: str, roles: frozenset[str] = frozenset()) -> PermissionContext:
-    return PermissionContext(
-        session=UserSession(user_id=user_id, tenant_id="t1", roles=roles)
-    )
+    return PermissionContext(session=UserSession(user_id=user_id, tenant_id="t1", roles=roles))
 
 
 def _profile(
@@ -171,11 +169,7 @@ def _make_fake_hierarchy(records: dict[str, EmployeeRecord] | None = None) -> As
         emp = data.get(eid)
         if emp is None or not emp.reports_to:
             return []
-        return [
-            rec
-            for rec in data.values()
-            if rec.reports_to == emp.reports_to and rec.employee_id != eid
-        ]
+        return [rec for rec in data.values() if rec.reports_to == emp.reports_to and rec.employee_id != eid]
 
     async def is_manager(eid: str) -> bool:
         return any(rec.reports_to == eid and rec.employee_id != eid for rec in data.values())
@@ -233,9 +227,7 @@ def _make_toolkit(
 
     userinfo = AsyncMock(spec=UserInfoService)
     userinfo.get_profile = AsyncMock(side_effect=lambda uid: uid_map.get(str(uid)))
-    userinfo.get_profile_by_email = AsyncMock(
-        side_effect=lambda email: email_map.get(email.strip().lower())
-    )
+    userinfo.get_profile_by_email = AsyncMock(side_effect=lambda email: email_map.get(email.strip().lower()))
     fake_hierarchy = hierarchy if hierarchy is not None else _make_fake_hierarchy()
     resolver = SessionProfileResolver(userinfo=userinfo, hierarchy=fake_hierarchy)
     toolkit = EmployeeToolkit(resolver=resolver, scope_groups=scope_groups)
@@ -301,8 +293,7 @@ async def test_employee_scope_resolution() -> None:
     # Widest scope wins across roles union profile.groups.
     multi_caller = SessionProfile(user_id="9", profile=_profile("9", "E_SUB2", groups=["lead"]))
     assert (
-        await custom_toolkit._caller_scope(multi_caller, _pctx("9", roles=frozenset({"hr"})))
-        is AccessScope.DEPARTMENT
+        await custom_toolkit._caller_scope(multi_caller, _pctx("9", roles=frozenset({"hr"}))) is AccessScope.DEPARTMENT
     )
     assert (
         await custom_toolkit._caller_scope(multi_caller, _pctx("9", roles=frozenset({"hr", "exec_audit"})))
