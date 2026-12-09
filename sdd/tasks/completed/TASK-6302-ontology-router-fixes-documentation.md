@@ -224,5 +224,5 @@ None — documentation. The live script is manual and outside the Validation Con
 | validation_refs | 1 |
 | fix_commits | 1 |
 | feedback | coder-feedback:64bdd3b8b66d9e4e952f0dc1 (incomplete-checklist-delivery) |
-| live_check | run on the host (2026-12-09): `AGENTS_DIR=$PWD/agents python examples/ontology_agent/run_test_script.py` → 27/27 after follow-up fixes 31d704d879..b21f0878c8 (null sentinels, argument pruning, per-operation catalog descriptions, NAV project allowed). `--ask --case F2 H1 L3 X6` → router ran in 4/4 cases (router_called=True); governed context reached the LLM in 2/2 `ok` cases (F2, H1: context_injected=True; L3, X6: n/a). |
+| live_check | run on the host (2026-12-09): `AGENTS_DIR=$PWD/agents python examples/ontology_agent/run_test_script.py` → 27/27 (two runs; the second on a4e432d147, after the follow-up review fixes) after follow-up fixes 31d704d879..a4e432d147 (null sentinels, argument pruning, per-operation catalog descriptions, NAV project allowed). `--ask --case F2 H1 L3 X6` → router ran in 4/4 cases (router_called=True); governed context reached the LLM in 2/2 `ok` cases (F2, H1: context_injected=True; L3, X6: n/a). |
 | seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 2 · Duration: 328s · Tokens: n/a |
