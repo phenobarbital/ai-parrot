@@ -41,7 +41,7 @@ from ..human import (
 )
 from ..human.channels.base import ESCALATE_OPTION_KEY
 from ..human.journal import HitlAuditUnavailable
-from ..human.models import HumanResponse, InteractionType
+from ..human.models import HitlCommentRequired, HumanResponse, InteractionType
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +261,7 @@ class HITLResponseBody(BaseModel):
             interaction's declared type.
         delivery_id: Optional delivery correlation hint.
         response_id: Optional stable source response identifier.
+        comment: Optional rationale for the decision (FEAT-996); the manager normalizes it.
     """
 
     interaction_id: str = Field(
@@ -282,6 +283,10 @@ class HITLResponseBody(BaseModel):
     response_id: str | None = Field(
         default=None,
         description="Stable source response identifier for retry deduplication.",
+    )
+    comment: Optional[str] = Field(
+        default=None,
+        description="Optional rationale for the decision.",
     )
 
 
@@ -430,10 +435,22 @@ class HITLResponseHandler(BaseView):
             respondent=respondent,
             response_type=response_type,
             value=body.value,
+            comment=body.comment,
         )
 
         try:
             await manager.receive_response(response)
+        except HitlCommentRequired as exc:
+            logger.info(
+                "HITLResponseHandler: comment required for %s (decision %r)",
+                exc.interaction_id,
+                exc.decision,
+            )
+            return web.Response(
+                status=422,
+                content_type="application/json",
+                body=json.dumps({"error": "comment_required", "interaction_id": exc.interaction_id}),
+            )
         except HitlAuditUnavailable as exc:
             logger.error(
                 "HITLResponseHandler: audit unavailable for %s — %s",
