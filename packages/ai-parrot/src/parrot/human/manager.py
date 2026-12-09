@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Literal, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from weakref import WeakValueDictionary
 
 from navconfig.logging import logging
 
@@ -110,6 +111,8 @@ class HumanInteractionManager:
         self._policy_callbacks: Dict[str, TierCallback] = {}
         self._policy_actions: Dict[str, NotifyAction] = {}
         self._callback_tasks: Set[asyncio.Task] = set()
+        # Weakly held per-interaction locks serializing best-effort prompt updates.
+        self._prompt_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------
     # Public registration API
@@ -427,19 +430,33 @@ class HumanInteractionManager:
             ``True`` only when this caller owns the terminal outcome.
         """
         self._detach_current_timer(result.interaction_id)
+        # Build the canonical prompt context before the terminal claim so the
+        # committed snapshot is identical to the winner's channel updates.
+        state = self._prompt_state_for(interaction, result)
+        respondent: Optional[str] = None
+        decided_at: Optional[datetime] = None
+        if state in (PromptState.APPROVED, PromptState.REJECTED, PromptState.COMPLETED):
+            if interaction.consensus_mode == ConsensusMode.FIRST_RESPONSE and result.responses:
+                accepted = result.responses[0]
+                respondent = accepted.metadata.get("respondent_name") or accepted.respondent
+                decided_at = accepted.timestamp
+            else:
+                decided_at = events[-1].occurred_at
+        prompt_context: Dict[str, Any] = {
+            "state": state.value,
+            "respondent": respondent,
+            "decided_at": decided_at.isoformat() if decided_at is not None else None,
+        }
+        result.action_metadata = {**result.action_metadata, "_prompt": prompt_context}
         journal = await self.get_event_journal()
         won = await journal.commit_terminal(interaction=interaction, result=result, events=events)
         if won:
-            last_response = result.responses[-1] if result.responses else None
-            respondent = None
-            if last_response is not None:
-                respondent = last_response.metadata.get("respondent_name") or last_response.respondent
             self._spawn(
                 self._update_prompts(
                     result.interaction_id,
-                    self._prompt_state_for(interaction, result),
+                    state,
                     respondent=respondent,
-                    decided_at=datetime.now(timezone.utc),
+                    decided_at=decided_at,
                 )
             )
         return won
@@ -447,6 +464,10 @@ class HumanInteractionManager:
     @staticmethod
     def _prompt_state_for(interaction: HumanInteraction, result: InteractionResult) -> PromptState:
         """Map a terminal result to its cosmetic prompt state."""
+        if result.timed_out:
+            # A timed-out default still returns its COMPLETED business result,
+            # but the prompt must show expiry (FEAT-993 AC5).
+            return PromptState.EXPIRED
         if result.status == InteractionStatus.COMPLETED:
             if interaction.interaction_type == InteractionType.APPROVAL:
                 if result.consolidated_value is True:
@@ -467,40 +488,64 @@ class HumanInteractionManager:
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
     ) -> None:
-        """Update journaled deliveries best-effort, optionally limited to one tier."""
-        try:
-            records = await self._delivery_records(interaction_id)
-        except Exception:
-            self.logger.exception("Failed to load prompt deliveries for interaction %s", interaction_id)
-            return
+        """Update journaled deliveries best-effort, optionally limited to one tier.
 
-        for record in records:
-            if tier_level is not None and record.get("tier_level") != tier_level:
-                continue
-            channel_name = record.get("channel")
-            channel = self.channels.get(channel_name)
-            if channel is None:
-                self.logger.warning(
-                    "Cannot update prompt for interaction %s: channel %r is not registered",
-                    interaction_id,
-                    channel_name,
-                )
-                continue
+        Passes for one interaction are serialized through a weakly held lock;
+        a nonterminal pass that finds a terminal result already persisted
+        yields to the terminal pass instead of overwriting it.
+        """
+        lock = self._prompt_locks.get(interaction_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._prompt_locks[interaction_id] = lock
+        # Hold a strong local reference through every await so the weakly held
+        # entry cannot vanish mid-pass.
+        async with lock:
+            if not state.is_terminal:
+                try:
+                    if await self.get_result(interaction_id) is not None:
+                        # A terminal result already exists: this stale
+                        # nonterminal pass must not overwrite the terminal card.
+                        return
+                except Exception:
+                    self.logger.exception(
+                        "Failed to recheck terminal state for interaction %s",
+                        interaction_id,
+                    )
+                    return
             try:
-                await channel.update_interaction(
-                    interaction_id,
-                    record["recipient"],
-                    delivery_id=record.get("attempt"),
-                    state=state,
-                    respondent=respondent,
-                    decided_at=decided_at,
-                )
+                records = await self._delivery_records(interaction_id)
             except Exception:
-                self.logger.exception(
-                    "Failed to update prompt for interaction %s via channel %r",
-                    interaction_id,
-                    channel_name,
-                )
+                self.logger.exception("Failed to load prompt deliveries for interaction %s", interaction_id)
+                return
+
+            for record in records:
+                if tier_level is not None and record.get("tier_level") != tier_level:
+                    continue
+                channel_name = record.get("channel")
+                channel = self.channels.get(channel_name)
+                if channel is None:
+                    self.logger.warning(
+                        "Cannot update prompt for interaction %s: channel %r is not registered",
+                        interaction_id,
+                        channel_name,
+                    )
+                    continue
+                try:
+                    await channel.update_interaction(
+                        interaction_id,
+                        record["recipient"],
+                        delivery_id=record.get("attempt"),
+                        state=state,
+                        respondent=respondent,
+                        decided_at=decided_at,
+                    )
+                except Exception:
+                    self.logger.exception(
+                        "Failed to update prompt for interaction %s via channel %r",
+                        interaction_id,
+                        channel_name,
+                    )
 
     @staticmethod
     def _response_event_id(response: HumanResponse, event_name: str) -> str:
