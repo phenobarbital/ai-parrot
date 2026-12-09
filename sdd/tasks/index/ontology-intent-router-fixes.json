@@ -104,7 +104,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -112,8 +112,9 @@
       "parallelism_notes": "No dependency: data-only change to agents/ontology_agent/workforce.fixture.json plus packages/ai-parrot-tools/tests/test_demo_workforce.py; no other task declares either file.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6299-workforce-fixture-seed-alignment.md"
+      "completed_at": "2026-12-09T19:32:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6299-workforce-fixture-seed-alignment.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6300",
