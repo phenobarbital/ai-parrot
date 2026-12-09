@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-997 — Streamed (append-mode) narration on `/ws/speak`
 **Spec**: `sdd/specs/speak-ws-append-mode.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -304,4 +304,17 @@ def test_segmenter_bounds_long_buffer() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-09 — implemented directly by sdd-worker (parrot-sdd-coder MCP server unavailable → sequential fallback).
+
+- `_speech_pieces` extracted verbatim; `split_speech_segments` rebuilt on it (existing tests unchanged).
+- `SpeechSegmenter` is a resumable char-level state machine (fence / pipe-table line / code span / link / emphasis stack /
+  inline tag). A cut point depends only on the text before it, so every safe cut is a unit boundary and any chunking
+  gives the same result as `stream_speech_segments`. It pauses (without consuming) on a trailing char whose meaning
+  needs one more char (marker run, `]`, `<`, `\`, partial ```` ``` ````). Forced cut follows the spec preference order.
+- Notes / deviations: code spans reset at a newline (as `markdown_to_plain` sees them); intraword `_` is not emphasis.
+  Spec §4 row `test_segmenter_holds_incomplete_sentence` says `feed("5 % today. Next")` returns
+  `["Visits rose 13.5 % today."]`, but that sentence is 25 chars < `MIN_STREAM_SEGMENT_CHARS`, so the joiner holds it;
+  the test asserts the held-then-flushed result and a >=40-char variant instead.
+- Env: no repo `.venv` in this sandbox; tests ran with `navigator-report-builder/.venv` python + PYTHONPATH of the
+  worktree packages. 15 passed in `test_agent_speak.py`; `ruff check` clean.
+

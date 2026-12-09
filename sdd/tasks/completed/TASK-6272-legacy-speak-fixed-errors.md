@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-997 — Streamed (append-mode) narration on `/ws/speak`
 **Spec**: `sdd/specs/speak-ws-append-mode.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -199,4 +199,12 @@ See the blueprint test stub (`test_speak_ws_legacy_error_sanitized`).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-09 — implemented directly by sdd-worker (MCP coder server unavailable → sequential fallback).
+
+- Added `_MSG_UNAVAILABLE` / `_MSG_FAILED` and `SpeakWSHandler._send_narration_error` (VoiceOptionError first, then
+  ImportError/VoiceBackendUnavailable, else TTS_FAILED); `_narrate` now has a single `except Exception` after the
+  `CancelledError` branch. Logs carry request_id and exception type only.
+- `test_speak_ws_legacy_error_sanitized` covers RuntimeError/ValueError/VoiceBackendUnavailable/ImportError/VoiceOptionError
+  and asserts the log is captured (non-vacuous) with no SECRET. 5 passed in `test_speak_ws.py`; ruff clean.
+- Env: tests ran with navigator-report-builder venv python (has pytest-aiohttp) + worktree PYTHONPATH.
+

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-997 — Streamed (append-mode) narration on `/ws/speak`
 **Spec**: `sdd/specs/speak-ws-append-mode.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6273
@@ -239,4 +239,16 @@ Spec §4 rows: `test_speak_ws_stream_happy_path`, `_first_segment_before_end`, `
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-09 — implemented directly by sdd-worker (MCP coder server unavailable → sequential fallback).
+
+- `serve`: tracks the streamed intake + a bounded recently-closed deque (cancel, supersede, and lazy reaping of a task
+  that finished on its own); `speak` handles `stream` absent/False (legacy path unchanged), True (request_id required,
+  `SpeakStreamOpen`) and non-boolean (`BAD_REQUEST field=stream`); `speak_append`/`speak_end` routing per spec.
+- `_narrate_stream`: ordered window loop over `asyncio.wait({head, next_text task})`, so a ready head is never delayed
+  by a quiet intake; `started - emitted < STREAM_SYNTH_LOOKAHEAD` counts completed-but-unsent results; `finally`
+  cancels/awaits leftover tasks (exceptions retrieved, never logged), closes the intake and ephemeral synthesizers.
+- New private helpers (same file, not in the skeleton): `_send_request_error`, `_parse_stream_open`, `_parse_append`
+  (`_parse_speak` left untouched as the task requires).
+- 19 socket tests added (all spec §4 M2 rows). 43 passed across `test_speak_ws.py` + `test_agent_speak.py`, stable over
+  3 runs; ruff clean. Env: navigator-report-builder venv python (has pytest-aiohttp) + worktree PYTHONPATH.
+
