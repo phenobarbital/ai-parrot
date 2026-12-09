@@ -70,7 +70,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -80,8 +80,9 @@
       "parallelism_notes": "Consumes TASK-6260's persisted _prompt result contract. Owns Teams/card implementation and their tests; no overlap with TASK-6260's files.",
       "assigned_to": null,
       "started_at": "2026-12-09T02:15:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6261-hitl-teams-terminal-rendering.md"
+      "completed_at": "2026-12-09T02:40:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6261-hitl-teams-terminal-rendering.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6262",
