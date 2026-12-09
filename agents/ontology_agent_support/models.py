@@ -45,12 +45,31 @@ class CompanyArguments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    employee_id: str | None = Field(default=None, pattern=r"^E[0-9]{3}$")
-    department: str | None = None
-    start_date: date | None = None
-    end_date: date | None = None
-    project: str | None = None
-    record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = None
+    employee_id: str | None = Field(
+        default=None,
+        pattern=r"^E[0-9]{3}$",
+        description="Employee id such as E001, only when the query names one (labor_records, employee_profile).",
+    )
+    department: str | None = Field(default=None, description="Department name (employees_by_department only).")
+    start_date: date | None = Field(
+        default=None,
+        description=(
+            "First day of the period as ISO YYYY-MM-DD, taken from the query. Required by every finance_* and "
+            "jira_* operation; optional for labor_records."
+        ),
+    )
+    end_date: date | None = Field(
+        default=None,
+        description=(
+            "Last day of the period as ISO YYYY-MM-DD, taken from the query (31 January -> 2026-01-31). "
+            "Required by every finance_* and jira_* operation; optional for labor_records."
+        ),
+    )
+    project: str | None = Field(default=None, description="Jira project key such as DEMO or OPS (jira_* only).")
+    record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = Field(
+        default=None,
+        description="Kind of labor record. Only for labor_records; leave empty for every other operation.",
+    )
 
     @model_validator(mode="before")
     @classmethod
