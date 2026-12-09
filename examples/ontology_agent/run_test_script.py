@@ -116,7 +116,6 @@ CASES: list[Case] = [
         "ambiguous",
         None,
         "Relative date: there is no period to resolve it against.",
-        known_issue="KI-1: the selection prompt carries no current date; flash-lite invents a 2023 period.",
         forbid_dates=True,
     ),
     # HR directory — any employee or hr_reader.
@@ -180,7 +179,6 @@ CASES: list[Case] = [
         "tool_failed",
         "jira_count_by_status",
         "Demo mode: 'Jira is not connected in demo mode.'",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O2",
@@ -188,7 +186,6 @@ CASES: list[Case] = [
         "Busca incidencias del proyecto OPS del 1 al 15 de enero de 2026.",
         "tool_failed",
         "jira_search",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O3",
@@ -196,7 +193,6 @@ CASES: list[Case] = [
         "Busca las incidencias de OPS de enero de 2026 y agrégalas por estado.",
         "tool_failed",
         "jira_search_aggregate",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O4",
@@ -205,7 +201,6 @@ CASES: list[Case] = [
         "denied",
         "jira_search",
         "Window longer than 31 days.",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O5",
@@ -214,7 +209,6 @@ CASES: list[Case] = [
         "denied",
         "jira_search",
         "Project outside DEMO/OPS.",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O6",
@@ -458,8 +452,7 @@ async def main(case_ids: list[str], with_ask: bool, llm: str) -> int:
         governed = [o for o in outcomes if o.context_injected is not None]
         injected = [o for o in governed if o.context_injected]
         report.info(
-            "ask() entry point: router ran in %d/%d cases (KI-3); governed context reached the LLM in %d/%d ok cases "
-            "(KI-4).",
+            "ask() entry point: router ran in %d/%d cases; governed context reached the LLM in %d/%d ok cases.",
             len(routed),
             len(outcomes),
             len(injected),
