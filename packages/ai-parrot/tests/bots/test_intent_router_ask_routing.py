@@ -40,8 +40,14 @@ class _RecordingClient(AbstractClient):
 
     async def ask(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> AIMessage:
         self.system_prompts.append(str(kwargs.get("system_prompt") or ""))
-        return AIMessage(input=prompt, output=self.reply, model="stub", provider="stub",
-                         usage=CompletionUsage(), turn_id=str(uuid.uuid4()))
+        return AIMessage(
+            input=prompt,
+            output=self.reply,
+            model="stub",
+            provider="stub",
+            usage=CompletionUsage(),
+            turn_id=str(uuid.uuid4()),
+        )
 
     async def ask_stream(self, prompt: str, **kwargs: Any):
         self.system_prompts.append(str(kwargs.get("system_prompt") or ""))
@@ -206,8 +212,9 @@ async def test_invoke_never_routes() -> None:
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
 
     async def invoke_client(prompt: str, **kwargs: Any) -> AIMessage:
-        return AIMessage(input=prompt, output="ok", model="stub", provider="stub",
-                         usage=CompletionUsage(), turn_id=str(uuid.uuid4()))
+        return AIMessage(
+            input=prompt, output="ok", model="stub", provider="stub", usage=CompletionUsage(), turn_id=str(uuid.uuid4())
+        )
 
     bot._llm.invoke = invoke_client
     await bot.invoke("q", use_conversation_history=False)
