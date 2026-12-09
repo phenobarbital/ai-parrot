@@ -66,7 +66,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -74,8 +74,9 @@
       "parallelism_notes": "No dependency: only handlers/agent.py and a new tests/handlers/test_agenttalk_caller_identity.py; passes permission_context= through existing ask()/followup()/ask_stream() signatures.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6297-agenttalk-caller-identity.md"
+      "completed_at": "2026-12-09T19:13:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6297-agenttalk-caller-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6298",
