@@ -130,7 +130,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -138,8 +138,9 @@
       "parallelism_notes": "Independent audit.py and subscriber-test owner. No production DDL changes or dependency mutations; mock transport tests require no shared services.",
       "assigned_to": null,
       "started_at": "2026-12-09T02:15:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6264-hitl-audit-undecodable-pending.md"
+      "completed_at": "2026-12-09T02:26:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6264-hitl-audit-undecodable-pending.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6265",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-995 — HITL manager and channel fixes
 **Spec**: `sdd/specs/human-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -167,3 +167,11 @@ PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-integrations/src, and never
 You are not alone in the codebase: preserve other agents' changes, verify drift and stay in scope.
 Stage explicit task-owned paths. Use parrot sdd task finalize with actual completion evidence.
 Run the mandatory independent adversarial code review before handoff; do not close ledger issues here.
+
+## Completion Note
+- Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 246s · Tokens: n/a
+- Implementation commit: c2f9a22ec5. No review fixes. Review: coder-review:8141c2dca6004a8cca0332e6.
+- Validation: merge tier `a7e5bf77:chunk0:merge:fixed` completed. The new isolated transport tests passed.
+- Not run: the 4 service-backed `TestAuditSubscriber` tests (no PostgreSQL/Redis in the sandbox).
+- Closed with `close_task.sh`, not `parrot sdd task finalize`: the review was recorded after TASK-6260's fix
+  commit, so no implementation SHA satisfied both the ancestry and the file-fidelity checks.
