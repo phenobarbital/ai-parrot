@@ -37,6 +37,28 @@ _SPEECH_TO_TTS_BACKEND = {"google_tts": "google", "supertonic": "supertonic", "a
 _NATIVE_MIME = {"google": "audio/wav", "supertonic": "audio/wav", "polly": "audio/mpeg"}
 _MIME_EXT = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/pcm": "pcm"}
 
+#: FEAT-1002 (TASK-6305): short, literal, cacheable bootstrap appended to the
+#: system prompt when ``a2ui_authoring=True``. Kept under 1,000 characters so
+#: provider prompt caching stays effective; never substituted (``literal=True``).
+_A2UI_AUTHORING_BOOTSTRAP = (
+    "## A2UI Authoring\n"
+    "You can author A2UI surfaces (dashboards, widgets, infographics, adaptive cards).\n"
+    "Before emitting any A2UI JSON:\n"
+    "1. Call `a2ui_load_skill` (name: parrot-a2ui-authoring) to load the authoring rules.\n"
+    "2. Call `a2ui_describe_catalog` for the target catalog's components and constraints.\n"
+    "3. Build one full createSurface envelope and call `a2ui_validate_surface` on it.\n"
+    "Only emit the envelope after validation succeeds; fix every reported issue first.\n"
+    "Use `a2ui_read_skill_asset` to read bundled examples referenced by the skill."
+)
+
+#: Tool names installed by the A2UI authoring toolkit (prefixed by ``a2ui_``).
+_A2UI_AUTHORING_TOOL_NAMES: Tuple[str, ...] = (
+    "a2ui_load_skill",
+    "a2ui_read_skill_asset",
+    "a2ui_describe_catalog",
+    "a2ui_validate_surface",
+)
+
 
 class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
     """Represents an Agent in Navigator.
@@ -61,6 +83,13 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
     #: :class:`~parrot.tools.working_memory.task_memory.config.TaskMemoryRuntime`
     #: before ``configure()`` to opt in.
     task_memory_runtime: Optional[Any] = None
+
+    #: FEAT-1002 (TASK-6305): opt-in A2UI authoring activation. ``False``
+    #: (default) leaves the agent completely untouched — no ``parrot_tools``
+    #: import, no tools, no prompt text. ``True`` lazily installs one
+    #: per-instance ``A2UIAuthoringToolkit`` and a short literal prompt
+    #: bootstrap during ``configure()``.
+    a2ui_authoring: bool = False
 
     agent_id: Optional[str] = None
     agent_name: Optional[str] = None
@@ -107,6 +136,19 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         self.speech_tts_options = dict(self.speech_tts_options)
         self.agent_id = self.agent_id or agent_id
         self.agent_name = self.agent_name or name
+        # FEAT-1002 (TASK-6305): consume a2ui_authoring from kwargs so it never
+        # leaks into super().__init__ / provider kwargs. An explicit value
+        # (including False) overrides a subclass's class-attribute default.
+        if "a2ui_authoring" in kwargs:
+            authoring_flag = kwargs.pop("a2ui_authoring")
+        else:
+            authoring_flag = self.a2ui_authoring
+        if not isinstance(authoring_flag, bool):
+            raise ValueError(
+                f"a2ui_authoring must be a bool, got {type(authoring_flag).__name__}: {authoring_flag!r}"
+            )
+        self.a2ui_authoring = authoring_flag
+        self._a2ui_authoring_toolkit: Optional[Any] = None
         for memory_option in (
             "enable_episodic_memory",
             "enable_user_memory",
@@ -193,7 +235,13 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         tool's worker process (``snapshot()``) and therefore cannot run in
         the synchronous ``__init__`` anymore — it runs here instead, after
         the base configuration completes.
+
+        FEAT-1002 (TASK-6305): the A2UI authoring toolkit and prompt bootstrap
+        install BEFORE ``super().configure(app)`` so both the normal and the
+        streaming prompt paths see the four ``a2ui_*`` tools and the bootstrap.
         """
+        if not self.configure_is_noop(app):
+            await self._configure_a2ui_authoring()
         await super().configure(app)
         if self.configure_skipped:
             return
