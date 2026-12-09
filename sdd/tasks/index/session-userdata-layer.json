@@ -65,7 +65,7 @@
       "feature_id": "FEAT-999",
       "feature": "session-userdata-layer",
       "spec": "sdd/specs/session-userdata-layer.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -73,8 +73,9 @@
       "parallelism_notes": "No dependencies: owns layers.py and creates test_userdata_layer.py; TASK-6288 later extends that test file.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:13:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6285-userdata-prompt-layer.md"
+      "completed_at": "2026-12-09T17:24:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6285-userdata-prompt-layer.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6286",

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -183,4 +183,15 @@ Assert render(None-equivalent missing key), empty and whitespace contexts return
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6285
+- Feature: session-userdata-layer
+- Implementation SHA: 941570966a39bfb05104b0a8d5863f45e9c32615
+- Closed at (UTC): 2026-12-09T17:24:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 (attempt 2; attempt 1 gpt-5.6-sol empty_delivery on scope conflict) · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 253.7s · Tokens: 365k/3k. Scope correction: test_layers.py added to file table (spec Validation Contract; count 10->11). |
