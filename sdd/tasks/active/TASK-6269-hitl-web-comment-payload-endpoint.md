@@ -47,6 +47,7 @@ half of the contract:
 | `packages/ai-parrot/src/parrot/human/channels/web.py` | MODIFY | payload comment keys + per-option `comment` |
 | `packages/ai-parrot-server/src/parrot/handlers/web_hitl.py` | MODIFY | `HITLResponseBody.comment`, `comment=` pass-through, 422 mapping |
 | `packages/ai-parrot/tests/human/test_web_hitl_comments.py` | CREATE | unit tests |
+| `packages/ai-parrot/tests/human/test_web_channel.py` | MODIFY | amendment (spec AC1 note / AC23): in `test_web_channel_send_single_choice` (line ~56) add `"comment": "none"` to both expected option dicts — the ONLY change in this file |
 
 ---
 
@@ -108,7 +109,8 @@ class HITLResponseHandler(BaseView):        # line 310
   "targets": [
     {"path": "packages/ai-parrot/src/parrot/human/channels/web.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot-server/src/parrot/handlers/web_hitl.py", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/tests/human/test_web_hitl_comments.py", "action": "CREATE"}
+    {"path": "packages/ai-parrot/tests/human/test_web_hitl_comments.py", "action": "CREATE"},
+    {"path": "packages/ai-parrot/tests/human/test_web_channel.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/human/channels/web.py#WebHumanChannel._build_question_payload",
@@ -332,15 +334,9 @@ When you pick up this task:
 
 ---
 
-## Blocked — Completion Note (sdd-worker, 2026-12-09)
+## Amendment (2026-12-09, decision A)
 
-Not implemented. Two independent seats (agy/gemini-4-neon-high, gpt-5.6-sol) stopped with `empty_delivery` for the same reason: a contract conflict.
+The first two dispatches stopped on a contract conflict: the uniform per-option `comment` key breaks the exact-dict assertion in `test_web_channel_send_single_choice`. Resolution:
 
-- Scope/Blueprint (and spec §3 M7 / AC23) require adding `"comment": opt.comment` to EVERY option dict in `WebHumanChannel._build_question_payload` (and `"comment": "none"` on the escalate affordance).
-- `packages/ai-parrot/tests/human/test_web_channel.py::test_web_channel_send_single_choice` (lines ~41-59) asserts exact dict equality of options WITHOUT `comment`. That suite must pass unchanged (task AC + spec AC1), and the file is not in "Files to Modify".
-
-Decision needed (owner of the spec):
-- **A** — keep uniform option keys: add `test_web_channel.py` to Files to Modify / Complexity targets and update that assertion to include `"comment": "none"`.
-- **B** — keep the test unchanged: omit `"comment"` when it is `"none"` (also on the escalate affordance), and amend the task/spec accordingly.
-
-Re-dispatch hint: `HITLResponseHandler.post` (`web_hitl.py` ~323-332) docstring lists 200/400/404/503 and must also document 422.
+1. `packages/ai-parrot/tests/human/test_web_channel.py` is now in scope (MODIFY, also in Complexity Contract targets). The only change: add `"comment": "none"` to both expected option dicts in `test_web_channel_send_single_choice` (line ~56). The web `hitl:question` payload is data, so additive keys are not a behaviour change (see spec AC1 note). The "suite passes unchanged" acceptance item applies to every OTHER test in `test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`.
+2. `HITLResponseHandler.post` docstring (`web_hitl.py` ~323-332) must also document the 422 `comment_required` response alongside 200/400/404/503.

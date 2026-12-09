@@ -728,6 +728,8 @@ def approval_interaction():
 
 - [ ] **AC1**: With every new field at its default, every existing HITL test passes unchanged, and
       `_render_approval` emits the same card JSON as before (`test_render_approval_none_unchanged`).
+      *Note (2026-12-09)*: the web `hitl:question` payload is data, so the additive `comment` keys (top-level and
+      per-option) are not a behaviour change; `test_web_channel_send_single_choice` is updated for them under AC23.
 - [ ] **AC2**: `HumanInteraction` accepts `comment_mode` ∈ {none, optional, required_on_reject, required},
       `comment_enforcement` ∈ {soft, strict}, `notify_comment: bool`. `ChoiceOption.comment` ∈ {none,
       optional, required}. Other values fail validation.
