@@ -424,8 +424,9 @@ template cannot be rendered it returns `False` and keeps the sent record.
 ### When the audit journal is unavailable
 
 On `HitlAuditUnavailable` the channel sends `reply_retry`, leaves the card and its
-delivery record untouched, and re-raises. Submitting the same card again retries
-the same response.
+delivery record untouched, and re-raises. Submitting the card again answers the
+same delivery, as a new submission with its own `response_id`; only a transport
+redelivery of the same activity keeps that identity.
 
 ---
 

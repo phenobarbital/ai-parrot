@@ -536,6 +536,48 @@ class TestTelegramProvenance:
         assert channel._awaiting_text[42] == "voice-1"
 
     @pytest.mark.asyncio
+    async def test_cancel_button_audit_failure_keeps_state_for_retry(self) -> None:
+        """An unrecorded button cancel is not reported as cancelled."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel._cancel_callback = AsyncMock(side_effect=HitlAuditUnavailable("down"))
+        channel._invalidate_token = AsyncMock()
+        channel._awaiting_text[42] = "cancel-2"
+        channel._track_pending(42, "cancel-2")
+        query = MagicMock()
+        query.message.chat.id = 42
+        query.message.edit_text = AsyncMock()
+        query.answer = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._cancel_by_interaction(query, "cancel-2", token="tok")
+
+        query.answer.assert_awaited_once_with("⚠️ Cancellation not recorded. Please try again.", show_alert=True)
+        query.message.edit_text.assert_not_awaited()
+        channel._invalidate_token.assert_not_awaited()
+        assert channel._awaiting_text[42] == "cancel-2"
+        assert channel._pending_by_chat[42] == {"cancel-2"}
+
+    @pytest.mark.asyncio
+    async def test_cancel_command_audit_failure_keeps_state_for_retry(self) -> None:
+        """An unrecorded /cancel keeps the prompt pending."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel._cancel_callback = AsyncMock(side_effect=HitlAuditUnavailable("down"))
+        channel.cancel_interaction = AsyncMock()
+        channel._awaiting_text[42] = "cancel-3"
+        channel._track_pending(42, "cancel-3")
+        message = MagicMock()
+        message.chat.id = 42
+        message.reply = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._handle_cancel_command(message)
+
+        message.reply.assert_awaited_once_with("⚠️ Cancellation not recorded. Please try again.")
+        channel.cancel_interaction.assert_not_awaited()
+        assert channel._awaiting_text[42] == "cancel-3"
+        assert channel._pending_by_chat[42] == {"cancel-3"}
+
+    @pytest.mark.asyncio
     async def test_terminal_update_prunes_only_matching_delivery(self) -> None:
         """Terminal cleanup removes the matching entry; stale and nonterminal passes keep it."""
         from parrot.human.models import PromptState

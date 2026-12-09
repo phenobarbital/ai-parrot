@@ -57,6 +57,9 @@ except ImportError:
     HAS_AIOGRAM = False
 
 
+_CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
+
+
 class TelegramHumanChannel(HumanChannel):
     """Telegram channel for Human-in-the-Loop interactions.
 
@@ -1214,28 +1217,32 @@ class TelegramHumanChannel(HumanChannel):
     async def _handle_cancel_command(self, message: "Message") -> None:
         """Cancel every pending interaction for this chat on /cancel."""
         chat_id = message.chat.id
-        pending = self._pending_by_chat.pop(chat_id, set())
-        # Also clear any awaiting-text marker so a post-cancel message
-        # falls through to the wrapper as a regular query.
-        self._awaiting_text.pop(chat_id, None)
+        pending = set(self._pending_by_chat.get(chat_id, set()))
 
         if not pending:
+            self._awaiting_text.pop(chat_id, None)
             return  # Filter should prevent this, but be defensive.
 
         cancelled = 0
         for interaction_id in pending:
-            await self.cancel_interaction(interaction_id, str(chat_id))
+            resolved = True
             if self._cancel_callback:
                 try:
-                    if await self._cancel_callback(
-                        interaction_id, "slash_cancel"
-                    ):
-                        cancelled += 1
+                    resolved = await self._cancel_callback(interaction_id, "slash_cancel")
+                except HitlAuditUnavailable:
+                    # Nothing was recorded: keep the prompt so /cancel can be retried.
+                    try:
+                        await message.reply(_CANCEL_RETRY_TEXT)
+                    except Exception:  # noqa: BLE001
+                        self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                    raise
                 except Exception:
-                    self.logger.exception(
-                        "cancel callback failed for %s", interaction_id
-                    )
-            else:
+                    self.logger.exception("cancel callback failed for %s", interaction_id)
+                    resolved = False
+            # Clears this interaction's card, awaiting-text marker and delivery.
+            await self.cancel_interaction(interaction_id, str(chat_id))
+            self._untrack_pending(chat_id, interaction_id)
+            if resolved:
                 cancelled += 1
 
         await message.reply(
@@ -1271,6 +1278,20 @@ class TelegramHumanChannel(HumanChannel):
     ) -> None:
         """Shared cancellation path used by per-interaction cancel tokens."""
         chat_id = callback_query.message.chat.id
+
+        # Resolve with the manager first: report "cancelled" only once it is recorded.
+        if self._cancel_callback:
+            try:
+                await self._cancel_callback(interaction_id, "button_cancel")
+            except HitlAuditUnavailable:
+                try:
+                    await callback_query.answer(_CANCEL_RETRY_TEXT, show_alert=True)
+                except Exception:  # noqa: BLE001
+                    self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                raise
+            except Exception:
+                self.logger.exception("cancel callback failed for %s", interaction_id)
+
         # Edit the original message to reflect the cancel
         try:
             await callback_query.message.edit_reply_markup(reply_markup=None)
@@ -1295,15 +1316,6 @@ class TelegramHumanChannel(HumanChannel):
             self._awaiting_delivery.pop(chat_id, None)
 
         self._untrack_pending(chat_id, interaction_id)
-
-        # Dispatch to manager to resolve the pending future as CANCELLED
-        if self._cancel_callback:
-            try:
-                await self._cancel_callback(interaction_id, "button_cancel")
-            except Exception:
-                self.logger.exception(
-                    "cancel callback failed for %s", interaction_id
-                )
 
     @staticmethod
     def _parse_form_response(text: str) -> Optional[Dict[str, str]]:

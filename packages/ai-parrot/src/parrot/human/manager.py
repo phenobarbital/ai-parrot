@@ -1458,7 +1458,14 @@ class HumanInteractionManager:
                 # Legacy escalation takes the waiter out of the map; put it
                 # back so the cancellation resolves it instead of rehydrating.
                 self._pending_futures[interaction.interaction_id] = future
-            await self.cancel_pending(interaction.interaction_id, reason="caller_cancelled")
+            # A second cancel must not abort the durable commit halfway.
+            commit = asyncio.ensure_future(self.cancel_pending(interaction.interaction_id, reason="caller_cancelled"))
+            while not commit.done():
+                try:
+                    await asyncio.shield(commit)
+                except asyncio.CancelledError:
+                    continue
+            commit.result()
             stored = await self.get_result(interaction.interaction_id)
             if stored is None:
                 raise RuntimeError(

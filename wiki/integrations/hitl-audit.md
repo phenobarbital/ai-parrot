@@ -622,7 +622,8 @@ Sample snapshot of that approval (abridged):
 
 - Teams and Telegram ask the person to retry, keep tokens, cards and pending state, and
   re-raise `HitlAuditUnavailable`. The Teams text is the `reply_retry` key; the Telegram
-  text is fixed.
+  text is fixed. A Telegram Cancel button or `/cancel` that cannot be recorded behaves
+  the same way: nothing is shown as cancelled.
 - Telegram drops its in-memory delivery mapping on a terminal update, on cancellation and
   on `close()`. The durable delivery keys in Redis are kept.
 

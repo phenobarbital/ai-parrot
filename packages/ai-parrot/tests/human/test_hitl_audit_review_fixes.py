@@ -170,6 +170,37 @@ async def test_caller_cancellation_returns_concurrent_terminal_winner(hitl_manag
 
 
 @pytest.mark.asyncio
+async def test_second_cancel_does_not_abort_the_durable_commit(hitl_manager) -> None:
+    """A repeated task.cancel() during the journal write still records the cancellation."""
+    interaction = _interaction(timeout=30)
+    dispatched, committing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    commit_terminal = journal.commit_terminal
+
+    async def slow_commit(**kwargs) -> bool:
+        committing.set()
+        await release.wait()
+        return await commit_terminal(**kwargs)
+
+    journal.commit_terminal = AsyncMock(side_effect=slow_commit)
+    waiter.cancel()
+    await committing.wait()
+    waiter.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    assert (await hitl_manager.get_result(interaction.interaction_id)).status == InteractionStatus.CANCELLED
+
+
+@pytest.mark.asyncio
 async def test_manager_close_does_not_journal_a_cancellation(hitl_manager) -> None:
     """Shutdown drops the local waiter without deciding the interaction."""
     interaction = _interaction(timeout=30)
