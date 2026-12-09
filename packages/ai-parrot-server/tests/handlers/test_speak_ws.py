@@ -164,3 +164,47 @@ async def test_ws_end_to_end(tts: SimpleNamespace, ws: Any) -> None:
     failed = await _next(ws)
     assert failed == {"type": "error", "code": "TTS_FAILED", "message": "Narration failed.", "request_id": "boom"}
     await _assert_idle(ws)
+
+
+async def test_speak_ws_legacy_error_sanitized(
+    tts: SimpleNamespace, ws: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Legacy ``speak``: provider-derived exception text reaches no frame and no log record (AC14)."""
+    from parrot.handlers.agent_voice import VoiceBackendUnavailable, VoiceOptionError
+
+    synthesizer = sys.modules["parrot.voice.tts.synthesizer"].VoiceSynthesizer
+    raised: list[Exception] = []
+
+    async def _boom(self: Any, text: str, *, language: str | None = None) -> SimpleNamespace:
+        raise raised[0]
+
+    monkeypatch.setattr(synthesizer, "synthesize", _boom)
+    caplog.set_level(0, logger="Parrot.SpeakWSHandler")
+
+    cases = [
+        (RuntimeError("Amazon Polly synthesis failed (X): SECRET"), "TTS_FAILED", "Narration failed."),
+        (ValueError("SECRET"), "TTS_FAILED", "Narration failed."),
+        (VoiceBackendUnavailable("SECRET"), "TTS_UNAVAILABLE", "Narration is not available."),
+        (ImportError("SECRET"), "TTS_UNAVAILABLE", "Narration is not available."),
+    ]
+    frames: list[dict[str, Any]] = []
+    for index, (exc, code, message) in enumerate(cases):
+        raised[:] = [exc]
+        await ws.send_json({"type": "speak", "request_id": f"r{index}", "text": "Hola mundo."})
+        frame = await _next(ws)
+        frames.append(frame)
+        assert frame == {"type": "error", "code": code, "message": message, "request_id": f"r{index}"}
+
+    raised[:] = [VoiceOptionError("voice", "Unknown voice 'x'.", ["a", "b"])]
+    await ws.send_json({"type": "speak", "request_id": "opt", "text": "Hola mundo."})
+    option = await _next(ws)
+    assert (option["code"], option["message"], option["field"], option["valid"]) == (
+        "BAD_REQUEST",
+        "Unknown voice 'x'.",
+        "voice",
+        ["a", "b"],
+    )
+    await _assert_idle(ws)
+
+    assert "SECRET" not in caplog.text and all("SECRET" not in str(frame) for frame in frames)
+    assert "failed (RuntimeError)" in caplog.text  # the log is captured, so the absence of SECRET is meaningful

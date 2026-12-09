@@ -19,6 +19,9 @@ from .agent_speak import SpeakRequest, resolve_tts_config, split_speech_segments
 from .agent_voice import VoiceBackendUnavailable, VoiceOptionError
 from .voice_ws import AuthenticatedVoiceWS, VoiceWSContext
 
+_MSG_UNAVAILABLE: str = "Narration is not available."
+_MSG_FAILED: str = "Narration failed."
+
 
 class SpeakWSHandler(AuthenticatedVoiceWS):
     """GET /ws/speak/{agent_id} — streams ``speech_segment`` frames as ``synthesize_segments`` yields them."""
@@ -105,6 +108,27 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
         # ``wait``, not ``await task``: suppressing CancelledError would also swallow our own cancellation.
         await asyncio.wait([running[1]])
 
+    async def _send_narration_error(self, ctx: VoiceWSContext, request_id: str, exc: Exception) -> None:
+        """Report a failed narration with today's codes and fixed messages; never sends or logs ``str(exc)``.
+
+        Args:
+            ctx: Authenticated connection context.
+            request_id: Identifier of the failed narration.
+            exc: The exception that ended it (not ``CancelledError``).
+        """
+        if isinstance(exc, VoiceOptionError):
+            await self.send_error(
+                ctx.ws, "BAD_REQUEST", str(exc), request_id=request_id, field=exc.field, valid=list(exc.valid)
+            )
+            return
+        # Provider SDK errors may echo the narrated text or provider details: report and log the type only.
+        if isinstance(exc, (ImportError, VoiceBackendUnavailable)):
+            self.logger.warning("Narration %r unavailable (%s)", request_id, type(exc).__name__)
+            await self.send_error(ctx.ws, "TTS_UNAVAILABLE", _MSG_UNAVAILABLE, request_id=request_id)
+            return
+        self.logger.warning("Narration %r failed (%s)", request_id, type(exc).__name__)
+        await self.send_error(ctx.ws, "TTS_FAILED", _MSG_FAILED, request_id=request_id)
+
     async def _narrate(self, ctx: VoiceWSContext, request_id: str, speak: SpeakRequest) -> None:
         """Synthesize ``speak`` sentence by sentence, streaming each segment; errors stay per request.
 
@@ -137,17 +161,5 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
         except asyncio.CancelledError:
             await self._send_frame(ctx.ws, {"type": "speech_cancelled", "request_id": request_id})
             raise
-        except VoiceOptionError as exc:
-            await self.send_error(
-                ctx.ws, "BAD_REQUEST", str(exc), request_id=request_id, field=exc.field, valid=list(exc.valid)
-            )
-        except (ImportError, VoiceBackendUnavailable) as exc:
-            self.logger.warning("Narration %r unavailable (%s)", request_id, type(exc).__name__)
-            await self.send_error(ctx.ws, "TTS_UNAVAILABLE", str(exc), request_id=request_id)
-        except (RuntimeError, ValueError) as exc:
-            self.logger.warning("Narration %r failed (%s)", request_id, type(exc).__name__)
-            await self.send_error(ctx.ws, "TTS_FAILED", str(exc), request_id=request_id)
         except Exception as exc:  # noqa: BLE001 - the client must always learn that its narration ended
-            # Provider SDK errors may echo the narrated text: report and log the type only.
-            self.logger.warning("Narration %r failed (%s)", request_id, type(exc).__name__)
-            await self.send_error(ctx.ws, "TTS_FAILED", "Narration failed.", request_id=request_id)
+            await self._send_narration_error(ctx, request_id, exc)
