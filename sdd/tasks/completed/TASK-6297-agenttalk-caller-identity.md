@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1003 — Ontology agent and IntentRouterMixin fixes
 **Spec**: `sdd/specs/ontology-intent-router-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -299,10 +299,15 @@ Spec §4 rows for M4: `test_agenttalk_passes_caller_identity`, `test_agenttalk_i
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6297
+- Feature: ontology-intent-router-fixes
+- Implementation SHA: 6e89c4586526e66acbfa0b0aaad261196d8374cb
+- Closed at (UTC): 2026-12-09T19:13:46+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 367s · Tokens: n/a |

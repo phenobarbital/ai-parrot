@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1003 — Ontology agent and IntentRouterMixin fixes
 **Spec**: `sdd/specs/ontology-intent-router-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none
@@ -517,10 +517,15 @@ See the CREATE block above; the spec §4 rows for M1/M2 are the required test na
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6296
+- Feature: ontology-intent-router-fixes
+- Implementation SHA: 6e89c4586526e66acbfa0b0aaad261196d8374cb
+- Closed at (UTC): 2026-12-09T19:13:39+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 448s · Tokens: n/a |

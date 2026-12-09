@@ -30,17 +30,60 @@ class CompanyAgentConfig(BaseModel):
         return value
 
 
+_NULL_WORDS = frozenset({"", "null", "none"})
+
+
+def _blank_to_none(value: Any) -> Any:
+    """Return None for a str that is empty or a literal null word, else the value unchanged."""
+    if isinstance(value, str) and value.strip().strip("_:<>[]()\"'").strip().lower() in _NULL_WORDS:
+        return None
+    return value
+
+
 class CompanyArguments(BaseModel):
     """Typed arguments validated before a company operation executes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    employee_id: str | None = Field(default=None, pattern=r"^E[0-9]{3}$")
-    department: str | None = None
-    start_date: date | None = None
-    end_date: date | None = None
-    project: str | None = None
-    record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = None
+    employee_id: str | None = Field(
+        default=None,
+        pattern=r"^E[0-9]{3}$",
+        description="Employee id such as E001, only when the query names one (labor_records, employee_profile).",
+    )
+    department: str | None = Field(default=None, description="Department name (employees_by_department only).")
+    start_date: date | None = Field(
+        default=None,
+        description=(
+            "First day of the period as ISO YYYY-MM-DD, taken from the query. Required by every finance_* and "
+            "jira_* operation; optional for labor_records."
+        ),
+    )
+    end_date: date | None = Field(
+        default=None,
+        description=(
+            "Last day of the period as ISO YYYY-MM-DD, taken from the query (31 January -> 2026-01-31). "
+            "Required by every finance_* and jira_* operation; optional for labor_records."
+        ),
+    )
+    project: str | None = Field(
+        default=None,
+        description="Jira project key such as NAV (real Jira), or DEMO and OPS (demo mode); jira_* only.",
+    )
+    record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = Field(
+        default=None,
+        description="Kind of labor record. Only for labor_records; leave empty for every other operation.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_strings_to_none(cls, data: Any) -> Any:
+        """Map str values that are empty after strip() to None (dict input only).
+
+        Everything else passes through to the existing field validation unchanged.
+        """
+        if not isinstance(data, dict):
+            return data
+        return {key: _blank_to_none(value) for key, value in data.items()}
 
     @model_validator(mode="after")
     def _validate_date_range(self) -> "CompanyArguments":
@@ -51,23 +94,39 @@ class CompanyArguments(BaseModel):
 
 
 class CompanySelection(BaseModel):
-    """One catalog operation or a clarification, never both."""
+    """One catalog operation or a clarification, chosen explicitly by ``decision``."""
 
     model_config = ConfigDict(extra="forbid")
 
-    operation_id: str | None
+    decision: Literal["operation", "clarification"]
+    operation_id: str | None = None
     arguments: CompanyArguments
-    clarification: str | None
+    clarification: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_words_to_none(cls, data: Any) -> Any:
+        """Map blank / literal "null" strings on the optional sides to None (dict input only)."""
+        if not isinstance(data, dict):
+            return data
+        return {
+            key: _blank_to_none(value) if key in {"operation_id", "clarification"} else value
+            for key, value in data.items()
+        }
 
     @model_validator(mode="after")
-    def _validate_operation_xor_clarification(self) -> "CompanySelection":
-        """Enforce the closed selection boundary used by the agent."""
+    def _validate_decision(self) -> "CompanySelection":
+        """Keep only the side ``decision`` names; reject an empty named side."""
         operation_id = self.operation_id.strip() if self.operation_id is not None else ""
         clarification = self.clarification.strip() if self.clarification is not None else ""
-        if bool(operation_id) == bool(clarification):
-            raise ValueError("provide exactly one of operation_id or clarification")
-        self.operation_id = operation_id or None
-        self.clarification = clarification or None
+        if self.decision == "operation":
+            if not operation_id:
+                raise ValueError("decision 'operation' requires a non-empty operation_id")
+            self.operation_id, self.clarification = operation_id, None
+        else:
+            if not clarification:
+                raise ValueError("decision 'clarification' requires a non-empty clarification")
+            self.operation_id, self.clarification = None, clarification
         return self
 
 

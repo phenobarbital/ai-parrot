@@ -63,6 +63,9 @@ the original `user_id` for credential resolution.
   synthetic workforce source used by the HR and labor chapters. The example agent
   itself lives at `agents/ontology_agent.py`; support models, bootstrap and policy
   execution live under `agents/ontology_agent_support/`.
+- [API](ref:parrot.registry.capabilities.models) — `RoutedContext`, the routing outcome carried from the
+  router hook to `ask()` / `ask_stream()`.
+- [API](ref:parrot.bots.mixins.intent_router) — `IntentRouterMixin`, which implements the routing hook.
 
 ## Configuration & Parameters
 
@@ -131,10 +134,18 @@ and channel, and discards everything else. It **never** takes identity, roles or
 tenant from the prompt, tool arguments or LLM output.
 
 `ontology_process(query, user_context, tenant_id)` rejects an absent identity or a
-tenant mismatch as `state="denied"`. The public `ask()` receives the same object via
-`permission_context=` and binds it per task. Concurrent calls keep their own
+tenant mismatch as `state="denied"`. The public `ask()` / `ask_stream()` receive the same object via
+`permission_context=` and bind it before intent routing runs, so the router — and `ontology_process()` —
+see the caller. Over HTTP, AgentTalk builds it from the authenticated session with `permission_context_for()`;
+a `permission_context` sent in the request body is dropped. Concurrent calls keep their own
 principal, operation selection, arguments, tool manager, Jira dataframe and
 `ContextVar` state; cancellation restores the context.
+
+### Prompt and selection
+
+The agent uses the `rag` preset for its system prompt: name, role, goal, capabilities, and governed-outcome
+rules in `<rag_policy>`. The structured selection returns a `CompanySelection` with `decision` and today's
+date; the router injects the resolved `RoutedContext` into `<knowledge_context>` before the LLM call.
 
 Authorization is also operation-specific:
 
@@ -206,7 +217,7 @@ The agent exposes this operation catalog only to the structured selection call:
 | `employee_profile` | `employee_id` | none | ID `E[0-9]{3}`; at most one profile |
 | `employees_by_department` | `department` | none | Exact, non-empty department |
 | `labor_records` | `employee_id`, `record_kind` | `start_date`, `end_date` | `record_kind` is one of `contracts`, `time_entries`, `leave_balances`, `absences`; dates ISO and ordered |
-| `jira_search` | `project`, `start_date`, `end_date` | none | Project in `DEMO` / `OPS`; window at most 31 days |
+| `jira_search` | `project`, `start_date`, `end_date` | none | Project in `DEMO` / `OPS` (demo) or `NAV` (real Jira); window at most 31 days |
 | `jira_count_by_status` | `project`, `start_date`, `end_date` | none | Same scope; count completeness required |
 | `jira_search_aggregate` | `project`, `start_date`, `end_date` | none | Search then aggregate over the request-local dataframe only |
 
@@ -294,8 +305,8 @@ One question per chapter:
 | Chapter | Example question | Identity needed | Expected behavior |
 |---|---|---|---|
 | Finance | “¿Cuál fue el resumen real de enero de 2026 por moneda?” | `finance_reader` | `finance_monthly_summary`; EUR and USD rows remain separate |
-| HR | “¿Qué departamento tiene Alex Demo, E001?” | `employee` or `hr_reader` | `employee_profile`; synthetic public profile |
-| Labor | “Muéstrame mis contratos de 2026.” for `E001` | `user-e001` as self, or `hr_reader` | `labor_records` with `record_kind="contracts"` and an ordered period |
+| HR | “¿Qué departamento tiene Ana Demo, E001?” | `employee` or `hr_reader` | `employee_profile`; synthetic public profile |
+| Labor | “Muéstrame los contratos del empleado E001 vigentes en 2026.” for `E001` | `user-e001` as self, or `hr_reader` | `labor_records` with `record_kind="contracts"` and an ordered period |
 | Operations | “¿Cuántas incidencias hay por estado en DEMO durante enero?” | `operations_reader` | `jira_count_by_status` in connected mode; in demo, `tool_failed` because Jira is not connected |
 
 ### Deterministic policy checks, denied response and missing source

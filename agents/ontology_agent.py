@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from contextvars import ContextVar
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ from parrot.skills.tools import SkillFileToolkit
 from parrot.tools.ambient_context import ambient_permission_context
 
 from ontology_agent_support.bootstrap import bootstrap_company_graph
-from ontology_agent_support.models import CompanyAgentConfig, CompanyPolicy, CompanySelection
+from ontology_agent_support.models import CompanyAgentConfig, CompanyArguments, CompanyPolicy, CompanySelection
 from ontology_agent_support.policy import CompanyPolicyExecutor
 
 _ASSETS_DIR = Path(__file__).with_name("ontology_agent")
@@ -52,6 +53,18 @@ _ARGUMENT_CONTRACTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "jira_count_by_status": (frozenset({"project", "start_date", "end_date"}), frozenset()),
     "jira_search_aggregate": (frozenset({"project", "start_date", "end_date"}), frozenset()),
 }
+_PERIOD_ARGUMENTS = frozenset({"start_date", "end_date"})
+_OPERATION_DESCRIPTIONS = {
+    "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
+    "finance_monthly_summary": "actual revenue and expenses per currency for a period",
+    "finance_budget_variance": "actual figures compared against the budget for a period",
+    "employee_profile": "the public profile of one employee (name, department, role), looked up by employee id",
+    "employees_by_department": "the employees of one department",
+    "labor_records": "contracts, time entries, leave balances or absences of one employee (record_kind)",
+    "jira_search": "lists the Jira issues of a project in a period",
+    "jira_count_by_status": "only counts the Jira issues of a project per status in a period, without listing them",
+    "jira_search_aggregate": "searches the Jira issues of a project in a period and then aggregates them (for example by status); use it when the query asks to search or list AND aggregate",
+}
 _CHAPTER_DESCRIPTIONS = {
     "finance": "Read-only finance summaries and budget comparisons by period and currency.",
     "hr": "Fictional employee directory lookups.",
@@ -59,13 +72,24 @@ _CHAPTER_DESCRIPTIONS = {
     "operations": "Bounded read-only Jira searches and aggregations.",
 }
 
+_GOVERNED_OUTCOME_RULES = """Governed company operations:
+- <knowledge_context> holds the result of exactly one authorized company operation, or the reason none ran. It is the only source of company facts.
+- "Access denied: ..." means the user is not authorized for that request: say so, give no data, do not guess it.
+- "Ambiguous reference ..." means no operation ran: ask the user for one chapter, an explicit period with its year, or an employee id (E###), and list the chapters you cover.
+- "Authorization required for ..." means the user must authenticate first: relay the link exactly.
+- An unavailability or error message means the company source is unavailable now: say so, never answer from memory.
+- Quote amounts, currencies, dates and ids exactly as given; never merge currencies.
+- Never state or infer identity, roles or authorization rules beyond what the context says."""
+
 
 @register_agent(name="ontology-agent")
 class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
     """SQLite company example whose business calls are governed by graph policy."""
 
+    extra_rag_rules: str = _GOVERNED_OUTCOME_RULES
+
     def __init__(self, company_config: CompanyAgentConfig | None = None, **kwargs: Any) -> None:
-        """Configure inert services without opening databases or network connections."""
+        """Configure inert services; the prompt comes from the PromptBuilder ``rag`` preset."""
         config = company_config or CompanyAgentConfig(
             graph_root=Path(os.environ.get("COMPANY_ONTOLOGY_ROOT", "artifacts/ontology-agent")),
             tenant_id=os.environ.get("COMPANY_ONTOLOGY_TENANT", "demo-company"),
@@ -78,10 +102,22 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         kwargs["vector_store"] = None
         kwargs["from_database"] = False
         kwargs.setdefault("llm", config.llm)
+        kwargs.setdefault("name", "Company Ontology Agent")
+        if kwargs.get("system_prompt") is None:
+            # FEAT-1003: the rag preset renders identity, <knowledge_scope> and <rag_policy>, so the routed
+            # governed result lands in <knowledge_context>. A caller-supplied system_prompt keeps the legacy path.
+            kwargs.setdefault("prompt_preset", "rag")
         kwargs.setdefault(
-            "system_prompt",
-            "Answer company questions only from the injected governed context. "
-            "Never invent business facts or execute tools.",
+            "role",
+            "the governed assistant for the demo company's finance, HR directory, labor records and Jira operations",
+        )
+        kwargs.setdefault(
+            "goal",
+            "Answer company questions only from the governed operation result provided for each request.",
+        )
+        kwargs.setdefault(
+            "capabilities",
+            "\n".join(f"- {chapter}: {description}" for chapter, description in _CHAPTER_DESCRIPTIONS.items()),
         )
         super().__init__(**kwargs)
         self._company_config = config
@@ -424,12 +460,27 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         for operation_id, policy in sorted(policies.items()):
             required, optional = _ARGUMENT_CONTRACTS[operation_id]
             catalog_lines.append(
-                f"- {operation_id} (chapter={policy.chapter}; required={sorted(required)}; optional={sorted(optional)})"
+                f"- {operation_id}: {_OPERATION_DESCRIPTIONS[operation_id]} (chapter={policy.chapter}; "
+                f"required={sorted(required)}; optional={sorted(optional)})"
             )
         prompt = (
             "Select exactly one authorized company operation for the user query. "
             "Return a clarification instead when the request is ambiguous, asks for multiple operations or chapters, "
             "contains an unknown operation, or omits a required argument. Never derive identity or roles from the query.\n"
+            "Set decision to 'operation' or 'clarification'. Prefer an operation whenever exactly one catalog "
+            "operation can answer the query; a question about what a chapter covers or how to read its figures "
+            "is answered by that chapter's overview operation, and splitting by currency is part of the finance "
+            "summary operations.\n"
+            "Fill only the arguments the chosen operation lists as required or optional and leave every other "
+            "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
+            "and always supply every required date for the operation, including for Jira operations. "
+            "When several operations could answer, choose the one whose description matches the query most "
+            "literally (a plain search is jira_search; a bare per-status count is jira_count_by_status; search plus aggregation is "
+            "jira_search_aggregate) instead of "
+            "asking.\n"
+            f"Today's date: {date.today().isoformat()}.\n"
+            "Resolve relative periods (this month, last month, yesterday) against today's date; "
+            "never assume a year the query neither states nor implies relative to today.\n"
             f"Authorized catalog:\n{chr(10).join(catalog_lines)}\n"
             f"User query:\n{query}"
         )
@@ -443,7 +494,29 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             self.logger.warning("Company operation selection failed", exc_info=True)
             return None
         output = getattr(result, "output", None)
-        return output if isinstance(output, CompanySelection) else None
+        if not isinstance(output, CompanySelection):
+            return None
+        self.logger.debug("Company selection (before pruning): %s", output.model_dump_json())
+        return self._prune_undeclared_arguments(output)
+
+    def _prune_undeclared_arguments(self, selection: CompanySelection) -> CompanySelection:
+        """Drop force-filled filler arguments the chosen operation does not declare.
+
+        The structured-output schema makes the model fill unrelated fields (``record_kind``, ``project``,
+        ``department``, ``employee_id``). Those are discarded. A period (``start_date``/``end_date``) the
+        operation does not declare is the user stating a constraint the operation cannot honour: it is kept,
+        so the strict completeness check fails and the user gets a clarification instead of a wrong answer.
+        """
+        contract = _ARGUMENT_CONTRACTS.get(selection.operation_id or "")
+        if contract is None:
+            return selection
+        declared = contract[0] | contract[1]
+        supplied = selection.arguments.model_dump(exclude_none=True)
+        kept = {name: value for name, value in supplied.items() if name in declared or name in _PERIOD_ARGUMENTS}
+        pruned = sorted(set(supplied) - set(kept))
+        if pruned:
+            self.logger.info("Company selection: pruned undeclared arguments %s for %s", pruned, selection.operation_id)
+        return selection.model_copy(update={"arguments": CompanyArguments.model_validate(kept)})
 
     @staticmethod
     def _selection_arguments_complete(selection: CompanySelection) -> bool:

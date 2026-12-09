@@ -25,6 +25,7 @@ from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.manager import ToolManager
 from parrot.tools.toolkit import AbstractToolkit
 
+
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
     return Path(__file__).resolve().parents[4]
@@ -83,13 +84,21 @@ def test_company_models_and_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         models.CompanySelection(
             operation_id="employee_profile",
             arguments=models.CompanyArguments(employee_id="E001"),
-            clarification="Which employee?",
+            clarification=None,
         )
     with pytest.raises(ValidationError):
         models.CompanySelection(
-            operation_id=None,
+            decision="operation",
+            operation_id="",
             arguments=models.CompanyArguments(),
             clarification=None,
+        )
+    with pytest.raises(ValidationError):
+        models.CompanySelection(
+            decision="clarification",
+            operation_id=None,
+            arguments=models.CompanyArguments(),
+            clarification="Which chapter?",
             invented=True,
         )
 
@@ -353,6 +362,7 @@ async def test_preflight_has_zero_business_calls(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr("ontology_agent_support.policy.ToolCallDispatcher.dispatch", dispatch_spy)
     finance = _seed_policy(models, "finance_monthly_summary")
     finance_selection = models.CompanySelection(
+        decision="operation",
         operation_id="finance_monthly_summary",
         arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
         clarification=None,
@@ -367,6 +377,7 @@ async def test_preflight_has_zero_business_calls(tmp_path: Path, monkeypatch: py
 
     profile = _seed_policy(models, "employee_profile")
     missing_argument = models.CompanySelection(
+        decision="operation",
         operation_id="employee_profile",
         arguments=models.CompanyArguments(),
         clarification=None,
@@ -402,6 +413,7 @@ async def test_finance_and_labor_results(tmp_path: Path, monkeypatch: pytest.Mon
     executor, models = await _policy_executor(tmp_path, monkeypatch)
     finance_policy = _seed_policy(models, "finance_monthly_summary")
     finance_selection = models.CompanySelection(
+        decision="operation",
         operation_id="finance_monthly_summary",
         arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
         clarification=None,
@@ -429,6 +441,7 @@ async def test_finance_and_labor_results(tmp_path: Path, monkeypatch: pytest.Mon
     labor_policy = _seed_policy(models, "labor_records")
     for record_kind in ("contracts", "time_entries", "leave_balances", "absences"):
         selection = models.CompanySelection(
+            decision="operation",
             operation_id="labor_records",
             arguments=models.CompanyArguments(
                 employee_id="E001",
@@ -445,6 +458,7 @@ async def test_finance_and_labor_results(tmp_path: Path, monkeypatch: pytest.Mon
         assert records["source"] == "demo_workforce" and records["synthetic"] is True
 
     other_selection = models.CompanySelection(
+        decision="operation",
         operation_id="labor_records",
         arguments=models.CompanyArguments(employee_id="E001", record_kind="contracts"),
         clarification=None,
@@ -539,6 +553,7 @@ async def test_jira_scope_and_completeness(tmp_path: Path, monkeypatch: pytest.M
 
     monkeypatch.setattr(jira_module, "JiraToolkit", JiraDouble)
     selection = models.CompanySelection(
+        decision="operation",
         operation_id="jira_search_aggregate",
         arguments=models.CompanyArguments(
             project="DEMO",
@@ -691,6 +706,7 @@ async def test_cleanup_concurrency_and_failures(tmp_path: Path, monkeypatch: pyt
 
     def selection(project: str = "DEMO") -> Any:
         return models.CompanySelection(
+            decision="operation",
             operation_id="jira_search_aggregate",
             arguments=models.CompanyArguments(
                 project=project,
@@ -779,6 +795,7 @@ async def test_setup_is_bounded_by_execution_timeout(tmp_path: Path, monkeypatch
     monkeypatch.setattr(DatasetManager, "add_table_source", hung_table_source)
     finance = _seed_policy(models, "finance_monthly_summary")
     selection = models.CompanySelection(
+        decision="operation",
         operation_id="finance_monthly_summary",
         arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
         clarification=None,
@@ -823,6 +840,7 @@ async def test_request_ids_are_random_hex(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr("ontology_agent_support.policy.ToolCallDispatcher.dispatch", dispatch_spy)
     finance = _seed_policy(models, "finance_monthly_summary")
     selection = models.CompanySelection(
+        decision="operation",
         operation_id="finance_monthly_summary",
         arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
         clarification=None,
@@ -832,3 +850,99 @@ async def test_request_ids_are_random_hex(tmp_path: Path, monkeypatch: pytest.Mo
     assert len(request_ids) == 2
     assert len(set(request_ids)) == 2
     assert all(re.fullmatch(r"[0-9a-f]{32}", request_id) for request_id in request_ids)
+
+
+def test_arguments_blank_strings_become_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """employee_id="" and start_date="  " -> None; employee_id="employee-1" still fails (AC14)."""
+    _bootstrap, models = _load_support(monkeypatch)
+
+    parsed = models.CompanyArguments.model_validate(
+        {
+            "employee_id": "",
+            "department": " ",
+            "start_date": "  ",
+            "end_date": "\t",
+            "project": "",
+            "record_kind": "   ",
+        }
+    )
+    assert parsed.employee_id is None
+    assert parsed.department is None
+    assert parsed.start_date is None
+    assert parsed.end_date is None
+    assert parsed.project is None
+    assert parsed.record_kind is None
+
+    with pytest.raises(ValidationError):
+        models.CompanyArguments(employee_id="employee-1")
+    with pytest.raises(ValidationError):
+        models.CompanyArguments.model_validate({"start_date": "not-a-date"})
+    with pytest.raises(ValidationError):
+        models.CompanyArguments.model_validate({"invented": "value"})
+
+
+def test_selection_decision_discriminator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """operation + stray clarification -> clarification None; clarification + operation_id -> operation_id None;
+    empty named side fails; missing decision fails; extra field fails (AC15)."""
+    _bootstrap, models = _load_support(monkeypatch)
+
+    assert list(models.CompanySelection.model_fields)[0] == "decision"
+
+    op_selection = models.CompanySelection(
+        decision="operation",
+        operation_id="  jira_count_by_status  ",
+        arguments=models.CompanyArguments(
+            project="DEMO",
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+        ),
+        clarification="Stray explanation from the model.",
+    )
+    assert op_selection.decision == "operation"
+    assert op_selection.operation_id == "jira_count_by_status"
+    assert op_selection.clarification is None
+
+    clar_selection = models.CompanySelection(
+        decision="clarification",
+        operation_id="jira_count_by_status",
+        arguments=models.CompanyArguments(),
+        clarification="  Which project and date range?  ",
+    )
+    assert clar_selection.decision == "clarification"
+    assert clar_selection.operation_id is None
+    assert clar_selection.clarification == "Which project and date range?"
+
+    for bad_op in (None, "", "   "):
+        with pytest.raises(ValidationError):
+            models.CompanySelection(
+                decision="operation",
+                operation_id=bad_op,
+                arguments=models.CompanyArguments(),
+                clarification="Ignored",
+            )
+
+    for bad_clar in (None, "", "   "):
+        with pytest.raises(ValidationError):
+            models.CompanySelection(
+                decision="clarification",
+                operation_id="finance_overview",
+                arguments=models.CompanyArguments(),
+                clarification=bad_clar,
+            )
+
+    with pytest.raises(ValidationError):
+        models.CompanySelection.model_validate(
+            {
+                "operation_id": "finance_overview",
+                "arguments": {},
+                "clarification": None,
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        models.CompanySelection(
+            decision="operation",
+            operation_id="finance_overview",
+            arguments=models.CompanyArguments(),
+            invented=True,
+        )

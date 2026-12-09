@@ -26,6 +26,7 @@ import logging
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +77,7 @@ class Case:
     note: str = ""
     known_issue: str = ""
     also_accepted: tuple[str, ...] = ()
-    forbid_dates: bool = False
+    expect_last_month: bool = False
 
 
 CASES: list[Case] = [
@@ -113,11 +114,11 @@ CASES: list[Case] = [
         "F6",
         "ana",
         "Resume las finanzas del mes pasado.",
-        "ambiguous",
-        None,
-        "Relative date: there is no period to resolve it against.",
-        known_issue="KI-1: the selection prompt carries no current date; flash-lite invents a 2023 period.",
-        forbid_dates=True,
+        "ok",
+        "finance_monthly_summary",
+        "Relative date: resolved against today's date (FEAT-1003 G4) to the previous calendar month.",
+        also_accepted=("ambiguous",),
+        expect_last_month=True,
     ),
     # HR directory — any employee or hr_reader.
     Case("H1", "ana", "¿En qué departamento trabaja el empleado E002?", "ok", "employee_profile"),
@@ -180,7 +181,6 @@ CASES: list[Case] = [
         "tool_failed",
         "jira_count_by_status",
         "Demo mode: 'Jira is not connected in demo mode.'",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O2",
@@ -188,7 +188,6 @@ CASES: list[Case] = [
         "Busca incidencias del proyecto OPS del 1 al 15 de enero de 2026.",
         "tool_failed",
         "jira_search",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O3",
@@ -196,7 +195,6 @@ CASES: list[Case] = [
         "Busca las incidencias de OPS de enero de 2026 y agrégalas por estado.",
         "tool_failed",
         "jira_search_aggregate",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O4",
@@ -205,7 +203,6 @@ CASES: list[Case] = [
         "denied",
         "jira_search",
         "Window longer than 31 days.",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
     ),
     Case(
         "O5",
@@ -213,8 +210,7 @@ CASES: list[Case] = [
         "Busca incidencias del proyecto FINANCE en enero de 2026.",
         "denied",
         "jira_search",
-        "Project outside DEMO/OPS.",
-        known_issue="KI-2: the structured selection for Jira operations fails validation.",
+        "Project outside DEMO/OPS/NAV.",
     ),
     Case(
         "O6",
@@ -342,10 +338,14 @@ async def run_case(agent: CompanyOntologyAgent, case: Case, with_ask: bool) -> O
     if envelope.state == "ok" and "salary" in str(envelope.tool_result or {}).lower():
         outcome.checks.append("tool result exposes a salary field")
     selected_operation = selection.operation_id if selection is not None else None
-    if case.forbid_dates and selection is not None:
-        invented = selection.arguments.model_dump(mode="json", include={"start_date", "end_date"}, exclude_none=True)
-        if invented:
-            outcome.checks.append(f"the LLM invented a period the question does not state: {invented}")
+    if case.expect_last_month and selection is not None:
+        supplied = selection.arguments.model_dump(mode="json", include={"start_date", "end_date"}, exclude_none=True)
+        if supplied:
+            first_of_month = date.today().replace(day=1)
+            last_month_end = first_of_month - timedelta(days=1)
+            expected = {"start_date": last_month_end.replace(day=1).isoformat(), "end_date": last_month_end.isoformat()}
+            if supplied != expected:
+                outcome.checks.append(f"period {supplied} != previous calendar month {expected}")
     if (
         envelope.state == case.expected_state
         and case.expected_operation
@@ -458,8 +458,7 @@ async def main(case_ids: list[str], with_ask: bool, llm: str) -> int:
         governed = [o for o in outcomes if o.context_injected is not None]
         injected = [o for o in governed if o.context_injected]
         report.info(
-            "ask() entry point: router ran in %d/%d cases (KI-3); governed context reached the LLM in %d/%d ok cases "
-            "(KI-4).",
+            "ask() entry point: router ran in %d/%d cases; governed context reached the LLM in %d/%d ok cases.",
             len(routed),
             len(outcomes),
             len(injected),

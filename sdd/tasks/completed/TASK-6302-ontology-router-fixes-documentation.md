@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1003 — Ontology agent and IntentRouterMixin fixes
 **Spec**: `sdd/specs/ontology-intent-router-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6296, TASK-6297, TASK-6298, TASK-6299, TASK-6300, TASK-6301
@@ -212,10 +212,17 @@ None — documentation. The live script is manual and outside the Validation Con
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6302
+- Feature: ontology-intent-router-fixes
+- Implementation SHA: 8448e1c019ce0de86e69b782516ac5f9874b765e
+- Closed at (UTC): 2026-12-09T19:48:24+00:00
+- Fix commits: 8448e1c019ce0de86e69b782516ac5f9874b765e
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:64bdd3b8b66d9e4e952f0dc1 (incomplete-checklist-delivery) |
+| live_check | run on the host (2026-12-09): `AGENTS_DIR=$PWD/agents python examples/ontology_agent/run_test_script.py` → 27/27 (two runs; the second on a4e432d147, after the follow-up review fixes) after follow-up fixes 31d704d879..a4e432d147 (null sentinels, argument pruning, per-operation catalog descriptions, NAV project allowed). `--ask --case F2 H1 L3 X6` → router ran in 4/4 cases (router_called=True); governed context reached the LLM in 2/2 `ok` cases (F2, H1: context_injected=True; L3, X6: n/a). |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 2 · Duration: 328s · Tokens: n/a |
