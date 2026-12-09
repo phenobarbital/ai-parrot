@@ -75,7 +75,7 @@
       "feature_id": "FEAT-996",
       "feature": "reject-reason-adaptive-card",
       "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -83,8 +83,9 @@
       "parallelism_notes": "Uses no TASK-6266 symbol: only adds keyword-only parameters and a class attribute to channels/base.py, which no other phase-1 task modifies.",
       "assigned_to": null,
       "started_at": "2026-12-09T08:57:09+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6267-hitl-channel-comment-contract.md"
+      "completed_at": "2026-12-09T12:45:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6267-hitl-channel-comment-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6268",
