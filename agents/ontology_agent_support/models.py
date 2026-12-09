@@ -42,6 +42,17 @@ class CompanyArguments(BaseModel):
     project: str | None = None
     record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_strings_to_none(cls, data: Any) -> Any:
+        """Map str values that are empty after strip() to None (dict input only).
+
+        Everything else passes through to the existing field validation unchanged.
+        """
+        if not isinstance(data, dict):
+            return data
+        return {key: None if isinstance(value, str) and not value.strip() else value for key, value in data.items()}
+
     @model_validator(mode="after")
     def _validate_date_range(self) -> "CompanyArguments":
         """Require an ordered date range when both endpoints are supplied."""
@@ -51,23 +62,28 @@ class CompanyArguments(BaseModel):
 
 
 class CompanySelection(BaseModel):
-    """One catalog operation or a clarification, never both."""
+    """One catalog operation or a clarification, chosen explicitly by ``decision``."""
 
     model_config = ConfigDict(extra="forbid")
 
-    operation_id: str | None
+    decision: Literal["operation", "clarification"]
+    operation_id: str | None = None
     arguments: CompanyArguments
-    clarification: str | None
+    clarification: str | None = None
 
     @model_validator(mode="after")
-    def _validate_operation_xor_clarification(self) -> "CompanySelection":
-        """Enforce the closed selection boundary used by the agent."""
+    def _validate_decision(self) -> "CompanySelection":
+        """Keep only the side ``decision`` names; reject an empty named side."""
         operation_id = self.operation_id.strip() if self.operation_id is not None else ""
         clarification = self.clarification.strip() if self.clarification is not None else ""
-        if bool(operation_id) == bool(clarification):
-            raise ValueError("provide exactly one of operation_id or clarification")
-        self.operation_id = operation_id or None
-        self.clarification = clarification or None
+        if self.decision == "operation":
+            if not operation_id:
+                raise ValueError("decision 'operation' requires a non-empty operation_id")
+            self.operation_id, self.clarification = operation_id, None
+        else:
+            if not clarification:
+                raise ValueError("decision 'clarification' requires a non-empty clarification")
+            self.operation_id, self.clarification = None, clarification
         return self
 
 

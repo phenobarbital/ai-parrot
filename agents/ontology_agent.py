@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from contextvars import ContextVar
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -430,6 +431,10 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "Select exactly one authorized company operation for the user query. "
             "Return a clarification instead when the request is ambiguous, asks for multiple operations or chapters, "
             "contains an unknown operation, or omits a required argument. Never derive identity or roles from the query.\n"
+            "Set decision to 'operation' or 'clarification'.\n"
+            f"Today's date: {date.today().isoformat()}.\n"
+            "Resolve relative periods (this month, last month, yesterday) against today's date; "
+            "never assume a year the query neither states nor implies relative to today.\n"
             f"Authorized catalog:\n{chr(10).join(catalog_lines)}\n"
             f"User query:\n{query}"
         )
