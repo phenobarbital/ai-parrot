@@ -34,6 +34,7 @@ provider client changes, database migrations, or changes outside the file table.
 |---|---|---|
 | `packages/ai-parrot/src/parrot/bots/prompts/layers.py` | MODIFY | Declare opt-in REQUEST rendering without changing defaults or the static security layer. |
 | `packages/ai-parrot/tests/bots/prompts/test_userdata_layer.py` | CREATE | condition, priority, cache behavior and unchanged default builder |
+| `packages/ai-parrot/tests/bots/prompts/test_layers.py` | MODIFY | Bump `test_all_ten_levels` count 10 → 11 (LayerPriority.USERDATA added; listed in spec Validation Contract). Scope correction by orchestrator. |
 
 ## Codebase Contract (Anti-Hallucination)
 
