@@ -77,14 +77,21 @@ class SpeakResponse(BaseModel):
     segments: List[SpeechSegment]
 
 
-def _speech_pieces(text: str) -> List[str]:
+def _speech_pieces(text: str, *, mid_line: bool = False) -> List[str]:
     """Return the unpacked speech pieces of ``text`` (the piece loop of ``split_speech_segments``, moved as is).
 
     Flattens markdown, splits on blank lines and sentence ends, cuts pieces longer than ``MAX_SEGMENT_CHARS`` at their
     last whitespace (hard cut when there is none) and drops pieces without a letter or digit.
+
+    ``mid_line`` says ``text`` continues a line that began earlier (a streamed sentence chunk): line-anchored markdown
+    (bullets, headings, quotes, tables) must not be recognised at its start, so it is flattened behind a sentinel.
     """
     pieces: List[str] = []
-    for block in _BLANK_LINE_RE.split(markdown_to_plain(text)):
+    plain = markdown_to_plain(text)
+    if mid_line and text.strip():
+        flattened = markdown_to_plain(_MID_LINE_SENTINEL + text)
+        plain = flattened[len(_MID_LINE_SENTINEL) :] if flattened.startswith(_MID_LINE_SENTINEL) else plain
+    for block in _BLANK_LINE_RE.split(plain):
         for sentence in _SENTENCE_END_RE.split(block.strip()):
             current = " ".join(sentence.split())
             while len(current) > MAX_SEGMENT_CHARS:
@@ -114,6 +121,7 @@ def split_speech_segments(text: str) -> List[str]:
 MIN_STREAM_SEGMENT_CHARS: int = 40  # streamed mode joins shorter sentences to bound TTS calls (spec §2.2)
 MAX_PENDING_CHARS: int = 2000  # raw chars buffered without a safe cut point before a forced cut
 _TERMINATORS = ".!?…"
+_MID_LINE_SENTINEL = "x "  # plain word: no markdown rule fires on it or on what follows a space
 
 
 class SpeechSegmenter:
@@ -133,6 +141,7 @@ class SpeechSegmenter:
     def __init__(self) -> None:
         self._buffer: str = ""
         self._held: str = ""  # a joined piece still shorter than MIN_STREAM_SEGMENT_CHARS
+        self._mid_line: bool = False  # the buffer continues a line that began in an earlier unit
         self._reset_scan()
 
     # ------------------------------------------------------------------ public API
@@ -145,7 +154,7 @@ class SpeechSegmenter:
             if cuts:
                 start = 0
                 for cut in cuts:
-                    out += self._join(_speech_pieces(self._buffer[start:cut]), final=False)
+                    out += self._flatten_unit(self._buffer[start:cut], final=False)
                     start = cut
                 self._buffer = self._buffer[start:]
                 self._pos -= start
@@ -157,14 +166,23 @@ class SpeechSegmenter:
             forced = self._loose or self._sentence or self._space or MAX_PENDING_CHARS
             logger.debug("SpeechSegmenter forced cut at %d of %d buffered chars", forced, len(self._buffer))
             prefix, self._buffer = self._buffer[:forced], self._buffer[forced:]
-            out += self._join(_speech_pieces(prefix), final=False)
+            out += self._flatten_unit(prefix, final=False)
             self._reset_scan()
 
     def flush(self) -> List[str]:
         """Return the segments of the remaining buffer (held piece included) and reset."""
         rest, self._buffer = self._buffer, ""
         self._reset_scan()
-        return self._join(_speech_pieces(rest), final=True)
+        out = self._flatten_unit(rest, final=True)
+        self._mid_line = False
+        return out
+
+    def _flatten_unit(self, unit: str, *, final: bool) -> List[str]:
+        """Pieces of one unit, flattened with the line context it had in the full text, then joined."""
+        pieces = _speech_pieces(unit, mid_line=self._mid_line)
+        if unit:
+            self._mid_line = not unit.endswith("\n")
+        return self._join(pieces, final=final)
 
     # ------------------------------------------------------------------ scanner
     def _reset_scan(self) -> None:

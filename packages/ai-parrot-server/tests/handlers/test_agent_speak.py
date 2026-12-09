@@ -442,3 +442,26 @@ async def test_speak_end_to_end(voice_stack: Any, aiohttp_client: Any) -> None:
     assert body["text"] == " ".join(expected)
     assert body["audio_format"] == "audio/wav"
     assert all(base64.b64decode(segment["audio_base64"]) == _wav_bytes() for segment in body["segments"])
+
+
+def test_segmenter_sentence_cut_keeps_line_context() -> None:
+    """A sentence boundary mid-line never turns the next chunk into a new Markdown line (``+ 50`` stays ``+ 50``)."""
+    text = "The adjustment is applied to the current balance. + 50 points are added to the total."
+    segments = stream_speech_segments(text)
+    assert segments == split_speech_segments(text) or " ".join(segments) == " ".join(split_speech_segments(text))
+    assert "+ 50 points are added to the total." in " ".join(segments)
+    assert "- 50" not in " ".join(segments)
+
+
+@pytest.mark.parametrize("starter", ["+ 50", "* 50", "- 50", "# 50", "> 50", "| a | b |", "_50_ and", "**50** and"])
+def test_segmenter_mid_line_equivalence_with_legacy(starter: str) -> None:
+    """Sentence cuts mid-line read the text as the legacy splitter does, for every chunking."""
+    text = (
+        "The adjustment is applied to the current balance. "
+        f"{starter} points are added to the total of the account. Then the second paragraph follows in the text.\n"
+        f"The next line is long enough to be a sentence. {starter} points again on this second line of the answer."
+    )
+    reference = stream_speech_segments(text)
+    assert reference == split_speech_segments(text)
+    for chunks in _chunkings(text):
+        assert _feed_all(chunks) == reference
