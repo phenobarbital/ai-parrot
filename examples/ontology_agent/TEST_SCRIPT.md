@@ -149,21 +149,22 @@ The table above tests the governed core. A user talking to the agent goes throug
 | Entry point | Router runs? | Governed context reaches the LLM? | Result |
 |---|---|---|---|
 | `ontology_process()` | — (called directly) | — | correct envelopes (section 3) |
-| `conversation()` | yes | yes | `ContextEnvelope` rendered correctly |
-| `ask()` / `ask_stream()` (AgentTalk) | yes | yes | `ContextEnvelope` rendered correctly |
+| `conversation()` | yes | yes | governed result relayed (keeps its own override; deprecated) |
+| `ask()` / `ask_stream()` (AgentTalk) | yes | yes | governed result relayed; HITL clarification returned without an LLM call |
 
+Before FEAT-1003 `run_test_script.py --ask` measured it: router ran in 0/4 cases, governed context
+reached the LLM in 0/2 `ok` cases, and a `denied` (L3) was rendered as "no information". Identity over HTTP
+is now supplied by AgentTalk from the authenticated session (TASK-6297).
 
 ## 5. Known issues
 
-| ID | Where | Problem | Evidence |
-|---|---|---|---|
 | ID | Where | Problem | Evidence | Resolved by |
 |---|---|---|---|---|
 | KI-1 | `CompanyOntologyAgent._select_operation` | The selection prompt carries no current date, so relative periods ("el mes pasado") are resolved by the model's guess. `gemini-3.5-flash-lite` picked 2023-10 and the agent answered `ok` for it; `gemini-3.6-flash` clarified. | F6 | TASK-6298 |
 | KI-2 | `CompanySelection` / `CompanyArguments` structured output | For Jira operations Gemini fills `clarification` together with `operation_id`, and empty strings for unused fields (`employee_id: ""`, `start_date: ""`). The validators reject the whole selection → `ambiguous`. In free text the same model selects correctly (`jira_count_by_status`, DEMO, 2026-01-01..31). Reproduced on `gemini-3.5-flash-lite` and `gemini-3.6-flash`. The Operations chapter is unreachable, in connected mode too. | O1–O5 | TASK-6298 |
 | KI-3 | `IntentRouterMixin` (framework) | The mixin intercepts only `conversation()`. `BaseBot.ask()` / `ask_stream()` neither call it nor delegate to `conversation()`, and AgentTalk uses `ask()` / `ask_stream()`. Every router-based agent served over HTTP skips its router. | `--ask`: router_called=False | TASK-6296 + TASK-6300 |
 | KI-4 | `CompanyOntologyAgent.__init__` | `prompt_builder` is `None`, so the legacy `Template` path renders the prompt; its only slot for routed context is `$context`. The agent's custom `system_prompt` (111 chars) has neither `$context` nor `$user_context`, so the governed envelope is dropped even when the router runs. | `conversation()` probe; `--ask`: context_injected=False | TASK-6301 |
-| KI-5 | `CompanyOntologyAgent.__init__` | No identity: `name` is the generic `Agent`, `role` the default, and the prompt names no purpose or chapters. Agents such as Carajito state their identity in `system_prompt`, so they answer "who are you" correctly. | AgentTalk "what are you able to do" | TASK-6299 |
+| KI-5 | `CompanyOntologyAgent.__init__` | No identity: `name` is the generic `Agent`, `role` the default, and the prompt names no purpose or chapters. Agents such as Carajito state their identity in `system_prompt`, so they answer "who are you" correctly. | AgentTalk "what are you able to do" | TASK-6301 |
 | KI-6 | `company.seed.json` vs `workforce.fixture.json` | The seed maps E001 = Ana Demo / Finance, E002 = Bruno Demo / People, E003 = Carla Demo / Operations; the directory fixture says E001 = Alex Demo / Operations, E002 = Sam Demo / Finance and has no E003. Directory answers contradict the identity mapping. | fixtures | TASK-6299 |
 | KI-7 | `wiki/bots/agents/ontology-agent.md` | The page's example "Muéstrame mis contratos de 2026." (for E001) does not select an operation (L2), and its `ask()` example cannot reach the ontology (KI-3). | L2, section 4 | TASK-6302 |
 

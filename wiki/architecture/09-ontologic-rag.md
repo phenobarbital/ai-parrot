@@ -290,7 +290,12 @@ graph TB
 
 ## 9.5 Intent Router — pre-RAG strategy selection
 
-`IntentRouterMixin` (`intent_router.py:130`) routes ask()/ask_stream() through AbstractBot._resolve_routed_context — after the input guardrail, with identity bound, once per turn; a HITL decision returns the clarifying question without an LLM call; routed context replaces vector retrieval; conversation() keeps its own override; invoke() never routes.
+[`IntentRouterMixin`](ref:parrot.bots.mixins.intent_router) (`intent_router.py:130`) routes `ask()` / `ask_stream()`
+through `AbstractBot._resolve_routed_context`, once per turn, after the input guardrail and with the caller's
+identity bound. A HITL decision returns the clarifying question without an LLM call; otherwise the routed context
+replaces vector retrieval. The outcome travels as a [`RoutedContext`](ref:parrot.registry.capabilities.models).
+`conversation()` keeps its own override, and `invoke()` never routes.
+It decides **which retrieval backend** should handle the query.
 It supports eight strategies via `RoutingType`:
 
 | Strategy | Description | Handler |
