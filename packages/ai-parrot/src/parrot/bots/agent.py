@@ -144,9 +144,7 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         else:
             authoring_flag = self.a2ui_authoring
         if not isinstance(authoring_flag, bool):
-            raise ValueError(
-                f"a2ui_authoring must be a bool, got {type(authoring_flag).__name__}: {authoring_flag!r}"
-            )
+            raise ValueError(f"a2ui_authoring must be a bool, got {type(authoring_flag).__name__}: {authoring_flag!r}")
         self.a2ui_authoring = authoring_flag
         self._a2ui_authoring_toolkit: Optional[Any] = None
         for memory_option in (
