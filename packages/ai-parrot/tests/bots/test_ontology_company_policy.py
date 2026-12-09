@@ -24,7 +24,6 @@ from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.manager import ToolManager
 from parrot.tools.toolkit import AbstractToolkit
 
-
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
     return Path(__file__).resolve().parents[4]
@@ -358,8 +357,12 @@ async def test_preflight_has_zero_business_calls(tmp_path: Path, monkeypatch: py
         clarification=None,
     )
     disabled = finance.model_copy(update={"enabled": False})
-    assert (await executor.execute(disabled, finance_selection, _user("user-e001", "finance_reader"), _knowledge())).state == "denied"
-    assert (await executor.execute(finance, finance_selection, _user("user-e001", "employee"), _knowledge())).state == "denied"
+    assert (
+        await executor.execute(disabled, finance_selection, _user("user-e001", "finance_reader"), _knowledge())
+    ).state == "denied"
+    assert (
+        await executor.execute(finance, finance_selection, _user("user-e001", "employee"), _knowledge())
+    ).state == "denied"
 
     profile = _seed_policy(models, "employee_profile")
     missing_argument = models.CompanySelection(
@@ -367,14 +370,20 @@ async def test_preflight_has_zero_business_calls(tmp_path: Path, monkeypatch: py
         arguments=models.CompanyArguments(),
         clarification=None,
     )
-    assert (await executor.execute(profile, missing_argument, _user("user-e001", "employee"), _knowledge())).state == "denied"
+    assert (
+        await executor.execute(profile, missing_argument, _user("user-e001", "employee"), _knowledge())
+    ).state == "denied"
 
     forbidden_step = finance.steps[0].model_copy(update={"method": "get_metadata"})
     forbidden = finance.model_copy(update={"steps": [forbidden_step]})
-    assert (await executor.execute(forbidden, finance_selection, _user("user-e001", "finance_reader"), _knowledge())).state == "denied"
+    assert (
+        await executor.execute(forbidden, finance_selection, _user("user-e001", "finance_reader"), _knowledge())
+    ).state == "denied"
     service_step = finance.steps[0].model_copy(update={"credential_mode": "service_account"})
     service_policy = finance.model_copy(update={"steps": [service_step]})
-    assert (await executor.execute(service_policy, finance_selection, _user("user-e001", "finance_reader"), _knowledge())).state == "denied"
+    assert (
+        await executor.execute(service_policy, finance_selection, _user("user-e001", "finance_reader"), _knowledge())
+    ).state == "denied"
 
     async def missing_skill(_name: str) -> ToolResult:
         """Return the real skill-tool failure shape."""
@@ -547,7 +556,10 @@ async def test_jira_scope_and_completeness(tmp_path: Path, monkeypatch: pytest.M
     assert [name for name, _kwargs in calls] == ["search", "aggregate"]
     search_args = calls[0][1]
     aggregate_args = calls[1][1]
-    assert search_args["jql"] == "project = 'DEMO' AND updated >= '2026-01-01' AND updated <= '2026-01-31' ORDER BY updated DESC"
+    assert (
+        search_args["jql"]
+        == "project = 'DEMO' AND updated >= '2026-01-01' AND updated <= '2026-01-31' ORDER BY updated DESC"
+    )
     assert search_args["max_results"] == 100
     assert search_args["dataframe_name"].startswith("jira_")
     assert aggregate_args["dataframe_name"] == search_args["dataframe_name"]
@@ -564,7 +576,11 @@ async def test_jira_scope_and_completeness(tmp_path: Path, monkeypatch: pytest.M
     assert count.result["steps"]["jira_counts"]["total_count"] == 2
 
     out_of_scope = selection.model_copy(
-        update={"arguments": models.CompanyArguments(project="OTHER", start_date=date(2026, 1, 1), end_date=date(2026, 1, 31))}
+        update={
+            "arguments": models.CompanyArguments(
+                project="OTHER", start_date=date(2026, 1, 1), end_date=date(2026, 1, 31)
+            )
+        }
     )
     before = len(calls)
     assert (
@@ -683,8 +699,12 @@ async def test_cleanup_concurrency_and_failures(tmp_path: Path, monkeypatch: pyt
             clarification=None,
         )
 
-    first = asyncio.create_task(executor.execute(policy, selection(), _user("user-a", "operations_reader"), _knowledge()))
-    second = asyncio.create_task(executor.execute(policy, selection(), _user("user-b", "operations_reader"), _knowledge()))
+    first = asyncio.create_task(
+        executor.execute(policy, selection(), _user("user-a", "operations_reader"), _knowledge())
+    )
+    second = asyncio.create_task(
+        executor.execute(policy, selection(), _user("user-b", "operations_reader"), _knowledge())
+    )
     await both_entered.wait()
     release.set()
     first_result, second_result = await asyncio.gather(first, second)
