@@ -5,18 +5,21 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import pytest
 from navigator_eventbus import EventEnvelope
+from navigator_eventbus.envelope import UnsupportedSchemaVersion
 from redis.asyncio import Redis
 
-from parrot.human.audit import PostgresHitlAuditSubscriber
+from parrot.human.audit import PostgresHitlAuditSubscriber, _HitlAuditRedisBackend
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlEventJournal
 
 TIMESTAMP = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 UNREACHABLE_DSN = "postgresql://nobody@127.0.0.1:1/unreachable"
+DEDUP_PREFIX = "hitl:audit:dedup:hitl-audit:"
 
 
 def _event(number: int = 1, **overrides: object) -> HitlLifecycleEvent:
@@ -69,6 +72,101 @@ async def _rows(dsn: str) -> list[asyncpg.Record]:
         return await connection.fetch("SELECT * FROM hitl_audit_events ORDER BY sequence")
     finally:
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decode_error", [ValueError("malformed"), UnsupportedSchemaVersion("schema 99")])
+async def test_undecodable_transport_entries_remain_pending(decode_error: Exception) -> None:
+    """Leave malformed and unsupported-schema entries available for reclaim."""
+    redis = AsyncMock()
+    codec = MagicMock()
+    codec.decode.side_effect = decode_error
+    callback = AsyncMock()
+    backend = _HitlAuditRedisBackend(client=redis, group="hitl-audit", codec=codec)
+    backend._redis = redis
+    backend._on_envelope = callback
+
+    await backend._handle_message("audit-stream", "1-0", {"envelope": "invalid"})
+    await backend._handle_message("audit-stream", "1-0", {"envelope": "invalid"})
+
+    assert codec.decode.call_count == 2
+    callback.assert_not_awaited()
+    redis.get.assert_not_awaited()
+    redis.set.assert_not_awaited()
+    redis.xack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_valid_transport_entry_is_acknowledged_after_persistence() -> None:
+    """Deduplicate and acknowledge a valid entry only after its callback succeeds."""
+    envelope = _envelope(_event())
+    redis = AsyncMock()
+    redis.get.return_value = None
+    codec = MagicMock()
+    codec.decode.return_value = envelope
+
+    async def persist(received: EventEnvelope) -> None:
+        assert received == envelope
+        redis.set.assert_not_awaited()
+        redis.xack.assert_not_awaited()
+
+    callback = AsyncMock(side_effect=persist)
+    backend = _HitlAuditRedisBackend(client=redis, group="hitl-audit", dedup_prefix=DEDUP_PREFIX, codec=codec)
+    backend._redis = redis
+    backend._on_envelope = callback
+
+    await backend._handle_message("audit-stream", "1-0", {"envelope": "valid"})
+
+    callback.assert_awaited_once_with(envelope)
+    redis.get.assert_awaited_once_with(f"{DEDUP_PREFIX}{envelope.event_id}")
+    redis.set.assert_awaited_once_with(f"{DEDUP_PREFIX}{envelope.event_id}", "1", ex=86400)
+    redis.xack.assert_awaited_once_with("audit-stream", "hitl-audit", "1-0")
+
+
+@pytest.mark.asyncio
+async def test_transport_callback_failure_remains_pending_without_deduplication() -> None:
+    """Keep valid entries pending when durable audit persistence fails."""
+    envelope = _envelope(_event())
+    redis = AsyncMock()
+    redis.get.return_value = None
+    codec = MagicMock()
+    codec.decode.return_value = envelope
+    callback = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    backend = _HitlAuditRedisBackend(client=redis, group="hitl-audit", codec=codec)
+    backend._redis = redis
+    backend._on_envelope = callback
+
+    await backend._handle_message("audit-stream", "1-0", {"envelope": "valid"})
+    await backend._handle_message("audit-stream", "1-0", {"envelope": "valid"})
+
+    assert callback.await_count == 2
+    assert redis.get.await_count == 2
+    redis.set.assert_not_awaited()
+    redis.xack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_uses_recovery_backend_without_owning_redis() -> None:
+    """Pin the private decode seam and audit subscriber transport configuration."""
+    redis = AsyncMock()
+    subscriber = PostgresHitlAuditSubscriber(UNREACHABLE_DSN)
+    start_consumer = AsyncMock()
+    close_backend = AsyncMock()
+
+    with (
+        patch.object(_HitlAuditRedisBackend, "start_consumer", start_consumer),
+        patch.object(_HitlAuditRedisBackend, "close", close_backend),
+    ):
+        await subscriber.start(redis, stream="audit-stream")
+        backend = subscriber._backend
+        assert isinstance(backend, _HitlAuditRedisBackend)
+        assert backend._client is redis
+        assert (backend._group, backend._retention, backend._max_deliveries) == ("hitl-audit", None, None)
+        start_consumer.assert_awaited_once_with(subscriber)
+        await subscriber.close()
+
+    close_backend.assert_awaited_once_with()
+    redis.close.assert_not_awaited()
 
 
 class TestAuditSubscriber:
