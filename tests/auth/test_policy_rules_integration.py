@@ -75,8 +75,11 @@ def _make_mock_evaluator(allow_all: bool = True, allowed_agents: list | None = N
     """Create a mock PolicyEvaluator with configurable behaviour."""
     evaluator = MagicMock()
 
-    # check_access: allow or deny
-    def check_access(ctx, resource_type, name, action):
+    # check_access: allow or deny. Mirrors PolicyEvaluator.check_access, which
+    # also takes the tenant pair: AbstractBot.session() forwards org_id/client_id
+    # (TASK-6294). A narrower signature raises TypeError, which session() treats
+    # as an evaluator error and fails open — the deny path is never reached.
+    def check_access(ctx, resource_type, name, action, env=None, owner_reports_to=None, org_id=1, client_id=1):
         result = MagicMock()
         if allow_all:
             result.allowed = True
