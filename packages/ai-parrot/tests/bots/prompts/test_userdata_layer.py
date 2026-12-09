@@ -322,9 +322,7 @@ class TestCreateSystemPromptUserdata:
             direct_reports_count=2,
         )
         resolver = MagicMock()
-        resolver.resolve = AsyncMock(
-            return_value=SessionProfile(user_id="u1", profile=profile, hierarchy=summary)
-        )
+        resolver.resolve = AsyncMock(return_value=SessionProfile(user_id="u1", profile=profile, hierarchy=summary))
         bot._session_profile_resolver = resolver
 
         prompt = await bot.create_system_prompt(permission_context=_make_permission_context("u1"))
