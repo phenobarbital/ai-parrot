@@ -1,0 +1,182 @@
+{
+  "feature": "ontology-intent-router-fixes",
+  "feature_id": "FEAT-1003",
+  "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09T18:49:39+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/bots/test_intent_router_ask_routing.py",
+          "packages/ai-parrot/tests/bots/test_intent_router.py",
+          "packages/ai-parrot/tests/bots/test_intent_router_no_regression.py",
+          "packages/ai-parrot/tests/bots/test_intent_router_branch.py",
+          "packages/ai-parrot/tests/bots/test_intent_router_output_mode_integration.py",
+          "packages/ai-parrot/tests/bots/test_ask_stream_public_error.py",
+          "packages/ai-parrot/tests/bots/prompts/test_abstractbot_integration.py",
+          "packages/ai-parrot/tests/bots/test_ontology_company_agent.py",
+          "packages/ai-parrot/tests/bots/test_ontology_company_policy.py",
+          "packages/ai-parrot-tools/tests/test_demo_workforce.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_caller_identity.py",
+          "packages/ai-parrot-server/tests/handlers/test_agent_handler_llm_defaults.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c91cb09000662c5bab04f6caadfae25559153b7e204920b996bb590f80c1636b"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6296",
+      "slug": "routed-context-ask-routing-hook",
+      "title": "RoutedContext model and the routing hook in ask() / ask_stream()",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates RoutedContext (registry/capabilities/models.py), AbstractBot._resolve_routed_context (bots/abstract.py), the ask()/ask_stream() call sites (bots/base.py) and tests/bots/test_intent_router_ask_routing.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6296-routed-context-ask-routing-hook.md"
+    },
+    {
+      "id": "TASK-6297",
+      "slug": "agenttalk-caller-identity",
+      "title": "AgentTalk forwards the server-resolved caller identity",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: only handlers/agent.py and a new tests/handlers/test_agenttalk_caller_identity.py; passes permission_context= through existing ask()/followup()/ask_stream() signatures.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6297-agenttalk-caller-identity.md"
+    },
+    {
+      "id": "TASK-6298",
+      "slug": "ontology-selection-robustness",
+      "title": "Ontology selection robustness — today's date, blank arguments, decision discriminator",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: CompanySelection/CompanyArguments in agents/ontology_agent_support/models.py, the _select_operation prompt in agents/ontology_agent.py and the two ontology test files; touches no routing code.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6298-ontology-selection-robustness.md"
+    },
+    {
+      "id": "TASK-6299",
+      "slug": "workforce-fixture-seed-alignment",
+      "title": "Demo workforce fixture matches the seed identities",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: data-only change to agents/ontology_agent/workforce.fixture.json plus packages/ai-parrot-tools/tests/test_demo_workforce.py; no other task declares either file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6299-workforce-fixture-seed-alignment.md"
+    },
+    {
+      "id": "TASK-6300",
+      "slug": "intent-router-mixin-routing-hook",
+      "title": "IntentRouterMixin implements the routing hook and warns on a context-less legacy prompt",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6296"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs RoutedContext and the AbstractBot._resolve_routed_context super() terminal from TASK-6296 (registry/capabilities/models.py, bots/abstract.py), and appends to tests/bots/test_intent_router_ask_routing.py which TASK-6296 creates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6300-intent-router-mixin-routing-hook.md"
+    },
+    {
+      "id": "TASK-6301",
+      "slug": "ontology-agent-rag-prompt-builder",
+      "title": "Ontology agent renders its prompt with the PromptBuilder rag preset",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6298",
+        "TASK-6300"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Modifies agents/ontology_agent.py and tests/bots/test_ontology_company_agent.py after TASK-6298 (same files, and its tests construct CompanySelection with the decision field); test_agent_ask_reaches_governed_context needs ask() routing through IntentRouterMixin._resolve_routed_context from TASK-6300.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6301-ontology-agent-rag-prompt-builder.md"
+    },
+    {
+      "id": "TASK-6302",
+      "slug": "ontology-router-fixes-documentation",
+      "title": "Documentation — ontology-agent and ontologic-RAG pages, test script",
+      "feature_id": "FEAT-1003",
+      "feature": "ontology-intent-router-fixes",
+      "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6296",
+        "TASK-6297",
+        "TASK-6298",
+        "TASK-6299",
+        "TASK-6300",
+        "TASK-6301"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents RoutedContext/_resolve_routed_context from TASK-6296, permission_context_for in AgentTalk from TASK-6297, CompanySelection.decision and the dated prompt from TASK-6298, the renamed fixture employees from TASK-6299, the mixin override from TASK-6300 and the rag-preset agent from TASK-6301.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6302-ontology-router-fixes-documentation.md"
+    }
+  ]
+}
