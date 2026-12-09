@@ -12,27 +12,11 @@ import re
 from collections.abc import Mapping
 from typing import Any, ClassVar, Optional
 
-from pydantic import BaseModel
-
-from .contracts import DynamicQuery, GraphDocumentStore, OntologyTraversalStore
+from .contracts import DynamicQuery, GraphDocumentStore, OntologyTraversalStore, UpsertResult as UpsertResult
 from .exceptions import QueryDialectMismatch, TraversalPatternUnavailable
 from .schema import TenantContext, TraversalPattern, merge_link_field, view_properties_match
 
 logger = logging.getLogger("Parrot.Ontology.GraphStore")
-
-
-class UpsertResult(BaseModel):
-    """Result of a batch upsert operation.
-
-    Args:
-        inserted: Number of new nodes inserted.
-        updated: Number of existing nodes updated.
-        unchanged: Number of nodes that were identical (no-op).
-    """
-
-    inserted: int = 0
-    updated: int = 0
-    unchanged: int = 0
 
 
 #: ArangoDB only accepts *literal* attribute names in an UPSERT example
