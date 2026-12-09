@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09",
-  "completed_at": null,
+  "completed_at": "2026-12-09T02:52:50+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -51,16 +51,17 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent owner of manager.py and test_human_manager.py; no shared external resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6260-hitl-terminal-prompt-context.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:26:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6260-hitl-terminal-prompt-context.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6261",
@@ -69,7 +70,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -78,9 +79,10 @@
       "parallel": true,
       "parallelism_notes": "Consumes TASK-6260's persisted _prompt result contract. Owns Teams/card implementation and their tests; no overlap with TASK-6260's files.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6261-hitl-teams-terminal-rendering.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:40:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6261-hitl-teams-terminal-rendering.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6262",
@@ -89,7 +91,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -98,9 +100,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6260 because both modify manager.py. Owns test_hitl_audit_review_fixes.py; independent of the Teams renderer.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6262-hitl-manager-cancellation-audit.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:41:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6262-hitl-manager-cancellation-audit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6263",
@@ -109,7 +112,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -118,9 +121,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6261 because both modify teams.py and hitl_cards.py. Owns Telegram and test_hitl_audit_channels.py; no external shared resource mutations.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6263-hitl-channel-retry-cleanup.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:50:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6263-hitl-channel-retry-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6264",
@@ -129,16 +133,17 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent audit.py and subscriber-test owner. No production DDL changes or dependency mutations; mock transport tests require no shared services.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6264-hitl-audit-undecodable-pending.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:26:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6264-hitl-audit-undecodable-pending.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6265",
@@ -147,7 +152,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -160,9 +165,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6260 (terminal snapshot), TASK-6261 (Teams rendering), TASK-6262 (cancellation/correlation), TASK-6263 (retry and cleanup), TASK-6264 (transport retention), all behavior documented by these pages.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6265-hitl-fixes-documentation.md"
+      "started_at": "2026-12-09T02:15:42+00:00",
+      "completed_at": "2026-12-09T02:52:50+00:00",
+      "file": "sdd/tasks/completed/TASK-6265-hitl-fixes-documentation.md",
+      "verification": "verified"
     }
   ]
 }

@@ -234,13 +234,47 @@ class TestTeamsProvenance:
         with pytest.raises(HitlAuditUnavailable, match="journal unavailable"):
             await channel.on_turn(turn_context)
 
-        turn_context.send_activity.assert_not_awaited()
+        # Explicit retry feedback is sent, but no successful acknowledgement.
+        turn_context.send_activity.assert_awaited_once_with("Response not recorded. Please try again.")
 
         await channel.on_turn(turn_context)
 
-        turn_context.send_activity.assert_awaited_once_with("Response not recorded.")
+        turn_context.send_activity.assert_awaited_with("Response not recorded.")
+        assert turn_context.send_activity.await_count == 2
         assert [response.response_id for response in attempts] == ["activity-retry", "activity-retry"]
         assert [response.delivery_id for response in attempts] == ["delivery-retry", "delivery-retry"]
+
+    @pytest.mark.asyncio
+    async def test_audit_failure_feedback_failure_does_not_mask(self) -> None:
+        """A retry-feedback send failure never masks the journal failure."""
+        channel = _channel()
+
+        async def fail(response: HumanResponse) -> None:
+            raise HitlAuditUnavailable("journal unavailable")
+
+        await channel.register_response_handler(fail)
+        turn_context = _turn_context(
+            activity_id="activity-feedback-fail",
+            value={
+                "hitl": True,
+                "interaction_id": "interaction-feedback-fail",
+                "delivery_id": "delivery-feedback-fail",
+                "value": "approve",
+            },
+        )
+        turn_context.send_activity = AsyncMock(side_effect=RuntimeError("transport down"))
+
+        with pytest.raises(HitlAuditUnavailable, match="journal unavailable"):
+            await channel.on_turn(turn_context)
+
+        turn_context.send_activity.assert_awaited_once_with("Response not recorded. Please try again.")
+
+    @pytest.mark.asyncio
+    async def test_reply_retry_text_is_configurable(self) -> None:
+        """The retry text key participates in the existing override filter."""
+        renderer = TeamsCardRenderer(texts={"reply_retry": "Custom retry.", "unknown_key": "ignored"})
+        assert renderer.text("reply_retry") == "Custom retry."
+        assert TeamsCardRenderer().text("reply_retry") == "Response not recorded. Please try again."
 
 
 class _TelegramRedis:
@@ -404,6 +438,8 @@ class TestTelegramProvenance:
             '{"interaction_id":"retry-1","human_id":"42","action":"no",' '"delivery_id":"delivery-retry"}'
         )
         channel = _telegram_channel(redis)
+        channel.bot = MagicMock()
+        channel.bot.send_message = AsyncMock()
         callback = _telegram_callback(token="retry-token", user_id=42, callback_id="callback-retry")
         attempts: list[HumanResponse] = []
 
@@ -417,12 +453,19 @@ class TestTelegramProvenance:
             await channel._handle_callback(callback)
 
         assert '"consumed"' not in redis.values["hitl:token:retry-token"]
+        # Explicit failure feedback went out, but no successful acknowledgement.
+        channel.bot.send_message.assert_awaited_once_with(
+            chat_id=42,
+            text="⚠️ Response not recorded. Please try again.",
+            parse_mode="Markdown",
+        )
         callback.answer.assert_not_awaited()
 
         await channel._handle_callback(callback)
 
         assert '"consumed": true' in redis.values["hitl:token:retry-token"]
         assert [response.response_id for response in attempts] == ["callback-retry", "callback-retry"]
+        assert [response.delivery_id for response in attempts] == ["delivery-retry", "delivery-retry"]
         callback.answer.assert_awaited_once_with("✅ Response recorded.")
 
     @pytest.mark.asyncio
@@ -457,6 +500,136 @@ class TestTelegramProvenance:
             ]
         )
         forged.answer.assert_awaited_once_with("⛔ Not authorized or link expired", show_alert=True)
+
+    @pytest.mark.asyncio
+    async def test_voice_reply_audit_failure_asks_for_retry_and_propagates(self) -> None:
+        """A voice answer is not reported as a transcription error when the journal is down."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel.bot = MagicMock()
+        channel.bot.send_message = AsyncMock()
+        channel.bot.get_file = AsyncMock(return_value=MagicMock(file_path="voice.ogg"))
+        channel.bot.download_file = AsyncMock()
+        channel.voice_config = MagicMock(
+            enabled=True, max_audio_duration_seconds=60, show_transcription=False, language=None
+        )
+        transcriber = MagicMock()
+        transcriber.transcribe_file = AsyncMock(return_value=MagicMock(text="yes"))
+        channel._get_transcriber = MagicMock(return_value=transcriber)
+
+        async def fail(response: HumanResponse) -> None:
+            raise HitlAuditUnavailable("journal unavailable")
+
+        await channel.register_response_handler(fail)
+        channel._awaiting_text[42] = "voice-1"
+        message = MagicMock()
+        message.chat.id = 42
+        message.from_user.id = 42
+        message.message_id = 7
+        message.voice.duration = 1
+        message.reply = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable, match="journal unavailable"):
+            await channel._handle_voice_reply(message)
+
+        message.reply.assert_not_awaited()
+        channel.bot.send_message.assert_awaited_once()
+        assert channel._awaiting_text[42] == "voice-1"
+
+    @pytest.mark.asyncio
+    async def test_cancel_button_audit_failure_keeps_state_for_retry(self) -> None:
+        """An unrecorded button cancel is not reported as cancelled."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel._cancel_callback = AsyncMock(side_effect=HitlAuditUnavailable("down"))
+        channel._invalidate_token = AsyncMock()
+        channel._awaiting_text[42] = "cancel-2"
+        channel._track_pending(42, "cancel-2")
+        query = MagicMock()
+        query.message.chat.id = 42
+        query.message.edit_text = AsyncMock()
+        query.answer = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._cancel_by_interaction(query, "cancel-2", token="tok")
+
+        query.answer.assert_awaited_once_with("⚠️ Cancellation not recorded. Please try again.", show_alert=True)
+        query.message.edit_text.assert_not_awaited()
+        channel._invalidate_token.assert_not_awaited()
+        assert channel._awaiting_text[42] == "cancel-2"
+        assert channel._pending_by_chat[42] == {"cancel-2"}
+
+    @pytest.mark.asyncio
+    async def test_cancel_command_audit_failure_keeps_state_for_retry(self) -> None:
+        """An unrecorded /cancel keeps the prompt pending."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel._cancel_callback = AsyncMock(side_effect=HitlAuditUnavailable("down"))
+        channel.cancel_interaction = AsyncMock()
+        channel._awaiting_text[42] = "cancel-3"
+        channel._track_pending(42, "cancel-3")
+        message = MagicMock()
+        message.chat.id = 42
+        message.reply = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._handle_cancel_command(message)
+
+        message.reply.assert_awaited_once_with("⚠️ Cancellation not recorded. Please try again.")
+        channel.cancel_interaction.assert_not_awaited()
+        assert channel._awaiting_text[42] == "cancel-3"
+        assert channel._pending_by_chat[42] == {"cancel-3"}
+
+    @pytest.mark.asyncio
+    async def test_terminal_update_prunes_only_matching_delivery(self) -> None:
+        """Terminal cleanup removes the matching entry; stale and nonterminal passes keep it."""
+        from parrot.human.models import PromptState
+
+        redis = _TelegramRedis()
+        channel = _telegram_channel(redis)
+        channel._delivery_ids[("term-1", "42")] = "delivery-old"
+
+        # A stale terminal pass for a superseded delivery never prunes the newer mapping.
+        channel._delivery_ids[("term-1", "42")] = "delivery-new"
+        updated = await channel.update_interaction(
+            "term-1", "42", delivery_id="delivery-old", state=PromptState.APPROVED
+        )
+        assert updated is False
+        assert channel._delivery_ids[("term-1", "42")] == "delivery-new"
+
+        # Escalated/recorded states retain entries.
+        updated = await channel.update_interaction(
+            "term-1", "42", delivery_id="delivery-new", state=PromptState.ESCALATED
+        )
+        assert updated is False
+        assert channel._delivery_ids[("term-1", "42")] == "delivery-new"
+
+        # A matching terminal pass prunes the entry.
+        updated = await channel.update_interaction(
+            "term-1", "42", delivery_id="delivery-new", state=PromptState.APPROVED
+        )
+        assert updated is False
+        assert ("term-1", "42") not in channel._delivery_ids
+
+    @pytest.mark.asyncio
+    async def test_cancel_and_close_prune_delivery_ids(self) -> None:
+        """Cancellation and close remove in-memory delivery entries without touching Redis provenance."""
+        redis = _TelegramRedis()
+        channel = _telegram_channel(redis)
+        channel.bot = MagicMock()
+        channel.bot.edit_message_reply_markup = AsyncMock()
+        channel.bot.edit_message_text = AsyncMock()
+        channel._transcriber = None
+        redis.values["hitl:msg:cancel-1:42"] = "900"
+        channel._delivery_ids[("cancel-1", "42")] = "delivery-cancel"
+        channel._delivery_ids[("other-1", "42")] = "delivery-other"
+
+        cancelled = await channel.cancel_interaction("cancel-1", "42")
+
+        assert cancelled is True
+        assert ("cancel-1", "42") not in channel._delivery_ids
+        assert channel._delivery_ids[("other-1", "42")] == "delivery-other"
+
+        await channel.close()
+
+        assert channel._delivery_ids == {}
 
     @pytest.mark.asyncio
     async def test_reprompt_during_receipt_keeps_new_prompt_state(self) -> None:

@@ -1838,3 +1838,338 @@ async def test_update_prompts_swallows_channel_errors(
     good.update_interaction.assert_awaited_once()
     assert "is not registered" in caplog.text
     assert caplog.text.count("Failed to update prompt") >= 2
+
+
+# ==========================================================================
+# TASK-6260 — canonical terminal prompt context and ordered manager updates
+# ==========================================================================
+
+
+@pytest.mark.parametrize("default", [True, False, "arbitrary-default"])
+def test_timed_out_default_displays_expired(default: object) -> None:
+    """AC1: a timed-out DEFAULT result shows EXPIRED but keeps its business value."""
+    interaction = HumanInteraction(
+        question="Approve?",
+        interaction_type=InteractionType.APPROVAL,
+        timeout_action=TimeoutAction.DEFAULT,
+        default_response=default,
+    )
+    result = HumanInteractionManager._build_timeout_result(interaction)
+    # The agent still gets the original COMPLETED default result.
+    assert result.status == InteractionStatus.COMPLETED
+    assert result.consolidated_value == default
+    assert result.timed_out is True
+    # ...while the prompt displays EXPIRED.
+    assert HumanInteractionManager._prompt_state_for(interaction, result) == PromptState.EXPIRED
+
+
+@pytest.mark.asyncio
+async def test_prompt_context_first_response_attribution(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC2/AC3: FIRST_RESPONSE keeps the accepted person's name and timestamp."""
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(return_value=True)
+    mgr_with_redis.channels["test"] = channel
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+        metadata={"respondent_name": "Alice Approver"},
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+
+    assert await mgr_with_redis.receive_response(response) == PromptState.APPROVED
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+    stored = mgr_with_redis._event_journal.results[interaction.interaction_id]
+    prompt = stored.action_metadata["_prompt"]
+    assert prompt["state"] == PromptState.APPROVED.value
+    assert prompt["respondent"] == "Alice Approver"
+    assert prompt["decided_at"] == response.timestamp.isoformat()
+    # The committed snapshot is identical to the channel-update arguments.
+    call = channel.update_interaction.await_args_list[0]
+    assert call.kwargs["state"] == PromptState.APPROVED
+    assert call.kwargs["respondent"] == "Alice Approver"
+    assert call.kwargs["decided_at"] == response.timestamp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("consensus_mode", "voters"),
+    [
+        (ConsensusMode.ALL_REQUIRED, ["alice", "bob"]),
+        (ConsensusMode.MAJORITY, ["alice", "bob", "carol"]),
+        (ConsensusMode.QUORUM, ["alice", "bob", "carol", "dave"]),
+    ],
+)
+async def test_prompt_context_collective_modes_omit_attribution(
+    mgr_with_redis: HumanInteractionManager,
+    consensus_mode: ConsensusMode,
+    voters: list,
+) -> None:
+    """AC2: collective consensus modes never attribute an individual decider."""
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(return_value=True)
+    mgr_with_redis.channels["test"] = channel
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=voters,
+        consensus_mode=consensus_mode,
+    )
+    responses = [
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent=name,
+            response_type=InteractionType.APPROVAL,
+            value=True,
+            metadata={"respondent_name": f"{name.title()} Voter"},
+        )
+        for name in voters[:2]
+    ]
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, responses)
+
+    assert await mgr_with_redis.receive_response(responses[0]) == PromptState.RECORDED
+    assert await mgr_with_redis.receive_response(responses[1]) == PromptState.APPROVED
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+    stored = mgr_with_redis._event_journal.results[interaction.interaction_id]
+    prompt = stored.action_metadata["_prompt"]
+    assert prompt["state"] == PromptState.APPROVED.value
+    assert prompt["respondent"] is None
+    terminal_event = next(
+        event for event in mgr_with_redis._event_journal.events if event.event_name == "hitl.interaction.approved"
+    )
+    assert prompt["decided_at"] == terminal_event.occurred_at.isoformat()
+    # The terminal channel update carries the same collective context.
+    terminal_calls = [
+        call for call in channel.update_interaction.await_args_list if call.kwargs["state"] == PromptState.APPROVED
+    ]
+    assert terminal_calls
+    assert all(call.kwargs["respondent"] is None for call in terminal_calls)
+    assert all(call.kwargs["decided_at"] == terminal_event.occurred_at for call in terminal_calls)
+
+
+@pytest.mark.asyncio
+async def test_prompt_context_quorum_opposing_last_voter(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC2: a QUORUM whose last voter opposes the winning value still omits attribution."""
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(return_value=True)
+    mgr_with_redis.channels["test"] = channel
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice", "bob", "carol", "dave"],
+        consensus_mode=ConsensusMode.QUORUM,
+    )
+    votes = [
+        HumanResponse(
+            interaction_id=interaction.interaction_id,
+            respondent=name,
+            response_type=InteractionType.APPROVAL,
+            value=value,
+        )
+        for name, value in (("alice", True), ("bob", False), ("carol", True))
+    ]
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, votes)
+
+    assert await mgr_with_redis.receive_response(votes[0]) == PromptState.RECORDED
+    assert await mgr_with_redis.receive_response(votes[1]) == PromptState.RECORDED
+    # The opposing last vote completes the quorum; the winning value is True.
+    assert await mgr_with_redis.receive_response(votes[2]) == PromptState.APPROVED
+    await mgr_with_redis._drain_detached_tasks(1.0)
+
+    stored = mgr_with_redis._event_journal.results[interaction.interaction_id]
+    assert stored.consolidated_value is True
+    prompt = stored.action_metadata["_prompt"]
+    assert prompt["state"] == PromptState.APPROVED.value
+    assert prompt["respondent"] is None
+    assert prompt["decided_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_prompt_context_preserves_metadata_and_loser_has_none(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC3: _prompt is additive, and a losing claim carries no snapshot or effects."""
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(return_value=True)
+    mgr_with_redis.channels["test"] = channel
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+
+    assert await mgr_with_redis.receive_response(response) == PromptState.APPROVED
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    assert channel.update_interaction.await_count == 1
+
+    # A losing terminal claim must not schedule effects nor carry a snapshot.
+    loser = InteractionResult(
+        interaction_id=interaction.interaction_id,
+        status=InteractionStatus.CANCELLED,
+        action_metadata={"ticket_id": "T-1"},
+    )
+    losing_event = mgr_with_redis._terminal_event(interaction=interaction, result=loser)
+    assert await mgr_with_redis._persist_result(loser, interaction=interaction, events=[losing_event]) is False
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    assert channel.update_interaction.await_count == 1
+    # The stored winner keeps its snapshot; the loser's metadata is untouched.
+    stored = mgr_with_redis._event_journal.results[interaction.interaction_id]
+    assert stored.action_metadata["_prompt"]["state"] == PromptState.APPROVED.value
+    assert "_prompt" in loser.action_metadata  # built pre-claim but never committed
+    assert loser.action_metadata["ticket_id"] == "T-1"
+
+    # Other action_metadata keys survive the additive _prompt write.
+    extra = InteractionResult(
+        interaction_id="other-interaction",
+        status=InteractionStatus.COMPLETED,
+        consolidated_value="done",
+        action_metadata={"ticket_id": "T-9"},
+    )
+    other = HumanInteraction(
+        interaction_id="other-interaction",
+        question="Anything?",
+        target_humans=["alice"],
+    )
+    _seed_interaction(mgr_with_redis, other)
+    terminal_event = mgr_with_redis._terminal_event(interaction=other, result=extra)
+    assert await mgr_with_redis._persist_result(extra, interaction=other, events=[terminal_event]) is True
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    stored_other = mgr_with_redis._event_journal.results["other-interaction"]
+    assert stored_other.action_metadata["ticket_id"] == "T-9"
+    assert stored_other.action_metadata["_prompt"]["state"] == PromptState.COMPLETED.value
+
+
+@pytest.mark.asyncio
+async def test_update_prompts_serializes_and_skips_obsolete_nonterminal(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC4: a delayed ESCALATED pass cannot finish after the terminal pass."""
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+
+    escalated_started = asyncio.Event()
+    release_escalated = asyncio.Event()
+    call_order: list[PromptState] = []
+
+    async def gated_update(*args: object, **kwargs: object) -> bool:
+        state = kwargs["state"]
+        if state == PromptState.ESCALATED:
+            escalated_started.set()
+            await release_escalated.wait()
+        call_order.append(state)
+        return True
+
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(side_effect=gated_update)
+    mgr_with_redis.channels["test"] = channel
+
+    # Start the stale nonterminal pass first; it blocks inside the lock.
+    escalated_pass = asyncio.create_task(
+        mgr_with_redis._update_prompts(interaction.interaction_id, PromptState.ESCALATED)
+    )
+    await asyncio.wait_for(escalated_started.wait(), timeout=1.0)
+
+    # The result commits without waiting for the blocked card write.
+    verdict = await asyncio.wait_for(mgr_with_redis.receive_response(response), timeout=1.0)
+    assert verdict == PromptState.APPROVED
+    for _ in range(20):  # give the detached terminal pass every chance to overtake
+        await asyncio.sleep(0)
+    assert call_order == []
+
+    release_escalated.set()
+    await escalated_pass
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    assert call_order == [PromptState.ESCALATED, PromptState.APPROVED]
+
+
+@pytest.mark.asyncio
+async def test_update_prompts_skips_nonterminal_when_terminal_exists(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC4: a nonterminal pass started after a terminal result is a no-op."""
+    interaction = HumanInteraction(
+        question="Approve this request?",
+        interaction_type=InteractionType.APPROVAL,
+        target_humans=["alice"],
+    )
+    response = HumanResponse(
+        interaction_id=interaction.interaction_id,
+        respondent="alice",
+        response_type=InteractionType.APPROVAL,
+        value=True,
+    )
+    await _prepare_prompt_verdict_test(mgr_with_redis, interaction, [response])
+    channel = MagicMock()
+    channel.update_interaction = AsyncMock(return_value=True)
+    mgr_with_redis.channels["test"] = channel
+
+    assert await mgr_with_redis.receive_response(response) == PromptState.APPROVED
+    await mgr_with_redis._drain_detached_tasks(1.0)
+    terminal_calls = channel.update_interaction.await_count
+
+    # A late ESCALATED pass must not touch the channel at all.
+    await mgr_with_redis._update_prompts(interaction.interaction_id, PromptState.ESCALATED)
+    assert channel.update_interaction.await_count == terminal_calls
+
+
+@pytest.mark.asyncio
+async def test_update_prompts_independent_interactions_and_idle_lock_cleanup(
+    mgr_with_redis: HumanInteractionManager,
+) -> None:
+    """AC4: different interactions stay independent; idle locks are collectible."""
+    import gc
+
+    first = HumanInteraction(question="One?", target_humans=["alice"])
+    second = HumanInteraction(question="Two?", target_humans=["bob"])
+    for interaction in (first, second):
+        _seed_interaction(mgr_with_redis, interaction)
+
+    mgr_with_redis._delivery_records = AsyncMock(return_value=[])
+    # A terminal result for the first interaction must not block the second.
+    result = InteractionResult(
+        interaction_id=first.interaction_id,
+        status=InteractionStatus.COMPLETED,
+        consolidated_value="done",
+    )
+    terminal_event = mgr_with_redis._terminal_event(interaction=first, result=result)
+    assert await mgr_with_redis._persist_result(result, interaction=first, events=[terminal_event]) is True
+
+    await mgr_with_redis._update_prompts(first.interaction_id, PromptState.ESCALATED)
+    await mgr_with_redis._update_prompts(second.interaction_id, PromptState.ESCALATED)
+    # The second interaction's records were still loaded (not skipped).
+    mgr_with_redis._delivery_records.assert_any_await(second.interaction_id)
+
+    # Idle lock entries do not grow: once no pass holds them, they vanish.
+    gc.collect()
+    assert first.interaction_id not in mgr_with_redis._prompt_locks
+    assert second.interaction_id not in mgr_with_redis._prompt_locks
+    assert len(mgr_with_redis._prompt_locks) == 0

@@ -573,9 +573,11 @@ Sample snapshot of that approval (abridged):
 - **Schema failures differ by layer.** A payload that fails `HitlLifecycleEvent`
   validation, or disagrees with its envelope, raises and stays pending forever
   (`max_deliveries=None`). An envelope the transport cannot decode, including an
-  unsupported envelope `schema_version`, is logged and **acknowledged**: it is skipped by
-  that group although it remains in the stream. Alert on those logs, upgrade consumers
-  before producers, and replay after fixing. Restrict stream writers to the application.
+  unsupported envelope `schema_version`, also **stays pending** in the `hitl-audit`
+  group: it is logged, never acknowledged or dedup-marked, and reclaimed again until a
+  consumer can decode it. This applies to the audit subscriber only, not to your own
+  consumer groups. Nothing moves it to a dead-letter queue: upgrade the consumer, or
+  have an operator inspect it and `XACK` it. Restrict stream writers to the application.
 - The transport's dedup keys live 24 h. Replaying within that time needs a new dedup
   prefix.
 
@@ -604,7 +606,26 @@ Sample snapshot of that approval (abridged):
   the context. A different value for the first three, or for `session_id` when the scope has
   one, raises `ValueError`. A tool or nested agent keeps its own `source_agent`.
 - The legacy non-policy `TimeoutAction.ESCALATE` path creates a child interaction with a
-  new ID; outside a scope it also gets its own correlation ID.
+  new ID and its own deliveries. It copies the parent's `correlation_id`,
+  `source_message_id`, `source_message_received_at` and `session_id`.
+
+### Caller cancellation
+
+- Cancelling a task blocked in `request_human_input` records
+  `hitl.interaction.cancelled` with `cause="caller_cancelled"` before the call returns
+  `CANCELLED`. If another terminal result won first, the caller gets that result. If the
+  journal write fails, the error propagates.
+- `HumanInteractionManager.close()` is not a cancellation: blocked callers get
+  `CANCELLED`, nothing is recorded and the interaction stays pending.
+
+### Channel behaviour when a receipt cannot be recorded
+
+- Teams and Telegram ask the person to retry, keep tokens, cards and pending state, and
+  re-raise `HitlAuditUnavailable`. The Teams text is the `reply_retry` key; the Telegram
+  text is fixed. A Telegram Cancel button or `/cancel` that cannot be recorded behaves
+  the same way: nothing is shown as cancelled.
+- Telegram drops its in-memory delivery mapping on a terminal update, on cancellation and
+  on `close()`. The durable delivery keys in Redis are kept.
 
 ### Current limitations of the implementation
 

@@ -152,6 +152,8 @@ environment variables, and there is no per-recipient locale selection.
 | `disabled` | `This request is no longer active ({reason}).` |
 | `reply_recorded` | `Response recorded.` |
 | `reply_not_recorded` | `Response not recorded.` |
+| `reply_retry` | `Response not recorded. Please try again.` |
+| `reason_withdrawn` | `withdrawn` |
 | `submit` | `Submit` |
 | `approve` | `Approve` |
 | `reject` | `Reject` |
@@ -393,6 +395,39 @@ channel-cancellation path. It replaces the latest live card with the configured
 disabled/withdrawn card. It is idempotent and returns `False` when there is no
 record, the recipient does not match, or the update fails.
 
+### What a resolved card says
+
+- Only `APPROVED`, `REJECTED` and `COMPLETED` cards show `decided_by` and
+  `decided_at`. `RECORDED`, `ESCALATED`, `EXPIRED` and `CANCELLED` cards show
+  neither, even if a caller passes the values.
+- A decision under `FIRST_RESPONSE` names the accepted respondent and the time of
+  their answer. `ALL_REQUIRED`, `MAJORITY` and `QUORUM` outcomes name nobody; the
+  time is that of the terminal event.
+- A timed-out interaction shows `EXPIRED`, including with `TimeoutAction.DEFAULT`.
+  Only the card changes: the agent still receives the `COMPLETED` result carrying
+  the default value.
+- The manager stores this context with the result, in
+  `action_metadata["_prompt"]` (`state`, `respondent`, `decided_at`). A clicked
+  terminal card reads it from there rather than naming the clicker. If the stored
+  result is missing, unreadable or predates this field, no decider is named.
+
+### Ordering and withdrawal
+
+Clicked, proactive and cancellation writes for one interaction are serialized, and
+a `RECORDED` or `ESCALATED` write that finds a stored result is skipped. The lock
+is held per manager and per channel instance: separate workers are not
+coordinated.
+
+`cancel_interaction` puts `reason_withdrawn` into the `disabled` template. If the
+template cannot be rendered it returns `False` and keeps the sent record.
+
+### When the audit journal is unavailable
+
+On `HitlAuditUnavailable` the channel sends `reply_retry`, leaves the card and its
+delivery record untouched, and re-raises. Submitting the card again answers the
+same delivery, as a new submission with its own `response_id`; only a transport
+redelivery of the same activity keeps that identity.
+
 ---
 
 ## ConversationReference Cache
@@ -487,7 +522,8 @@ the stale card unchanged and sends the configured `reply_not_recorded` text
   populate `activity.reply_to_id`, that `activity.from_property.name` contains a
   display name, or that `update_activity(reply_to_id)` behaves correctly in a
   real tenant. Validate these in the development tenant. The implementation
-  falls back to a text acknowledgement and to the authenticated respondent ID.
+  falls back to a text acknowledgement, and records the authenticated respondent
+  ID when there is no display name.
 
 ---
 

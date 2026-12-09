@@ -43,10 +43,12 @@ Late-reply handling:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Any, Dict, Optional
+from weakref import WeakValueDictionary
 
 from navconfig import config as navconfig
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -61,9 +63,11 @@ from parrot.human.channels.base import (
     HumanChannel,
     ResponseCallback,
 )
+from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
     HumanInteraction,
     HumanResponse,
+    InteractionResult,
     InteractionType,
     PromptState,
 )
@@ -125,6 +129,10 @@ class TeamsHumanChannel(HumanChannel):
         # Response + cancel callbacks registered by the manager.
         self._response_callback: Optional[ResponseCallback] = None
         self._cancel_callback: Optional[CancelCallback] = None
+
+        # One weakly held lock per interaction serializes clicked, proactive
+        # and cancellation card writes; idle entries are collectible.
+        self._card_update_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
         # Sub-components (built from injected deps)
         self._convref_store = ConversationReferenceStore(
@@ -362,7 +370,17 @@ class TeamsHumanChannel(HumanChannel):
         if self._response_callback is not None:
             # Read the question first: a terminal pass may delete the record while the callback runs.
             sent_before = await self._sent_store.get(interaction_id, delivery_id)
-            verdict = await self._response_callback(human_response)
+            try:
+                verdict = await self._response_callback(human_response)
+            except HitlAuditUnavailable:
+                # The journal could not durably record the receipt: tell the
+                # user to retry, never acknowledge success or mutate the card,
+                # and propagate the original failure.
+                try:
+                    await turn_context.send_activity(self._renderer.text("reply_retry"))
+                except Exception:  # noqa: BLE001
+                    self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                raise
         else:
             self.logger.warning(
                 "No response callback registered; discarding response for %r.",
@@ -401,6 +419,94 @@ class TeamsHumanChannel(HumanChannel):
             self.logger.warning("Could not read the result of interaction %r.", interaction_id, exc_info=True)
             return False
 
+    def _card_lock(self, interaction_id: str) -> asyncio.Lock:
+        """Return the shared per-interaction card-update lock, creating it on demand.
+
+        The lock is weakly held by the channel: callers must keep the returned
+        strong reference for the whole locked section so the entry cannot
+        vanish mid-write, and idle entries are collectible.
+
+        Args:
+            interaction_id: Interaction whose card writes are serialized.
+
+        Returns:
+            The shared :class:`asyncio.Lock` for this interaction.
+        """
+        lock = self._card_update_locks.get(interaction_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._card_update_locks[interaction_id] = lock
+        return lock
+
+    async def _canonical_prompt_context(
+        self,
+        interaction_id: str,
+        verdict: PromptState,
+        respondent: str,
+        respondent_name: Optional[str],
+        decided_at: datetime,
+    ) -> tuple[Optional[str], Optional[datetime]]:
+        """Resolve server-owned display attribution for a terminal clicked card.
+
+        Reads the persisted :class:`~parrot.human.models.InteractionResult` and
+        validates its ``_prompt`` snapshot (written by the manager before the
+        terminal claim). A matching snapshot wins over the clicker's identity.
+        An old result without the snapshot, a mismatched snapshot, or an
+        unavailable result never invents a decider: individual attribution is
+        omitted and only the supplied terminal timestamp is kept.
+
+        Args:
+            interaction_id: Interaction the click belongs to.
+            verdict: The manager's prompt verdict for this response.
+            respondent: Authenticated respondent id (fallback display identity).
+            respondent_name: Sender display name from the activity, when available.
+            decided_at: Timestamp of the response being acknowledged.
+
+        Returns:
+            A ``(respondent, decided_at)`` pair to render; both may be ``None``.
+        """
+        fallback_respondent = respondent_name or respondent
+        if not verdict.is_terminal:
+            return fallback_respondent, decided_at
+        try:
+            raw = await self._redis.get(f"{_TOMBSTONE_PREFIX}{interaction_id}")
+        except Exception:  # noqa: BLE001
+            self.logger.warning(
+                "Could not read the persisted result of interaction %r; omitting individual attribution.",
+                interaction_id,
+                exc_info=True,
+            )
+            return None, decided_at
+        if raw is None:
+            return None, decided_at
+        try:
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            result = InteractionResult.model_validate_json(raw)
+        except Exception:  # noqa: BLE001
+            self.logger.warning(
+                "Persisted result of interaction %r is not decodable; omitting individual attribution.",
+                interaction_id,
+                exc_info=True,
+            )
+            return None, decided_at
+        snapshot = result.action_metadata.get("_prompt")
+        if not isinstance(snapshot, dict) or snapshot.get("state") != verdict.value:
+            # Legacy result without the canonical snapshot (or one that does not
+            # match this verdict): never invent a decider.
+            return None, decided_at
+        snap_respondent = snapshot.get("respondent")
+        if not isinstance(snap_respondent, str) or not snap_respondent:
+            snap_respondent = None
+        snap_decided_at: Optional[datetime] = None
+        raw_decided_at = snapshot.get("decided_at")
+        if isinstance(raw_decided_at, str) and raw_decided_at:
+            try:
+                snap_decided_at = datetime.fromisoformat(raw_decided_at)
+            except ValueError:
+                snap_decided_at = None
+        return snap_respondent, snap_decided_at if snap_decided_at is not None else decided_at
+
     async def _update_clicked_card(
         self,
         turn_context: TurnContext,
@@ -413,6 +519,11 @@ class TeamsHumanChannel(HumanChannel):
         question: Optional[str] = None,
     ) -> bool:
         """Replace the clicked card in the same turn with the resolved card for ``verdict``.
+
+        Terminal cards use the server-owned canonical context persisted with
+        the result instead of the clicker's identity. The write is serialized
+        with proactive and cancellation writes through the per-interaction
+        lock, rechecking nonterminal obsolescence inside it.
 
         Args:
             turn_context: The current Bot Framework turn context.
@@ -431,38 +542,47 @@ class TeamsHumanChannel(HumanChannel):
         reply_to_id = getattr(turn_context.activity, "reply_to_id", None)
         if not (isinstance(reply_to_id, str) and reply_to_id):
             return False
-        record = await self._sent_store.get(interaction_id, delivery_id)
-        if not verdict.is_terminal and (record is None or await self._has_result(interaction_id)):
-            # The interaction is already closed: never overwrite the final card.
-            return False
-        try:
-            card = self._renderer.render_resolved(
+        lock = self._card_lock(interaction_id)
+        async with lock:
+            record = await self._sent_store.get(interaction_id, delivery_id)
+            if not verdict.is_terminal and (record is None or await self._has_result(interaction_id)):
+                # The interaction is already closed: never overwrite the final card.
+                return False
+            display_respondent, display_decided_at = await self._canonical_prompt_context(
                 interaction_id,
                 verdict,
-                question=(record or {}).get("question") or question,
-                respondent=respondent_name or respondent,
-                decided_at=decided_at,
+                respondent,
+                respondent_name,
+                decided_at,
             )
-            update = Activity(
-                id=reply_to_id,
-                type=ActivityTypes.message,
-                attachments=[CardFactory.adaptive_card(card)],
-            )
-            await turn_context.update_activity(update)
-        except Exception:  # noqa: BLE001
-            self.logger.exception(
-                "Card replacement failed for interaction %r; falling back to a text acknowledgment.",
-                interaction_id,
-            )
-            return False
-        if verdict.is_terminal:
-            # Delete the per-delivery record only after the terminal card is on
-            # screen, so a failed replacement stays retryable by lifecycle calls.
-            # The legacy latest-send record is kept, so SentActivityStore.get may
-            # still fall back to it for this delivery.
-            await self._sent_store.delete(interaction_id, delivery_id)
-        # RECORDED/ESCALATED keep the record so the final result can replace it.
-        return True
+            try:
+                card = self._renderer.render_resolved(
+                    interaction_id,
+                    verdict,
+                    question=(record or {}).get("question") or question,
+                    respondent=display_respondent,
+                    decided_at=display_decided_at,
+                )
+                update = Activity(
+                    id=reply_to_id,
+                    type=ActivityTypes.message,
+                    attachments=[CardFactory.adaptive_card(card)],
+                )
+                await turn_context.update_activity(update)
+            except Exception:  # noqa: BLE001
+                self.logger.exception(
+                    "Card replacement failed for interaction %r; falling back to a text acknowledgment.",
+                    interaction_id,
+                )
+                return False
+            if verdict.is_terminal:
+                # Delete the per-delivery record only after the terminal card is on
+                # screen, so a failed replacement stays retryable by lifecycle calls.
+                # The legacy latest-send record is kept, so SentActivityStore.get may
+                # still fall back to it for this delivery.
+                await self._sent_store.delete(interaction_id, delivery_id)
+            # RECORDED/ESCALATED keep the record so the final result can replace it.
+            return True
 
     @staticmethod
     def _infer_response_type(
@@ -711,29 +831,42 @@ class TeamsHumanChannel(HumanChannel):
         Returns:
             ``True`` if the card was successfully updated, ``False`` otherwise.
         """
-        sent = await self._sent_store.get(interaction_id)
-        if sent is None:
-            self.logger.debug(
-                "cancel_interaction: no sent record for %r (already cancelled?).",
-                interaction_id,
-            )
-            return False
+        lock = self._card_lock(interaction_id)
+        async with lock:
+            sent = await self._sent_store.get(interaction_id)
+            if sent is None:
+                self.logger.debug(
+                    "cancel_interaction: no sent record for %r (already cancelled?).",
+                    interaction_id,
+                )
+                return False
 
-        if sent.get("recipient") != recipient:
-            self.logger.warning(
-                "cancel_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
-                interaction_id,
-                sent.get("recipient"),
-                recipient,
-            )
-            return False
+            if sent.get("recipient") != recipient:
+                self.logger.warning(
+                    "cancel_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
+                    interaction_id,
+                    sent.get("recipient"),
+                    recipient,
+                )
+                return False
 
-        disabled_card = self._renderer.render_disabled(interaction_id, reason="withdrawn")
+            try:
+                disabled_card = self._renderer.render_disabled(
+                    interaction_id,
+                    reason=self._renderer.text("reason_withdrawn"),
+                )
+            except Exception:  # noqa: BLE001
+                self.logger.exception(
+                    "cancel_interaction: could not render the withdrawal card for %r; "
+                    "the sent record is retained for a retry.",
+                    interaction_id,
+                )
+                return False
 
-        if not await self._replace_card(recipient, sent["activity_id"], disabled_card):
-            return False
-        await self._sent_store.delete(interaction_id)
-        return True
+            if not await self._replace_card(recipient, sent["activity_id"], disabled_card):
+                return False
+            await self._sent_store.delete(interaction_id)
+            return True
 
     async def update_interaction(
         self,
@@ -763,53 +896,57 @@ class TeamsHumanChannel(HumanChannel):
         Returns:
             ``True`` when the sent card was found and replaced.
         """
-        if not state.is_terminal and await self._has_result(interaction_id):
-            return False
-        record = await self._sent_store.get(interaction_id, delivery_id)
-        if record is None:
-            self.logger.debug(
-                "update_interaction: no sent record for %r (delivery %r).",
-                interaction_id,
-                delivery_id,
-            )
-            return False
-        if record.get("recipient") != recipient:
-            self.logger.warning(
-                "update_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
-                interaction_id,
-                record.get("recipient"),
-                recipient,
-            )
-            return False
-        activity_id = record.get("activity_id") or ""
-        if not activity_id:
-            self.logger.warning(
-                "update_interaction: sent record for %r (delivery %r) has an empty activity id.",
-                interaction_id,
-                delivery_id,
-            )
-            return False
-        if await self._convref_store.get(recipient) is None:
-            self.logger.warning(
-                "update_interaction: no ConversationReference cached for %r; "
-                "cannot update the card without bootstrapping a new conversation.",
-                recipient,
-            )
-            return False
+        lock = self._card_lock(interaction_id)
+        async with lock:
+            if not state.is_terminal and await self._has_result(interaction_id):
+                # Rechecked inside the shared lock: a terminal write that won the
+                # race must never be overwritten by this stale nonterminal pass.
+                return False
+            record = await self._sent_store.get(interaction_id, delivery_id)
+            if record is None:
+                self.logger.debug(
+                    "update_interaction: no sent record for %r (delivery %r).",
+                    interaction_id,
+                    delivery_id,
+                )
+                return False
+            if record.get("recipient") != recipient:
+                self.logger.warning(
+                    "update_interaction: sent record for %r belongs to %r, not %r; refusing to update.",
+                    interaction_id,
+                    record.get("recipient"),
+                    recipient,
+                )
+                return False
+            activity_id = record.get("activity_id") or ""
+            if not activity_id:
+                self.logger.warning(
+                    "update_interaction: sent record for %r (delivery %r) has an empty activity id.",
+                    interaction_id,
+                    delivery_id,
+                )
+                return False
+            if await self._convref_store.get(recipient) is None:
+                self.logger.warning(
+                    "update_interaction: no ConversationReference cached for %r; "
+                    "cannot update the card without bootstrapping a new conversation.",
+                    recipient,
+                )
+                return False
 
-        card = self._renderer.render_resolved(
-            interaction_id,
-            state,
-            question=record.get("question"),
-            respondent=respondent,
-            decided_at=decided_at,
-        )
-        if not await self._replace_card(recipient, activity_id, card):
-            return False
-        if state.is_terminal:
-            await self._sent_store.delete(interaction_id, delivery_id)
-        # RECORDED/ESCALATED keep the record so the final result can replace it.
-        return True
+            card = self._renderer.render_resolved(
+                interaction_id,
+                state,
+                question=record.get("question"),
+                respondent=respondent,
+                decided_at=decided_at,
+            )
+            if not await self._replace_card(recipient, activity_id, card):
+                return False
+            if state.is_terminal:
+                await self._sent_store.delete(interaction_id, delivery_id)
+            # RECORDED/ESCALATED keep the record so the final result can replace it.
+            return True
 
     async def _replace_card(self, recipient: str, activity_id: str, card: Dict[str, Any]) -> bool:
         """Proactively replace one sent activity with ``card`` (shared by cancel and update).

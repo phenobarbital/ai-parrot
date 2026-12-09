@@ -58,6 +58,221 @@ async def _recorded_events(manager, name: str) -> list:
 
 
 @pytest.mark.asyncio
+async def test_caller_cancellation_while_waiting_is_durable(hitl_manager) -> None:
+    """Cancelling a blocking caller commits one terminal result and cleans up."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    waiter.cancel()
+
+    result = await waiter
+    await asyncio.sleep(0)
+
+    assert result.status == InteractionStatus.CANCELLED
+    assert (await hitl_manager.get_result(interaction.interaction_id)).status == InteractionStatus.CANCELLED
+    cancellations = await _recorded_events(hitl_manager, "hitl.interaction.cancelled")
+    assert len(cancellations) == 1
+    assert cancellations[0].cause == "caller_cancelled"
+    assert interaction.interaction_id not in hitl_manager._pending_futures
+    assert interaction.interaction_id not in hitl_manager._timeout_tasks
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_during_dispatch_is_durable(hitl_manager) -> None:
+    """Cancellation during transport dispatch uses the same durable terminal path."""
+    interaction = _interaction(timeout=30)
+    dispatch_started = asyncio.Event()
+
+    async def blocked_dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatch_started.set()
+        await asyncio.Event().wait()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=blocked_dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatch_started.wait()
+    waiter.cancel()
+
+    result = await waiter
+    await asyncio.sleep(0)
+
+    assert result.status == InteractionStatus.CANCELLED
+    assert len(await _recorded_events(hitl_manager, "hitl.interaction.cancelled")) == 1
+    assert interaction.interaction_id not in hitl_manager._pending_futures
+    assert interaction.interaction_id not in hitl_manager._timeout_tasks
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_propagates_journal_failure(hitl_manager) -> None:
+    """The blocking API never reports cancellation when its audit claim fails."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    journal.commit_terminal = AsyncMock(side_effect=HitlAuditUnavailable("down"))
+    waiter.cancel()
+
+    with pytest.raises(HitlAuditUnavailable, match="down"):
+        await waiter
+    await asyncio.sleep(0)
+
+    assert await hitl_manager.get_result(interaction.interaction_id) is None
+    assert await _recorded_events(hitl_manager, "hitl.interaction.cancelled") == []
+    assert interaction.interaction_id not in hitl_manager._pending_futures
+    assert interaction.interaction_id not in hitl_manager._timeout_tasks
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_returns_concurrent_terminal_winner(hitl_manager) -> None:
+    """A decision that wins the terminal claim is returned to the cancelled caller."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    commit_terminal = journal.commit_terminal
+    winner = InteractionResult(
+        interaction_id=interaction.interaction_id,
+        status=InteractionStatus.COMPLETED,
+        consolidated_value=True,
+    )
+
+    async def commit_concurrent_winner(**kwargs) -> bool:
+        terminal_event = hitl_manager._terminal_event(interaction=kwargs["interaction"], result=winner)
+        assert await commit_terminal(interaction=kwargs["interaction"], result=winner, events=[terminal_event])
+        return False
+
+    journal.commit_terminal = AsyncMock(side_effect=commit_concurrent_winner)
+    waiter.cancel()
+
+    result = await waiter
+
+    assert result == winner
+    assert (await hitl_manager.get_result(interaction.interaction_id)) == winner
+    assert len(await _recorded_events(hitl_manager, "hitl.interaction.approved")) == 1
+    assert await _recorded_events(hitl_manager, "hitl.interaction.cancelled") == []
+
+
+@pytest.mark.asyncio
+async def test_second_cancel_does_not_abort_the_durable_commit(hitl_manager) -> None:
+    """A repeated task.cancel() during the journal write still records the cancellation."""
+    interaction = _interaction(timeout=30)
+    dispatched, committing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    commit_terminal = journal.commit_terminal
+
+    async def slow_commit(**kwargs) -> bool:
+        committing.set()
+        await release.wait()
+        return await commit_terminal(**kwargs)
+
+    journal.commit_terminal = AsyncMock(side_effect=slow_commit)
+    waiter.cancel()
+    await committing.wait()
+    waiter.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    assert (await hitl_manager.get_result(interaction.interaction_id)).status == InteractionStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_manager_close_does_not_journal_a_cancellation(hitl_manager) -> None:
+    """Shutdown drops the local waiter without deciding the interaction."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    await hitl_manager.close()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    assert interaction.interaction_id not in journal.results
+    assert [event for event in journal.events if event.event_name == "hitl.interaction.cancelled"] == []
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_during_legacy_escalation_does_not_rehydrate(hitl_manager) -> None:
+    """A waiter taken by ``_escalate`` is resolved directly, never rehydrated."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    hitl_manager._trigger_rehydration = AsyncMock()
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    hitl_manager._pending_futures.pop(interaction.interaction_id)  # what ``_escalate`` does
+    waiter.cancel()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    hitl_manager._trigger_rehydration.assert_not_awaited()
+    assert interaction.interaction_id not in hitl_manager._pending_futures
+
+
+@pytest.mark.asyncio
+async def test_legacy_escalation_child_keeps_parent_ingress_correlation(hitl_manager) -> None:
+    """A legacy escalation child keeps ingress identity but not delivery identity."""
+    received_at = datetime.now(timezone.utc)
+    parent = _interaction(
+        target_humans=["first"],
+        escalation_targets=["second"],
+        correlation_id="correlation-1",
+        source_message_id="message-1",
+        source_message_received_at=received_at,
+        session_id="session-1",
+        delivery_id="parent-delivery",
+    )
+    original_future = asyncio.get_running_loop().create_future()
+    hitl_manager._pending_futures[parent.interaction_id] = original_future
+    hitl_manager._update_status = AsyncMock()
+    hitl_manager._persist_result = AsyncMock(return_value=True)
+    child_result = InteractionResult(interaction_id="child-result", status=InteractionStatus.COMPLETED)
+    hitl_manager.request_human_input = AsyncMock(return_value=child_result)
+
+    await hitl_manager._escalate(parent, "fake")
+
+    child = hitl_manager.request_human_input.await_args.args[0]
+    assert child.interaction_id != parent.interaction_id
+    assert child.correlation_id == parent.correlation_id
+    assert child.source_message_id == parent.source_message_id
+    assert child.source_message_received_at == parent.source_message_received_at
+    assert child.session_id == parent.session_id
+    assert child.delivery_id is None
+
+
+@pytest.mark.asyncio
 async def test_timeout_after_partial_vote_resolves_waiter(hitl_manager) -> None:
     """A vote that moves the revision cannot disarm the deadline."""
     interaction = _interaction(timeout=0.1)

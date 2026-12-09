@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-995 — HITL manager and channel fixes
 **Spec**: `sdd/specs/human-manager-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6260, TASK-6261, TASK-6262, TASK-6263, TASK-6264
@@ -130,3 +130,17 @@ PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-integrations/src, and never
 You are not alone in the codebase: preserve other agents' changes, verify drift and stay in scope.
 Stage explicit task-owned paths. Use parrot sdd task finalize with actual completion evidence.
 Run the mandatory independent adversarial code review before handoff; do not close ledger issues here.
+
+## Completion Note
+
+- Task: TASK-6265
+- Feature: human-manager-fixes
+- Implementation SHA: 1a7328fa826ded2f9e3befc3ad23ac6ae8604758
+- Closed at (UTC): 2026-12-09T02:52:50+00:00
+- Fix commits: 1a7328fa826ded2f9e3befc3ad23ac6ae8604758
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 64s · Tokens: 259294/2646. Review feedback: coder-feedback:b008550741fe4066dc36ab3d |
