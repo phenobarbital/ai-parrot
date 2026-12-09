@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6266
@@ -47,6 +47,7 @@ half of the contract:
 | `packages/ai-parrot/src/parrot/human/channels/web.py` | MODIFY | payload comment keys + per-option `comment` |
 | `packages/ai-parrot-server/src/parrot/handlers/web_hitl.py` | MODIFY | `HITLResponseBody.comment`, `comment=` pass-through, 422 mapping |
 | `packages/ai-parrot/tests/human/test_web_hitl_comments.py` | CREATE | unit tests |
+| `packages/ai-parrot/tests/human/test_web_channel.py` | MODIFY | amendment (spec AC1 note / AC23): in `test_web_channel_send_single_choice` (line ~56) add `"comment": "none"` to both expected option dicts — the ONLY change in this file |
 
 ---
 
@@ -108,7 +109,8 @@ class HITLResponseHandler(BaseView):        # line 310
   "targets": [
     {"path": "packages/ai-parrot/src/parrot/human/channels/web.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot-server/src/parrot/handlers/web_hitl.py", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/tests/human/test_web_hitl_comments.py", "action": "CREATE"}
+    {"path": "packages/ai-parrot/tests/human/test_web_hitl_comments.py", "action": "CREATE"},
+    {"path": "packages/ai-parrot/tests/human/test_web_channel.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/human/channels/web.py#WebHumanChannel._build_question_payload",
@@ -281,7 +283,7 @@ async def test_web_respond_comment_required_422(mock_manager) -> None:
       `comment_max_length` and a per-option `comment`.
 - [ ] Spec AC24: `POST /api/v1/agents/hitl/respond` accepts `comment` and passes it to the manager;
       `HitlCommentRequired` returns 422 with `{"error": "comment_required"}`.
-- [ ] Existing web suites pass unchanged (`test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`).
+- [ ] Existing web suites pass (`test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`); `test_web_channel.py` only with the AC23 `"comment": "none"` update in `test_web_channel_send_single_choice`.
 - [ ] `ruff check` clean on `channels/web.py`, `handlers/web_hitl.py` and the new test file.
 
 ---
@@ -322,10 +324,21 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6269
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: f538a6e21da12bc86412ffb4a2b5c4c23c386edd
+- Closed at (UTC): 2026-12-09T13:26:20+00:00
+- Fix commits: f538a6e21da12bc86412ffb4a2b5c4c23c386edd
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (a1 agy, a2 gpt-5.6-sol stopped on contract conflict, then amended; a3 merged) · Duration: 379s (a3) · Tokens: n/a |
+## Amendment (2026-12-09, decision A)
+
+The first two dispatches stopped on a contract conflict: the uniform per-option `comment` key breaks the exact-dict assertion in `test_web_channel_send_single_choice`. Resolution:
+
+1. `packages/ai-parrot/tests/human/test_web_channel.py` is now in scope (MODIFY, also in Complexity Contract targets). The only change: add `"comment": "none"` to both expected option dicts in `test_web_channel_send_single_choice` (line ~56). The web `hitl:question` payload is data, so additive keys are not a behaviour change (see spec AC1 note). The "suite passes unchanged" acceptance item applies to every OTHER test in `test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`.
+2. `HITLResponseHandler.post` docstring (`web_hitl.py` ~323-332) must also document the 422 `comment_required` response alongside 200/400/404/503.

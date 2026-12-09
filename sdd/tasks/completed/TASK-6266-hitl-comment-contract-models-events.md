@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -520,10 +520,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6266
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: c0fd07121c0ff2984d9126ce769bdf1883f50a35
+- Closed at (UTC): 2026-12-09T12:45:06+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (a1,a2 kimi-k3 failed/timeout; a3 gpt-5.6-sol merged) · Duration: 442s (a3) · Tokens: n/a |

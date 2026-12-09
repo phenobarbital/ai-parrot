@@ -11,6 +11,8 @@ from ..core.exceptions import HumanInteractionInterrupt
 from ..tools.abstract import AbstractTool
 from ..utils.helpers import current_context
 from .models import (
+    CommentEnforcement,
+    CommentMode,
     EscalationPolicy,
     HumanInteraction,
     InteractionResult,
@@ -45,6 +47,9 @@ class HumanApprovalTool(AbstractTool):
         wait_strategy: WaitStrategy = WaitStrategy.BLOCK,
         notify_channel: Optional[str] = "teams",
         source_agent: Optional[str] = None,
+        comment_mode: CommentMode = "none",
+        comment_enforcement: CommentEnforcement = "soft",
+        notify_comment: bool = True,
         **kwargs: Any,
     ) -> None:
         """Initialize a policy-bound approval tool.
@@ -52,6 +57,11 @@ class HumanApprovalTool(AbstractTool):
         ``question_template`` is formatted with the validated tool arguments
         (``str.format(**kwargs)``). ``context_field`` names the argument used as the
         interaction context (truncated to 500 characters).
+
+        Args:
+            comment_mode: Approval comment prompt mode wired into each interaction.
+            comment_enforcement: Whether missing required comments are accepted or refused.
+            notify_comment: Whether originator notifications include the deciding comment.
         """
         super().__init__(name=name, description=description, **kwargs)
         self._init_kwargs.update(
@@ -61,6 +71,9 @@ class HumanApprovalTool(AbstractTool):
             wait_strategy=wait_strategy,
             notify_channel=notify_channel,
             source_agent=source_agent,
+            comment_mode=comment_mode,
+            comment_enforcement=comment_enforcement,
+            notify_comment=notify_comment,
         )
         self.args_schema = args_schema
         self.question_template = question_template
@@ -68,6 +81,9 @@ class HumanApprovalTool(AbstractTool):
         self.wait_strategy = wait_strategy
         self.notify_channel = notify_channel
         self.source_agent = source_agent
+        self.comment_mode = comment_mode
+        self.comment_enforcement = comment_enforcement
+        self.notify_comment = notify_comment
         self._manager: Optional["HumanInteractionManager"] = None
         self._policy_id: Optional[str] = None
         self._targets: List[str] = []
@@ -171,6 +187,9 @@ class HumanApprovalTool(AbstractTool):
             policy_id=self._policy_id,
             severity=severity,
             source_agent=self.source_agent,
+            comment_mode=self.comment_mode,
+            comment_enforcement=self.comment_enforcement,
+            notify_comment=self.notify_comment,
             **requester_fields,
         )
 
@@ -194,10 +213,16 @@ class HumanApprovalTool(AbstractTool):
         if result.status == InteractionStatus.CANCELLED:
             return "[cancelled] La interacción fue cancelada."
         if result.consolidated_value is True:
-            return "[approved] Solicitud aprobada."
+            return "[approved] Solicitud aprobada." + HumanApprovalTool._comment_suffix(result)
         if result.consolidated_value is False:
-            return "[denied] Solicitud rechazada."
+            return "[denied] Solicitud rechazada." + HumanApprovalTool._comment_suffix(result)
         return "[no-response] No se alcanzó un consenso."
+
+    @staticmethod
+    def _comment_suffix(result: InteractionResult) -> str:
+        """Return `` Motivo: <c1> | <c2>`` for the non-empty comments in vote order, or ``""``."""
+        comments = [response.comment for response in result.responses if response.comment]
+        return f" Motivo: {' | '.join(comments)}" if comments else ""
 
     async def _execute(self, **kwargs: Any) -> str:
         """Execute the approval using only the manager captured by ``bind_policy``."""

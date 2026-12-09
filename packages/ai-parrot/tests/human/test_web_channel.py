@@ -54,8 +54,8 @@ class TestWebHumanChannel:
         call_args = fake_socket_manager.notify_channel.call_args
         payload = call_args[0][1]
         assert payload["options"] == [
-            {"key": "a", "label": "Option A", "description": None},
-            {"key": "b", "label": "Option B", "description": None},
+            {"key": "a", "label": "Option A", "description": None, "comment": "none"},
+            {"key": "b", "label": "Option B", "description": None, "comment": "none"},
         ]
 
     async def test_web_channel_send_form(self, web_channel, fake_socket_manager):
