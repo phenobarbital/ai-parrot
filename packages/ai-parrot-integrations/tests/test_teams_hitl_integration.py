@@ -8,6 +8,8 @@ All external dependencies (adapter, Graph, Redis) are mocked to avoid network ca
 """
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,8 +27,11 @@ from parrot.human.channels.base import ESCALATE_OPTION_KEY
 from parrot.human.manager import HumanInteractionManager
 from parrot.human.models import (
     ChoiceOption,
+    ConsensusMode,
     HumanInteraction,
     HumanResponse,
+    InteractionResult,
+    InteractionStatus,
     InteractionType,
     PromptState,
 )
@@ -58,6 +63,7 @@ def _make_redis() -> MagicMock:
     redis.get = AsyncMock(side_effect=lambda key: store.get(key))
     redis.setex = AsyncMock(side_effect=lambda key, ttl, value: store.update({key: value}))
     redis.delete = AsyncMock(side_effect=lambda key: store.pop(key, None))
+    redis._store = store
     return redis
 
 
@@ -93,14 +99,75 @@ def _make_interaction(
     interaction_id: str = "itr-001",
     itype: InteractionType = InteractionType.APPROVAL,
     target_humans: list[str] | None = None,
+    consensus_mode: ConsensusMode = ConsensusMode.FIRST_RESPONSE,
 ) -> HumanInteraction:
     kwargs: dict = {
         "interaction_id": interaction_id,
         "question": "¿Aprobar?",
         "interaction_type": itype,
         "target_humans": target_humans or ["manager@contoso.com"],
+        "consensus_mode": consensus_mode,
     }
     return HumanInteraction(**kwargs)
+
+
+def _seed_canonical_result(
+    channel: TeamsHumanChannel,
+    interaction_id: str,
+    *,
+    state: PromptState,
+    respondent: str | None,
+    decided_at: datetime | None,
+) -> None:
+    """Seed Redis with a terminal result carrying the manager's ``_prompt`` snapshot."""
+    prompt: dict[str, Any] = {
+        "state": state.value,
+        "respondent": respondent,
+        "decided_at": decided_at.isoformat() if decided_at is not None else None,
+    }
+    result = InteractionResult(
+        interaction_id=interaction_id,
+        status=InteractionStatus.COMPLETED,
+        action_metadata={"_prompt": prompt},
+    )
+    channel._redis._store[f"hitl:result:{interaction_id}"] = result.model_dump_json()
+
+
+async def _seed_delivery(
+    channel: TeamsHumanChannel,
+    interaction_id: str,
+    delivery_id: str,
+    *,
+    recipient: str,
+    activity_id: str,
+    question: str = "¿Aprobar?",
+) -> None:
+    """Seed one sent-delivery record plus the recipient's conversation reference."""
+    from botbuilder.schema import ConversationReference
+
+    ref = ConversationReference(
+        channel_id="msteams",
+        service_url="https://smba.trafficmanager.net/",
+        user=ChannelAccount(id=f"user-{recipient}"),
+        bot=ChannelAccount(id="bot-id"),
+        conversation=ConversationAccount(id=f"conv-{recipient}", is_group=False),
+    )
+    await channel._sent_store.set(
+        interaction_id,
+        ref,
+        activity_id,
+        recipient,
+        delivery_id=delivery_id,
+        question=question,
+    )
+    await channel._convref_store.set(recipient, ref)
+
+
+def _card_texts(turn_ctx: MagicMock) -> list[str]:
+    """Return the TextBlock texts of the card passed to ``update_activity``."""
+    update = turn_ctx.update_activity.await_args.args[0]
+    body = update.attachments[0].content["body"]
+    return [element["text"] for element in body if element.get("type") == "TextBlock"]
 
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
@@ -400,6 +467,239 @@ def test_config_rejects_bad_app_type_and_missing_tenant(clean_hitl_env) -> None:
         TeamsHitlConfig(app_id="a", app_password="p", app_type="Managed")
     with pytest.raises(ValueError, match="needs a tenant id"):
         TeamsHitlConfig(app_id="a", app_password="p", app_type="SingleTenant")
+
+
+# ── FEAT-995 M2: canonical context across clicked and proactive writes ────────
+
+
+@pytest.mark.asyncio
+async def test_first_response_clicked_and_proactive_cards_share_canonical_context() -> None:
+    """FIRST_RESPONSE: the clicked card and the other recipient's proactive card show the same decider."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_delivery(channel, "itr-fr", "del-a", recipient="a@contoso.com", activity_id="act-a")
+    await _seed_delivery(channel, "itr-fr", "del-b", recipient="b@contoso.com", activity_id="act-b")
+    _seed_canonical_result(
+        channel,
+        "itr-fr",
+        state=PromptState.APPROVED,
+        respondent="Ada Approver",
+        decided_at=datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc),
+    )
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    proactive_texts: list[str] = []
+
+    async def _fake_send(recipient, build_fn):
+        turn_ctx = MagicMock()
+
+        async def _update(activity):
+            body = activity.attachments[0].content["body"]
+            proactive_texts.extend(
+                element["text"] for element in body if element.get("type") == "TextBlock"
+            )
+
+        turn_ctx.update_activity = AsyncMock(side_effect=_update)
+        await build_fn(turn_ctx)
+        return ""
+
+    turn_ctx = _make_click_turn_context(
+        interaction_id="itr-fr",
+        delivery_id="del-a",
+        value="approve",
+        aad_object_id="aad-a",
+        from_name="Ada Approver",
+        reply_to_id="act-a",
+    )
+
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        await channel.on_turn(turn_ctx)
+        updated = await channel.update_interaction(
+            "itr-fr",
+            "b@contoso.com",
+            delivery_id="del-b",
+            state=PromptState.APPROVED,
+            respondent="Ada Approver",
+            decided_at=datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc),
+        )
+
+    assert updated is True
+    clicked_texts = _card_texts(turn_ctx)
+    # Both cards carry the identical canonical context.
+    assert "Decided by Ada Approver" in clicked_texts
+    assert "Decided by Ada Approver" in proactive_texts
+    assert "Decided at 2026-12-08T13:30:00+00:00" in clicked_texts
+    assert "Decided at 2026-12-08T13:30:00+00:00" in proactive_texts
+    # No actions remain on the resolved cards.
+    assert turn_ctx.update_activity.await_args.args[0].attachments[0].content["actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_quorum_collective_cards_omit_opposing_last_clicker() -> None:
+    """QUORUM: every recipient's final card omits individual attribution, including the opposing last clicker's."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    recipients = ["a@contoso.com", "b@contoso.com", "c@contoso.com"]
+    for index, recipient in enumerate(recipients):
+        await _seed_delivery(
+            channel,
+            "itr-quorum",
+            f"del-{index}",
+            recipient=recipient,
+            activity_id=f"act-{index}",
+        )
+    # The manager's collective snapshot: no individual decider.
+    _seed_canonical_result(
+        channel,
+        "itr-quorum",
+        state=PromptState.APPROVED,
+        respondent=None,
+        decided_at=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc),
+    )
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.APPROVED
+
+    await channel.register_response_handler(_callback)
+
+    proactive_cards: dict[str, list[str]] = {}
+
+    async def _fake_send(recipient, build_fn):
+        turn_ctx = MagicMock()
+
+        async def _update(activity):
+            body = activity.attachments[0].content["body"]
+            proactive_cards[activity.id] = [
+                element["text"] for element in body if element.get("type") == "TextBlock"
+            ]
+
+        turn_ctx.update_activity = AsyncMock(side_effect=_update)
+        await build_fn(turn_ctx)
+        return ""
+
+    # The last clicker voted AGAINST the winning value; the card must not name them.
+    turn_ctx = _make_click_turn_context(
+        interaction_id="itr-quorum",
+        delivery_id="del-2",
+        value="reject",
+        aad_object_id="aad-c",
+        from_name="Carla Contrarian",
+        reply_to_id="act-2",
+    )
+
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        await channel.on_turn(turn_ctx)
+        for index, recipient in enumerate(recipients[:2]):
+            updated = await channel.update_interaction(
+                "itr-quorum",
+                recipient,
+                delivery_id=f"del-{index}",
+                state=PromptState.APPROVED,
+                respondent=None,
+                decided_at=datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc),
+            )
+            assert updated is True
+
+    final_cards = {
+        "act-0": proactive_cards["act-0"],
+        "act-1": proactive_cards["act-1"],
+        "act-2": _card_texts(turn_ctx),
+    }
+    for activity_id, texts in final_cards.items():
+        assert not any(text.startswith("Decided by") for text in texts), (
+            f"{activity_id} names an individual decider for a collective outcome: {texts!r}"
+        )
+        assert not any("Carla Contrarian" in text for text in texts)
+        assert "Decided at 2026-12-08T15:00:00+00:00" in texts
+    # No actions remain on the clicked resolved card.
+    assert turn_ctx.update_activity.await_args.args[0].attachments[0].content["actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_clicked_and_proactive_writes_terminal_wins() -> None:
+    """A clicked RECORDED and a proactive terminal write racing one interaction end in the terminal display."""
+    redis = _make_redis()
+    channel = _make_channel(redis=redis)
+    await _seed_delivery(channel, "itr-conc", "del-a", recipient="a@contoso.com", activity_id="act-a")
+
+    gate = asyncio.Event()
+    clicked_inside = asyncio.Event()
+    call_order: list[str] = []
+
+    async def _callback(response: HumanResponse) -> PromptState:
+        return PromptState.RECORDED
+
+    await channel.register_response_handler(_callback)
+
+    turn_ctx = _make_click_turn_context(
+        interaction_id="itr-conc",
+        delivery_id="del-a",
+        value="approve",
+        aad_object_id="aad-a",
+        from_name="Voter One",
+        reply_to_id="act-a",
+    )
+
+    async def _gated_update(activity):
+        clicked_inside.set()
+        await gate.wait()
+        call_order.append("recorded")
+
+    turn_ctx.update_activity = AsyncMock(side_effect=_gated_update)
+
+    proactive_texts: list[str] = []
+
+    async def _fake_send(recipient, build_fn):
+        proactive_ctx = MagicMock()
+
+        async def _update(activity):
+            call_order.append("terminal")
+            body = activity.attachments[0].content["body"]
+            proactive_texts.extend(
+                element["text"] for element in body if element.get("type") == "TextBlock"
+            )
+
+        proactive_ctx.update_activity = AsyncMock(side_effect=_update)
+        await build_fn(proactive_ctx)
+        return ""
+
+    with (
+        patch.object(channel._messenger, "capture_reference", new=AsyncMock()),
+        patch.object(channel._messenger, "send", side_effect=_fake_send),
+    ):
+        clicked = asyncio.create_task(channel.on_turn(turn_ctx))
+        await clicked_inside.wait()
+        # The clicked RECORDED write holds the shared lock, blocked on transport.
+        terminal = asyncio.create_task(
+            channel.update_interaction(
+                "itr-conc",
+                "a@contoso.com",
+                delivery_id="del-a",
+                state=PromptState.APPROVED,
+                respondent="Ada Approver",
+                decided_at=datetime(2026, 12, 8, 13, 30, tzinfo=timezone.utc),
+            )
+        )
+        await asyncio.sleep(0)
+        # The terminal write has NOT happened while the gate is closed.
+        assert call_order == []
+        gate.set()
+        await asyncio.gather(clicked, terminal)
+
+    # Serialized: the clicked write finished first, the terminal write won the display.
+    assert call_order == ["recorded", "terminal"]
+    assert "Decided by Ada Approver" in proactive_texts
+    assert "hitl:teams:sent:itr-conc:del-a" not in redis._store
 
 
 def test_config_keeps_partial_graph_credentials(clean_hitl_env) -> None:
@@ -719,12 +1019,15 @@ async def test_first_response_closes_all_cards() -> None:
         assert "Alice Approver" in rendered
 
     # The in-turn replacement of the clicked card also rendered the approved
-    # state with no actions.
+    # state with no actions. The channel reads the canonical snapshot from its
+    # own result store: without it (this test wires the manager to a separate
+    # Redis) no individual decider is invented.
     clicked_card = in_turn_update.attachments[0].content
     assert clicked_card.get("actions") == []
     rendered_clicked = str(clicked_card)
     assert "Approved" in rendered_clicked
-    assert "Alice Approver" in rendered_clicked
+    assert "Decided by" not in rendered_clicked
+    assert "Decided at" in rendered_clicked
 
     # Both per-delivery records are gone after the terminal state. Assert on the
     # raw per-delivery keys: SentActivityStore.get falls back to the legacy

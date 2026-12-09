@@ -74,6 +74,7 @@ DEFAULT_TEXTS: Dict[str, str] = {
     "state_cancelled": "Cancelled",
     "decided_by": "Decided by {respondent}",
     "decided_at": "Decided at {when}",
+    "reason_withdrawn": "withdrawn",
     "disabled": "This request is no longer active ({reason}).",
     "reply_recorded": "Response recorded.",
     "reply_not_recorded": "Response not recorded.",
@@ -209,6 +210,11 @@ class TeamsCardRenderer:
     ) -> Dict[str, Any]:
         """Render a closed prompt with no available actions.
 
+        Decision metadata (``decided_by`` / ``decided_at``) is rendered only
+        for actual decision states (APPROVED, REJECTED, COMPLETED); Expired,
+        Cancelled, Escalated and Recorded cards omit both lines even when a
+        caller supplies them.
+
         Args:
             interaction_id: ID of the resolved interaction.
             state: State shown as the resolved-card headline.
@@ -229,13 +235,14 @@ class TeamsCardRenderer:
                 weight="Bolder",
             )
         )
-        if respondent is not None:
-            elements.append(TextBlock(text=self.text("decided_by").format(respondent=respondent)))
-        if decided_at is not None:
-            if decided_at.tzinfo is None:
-                decided_at = decided_at.replace(tzinfo=timezone.utc)
-            when = decided_at.astimezone(timezone.utc).isoformat()
-            elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
+        if state in (PromptState.APPROVED, PromptState.REJECTED, PromptState.COMPLETED):
+            if respondent is not None:
+                elements.append(TextBlock(text=self.text("decided_by").format(respondent=respondent)))
+            if decided_at is not None:
+                if decided_at.tzinfo is None:
+                    decided_at = decided_at.replace(tzinfo=timezone.utc)
+                when = decided_at.astimezone(timezone.utc).isoformat()
+                elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
         elements.append(
             TextBlock(
                 text=f"ID: {interaction_id}",
