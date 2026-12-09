@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -93,8 +93,9 @@
       "parallelism_notes": "No dependency: CompanySelection/CompanyArguments in agents/ontology_agent_support/models.py, the _select_operation prompt in agents/ontology_agent.py and the two ontology test files; touches no routing code.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6298-ontology-selection-robustness.md"
+      "completed_at": "2026-12-09T19:13:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6298-ontology-selection-robustness.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6299",
