@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-996
 **Date**: 2026-12-09
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 2.4.0
 
 ---
@@ -72,7 +72,9 @@ Source: GitHub issue #2320 (jelitox) and its follow-up; brainstorm
 
 ### Non-Goals (explicitly out of scope)
 - The external web frontend that renders `hitl:question`. It is not in this repository; this feature only
-  extends the payload and the response body.
+  extends the payload and the response body. Once FEAT-996 merges, an issue is opened for the consumer /
+  frontend team (jelitox) with the contract (payload fields, `comment` in the body, 422 `comment_required`),
+  and they build the UI (§8 Q2).
 - Putting the comment inside the decision value (`{"decision", "comment"}` as `value`). The brainstorm
   rejected this (Option B): it breaks `HumanResponse._check_value_shape`, consensus counting, and every
   `value is True` consumer.
@@ -92,7 +94,7 @@ Source: GitHub issue #2320 (jelitox) and its follow-up; brainstorm
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:ffea16f3c7f3a7c4810da8b5ed61244f6bc84dc068374dfd780c75dca20abfed evaluation_digest=sha256:81b3937a08991a2ae8a4ca350428cb7f42b76c4cf80a32b328748afe08638be3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a00fc57c84770849a66cd17ecb566985496f3be78c18a39abfcb418187cc0d76 evaluation_digest=sha256:44b748aae8ee30d745f2f7a9908b46d0fa0bb8965b728697cedf2af6dba56183 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -135,7 +137,9 @@ The comment is a **first-class field next to the decision, never inside it** (br
 
 **Decision**
 - The `hitl.tier.decided` `HitlTierEvent` carries:
-  - `comment` and `comment_missing`: from the deciding (last) response;
+  - `comment` and `comment_missing`: from the **deciding response**, which is the same response whose
+    respondent the event reports in `respondent` and the cards show in "Decided by". Today that is the last
+    response. FEAT-995 is changing how the decider is picked, and the comment follows whatever it picks;
   - `comments`: one `ResponseComment` per accumulated vote (respondent, value, comment, comment_missing).
 - `_build_user_decision_message` appends ` Motivo: <comment>` when `notify_comment` is set and a comment
   exists. A tier override (`approved_message` / `rejected_message`) that contains `{comment}` gets it
@@ -181,7 +185,8 @@ The comment is a **first-class field next to the decision, never inside it** (br
   - `soft`: the tap records the decision as today. If the requirement is not `none`, the bot then sends a
     ForceReply reason prompt with a *Skip* button, and the reply goes to `attach_comment`.
   - `strict` + `required`: the tap holds the decision, and decision plus reason are submitted together
-    when the reply arrives. *Provisional: see §8 Q1.*
+    when the reply arrives (§8 Q1). If the process restarts first, the held decision is lost and the
+    interaction falls to its timeout.
 - **CLI**: a `Prompt.ask` for the comment after the decision when the requirement is not `none`. In strict
   mode it re-prompts until non-empty.
 
@@ -364,7 +369,8 @@ Totals: 9 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   class HitlTierEvent(BaseModel):  # verified: events.py:159
       comment: Optional[str] = None
-      """approved/rejected: the deciding (last) response's comment; commented: the amended comment."""
+      """approved/rejected: the comment of the response whose respondent this event reports (the decider);
+      commented: the amended comment."""
       comment_missing: bool = False
       comments: List[ResponseComment] = Field(default_factory=list)
       """approved/rejected: every accumulated vote; commented: the amended vote only."""
@@ -410,8 +416,9 @@ Totals: 9 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       async def _update_prompts(self, interaction_id: str, state: PromptState, *, tier_level: Optional[int] = None,
                                 respondent: Optional[str] = None, decided_at: Optional[datetime] = None,
                                 comment: Optional[str] = None) -> None:  # verified: manager.py:461
-          """Passes comment= to channel.update_interaction(...). _persist_result (manager.py:436) passes the
-          last response's comment."""
+          """Passes comment= to channel.update_interaction(...). _persist_result (manager.py:436) passes the comment of the
+          same response it names as respondent ("Decided by"); after FEAT-995, whichever response that fix
+          selects."""
 
       async def attach_comment(self, interaction_id: str, respondent: str, response_id: str, comment: str) -> bool:
           """Attach a late comment to respondent's recorded decision (G7).
@@ -433,7 +440,7 @@ Totals: 9 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       async def startup(self) -> None:  # verified: manager.py:1171 — adds
           """... await channel.register_comment_handler(self.attach_comment) after register_cancel_handler."""
   ```
-  The decided emit (`manager.py:2036`) adds `comment=`, `comment_missing=` (deciding response) and
+  The decided emit (`manager.py:2036`) adds `comment=`, `comment_missing=` (from the response behind the event's `respondent`) and
   `comments=[ResponseComment(...) for r in result.responses]`. The notice call (`manager.py:2049`) passes
   the deciding response's comment.
 
@@ -547,6 +554,12 @@ Totals: 9 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```python
   # telegram.py  (modifies)
   class TelegramHumanChannel(HumanChannel):  # verified: telegram.py:58
+      # English defaults that can be overridden as class attributes, like render_reject_button
+      # (telegram.py:80). Issue #2319 later moves them into its locale catalog (§8 Q3).
+      comment_prompt_required: str = "✍️ Please reply with the reason for your decision."
+      comment_prompt_optional: str = "✍️ Reply with a comment, or tap Skip."
+      comment_skip_label: str = "Skip"
+      comment_recorded_ack: str = "✅ Comment recorded."
       _awaiting_comment: Dict[int, "_PendingComment"]   # beside _awaiting_text, verified: telegram.py:114
       _comment_callback: Optional[CommentCallback]
 
@@ -717,8 +730,8 @@ def approval_interaction():
       never refused.
 - [ ] **AC8**: Response lifecycle events carry `details.comment` under the new allowlisted key. `reason`
       is not used for human comments.
-- [ ] **AC9**: The decided `HitlTierEvent` carries `comment` and `comment_missing` from the deciding vote,
-      and `comments` for every accumulated vote.
+- [ ] **AC9**: The decided `HitlTierEvent` carries `comment` and `comment_missing` from the response behind the
+      event's `respondent` (the decider), and `comments` for every accumulated vote.
 - [ ] **AC10**: The originator notice appends ` Motivo: <comment>` by default, omits it with
       `notify_comment=False`, and substitutes `{comment}` in tier overrides.
 - [ ] **AC11**: `attach_comment` records `hitl.response.commented` evidence and emits a `commented` tier
@@ -739,7 +752,7 @@ def approval_interaction():
 - [ ] **AC18**: The Teams channel reads `reject_comment` → `comment`. On `HitlCommentRequired` it replies
       `reply_comment_required` and does not touch the card.
 - [ ] **AC19**: Resolved Teams cards (clicked and synced) show "Reason: …", cut for display at 500
-      characters.
+      characters. The comment shown belongs to the response named in "Decided by".
 - [ ] **AC20**: Telegram soft mode: the tap records the decision; a reason prompt with Skip follows when the
       requirement is not none; the reply is attached via the comment handler.
 - [ ] **AC21**: Telegram strict + required: nothing is submitted until the reason arrives, then decision and
@@ -755,6 +768,9 @@ def approval_interaction():
 - [ ] **AC27**: The documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] **AC28**: No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7
       External Dependencies (the §3 Necessity Ladder holds).
+- [ ] **AC29**: Every new user-facing string is an English default that can be overridden without code
+      changes: Teams through `DEFAULT_TEXTS` / `TeamsCardRenderer(texts=…)`, Telegram through the
+      `comment_*` class attributes.
 
 ---
 
@@ -922,7 +938,8 @@ DEFAULT_ADAPTIVE_CARD_VERSION = config.get("ADAPTIVE_CARD_VERSION") or "1.4"   #
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `64825e5482`
+Verified against: `64825e5482`. The `manager.py`, `hitl_cards.py` and `teams.py` rows must be
+re-verified after FEAT-995 merges (§8 Q4).
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -967,6 +984,7 @@ Verified against: `64825e5482`
 | `packages/ai-parrot-integrations/src/parrot/human/channels/teams.py` | MODIFY | `            verdict = await self._response_callback(human_response)` | `teams.py:365` | 1 |
 | `packages/ai-parrot-integrations/src/parrot/human/channels/teams.py` | MODIFY | `    async def _update_clicked_card(` | `teams.py:404` | 1 |
 | `packages/ai-parrot-integrations/src/parrot/human/channels/teams.py` | MODIFY | `    async def update_interaction(` | `teams.py:738` | 1 |
+| `packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py` | MODIFY | `    render_reject_button = True` (add the `comment_*` class attributes after it) | `telegram.py:80` | 1 |
 | `packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py` | MODIFY | `        self._awaiting_delivery: Dict[int, Optional[str]] = {}` | `telegram.py:115` | 1 |
 | `packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py` | MODIFY | `    async def register_response_handler(` | `telegram.py:196` | 1 |
 | `packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py` | MODIFY | `    async def send_notification(self, recipient: str, message: str) -> bool:` | `telegram.py:259` | 1 |
@@ -997,8 +1015,10 @@ Verified against: `64825e5482`
   `TierEventKind` / `HitlEventName` are declared.
 - Detail evidence goes only through `_ALLOWED_DETAIL_KEYS`, never through `metadata`, because
   `_FORBIDDEN_DETAIL_KEYS` rejects `metadata`.
-- New strings live in `DEFAULT_TEXTS` so `TeamsCardRenderer(texts=…)` overrides localize them (issue
-  #2319).
+- New strings are English defaults that can be overridden: Teams keys in `DEFAULT_TEXTS` (overridden
+  through `TeamsCardRenderer(texts=…)`), and Telegram `comment_*` class attributes (the
+  `render_reject_button` pattern). Issue #2319 later moves them into its en/es catalog; FEAT-996 does not
+  wait for it (§8 Q3).
 - Channel callbacks follow the `register_cancel_handler` pattern: a default no-op in the base class, and
   overrides store the callback.
 - Deterministic event ids (`uuid5`) make the amendment idempotent, the same way `_response_event_id`
@@ -1007,10 +1027,16 @@ Verified against: `64825e5482`
   the existing prompts.
 
 ### Known Risks / Gotchas
-- **Shared-code collision (FEAT-995 `human-manager-fixes`)**: a parallel session reserved FEAT-995 on
-  2026-12-08 and has no spec yet. The open ledger issues in this area touch `_update_prompts`,
-  `_prompt_state_for` and Teams `render_resolved`. Rebase onto it before M2/M5, or land first and tell
-  them.
+- **Dependency on FEAT-995 (`human-manager-fixes`)**: an `/sdd-fix` group already claimed by another
+  worker. Its issues:
+  - TimeoutAction.DEFAULT cards;
+  - "Decided by/at" lines on cards that were not decided;
+  - "Decided by" naming a voter who voted against the outcome;
+  - unordered prompt-update passes;
+  - withdrawn-card text.
+  It edits `_persist_result` (`manager.py:436`), `_update_prompts`, and `render_resolved` /
+  `render_disabled`: the same anchors as M2 and M5. Decision (§8 Q4): M2 and M5 start only once FEAT-995
+  is in `dev`, and `/sdd-task` re-verifies their Edit Sites rows against that `dev`.
 - **Teams ShowCard input gathering**: a submit inside a `ShowCard` also sends the parent card's inputs.
   That is why the ids differ (`comment` vs `reject_comment`) and the parser prefers `reject_comment`.
 - **Old Teams clients** that ignore `isRequired`: soft mode records `comment_missing`, and strict mode
@@ -1023,8 +1049,8 @@ Verified against: `64825e5482`
   can make the send fail. M6 retries once in plain text.
 - **Escalate sentinel** with a comment: the comment is ignored in v1 and the sentinel is never refused
   (Non-Goal).
-- **Consensus**: resolved cards and the notice show the **deciding** comment. All votes are in `comments`
-  and the journal.
+- **Consensus**: resolved cards and the notice show the **deciding** comment, meaning the comment of the
+  response named as the decider. All votes are in `comments` and the journal.
 - **The amendment is evidence-only**: `get_result()` does not show an amended comment. Consumers read
   `on_event` (`commented`) or the journal.
 - **LLM-facing text**: the comment is untrusted human text. `HumanTool` returns it as a data field;
@@ -1085,7 +1111,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:ffea16f3c7f3a7c4810da8b5ed61244f6bc84dc068374dfd780c75dca20abfed evaluation_digest=sha256:81b3937a08991a2ae8a4ca350428cb7f42b76c4cf80a32b328748afe08638be3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a00fc57c84770849a66cd17ecb566985496f3be78c18a39abfcb418187cc0d76 evaluation_digest=sha256:44b748aae8ee30d745f2f7a9908b46d0fa0bb8965b728697cedf2af6dba56183 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1137,10 +1163,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:81b3937a08991a2ae8a4ca350428cb7f42b76c4cf80a32b328748afe08638be3",
+  "evaluation_digest": "sha256:44b748aae8ee30d745f2f7a9908b46d0fa0bb8965b728697cedf2af6dba56183",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:ffea16f3c7f3a7c4810da8b5ed61244f6bc84dc068374dfd780c75dca20abfed",
+  "input_digest": "sha256:a00fc57c84770849a66cd17ecb566985496f3be78c18a39abfcb418187cc0d76",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1165,16 +1191,18 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1**: In Telegram with `comment_enforcement=strict`, "record now, add the reason afterwards"
-      cannot refuse a comment-less decision. This spec provisionally implements the proposed default:
-      strict holds the decision until the reason arrives, with no amendment. The spec-time answer was
-      empty, so confirm or change it before M6 starts. *Owner: Jesus Lara*
-- [ ] **Q2**: Who implements the comment input in the external web frontend for the new `hitl:question`
-      fields, and when? *Owner: jelitox / frontend team*
-- [ ] **Q3**: Coordination with issue #2319 (localization): the new `DEFAULT_TEXTS` keys and the Telegram
-      prompt / Skip strings need translations. *Owner: Jesus Lara*
-- [ ] **Q4**: FEAT-995 (`human-manager-fixes`) scope overlap with M2/M5. Decide the landing order once
-      its spec exists. *Owner: Jesus Lara*
+- [x] **Q1** Telegram with `comment_enforcement=strict`. *Resolved (Jesus Lara, 2026-12-09)*: hold the
+      decision. The tap records nothing; decision and reason are submitted together when the reply
+      arrives; there is no amendment. A held decision lost to a restart falls to the interaction timeout.
+- [x] **Q2** Web frontend owner. *Resolved (Jesus Lara, 2026-12-09)*: the consumer builds it after the
+      merge. FEAT-996 delivers the backend and the documented payload, and an issue with the contract is
+      opened for jelitox / the frontend team once FEAT-996 merges.
+- [x] **Q3** Coordination with issue #2319. *Resolved (Jesus Lara, 2026-12-09)*: English defaults that
+      can be overridden now (Teams `DEFAULT_TEXTS`, Telegram `comment_*` class attributes). #2319 moves
+      them into its locale catalog later; FEAT-996 does not wait for it.
+- [x] **Q4** FEAT-995 overlap. *Resolved (Jesus Lara, 2026-12-09)*: FEAT-996 waits. M2 and M5 start
+      once FEAT-995 is in `dev`, and the deciding comment follows the decider FEAT-995 selects. M1, M3,
+      M4, M6, M7 and M8 can start immediately.
 - [x] Flow type / base branch. *Resolved in brainstorm*: feature → dev
 - [x] Comment modes. *Resolved in brainstorm*: `none | optional | required_on_reject | required`
 - [x] Channels in scope. *Resolved in brainstorm*: Teams + Web + Telegram + CLI
@@ -1259,9 +1287,10 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   `hitl_cards.py` and `teams.py` to M5; `telegram.py` to M6; `web.py` and `web_hitl.py` to M7; `cli.py` to
   M8. Each test file also belongs to one module.
 - **Exclusive resources**: none (no lockfile, migration or extension rebuild).
-- **Cross-feature dependencies**: FEAT-993 (`hitl-update-adaptive-cards`) is merged in `dev`. FEAT-995
-  (`human-manager-fixes`) is reserved with no spec yet and may touch `manager.py` / `hitl_cards.py`; see §7
-  and §8 Q4.
+- **Cross-feature dependencies**: FEAT-993 (`hitl-update-adaptive-cards`) is merged in `dev`.
+  **FEAT-995 (`human-manager-fixes`) must be in `dev` before M2 and M5 start** (§7, §8 Q4). M1, M3, M4,
+  M6, M7 and M8 do not touch its files and can start immediately. M2 and M5 then wait on both
+  M1 / M3 and FEAT-995.
 
 ---
 
@@ -1270,3 +1299,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-09 | Jesus Lara (with Claude Code) | Initial draft from the reject-reason-adaptive-card brainstorm (issue #2320) |
+| 0.2 | 2026-12-09 | Jesus Lara (with Claude Code) | Q1–Q4 resolved (Telegram strict holds the decision; consumer builds the web UI; English overridable strings now, #2319 later; M2/M5 wait for FEAT-995); AC29 added; status approved |
