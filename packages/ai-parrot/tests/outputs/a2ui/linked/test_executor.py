@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -11,11 +13,21 @@ import pytest
 
 from parrot.auth.permission import build_principal_context
 from parrot.outputs.a2ui.linked import Join, JoinKey, LinkedDataSource, Select, SourceRequest, TransformSpec
+from parrot.outputs.a2ui.linked.conditions import derive_conditions
 from parrot.outputs.a2ui.linked.executor import ERROR_STATUS, PROBE_FETCH_ROWS, execute_sources, map_query_error
 from parrot.outputs.a2ui.linked.models import DerivedDataSource, Pivot
 from parrot.tools.dataset_manager.sources import query_slug as qsmod
 
 pytestmark = pytest.mark.asyncio
+
+FETCH_LIMIT_CASES: list[dict[str, Any]] = json.loads(
+    (
+        Path(sys.modules[derive_conditions.__module__].__file__ or "").parent
+        / "contract"
+        / "fixtures"
+        / "fetch_limits.json"
+    ).read_text(encoding="utf-8")
+)["cases"]
 
 
 @pytest.fixture(autouse=True)
@@ -105,6 +117,35 @@ async def test_execute_sources_querylimit_bound(fake_qs, linked_source):
 
     _, conditions, _ = fake_qs.single_calls[0]
     assert conditions["querylimit"] == 25
+
+
+@pytest.mark.parametrize("case", FETCH_LIMIT_CASES, ids=[case["name"] for case in FETCH_LIMIT_CASES])
+async def test_execute_sources_fetch_limit_parity(
+    fake_qs: _Recorder,
+    linked_source: LinkedDataSource,
+    case: dict[str, Any],
+) -> None:
+    """Shared limit cases reach QuerySource without mutating the source contract."""
+    request = SourceRequest.model_validate(case["request"])
+    canonical_conditions = derive_conditions(request, locked={})
+    source_conditions = {**canonical_conditions, "querylimit": 9999}
+    source = linked_source.model_copy(update={"request": request, "conditions": source_conditions})
+    request_snapshot = request.model_dump(mode="json")
+    conditions_snapshot = source_conditions.copy()
+    fake_qs.registry[source.slug] = pd.DataFrame({"a": [1]})
+
+    await execute_sources({"activity": source}, max_fetch_rows=case["max_fetch_rows"])
+
+    _, outgoing_conditions, _ = fake_qs.single_calls[0]
+    expected: dict[str, Any] = case["expected"]
+    assert outgoing_conditions == expected
+    assert "limit" not in outgoing_conditions
+    if "_offset" in expected:
+        assert outgoing_conditions["_offset"] == expected["_offset"]
+    else:
+        assert "_offset" not in outgoing_conditions
+    assert request.model_dump(mode="json") == request_snapshot
+    assert source.conditions == conditions_snapshot
 
 
 async def test_execute_sources_locked_override_ignored(fake_qs, linked_source):
@@ -299,7 +340,9 @@ def _derived_view(from_: str, key: str, ops: list[dict]) -> DerivedDataSource:
 async def test_probe_derived_view_is_validated_over_the_probed_parent(fake_qs, linked_source):
     """Under probe the parent is fetched once with one row and the derived view is computed from that row."""
     fake_qs.registry[linked_source.slug] = pd.DataFrame({"program": ["x"], "visits": [3]})
-    view = _derived_view("activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}])
+    view = _derived_view(
+        "activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}]
+    )
 
     outcome = await execute_sources({"activity": linked_source, "by_program": view}, probe=True)
 
@@ -328,7 +371,9 @@ async def test_probe_empty_parent_leaves_the_derived_view_unvalidated(fake_qs, l
     from querysource.exceptions import DataNotFound
 
     fake_qs.registry[linked_source.slug] = DataNotFound("no rows")
-    view = _derived_view("activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}])
+    view = _derived_view(
+        "activity", "by_program", [{"op": "group_by", "by": ["program"], "aggregate": {"visits": "sum"}}]
+    )
 
     outcome = await execute_sources({"activity": linked_source, "by_program": view}, probe=True)
 

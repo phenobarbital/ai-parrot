@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-994 — Linked-source requested-limit parity
 **Spec**: `sdd/specs/fixgroup-df1fd460df18.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6258
@@ -132,3 +132,17 @@ Use the feature worktree, preserve other agents' edits, and follow sdd-start fin
 with exact commit evidence. Save logs under the main checkout's artifacts/logs/FEAT-994/.
 Claim actor: agent:sdd-fix:16e7746d. Original issue.files is empty: sdd-done must not fabricate
 file evidence or silently close it; report any unresolved closeout limitation to the owner.
+
+## Completion Note
+
+- Task: TASK-6259
+- Feature: fixgroup-df1fd460df18
+- Implementation SHA: 03fc892a03d8f7c15578c95487daca08c9169949
+- Closed at (UTC): 2026-12-08T23:13:08+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 194.8s · Tokens: 1470944/8513 |

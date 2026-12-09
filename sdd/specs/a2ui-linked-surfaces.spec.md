@@ -300,9 +300,10 @@ LinkedSources = RootModel[dict[str, LinkedDataSource]]   # the value of extensio
 ```python
 # parrot/outputs/a2ui/linked/conditions.py (new) — pure, fixture-pinned (S5)
 def derive_conditions(request: SourceRequest, *, locked: Mapping[str, Any]) -> dict[str, Any]:
-    """placeholders ∪ locked (locked wins) + filter entries + fields/ordering/grouping/limit/offset in the QuerySource
-    dialect; deterministic key order; never adds querylimit/refresh. Every executor re-implements this from
-    contract/fixtures/conditions/*.json."""
+    """placeholders ∪ locked (locked wins) + filter entries + fields/ordering/grouping in the QuerySource
+    dialect, with offset mapped to `_offset`; deterministic key order; never adds querylimit/refresh and never
+    emits `limit` (request.limit stays on SourceRequest and is applied at fetch time). Every executor
+    re-implements this from contract/fixtures/conditions/*.json."""
 
 # parrot/outputs/a2ui/linked/executor.py (new)
 class SourceOutcome(BaseModel):
@@ -336,7 +337,7 @@ from parrot_tools.querysource import QuerysourceToolkit                # gains b
 | M2: DSL executor (pandas) | yes | `apply_transform(frame, spec, *, frames)`; pure; `TransformError(source_key, op_index, message)`; semantics fixed in §7 | — |
 | M3: Surface-level validation + origin gate | yes | pass appended to `validate_envelope` after the component loop; codes `DATA_SOURCES_NOT_ALLOWED_FOR_LLM`, `DATA_SOURCE_INVALID`, `TRANSFORM_REF_UNKNOWN`; issues collected, raised together as today | — |
 | M4: Builders | yes | `build_surface(..., surface_metadata=None)`; `build_linked_surface(...)` signature fixed below; axis validation rules in §7 | — |
-| M5: Python executor + `LinkedSurfaceService` | yes | `execute_sources(...)` and service contracts below; `querylimit = max_fetch_rows`; `to_thread` for pandas; fail-closed guard rule; `TenantError` mapping table in §7 | — |
+| M5: Python executor + `LinkedSurfaceService` | yes | `execute_sources(...)` and service contracts below; `querylimit = min(request.limit or max_fetch_rows, max_fetch_rows)`; `to_thread` for pandas; fail-closed guard rule; `TenantError` mapping table in §7 | — |
 | M6: `QuerySlugSource` tenant pass-through | yes | keyword-only `tenant`, `is_multiquery`; `MultiQS` via `_get_multiqs()` mirror of `_get_qs()` | — |
 | M7: FEAT-558 toolkit changes | yes (resolved 2026-09-25) | `SlugCatalog` obtains the repository via the `QuerySource()` singleton accessor `get_definition_repository()` (`interfaces/connections.py:439-454`) — connection ownership stays inside querysource; `TenantQueryHandler._prepare` (`handlers/tenant.py:198-212`) is the reference read-once pattern, and the loaded definition MAY be forwarded as `QS/MultiQS(definition=)` to skip the second lookup | — |
 | M8: ui_surfaces integration | yes | all four call sites delegate to `LinkedSurfaceService`; recipe-first dispatch; `refreshable` rule; `update_envelope(expected_updated_at=)` → 409 | — |
@@ -456,8 +457,9 @@ from parrot_tools.querysource import QuerysourceToolkit                # gains b
                             pctx: "PermissionContext | None" = None, guard: "Any | None" = None,
                             max_snapshot_rows: int | None = None, max_fetch_rows: int = 5000) -> ExecutionOutcome:
       """For each source (join/union dependencies first): conditions = derive_conditions(request, locked) merged with
-      overrides (locked keys ignored → ignored_params) + {'querylimit': max_fetch_rows} (S8: QuerySource caps the fetch
-      itself); principal = to_qs_principal(pctx) when pctx is not None (mapped ONCE, channel='ui_surfaces'); fetch via
+      overrides (locked keys ignored → ignored_params) + {'querylimit': min(request.limit or max_fetch_rows, max_fetch_rows)}
+      (S8: a missing/null/zero request.limit selects the cap, a smaller positive limit wins, a larger one clamps;
+      QuerySource caps the fetch itself); principal = to_qs_principal(pctx) when pctx is not None (mapped ONCE, channel='ui_surfaces'); fetch via
       QuerySlugSource(slug, tenant=source.tenant, is_multiquery=source.is_multiquery,
       multi_output=source.multi_output, principal=principal) wrapped in AuthorizingDataSource when guard is given
       (sources/authorizing.py:41); apply_transform runs in asyncio.to_thread (S8); records. A failing source yields
@@ -706,7 +708,7 @@ from parrot_tools.querysource import QuerysourceToolkit                # gains b
 | `test_derive_conditions_golden[<fixture>]` / `test_toolkit_build_conditions_matches_derive` | M1/M7 | `contract/fixtures/conditions/*.json`; `build_conditions(...)` minus `querylimit`/`refresh` equals `derive_conditions` (S5) |
 | `test_validate_linked_conditions_mismatch` | M3 | `conditions ≠ derive_conditions(request)` → `DATA_SOURCE_INVALID` (S5) |
 | `test_build_linked_surface_no_snapshot_bakes` | M4 | `snapshot=False` → `dataModel[key] == {"rows": []}`, `bake_envelope` succeeds, `snapshot_at is None` (S9) |
-| `test_execute_sources_querylimit_bound` / `test_query_slug_source_closes_qs` / `test_apply_transform_off_loop` | M5/M6 | `querylimit == max_fetch_rows` in conditions; fake `QS.close` awaited in `finally`; `to_thread` used (S8) |
+| `test_execute_sources_querylimit_bound` / `test_query_slug_source_closes_qs` / `test_apply_transform_off_loop` | M5/M6 | `querylimit == min(request.limit or max_fetch_rows, max_fetch_rows)` in conditions (shared `fetch_limits.json` cases); fake `QS.close` awaited in `finally`; `to_thread` used (S8) |
 | `test_multiquery_output_selection` / `test_multiquery_single_frame` / `test_multiquery_empty_frame` | M6 | `multi_output` picks the frame; `'result'`/single fallback; empty → `rows: []` (S4) |
 | `test_persist_validates_envelope` / `test_persist_requires_guard_fail_closed` / `test_persist_owner_slug_execute_denied` | M5/M8 | `validate_for_persistence` runs `validate_envelope(origin=TOOL)`; no guard → `LinkedGuardRequired` (403); owner denied on one `(tenant, slug)` → 403, nothing persisted (S2) |
 | `test_refresh_conflict_409` / `test_update_envelope_expected_updated_at` | M8 | stale `expected_updated_at` → `False` → 409 with newer `snapshot_at` (S11) |
@@ -783,7 +785,7 @@ def manifest_file(tmp_path, monkeypatch):  # signed manifest with group_by_day@1
 - [ ] AC14 **Persistence boundary (S2)**: every save path (`_pin_save`, `PublishSurfaceTool`, `publish_surface`) runs `LinkedSurfaceService.validate_for_persistence` — `validate_envelope(origin=TOOL)` plus, for linked envelopes, a **configured** data-plane guard asserting the owner's `slug:execute` on every `(tenant, slug)`; no guard ⇒ 403 `LinkedGuardRequired` (fail closed); a denied source ⇒ 403 and nothing persisted.
 - [ ] AC15 **Concurrency (S11)**: `store.update_envelope(..., expected_updated_at=)` is conditional; a refresh that lost the race answers 409 with the newer `snapshot_at`; no stale snapshot ever overwrites a newer one.
 - [ ] AC16 **No-snapshot contract (S9)**: a `snapshot=False` envelope always carries `dataModel[key] = {"rows": []}`; `bake_envelope` succeeds; JSON/HTML/chat renderers show a loading state while `snapshot_at` is null; persisted surfaces never lack a snapshot (AC8).
-- [ ] AC17 **Bounded fetch (S8)**: every executor lane sends `querylimit = max_fetch_rows` (default 5000); `QuerySlugSource.fetch` closes its `QS`/`MultiQS` in `finally`; `apply_transform` runs off the event loop; `TransformRef.name` is an opaque `name@version` id (S6) and `multi_output` selects the MultiQuery frame (S4).
+- [ ] AC17 **Bounded fetch (S8)**: every executor lane sends `querylimit = min(request.limit or max_fetch_rows, max_fetch_rows)` (cap default 5000; a missing/null/zero `request.limit` selects the cap, a smaller positive limit wins, a larger one clamps); `QuerySlugSource.fetch` closes its `QS`/`MultiQS` in `finally`; `apply_transform` runs off the event loop; `TransformRef.name` is an opaque `name@version` id (S6) and `multi_output` selects the MultiQuery frame (S4).
 - [ ] AC18 **In-process PBAC (FEAT-150)**: every owner-context lane (`_pin_save` snapshot, `PublishSurfaceTool`, `publish_surface`, `_refresh`, scheduled delivery) passes `principal=to_qs_principal(owner_pctx)` to `QS`/`MultiQS`; `QueryAccessDenied` maps to 404 `query_not_found` (renderer notice stays "unavailable", never "denied"); `pctx=None` (agent-tool lane) keeps today's trusted-service path; the `AuthorizingDataSource` guard (AC14) remains mandatory regardless — principal is additive, not a replacement.
 
 ---
@@ -1063,7 +1065,7 @@ Verified against: `bc296148e` (2026-09-24). `/sdd-task` MUST re-run the `grep -c
 - Row records are `orient="records"`; dates serialize ISO-8601; numeric dtypes preserved; a Python `TransformError` ↔ a TS thrown `TransformError` with the same `(source_key, op_index)`.
 
 ### `derive_conditions` rules (M1; binding for every executor; fixtures are the contract)
-- Output keys in this order: placeholders (request order) with `locked` values overriding same-named keys; then `filter` entries verbatim (dialect grammar, `dialect.py:165` `build_conditions` semantics); then `fields`, `ordering`, `grouping` only when non-empty; then `limit` and `offset` mapped to the same dialect keys `build_conditions` uses for them. `querylimit` (the lane-time fetch cap) and `refresh` are never emitted by `derive_conditions`. The toolkit's test pins `build_conditions(...) − {querylimit, refresh} == derive_conditions(...)`; the exact key names are fixed by the first conditions fixture, not by prose.
+- Output keys in this order: placeholders (request order) with `locked` values overriding same-named keys; then `filter` entries verbatim (dialect grammar, `dialect.py:165` `build_conditions` semantics); then `fields`, `ordering`, `grouping` only when non-empty; then `offset` mapped to `_offset` (omitted when absent or zero). `request.limit` is never mapped: it stays on `SourceRequest` and is applied at fetch time as `querylimit = min(request.limit or cap, cap)` — a missing, null or zero limit selects the cap (default 5000), a smaller positive limit wins, a larger limit is clamped. `querylimit` (the lane-time fetch cap) and `refresh` are never emitted by `derive_conditions`. The toolkit's test pins `build_conditions(...) − {querylimit, refresh} == derive_conditions(...)`; the exact key names are fixed by the first conditions fixture, not by prose. The requested-limit/offset precedence of every fetch lane is pinned by the shared fixture `contract/fixtures/fetch_limits.json` (absent/null/zero/smaller/equal/larger limits; omitted, zero and nonzero offsets).
 
 ### Axis validation (M4)
 - `Chart.x` must name a column; each `Chart.y[*]` a numeric column (int/float/bool → numeric; datetime allowed for `x` only); `DataTable.columns[*].key` must name a column; `KPICard.value` bound to `/<key>/rows/0/<col>` must name a column. Violations raise `ValueError("<prop> '<column>' not in source '<key>' columns [...]")`.
@@ -1073,7 +1075,7 @@ Verified against: `bc296148e` (2026-09-24). `/sdd-task` MUST re-run the `grep -c
 - **In-process PBAC is opt-in and can silently no-op** (FEAT-150): without `principal=`, in-process QuerySource still runs zero PBAC on trusted-service credentials; with it, PBAC runs — but when QuerySource's PBAC bootstrap is absent it degrades to a no-op with one warning per process. That is why ai-parrot's guard (`AuthorizingDataSource` / `LinkedSurfaceService`) stays MANDATORY and fail-closed (AC14) — the principal is defense in depth, never the only gate. Share-token viewers still see owner snapshots (FEAT-492). State all of this in `docs/outputs/a2ui-linked-surfaces.md`.
 - **Hand-crafted descriptor + trusted-service execution = exfiltration (S2)**: today every save path only runs `CreateSurface.model_validate`; a user could persist a descriptor for any `(tenant, slug)` and have the server fetch it at save time. `LinkedSurfaceService.validate_for_persistence` is therefore mandatory on all four call sites and **fails closed** without a guard (`LinkedGuardRequired` → 403) — deliberately unlike `RecipeRunner`'s fail-open on falsy `pctx` (`runner.py:262-264`).
 - **Concurrent refresh writers (S11)**: renderer interval + manual + server refresh can race; `update_envelope` is unconditional today. Refresh persists with `expected_updated_at`; losers get 409.
-- **Unbounded fetch before pandas (S8)**: the 500-row cap is a *snapshot* cap; the fetch itself is bounded by `querylimit = max_fetch_rows` (5000) on every lane, transforms run in `asyncio.to_thread`, and every `QS`/`MultiQS` is closed in `finally`.
+- **Unbounded fetch before pandas (S8)**: the 500-row cap is a *snapshot* cap; the fetch itself is bounded by `querylimit = min(request.limit or max_fetch_rows, max_fetch_rows)` (cap 5000) on every lane — a missing/null/zero `request.limit` selects the cap, a smaller positive limit wins, a larger one clamps — transforms run in `asyncio.to_thread`, and every `QS`/`MultiQS` is closed in `finally`.
 - **`ref` modules execute JavaScript in the host page (S6)**: SRI authenticates bytes, not behaviour. Mitigations: opaque `name@version` ids (no URLs on the wire), operator-published per-release catalogue, `deprecated` never `deleted`, and the host page's CSP (documented, not enforced by ai-parrot).
 - **`resolve(None)` silently falls back to `public.queries`** — a same-named public slug runs instead of the tenant's. Every lane must pass `tenant` explicitly; tests assert the kwarg.
 - **Tenant MultiQuery needs querysource >= 5.1.1** — guaranteed by the pyproject floor (AC12), not by a runtime gate; an environment pinned below the floor fails `check_version_compatibility` at toolkit init, not per-call.
@@ -1180,7 +1182,7 @@ None open. Every question was resolved in the brainstorm and is carried forward 
 | S5 | Make `request` the canonical condition representation (api) | CONFIRM | `derive_conditions` (core, pure, fixture-pinned); `conditions` is a derived cache; M3 rejects mismatches; toolkit test pins parity with `build_conditions` | §2, §3 M1/M3, §7 |
 | S6 | Defer arbitrary `ref` transforms or reduce them to opaque allowlisted IDs (risk) | CONFIRM (opaque ids) / REJECT (deferral) | `TransformRef.name` is an opaque `name@version`, never a URL; renderer resolves against its own base + manifest. Deferral rejected: keeping `ref` in v1 is an explicit author decision in the accepted brainstorm; CSP is the host page's, documented | §2, §3 M9/M11, §7 risks |
 | S7 | Publish fixtures as a shared consumable contract (testing) | CONFIRM | contract (schema + fixtures) ships as package data at `linked/contract/`; Python tests and vitest read the same files; mandatory edge cases enumerated | §3 M12, §5 AC7, §6 Edit Sites |
-| S8 | Bound fetch volume before pandas transforms and close QS resources (risk) | CONFIRM | verified: `QuerySlugSource.fetch` never closes; `querylimit = max_fetch_rows` on every lane, `to_thread`, `finally: close()` | §3 M5/M6, §5 AC17, §7 risks |
+| S8 | Bound fetch volume before pandas transforms and close QS resources (risk) | CONFIRM | verified: `QuerySlugSource.fetch` never closes; `querylimit = min(request.limit or max_fetch_rows, max_fetch_rows)` on every lane, `to_thread`, `finally: close()` | §3 M5/M6, §5 AC17, §7 risks |
 | S9 | Specify behavior when a linked surface has no snapshot (architecture) | CONFIRM | builder always writes `{"rows": []}` so `bake_envelope` never raises; loading state while `snapshot_at` is null; JSON/HTML/chat tests | §3 M4, §5 AC16, §4 |
 | S10 | Carry `parrot_param` through FilterBar lowering (api) | CONFIRM | already M10; runtime consumes **lowered** nodes — now stated | §3 M10/M11 |
 | S11 | Prevent stale concurrent refreshes from overwriting newer snapshots (risk) | CONFIRM | verified: `update_envelope` unconditional; `expected_updated_at` predicate → 409 on conflict | §3 M8, §5 AC15, §6 Edit Sites |

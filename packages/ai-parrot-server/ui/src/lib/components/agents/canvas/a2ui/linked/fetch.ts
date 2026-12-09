@@ -66,8 +66,9 @@ export async function fetchSource(
 ): Promise<Row[]> {
   const cap = opts.maxFetchRows ?? DEFAULT_MAX_FETCH_ROWS;
   // deriveConditions never emits `limit` (conditions.py:17-37 parity); the lane re-applies request.limit as
-  // querylimit, bounded by the cap (S8/AC17) — the same rule as executor._conditions_for.
-  const body: Record<string, unknown> = { ...conditions, querylimit: Math.min(src.request.limit ?? cap, cap) };
+  // querylimit, bounded by the cap (S8/AC17). Missing, null, and zero select the cap, matching
+  // executor._conditions_for.
+  const body: Record<string, unknown> = { ...conditions, querylimit: Math.min(src.request.limit || cap, cap) };
   if (body.refresh !== true) delete body.refresh;
   let payload: unknown;
   try {

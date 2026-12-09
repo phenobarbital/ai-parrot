@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-08T22:46:22+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-08T23:13:08+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -57,16 +57,17 @@
       "feature_id": "FEAT-994",
       "feature": "fixgroup-df1fd460df18",
       "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task creates fetch_limits.json and updates the two consumer tests and existing browser fetch site; no dependencies or shared resources.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6258-linked-fetch-limit-parity.md"
+      "started_at": "2026-12-08T22:49:25+00:00",
+      "completed_at": "2026-12-08T23:07:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6258-linked-fetch-limit-parity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6259",
@@ -75,7 +76,7 @@
       "feature_id": "FEAT-994",
       "feature": "fixgroup-df1fd460df18",
       "spec": "sdd/specs/fixgroup-df1fd460df18.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -84,9 +85,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6258 creates contract/fixtures/fetch_limits.json; documentation consumes that exact fixture and its implementation commit for the executable contract reference.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6259-linked-limit-contract-docs.md"
+      "started_at": "2026-12-08T22:49:25+00:00",
+      "completed_at": "2026-12-08T23:13:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6259-linked-limit-contract-docs.md",
+      "verification": "verified"
     }
   ]
 }
