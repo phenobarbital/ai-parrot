@@ -46,12 +46,12 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independiente: crea el validador y neutraliza UpsertResult; no consume archivos nuevos de otras tareas.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -64,14 +64,14 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6276"
       ],
       "parallel": true,
       "parallelism_notes": "TASK-6276 crea validate_sqlite_query y UpsertResult neutral; además ambas tareas modifican contracts.py y deben serializarse.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -84,14 +84,14 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6277"
       ],
       "parallel": true,
       "parallelism_notes": "TASK-6277 crea SQLiteOntologyGraphStore y habilita create_ontology_graph_store(\"sqlite\"); se prueban esos símbolos reales.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -104,14 +104,14 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6277"
       ],
       "parallel": true,
       "parallelism_notes": "TASK-6277 crea SQLiteOntologyGraphStore consumido por bootstrap_company_graph; esta tarea crea el test compartido que TASK-6281 ampliará.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -124,12 +124,12 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independiente: usa AbstractToolkit ya existente y su propia fixture; no necesita el backend ni los modelos del agente.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -142,7 +142,7 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6279",
         "TASK-6280"
@@ -150,7 +150,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6279 crea CompanyPolicy/CompanySelection/CompanyExecution, configure_finance_datasets y el archivo de tests compartido; TASK-6280 crea DemoWorkforceToolkit y workforce.fixture.json que el ejecutor consume.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -163,14 +163,14 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6281"
       ],
       "parallel": true,
       "parallelism_notes": "TASK-6281 crea CompanyPolicyExecutor; su cadena aporta CompanyAgentConfig/CompanySelection/bootstrap (TASK-6279), SQLiteOntologyGraphStore (TASK-6277) y workforce (TASK-6280). Dependencias transitivas no se duplican.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     },
     {
@@ -183,7 +183,7 @@
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "depends_on": [
         "TASK-6276",
         "TASK-6277",
@@ -195,7 +195,7 @@
       "parallel": true,
       "parallelism_notes": "Documenta símbolos creados por TASK-6276 (UpsertResult/validador), TASK-6277 (SQLiteOntologyGraphStore), TASK-6279 (modelos/bootstrap), TASK-6280 (DemoWorkforceToolkit), TASK-6281 (CompanyPolicyExecutor), TASK-6282 (CompanyOntologyAgent).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T14:16:07+00:00",
       "completed_at": null
     }
   ]
