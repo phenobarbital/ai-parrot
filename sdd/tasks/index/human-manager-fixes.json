@@ -112,7 +112,7 @@
       "feature_id": "FEAT-995",
       "feature": "human-manager-fixes",
       "spec": "sdd/specs/human-manager-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -122,8 +122,9 @@
       "parallelism_notes": "Depends on TASK-6261 because both modify teams.py and hitl_cards.py. Owns Telegram and test_hitl_audit_channels.py; no external shared resource mutations.",
       "assigned_to": null,
       "started_at": "2026-12-09T02:15:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6263-hitl-channel-retry-cleanup.md"
+      "completed_at": "2026-12-09T02:50:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6263-hitl-channel-retry-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6264",
