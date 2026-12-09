@@ -77,12 +77,11 @@ class SpeakResponse(BaseModel):
     segments: List[SpeechSegment]
 
 
-def split_speech_segments(text: str) -> List[str]:
-    """Flatten markdown and split text into bounded, non-empty speech segments.
+def _speech_pieces(text: str) -> List[str]:
+    """Return the unpacked speech pieces of ``text`` (the piece loop of ``split_speech_segments``, moved as is).
 
-    Sentence endings and blank lines start a new segment. Long segments split at their last whitespace before
-    ``MAX_SEGMENT_CHARS``; a word longer than that limit is split at the limit itself. Pieces with no letter or digit
-    are dropped, and a text yielding more than ``_MAX_SEGMENTS`` pieces has neighbours packed up to the length limit.
+    Flattens markdown, splits on blank lines and sentence ends, cuts pieces longer than ``MAX_SEGMENT_CHARS`` at their
+    last whitespace (hard cut when there is none) and drops pieces without a letter or digit.
     """
     pieces: List[str] = []
     for block in _BLANK_LINE_RE.split(markdown_to_plain(text)):
@@ -98,8 +97,238 @@ def split_speech_segments(text: str) -> List[str]:
                 current = current[cut:].strip()
             if current:
                 pieces.append(current)
-    pieces = [piece for piece in pieces if any(char.isalnum() for char in piece)]
+    return [piece for piece in pieces if any(char.isalnum() for char in piece)]
+
+
+def split_speech_segments(text: str) -> List[str]:
+    """Flatten markdown and split text into bounded, non-empty speech segments.
+
+    Sentence endings and blank lines start a new segment. Long segments split at their last whitespace before
+    ``MAX_SEGMENT_CHARS``; a word longer than that limit is split at the limit itself. Pieces with no letter or digit
+    are dropped, and a text yielding more than ``_MAX_SEGMENTS`` pieces has neighbours packed up to the length limit.
+    """
+    pieces = _speech_pieces(text)
     return _pack_segments(pieces) if len(pieces) > _MAX_SEGMENTS else pieces
+
+
+MIN_STREAM_SEGMENT_CHARS: int = 40  # streamed mode joins shorter sentences to bound TTS calls (spec §2.2)
+MAX_PENDING_CHARS: int = 2000  # raw chars buffered without a safe cut point before a forced cut
+_TERMINATORS = ".!?…"
+
+
+class SpeechSegmenter:
+    """Incremental, chunking-independent segmentation for text that arrives in chunks (FEAT-997 §2.2).
+
+    ``feed`` buffers raw markdown and returns the segments that became final: everything up to a *safe* cut point
+    (the end of a blank line, or the whitespace after ``[.!?…]``, outside an open code fence, not on a pipe-table line
+    and with no open inline construct) goes through ``_speech_pieces`` and the greedy short-piece joiner. No count
+    packing. Past ``MAX_PENDING_CHARS`` with no safe cut point it force-cuts; that is the only case where
+    chunking-independence may not hold. Without a forced cut, any chunking of ``text`` followed by ``flush`` yields
+    exactly ``stream_speech_segments(text)``; every segment is at most ``MAX_SEGMENT_CHARS`` long.
+
+    Whether a position is a safe cut point depends only on the text before it, so the scanner is a resumable state
+    machine: each character is examined once and the cut points found do not depend on where chunks ended.
+    """
+
+    def __init__(self) -> None:
+        self._buffer: str = ""
+        self._held: str = ""  # a joined piece still shorter than MIN_STREAM_SEGMENT_CHARS
+        self._reset_scan()
+
+    # ------------------------------------------------------------------ public API
+    def feed(self, chunk: str) -> List[str]:
+        """Append ``chunk`` and return the newly final segments (possibly empty)."""
+        self._buffer += chunk
+        out: List[str] = []
+        while True:
+            cuts = self._scan()
+            if cuts:
+                start = 0
+                for cut in cuts:
+                    out += self._join(_speech_pieces(self._buffer[start:cut]), final=False)
+                    start = cut
+                self._buffer = self._buffer[start:]
+                self._pos -= start
+                self._loose, self._sentence, self._space = (
+                    None if mark is None else mark - start for mark in (self._loose, self._sentence, self._space)
+                )
+            if len(self._buffer) <= MAX_PENDING_CHARS:
+                return out
+            forced = self._loose or self._sentence or self._space or MAX_PENDING_CHARS
+            logger.debug("SpeechSegmenter forced cut at %d of %d buffered chars", forced, len(self._buffer))
+            prefix, self._buffer = self._buffer[:forced], self._buffer[forced:]
+            out += self._join(_speech_pieces(prefix), final=False)
+            self._reset_scan()
+
+    def flush(self) -> List[str]:
+        """Return the segments of the remaining buffer (held piece included) and reset."""
+        rest, self._buffer = self._buffer, ""
+        self._reset_scan()
+        return self._join(_speech_pieces(rest), final=True)
+
+    # ------------------------------------------------------------------ scanner
+    def _reset_scan(self) -> None:
+        """Scanner state of a position at the start of a paragraph, outside any fence or inline construct."""
+        self._pos = 0
+        self._in_fence = False
+        self._line_pending = True  # no non-space character seen yet on the current line
+        self._line_table = False
+        self._newlines = 0  # newlines in the current run of whitespace
+        self._reset_inline()
+        self._loose: Optional[int] = None  # last cut ignoring inline balance (fence / table rule applied)
+        self._sentence: Optional[int] = None  # last whitespace after a terminator
+        self._space: Optional[int] = None  # last whitespace
+
+    def _reset_inline(self) -> None:
+        self._code = False
+        self._bracket = 0  # 1: inside ``[...``, 2: inside ``](...``
+        self._tag = False
+        self._emphasis: List[str] = []
+
+    def _inline_closed(self) -> bool:
+        return not (self._code or self._bracket or self._tag or self._emphasis)
+
+    def _scan(self) -> List[int]:
+        """Advance over the unscanned buffer; return the safe cut indices found (indices into the buffer).
+
+        Stops early, resuming on the next call, where the next character decides the meaning of the current one.
+        """
+        buf = self._buffer
+        size = len(buf)
+        cuts: List[int] = []
+        i = self._pos
+        while i < size:
+            ch = buf[i]
+            if self._line_pending and not ch.isspace():
+                if ch == "`":
+                    if "```".startswith(buf[i:]):
+                        break  # could still become a fence marker
+                    if buf.startswith("```", i):
+                        self._in_fence = not self._in_fence
+                        self._line_pending = False
+                        self._newlines = 0
+                        i += 3
+                        continue
+                elif ch == "|":
+                    self._line_table = True
+                self._line_pending = False
+            if ch.isspace():
+                if ch == "\n":
+                    self._newlines += 1
+                self._space = i + 1
+                sentence = i > 0 and buf[i - 1] in _TERMINATORS
+                if sentence:
+                    self._sentence = i + 1
+                if not self._in_fence:
+                    blank = ch == "\n" and self._newlines >= 2
+                    if (blank or sentence) and not self._line_table:
+                        self._loose = i + 1
+                        if blank or self._inline_closed():
+                            cuts.append(i + 1)
+                            self._loose = self._sentence = self._space = None
+                            if blank:
+                                self._reset_inline()
+                if ch == "\n":
+                    self._line_pending = True
+                    self._line_table = False
+                    self._code = False  # code spans do not cross a line (as the markdown flattener sees them)
+                i += 1
+                continue
+            self._newlines = 0
+            if self._in_fence:
+                i += 1
+                continue
+            step = self._inline(buf, i, size)
+            if step == 0:
+                break
+            i += step
+        self._pos = i
+        return cuts
+
+    def _inline(self, buf: str, i: int, size: int) -> int:
+        """Apply the non-space character at ``i`` to the inline state; return the characters consumed (0: wait)."""
+        ch = buf[i]
+        if self._code:
+            if ch == "`":
+                self._code = False
+            return 1
+        if self._bracket == 2:
+            if ch == ")":
+                self._bracket = 0
+            return 1
+        if self._tag:
+            if ch == ">":
+                self._tag = False
+            return 1
+        if ch == "\\":
+            if i + 1 >= size:
+                return 0
+            return 1 if buf[i + 1].isspace() else 2
+        if ch == "`":
+            self._code = True
+        elif ch in "*_~":
+            end = i
+            while end < size and buf[end] == ch:
+                end += 1
+            if end == size:
+                return 0
+            if ch == "~" and end - i < 2:
+                return end - i
+            before = buf[i - 1] if i > 0 else " "
+            after = buf[end]
+            can_open = not after.isspace()
+            can_close = not before.isspace()
+            if ch == "_":  # intraword underscores (snake_case) are not emphasis
+                can_open = can_open and not before.isalnum()
+                can_close = can_close and not after.isalnum()
+            if can_close and self._emphasis and self._emphasis[-1] == ch:
+                self._emphasis.pop()
+            elif can_open:
+                self._emphasis.append(ch)
+            return end - i
+        elif ch == "[":
+            self._bracket = self._bracket or 1
+        elif ch == "]":
+            if self._bracket == 1:
+                if i + 1 >= size:
+                    return 0
+                if buf[i + 1] == "(":
+                    self._bracket = 2
+                    return 2
+                self._bracket = 0
+        elif ch == "<":
+            if i + 1 >= size:
+                return 0
+            self._tag = buf[i + 1].isalpha() or buf[i + 1] in "/!"
+        return 1
+
+    # ------------------------------------------------------------------ joiner
+    def _join(self, pieces: List[str], *, final: bool) -> List[str]:
+        """Greedy joiner: hold pieces under MIN_STREAM_SEGMENT_CHARS; never exceed MAX_SEGMENT_CHARS."""
+        out: List[str] = []
+        for piece in pieces:
+            if self._held:
+                joined = f"{self._held} {piece}"
+                if len(joined) > MAX_SEGMENT_CHARS:
+                    out.append(self._held)
+                    joined = piece
+            else:
+                joined = piece
+            if len(joined) >= MIN_STREAM_SEGMENT_CHARS:
+                out.append(joined)
+                self._held = ""
+            else:
+                self._held = joined
+        if final and self._held:
+            out.append(self._held)
+            self._held = ""
+        return out
+
+
+def stream_speech_segments(text: str) -> List[str]:
+    """Reference segmentation of streamed mode: ``SpeechSegmenter().feed(text) + flush()``."""
+    segmenter = SpeechSegmenter()
+    return segmenter.feed(text) + segmenter.flush()
 
 
 def _pack_segments(pieces: Sequence[str]) -> List[str]:

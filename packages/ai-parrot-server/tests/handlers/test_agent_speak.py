@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import random
 import sys
 import types
 import wave
@@ -15,11 +16,15 @@ from aiohttp import web
 
 from parrot.auth.agent_guard import AgentAccessDenied
 from parrot.handlers.agent_speak import (
+    MAX_PENDING_CHARS,
     MAX_SEGMENT_CHARS,
+    MIN_STREAM_SEGMENT_CHARS,
     SpeakRequest,
+    SpeechSegmenter,
     _speak,
     resolve_tts_config,
     split_speech_segments,
+    stream_speech_segments,
     synthesize_segments,
 )
 
@@ -177,6 +182,140 @@ def test_split_speech_segments_bounds_the_number_of_tts_calls() -> None:
     assert all(len(segment) <= MAX_SEGMENT_CHARS for segment in segments)
     assert " ".join(segments) == flood.strip()
     assert split_speech_segments("a. " * 60) == ["a."] * 60
+
+
+def _chunkings(text: str) -> list[list[str]]:
+    """Char-by-char, word-by-word, single chunk and fixed pseudo-random chunkings of ``text``."""
+    rnd = random.Random(7)
+    chunkings = [list(text), text.replace(" ", " \0").split("\0"), [text]]
+    for _ in range(12):
+        chunks, start = [], 0
+        while start < len(text):
+            step = rnd.randint(1, 30)
+            chunks.append(text[start : start + step])
+            start += step
+        chunkings.append(chunks)
+    return chunkings
+
+
+def _feed_all(chunks: list[str]) -> list[str]:
+    segmenter = SpeechSegmenter()
+    out: list[str] = []
+    for chunk in chunks:
+        out += segmenter.feed(chunk)
+    return out + segmenter.flush()
+
+
+_PARITY_FIXTURES = [
+    "Hello world this is a long sentence number one. Another quite long sentence follows here! Is it done? "
+    "Yes... it is done now \u2026 really.\n\nNew paragraph with some text in it that is long enough. And more.",
+    "- item one is here and it is long enough\n- item two is here\n* item three\n\nVisits rose 13.5 % today. "
+    "A snake_case_name is fine in prose. " + "word " * 100 + "end. Next.",
+    "See [Revenue. Growth](https://example.test/a_b) for the details about the numbers. **Total. Up** 5% over the "
+    "year, said the report. Use `a. b` inline and more words to be long.",
+    "Intro line of the table is long enough to stand alone.\n| a | b |\n|---|---|\n| 3.5 | x. y |\n\nAfter the "
+    "table we continue with prose. Done and done now for this paragraph.",
+    "```py\nprint('a. b')\n\nx = 1. 2\n```\nAfter the fence there is text. And more text after it for good measure.",
+    ("word " * 120).strip() + ". Tail sentence that is long enough to be on its own segment.",
+]
+
+
+def test_segmenter_parity_any_chunking() -> None:
+    """Every chunking of a mixed-markdown fixture equals ``stream_speech_segments(full)``."""
+    for text in _PARITY_FIXTURES:
+        reference = stream_speech_segments(text)
+        assert reference and all(len(segment) <= MAX_SEGMENT_CHARS for segment in reference)
+        for chunks in _chunkings(text):
+            assert _feed_all(chunks) == reference
+
+
+def test_segmenter_inline_spans_sentence_boundary() -> None:
+    """A sentence end inside an inline construct is never a cut, at any chunk boundary."""
+    fixtures = [
+        "Intro that is long enough to stand. [Revenue. Growth](https://example.test) closes here. Then the tail.",
+        "Intro that is long enough to stand. ![Chart. Q3](x.png) closes here and more. Then the tail.",
+        "Intro that is long enough to stand. **Total. Up** 5% closes here and more. Then the tail.",
+        "Intro that is long enough to stand. `a. b` closes here and more words. Then the tail.",
+        "Intro that is long enough to stand. <span>A. B</span> closes here and more. Then the tail.",
+        "Intro that is long enough to stand. _x. y_ closes here and more words. Then the tail.",
+    ]
+    for text in fixtures:
+        reference = stream_speech_segments(text)
+        assert _feed_all(list(text)) == reference
+        for chunks in _chunkings(text):
+            assert _feed_all(chunks) == reference
+        for segment in reference:
+            assert not any(marker in segment for marker in ("[", "](", "**", "`"))
+
+
+def test_segmenter_reference_matches_legacy_flattening() -> None:
+    """With sentences of 40+ chars and at most 60 pieces, streamed mode reads text like the legacy splitter."""
+    text = (
+        "# Heading of the answer that is quite long enough\n\nThe first sentence is long enough to count. "
+        "The second sentence is also long enough! **Is the third one long enough to count as well?**\n\n"
+        "A [link label](https://example.test) sits inside this fourth sentence of the text."
+    )
+    assert stream_speech_segments(text) == split_speech_segments(text)
+
+
+def test_segmenter_no_count_packing() -> None:
+    """More than 60 sentences stay separate segments, however they arrive."""
+    sentence = "Alpha beta gamma delta epsilon zeta eta. "
+    text = sentence * 70
+    assert len(split_speech_segments(text)) < 70  # the legacy splitter packs
+    assert len(stream_speech_segments(text)) == 70
+    assert _feed_all([sentence] * 70) == stream_speech_segments(text)
+
+
+def test_segmenter_joins_short_sentences() -> None:
+    """Short sentences are joined up to the minimum segment length, whatever the chunking."""
+    text = "a. " * 30
+    reference = stream_speech_segments(text)
+    assert all(len(segment) >= MIN_STREAM_SEGMENT_CHARS for segment in reference[:-1])
+    assert " ".join(reference) == text.strip()
+    for chunks in _chunkings(text):
+        assert _feed_all(chunks) == reference
+
+
+def test_segmenter_holds_incomplete_sentence() -> None:
+    """A terminator needs the whitespace after it: ``13.`` + ``5`` is not a sentence end."""
+    segmenter = SpeechSegmenter()
+    assert segmenter.feed("Visits rose 13.") == []
+    assert segmenter.feed("5 % today. Next") == []  # 25 chars: held by the joiner for a possible neighbour
+    assert segmenter.flush() == ["Visits rose 13.5 % today. Next"]
+    segmenter = SpeechSegmenter()
+    long_head = "Visits rose 13.5 % today across every single region we track."
+    assert segmenter.feed("Visits rose 13.") == []
+    assert segmenter.feed("5 % today across every single region we track. Next") == [long_head]
+    assert segmenter.flush() == ["Next"]
+
+
+def test_segmenter_open_fence_not_cut() -> None:
+    """Nothing is emitted from inside an unclosed fence until it closes."""
+    segmenter = SpeechSegmenter()
+    assert segmenter.feed("```\ncode one is here. code two is here. more code\n\nstill code. and more code.\n") == []
+    emitted = segmenter.feed("```\nAfter the fence there is a sentence. More")
+    assert emitted
+    assert emitted + segmenter.flush() == stream_speech_segments(
+        "```\ncode one is here. code two is here. more code\n\nstill code. and more code.\n```\n"
+        "After the fence there is a sentence. More"
+    )
+
+
+def test_segmenter_bounds_long_buffer() -> None:
+    """A buffer past ``MAX_PENDING_CHARS`` with no safe cut point is force-cut before ``flush``."""
+    segmenter = SpeechSegmenter()
+    out = segmenter.feed("x" * 2500)
+    assert out and all(len(segment) <= MAX_SEGMENT_CHARS for segment in out)
+    assert sum(len(segment) for segment in out) == MAX_PENDING_CHARS
+    tail = segmenter.flush()
+    assert sum(len(segment) for segment in out + tail) == 2500
+
+    stray = "A stray *star starts this paragraph. " + "Some more words follow here. " * 90
+    segmenter = SpeechSegmenter()
+    out = segmenter.feed(stray)
+    assert out and all(len(segment) <= MAX_SEGMENT_CHARS for segment in out)
+    assert all(len(segment) <= MAX_SEGMENT_CHARS for segment in out + segmenter.flush())
 
 
 async def test_agent_speak_provider_error_is_502_and_not_echoed(
