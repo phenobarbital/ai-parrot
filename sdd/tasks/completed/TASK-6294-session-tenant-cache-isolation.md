@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1001 — AbstractBot tenant isolation and resilience corrections
 **Spec**: `sdd/specs/bots-abstract-tech-debt-3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -176,3 +176,17 @@ Work only in `feat-FEAT-1001-bots-abstract-tech-debt-3`. Use the shared venv wit
 `artifacts/logs/FEAT-1001/`. Do not modify the main checkout or install dependencies.
 Finalize through `parrot sdd task finalize` with real evidence and implementation HEAD.
 Leave issue closure to `$sdd-done FEAT-1001` using actor `agent:sdd-fix:c96cfeed`.
+
+## Completion Note
+
+- Task: TASK-6294
+- Feature: bots-abstract-tech-debt-3
+- Implementation SHA: a237e5aba7cf8f2488a564f0670318cce95b1cd0
+- Closed at (UTC): 2026-12-09T17:36:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 287.49s · Tokens: 1885362 in / 8198 out |
