@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -155,8 +155,9 @@
       "parallelism_notes": "Modifies agents/ontology_agent.py and tests/bots/test_ontology_company_agent.py after TASK-6298 (same files, and its tests construct CompanySelection with the decision field); test_agent_ask_reaches_governed_context needs ask() routing through IntentRouterMixin._resolve_routed_context from TASK-6300.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6301-ontology-agent-rag-prompt-builder.md"
+      "completed_at": "2026-12-09T19:41:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6301-ontology-agent-rag-prompt-builder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6302",
