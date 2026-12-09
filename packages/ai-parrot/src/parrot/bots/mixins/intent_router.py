@@ -33,6 +33,7 @@ from parrot.registry.capabilities.models import (
     RoutingDecision,
     RoutingTrace,
     RoutingType,
+    RoutedContext,
     RouterCandidate,
     TraceEntry,
 )
@@ -179,6 +180,15 @@ class IntentRouterMixin:
         self._router_active = True
         logger = getattr(self, "logger", logging.getLogger(__name__))
         logger.info("Intent router configured and active.")
+        # FEAT-1003: on the legacy Template path routed context reaches the LLM only through $context.
+        if getattr(self, "_prompt_builder", None) is None:
+            template = getattr(self, "system_prompt_template", "") or ""
+            if "$context" not in template and "${context}" not in template:
+                logger.warning(
+                    "Agent %s: routed context will not reach the LLM — no PromptBuilder and its "
+                    "system_prompt_template has no $context placeholder.",
+                    getattr(self, "name", type(self).__name__),
+                )
 
     # ── FEAT-224: output-mode routing (CONFIGURE + REQUEST) ────────────────────
 
@@ -403,6 +413,31 @@ class IntentRouterMixin:
             kwargs["routing_trace"] = trace
 
         return await super().conversation(prompt, **kwargs)  # type: ignore[misc]
+
+    async def _resolve_routed_context(self, question: str) -> Optional[RoutedContext]:
+        """Route one ask()/ask_stream() turn (FEAT-1003).
+
+        Inactive (``_router_active`` False) → chains ``super()`` (``None`` from ``AbstractBot``).
+        Active → exactly one ``self._route(question)``. A HITL decision becomes a ``direct_reply``
+        built by ``_build_hitl_question``; anything else becomes ``context``. Exceptions from
+        ``_route`` propagate: a governed agent must not fall back to unrouted retrieval.
+
+        Args:
+            question: The user question with any ``/trigger`` command already stripped.
+
+        Returns:
+            The routing outcome for this turn, or ``None`` when the router is inactive.
+        """
+        if not self._router_active:
+            return await super()._resolve_routed_context(question)  # type: ignore[misc]
+        context, decision, trace = await self._route(question)
+        if decision is not None and decision.routing_type == RoutingType.HITL:
+            return RoutedContext(
+                direct_reply=self._build_hitl_question(question, decision.candidates),
+                decision=decision,
+                trace=trace,
+            )
+        return RoutedContext(context=context, decision=decision, trace=trace)
 
     # ── Core Routing ──────────────────────────────────────────────────────────
 

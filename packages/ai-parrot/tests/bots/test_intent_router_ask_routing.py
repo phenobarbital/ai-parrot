@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any, Optional
 from unittest.mock import AsyncMock
@@ -9,13 +10,21 @@ from unittest.mock import AsyncMock
 import pytest
 
 from parrot.bots.base import BaseBot
+from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.clients.base import AbstractClient
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlEventJournal
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
-from parrot.registry.capabilities.models import RoutedContext, RoutingDecision, RoutingTrace, RoutingType
+from parrot.registry.capabilities.models import (
+    IntentRouterConfig,
+    RoutedContext,
+    RoutingDecision,
+    RoutingTrace,
+    RoutingType,
+)
+from parrot.registry.capabilities.registry import CapabilityRegistry
 from parrot.tools.ambient_context import ambient_permission_context, bind_ambient_permission_context
 
 _KWARGS = {"use_conversation_history": False, "use_tools": False}
@@ -243,3 +252,102 @@ async def test_hitl_journal_reentry_routes_once() -> None:
     response = await bot.ask("q", **_KWARGS)
     assert bot._resolve_routed_context.await_count == 1
     assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+
+
+class _RouterBot(IntentRouterMixin, BaseBot):
+    """BaseBot with the intent-router mixin, for the M3 hook tests."""
+
+
+def _router_bot(*, active: bool) -> _RouterBot:
+    """Build a router bot on the recording client; configure routing when active."""
+    client = _RecordingClient()
+    bot = _RouterBot(
+        name="router-probe",
+        llm=client,
+        memory_type="memory",
+        injection_detection=False,
+        model="stub",
+    )
+    bot.llm = client
+    bot.configure_conversation_memory()
+    if active:
+        bot.configure_router(IntentRouterConfig(), CapabilityRegistry())
+    return bot
+
+
+@pytest.mark.asyncio
+async def test_mixin_hook_inactive_returns_none() -> None:
+    """AC6: an inactive mixin chains to the base no-op without routing."""
+    bot = _router_bot(active=False)
+    bot._route = AsyncMock()
+
+    assert await bot._resolve_routed_context("question") is None
+    bot._route.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mixin_hook_routes_once() -> None:
+    """AC1: an active mixin routes once and ask() injects that context without retrieval."""
+    bot = _router_bot(active=True)
+    decision = RoutingDecision(routing_type=RoutingType.GRAPH_PAGEINDEX)
+    trace = RoutingTrace()
+    bot._route = AsyncMock(return_value=("CTX", decision, trace))
+
+    routed = await bot._resolve_routed_context("question")
+    assert routed == RoutedContext(context="CTX", decision=decision, trace=trace)
+    bot._route.assert_awaited_once_with("question")
+
+    bot._route.reset_mock()
+    bot._build_vector_context = AsyncMock(return_value=("VECTOR", {}))
+    response = await bot.ask("question", **_KWARGS)
+    bot._route.assert_awaited_once_with("question")
+    bot._build_vector_context.assert_not_awaited()
+    assert "CTX" in bot.llm.system_prompts[-1]
+    assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+
+
+@pytest.mark.asyncio
+async def test_mixin_hook_hitl_direct_reply() -> None:
+    """AC3: a HITL decision becomes the mixin's clarifying direct reply."""
+    bot = _router_bot(active=True)
+    decision = RoutingDecision(routing_type=RoutingType.HITL)
+    trace = RoutingTrace()
+    bot._route = AsyncMock(return_value=(None, decision, trace))
+
+    routed = await bot._resolve_routed_context("ambiguous question")
+
+    assert routed.direct_reply == bot._build_hitl_question("ambiguous question", decision.candidates)
+    assert routed.decision is decision
+    assert routed.trace is trace
+    bot._route.assert_awaited_once_with("ambiguous question")
+
+
+@pytest.mark.asyncio
+async def test_conversation_routes_once() -> None:
+    """AC8: the existing conversation() override still routes exactly once."""
+    bot = _router_bot(active=True)
+    decision = RoutingDecision(routing_type=RoutingType.GRAPH_PAGEINDEX)
+    bot._route = AsyncMock(return_value=("CTX", decision, RoutingTrace()))
+
+    await bot.conversation("question", **_KWARGS)
+
+    bot._route.assert_awaited_once_with("question")
+
+
+def test_configure_router_warns_on_legacy_prompt(caplog: pytest.LogCaptureFixture) -> None:
+    """AC9: configuration warns once for a context-less legacy prompt, but not with a builder."""
+    bot = _router_bot(active=False)
+    bot.system_prompt_template = "Legacy prompt without a routed-context slot."
+
+    with caplog.at_level(logging.WARNING):
+        bot.configure_router(IntentRouterConfig(), CapabilityRegistry())
+
+    warnings = [record for record in caplog.records if "routed context will not reach the LLM" in record.message]
+    assert len(warnings) == 1
+    assert "router-probe" in warnings[0].message
+
+    caplog.clear()
+    bot._prompt_builder = object()
+    with caplog.at_level(logging.WARNING):
+        bot.configure_router(IntentRouterConfig(), CapabilityRegistry())
+    assert not [record for record in caplog.records if "routed context will not reach the LLM" in record.message]
