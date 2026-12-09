@@ -303,6 +303,87 @@ def test_render_resolved_shows_question_respondent_time(
     assert body[0]["size"] == "Medium"
 
 
+_DECISION_STATES = (PromptState.APPROVED, PromptState.REJECTED, PromptState.COMPLETED)
+_NON_DECISION_STATES = (
+    PromptState.EXPIRED,
+    PromptState.CANCELLED,
+    PromptState.ESCALATED,
+    PromptState.RECORDED,
+)
+
+
+@pytest.mark.parametrize("state", _DECISION_STATES)
+def test_render_resolved_decision_states_keep_supplied_metadata(
+    renderer: TeamsCardRenderer,
+    state: PromptState,
+) -> None:
+    """Decision states render both supplied decision lines after the headline."""
+    card = renderer.render_resolved(
+        "resolved-id",
+        state,
+        question="Approve this request?",
+        respondent="Ada Lovelace",
+        decided_at=datetime(2026, 12, 8, 13, 30),
+    )
+
+    body = _body_text_blocks(card)
+    assert [element["text"] for element in body] == [
+        "Approve this request?",
+        renderer.text(f"state_{state.value}"),
+        "Decided by Ada Lovelace",
+        "Decided at 2026-12-08T13:30:00+00:00",
+        "ID: resolved-id",
+    ]
+    assert card["actions"] == []
+
+
+@pytest.mark.parametrize("state", _NON_DECISION_STATES)
+def test_render_resolved_non_decision_states_omit_supplied_metadata(
+    renderer: TeamsCardRenderer,
+    state: PromptState,
+) -> None:
+    """Expired/Cancelled/Escalated/Recorded omit both decision lines even when supplied."""
+    card = renderer.render_resolved(
+        "resolved-id",
+        state,
+        question="Approve this request?",
+        respondent="Ada Lovelace",
+        decided_at=datetime(2026, 12, 8, 13, 30),
+    )
+
+    body = _body_text_blocks(card)
+    assert [element["text"] for element in body] == [
+        "Approve this request?",
+        renderer.text(f"state_{state.value}"),
+        "ID: resolved-id",
+    ]
+    assert card["actions"] == []
+
+
+@pytest.mark.parametrize("state", list(PromptState))
+def test_render_resolved_metadata_gating_covers_all_states(
+    renderer: TeamsCardRenderer,
+    state: PromptState,
+) -> None:
+    """Across all seven states, decision lines appear exactly for decision states."""
+    card = renderer.render_resolved(
+        "resolved-id",
+        state,
+        respondent="Ada Lovelace",
+        decided_at=datetime(2026, 12, 8, 13, 30),
+    )
+
+    texts = [element["text"] for element in _body_text_blocks(card)]
+    decision_lines = [text for text in texts if text.startswith("Decided ")]
+    if state in _DECISION_STATES:
+        assert decision_lines == [
+            "Decided by Ada Lovelace",
+            "Decided at 2026-12-08T13:30:00+00:00",
+        ]
+    else:
+        assert decision_lines == []
+
+
 def test_render_resolved_treats_naive_time_as_utc(
     renderer: TeamsCardRenderer,
 ) -> None:
@@ -335,6 +416,7 @@ def test_default_texts_are_english_and_overridable() -> None:
         texts={
             "approve": "Accept",
             "reply_recorded": "Saved.",
+            "reason_withdrawn": "retirada",
             "unknown": "Ignored",
         }
     )
@@ -345,11 +427,14 @@ def test_default_texts_are_english_and_overridable() -> None:
     ]
     assert overridden.text("reply_recorded") == "Saved."
     assert overridden.text("reply_not_recorded") == "Response not recorded."
+    assert overridden.text("reason_withdrawn") == "retirada"
     with pytest.raises(KeyError):
         overridden.text("unknown")
 
     assert renderer.text("approve") == "Approve"
+    assert renderer.text("reason_withdrawn") == "withdrawn"
     assert TeamsCardRenderer().text("approve") == "Approve"
+    assert TeamsCardRenderer().text("reason_withdrawn") == "withdrawn"
 
 
 def test_configured_live_texts_cover_placeholder_disabled_and_escalate() -> None:
@@ -366,7 +451,7 @@ def test_configured_live_texts_cover_placeholder_disabled_and_escalate() -> None
     free_text_input = next(element for element in free_text["body"] if element.get("type") == "Input.Text")
     assert free_text_input["placeholder"] == "Write here"
 
-    disabled = renderer.render_disabled("disabled-id", reason="withdrawn")
+    disabled = renderer.render_disabled("disabled-id", reason=renderer.text("reason_withdrawn"))
     assert _body_text_blocks(disabled)[0]["text"] == "Closed: withdrawn"
 
     policy_bound = renderer.render(_make_interaction(InteractionType.APPROVAL, policy="tier-1"))
