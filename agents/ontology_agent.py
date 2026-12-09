@@ -478,6 +478,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         output = getattr(result, "output", None)
         if not isinstance(output, CompanySelection):
             return None
+        self.logger.debug("Company selection (before pruning): %s", output.model_dump_json())
         return self._prune_undeclared_arguments(output)
 
     @staticmethod
