@@ -1,4 +1,24 @@
-"""Opt-in connector contracts for the graph database adapters."""
+"""Opt-in connector contracts for the graph database adapters.
+
+Live PostgreSQL verification requires GRAPH_DATABASE_TEST_PG_DSN with CREATEDB
+privileges and GRAPH_DATABASE_REQUIRE_PG=1. The public_scratch fixture creates
+and drops its own unique ``graph_sp_`` database; use a designated test
+PostgreSQL service, never a shared or production one.
+
+Run from the repository (or feature worktree) root with the worktree sources on
+the path, exporting the DSN without echoing it::
+
+    export GRAPH_DATABASE_REQUIRE_PG=1
+    export GRAPH_DATABASE_TEST_PG_DSN=...   # designated test server
+    PYTHONPATH=packages/ai-parrot/src pytest \\
+        packages/ai-parrot/tests/integration/knowledge/wiki/test_graph_connector_contracts.py::test_postgres_search_path_pin_qualifies_public_types_and_defaults \\
+        -vv -rs --junitxml=artifacts/logs/FEAT-1000/postgres-search-path.xml \\
+        2>&1 | tee artifacts/logs/FEAT-1000/postgres-search-path.log
+
+The run counts as evidence only when it reports one passed and zero skipped;
+a skip (no DSN, opt-in off) is not a pass. Retain the sanitized log and JUnit
+under ``artifacts/logs/FEAT-1000/``.
+"""
 
 from __future__ import annotations
 
