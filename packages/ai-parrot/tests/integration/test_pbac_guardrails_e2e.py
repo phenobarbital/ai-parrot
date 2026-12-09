@@ -9,12 +9,13 @@ with a frozen `Environment` clock, verifying:
   (constructed directly on a `ResourcePolicy`, per the documented
   navigator-auth YAML-loader gap — see wiki/security/pbac-guardrails.md).
 - Telemetry never carries content/tool arguments.
-- `UserInfo`/`UserProfileKB` KB regression (unchanged, still importable
-  and structurally intact with the feature enabled).
+- FEAT-999 userdata replacements remain importable after the legacy hard cut.
 - `PBACPermissionResolver` (Layer 2) remains active alongside the guardrail
   (defense-in-depth, resolved spec Q4).
 - Tool-call arguments are never projected into policy evaluation.
 """
+
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -24,6 +25,7 @@ from navigator_auth.abac.policies.abstract import PolicyEffect
 from navigator_auth.abac.policies.evaluator import PolicyEvaluator
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
 
+from parrot.auth.hierarchy import EmployeeHierarchyService
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.auth.resolver import PBACPermissionResolver
 from parrot.bots.guardrails.base import (
@@ -33,7 +35,9 @@ from parrot.bots.guardrails.base import (
 )
 from parrot.bots.guardrails.builtin.pbac import PBACToolCallGuardrail
 from parrot.bots.guardrails.pipeline import GuardrailPipeline
-from parrot.stores.kb.user import UserInfo, UserProfileKB
+from parrot.stores.kb.user import UserPreferences
+from parrot.tools.employee_toolkit import EmployeeToolkit
+from parrot.tools.user_toolkit import UserToolkit
 
 pytest.importorskip("navigator_auth")
 
@@ -255,16 +259,28 @@ class TestTelemetry:
 
 
 class TestRegressions:
-    def test_kb_regression(self):
-        """UserInfo/UserProfileKB remain importable and structurally unchanged
-        (deprecation notes are docstring-only)."""
-        user_info = UserInfo()
-        profile_kb = UserProfileKB()
 
-        assert callable(user_info.search)
-        assert callable(profile_kb.search)
-        assert "UserInfoService" in (UserInfo.__doc__ or "")
-        assert "UserInfoService" in (UserProfileKB.__doc__ or "")
+    def test_userdata_hard_cut(self) -> None:
+        """Keep replacements importable and prove removed entry points are gone."""
+        user_kb_module = import_module("parrot.stores.kb.user")
+        for removed_class in ("UserInfo", "UserProfileKB", "SessionStateKB"):
+            assert not hasattr(user_kb_module, removed_class)
+
+        for removed_module in (
+            "parrot.stores.kb.hierarchy",
+            "parrot.tools.userinfo",
+            "parrot.interfaces.hierarchy",
+            "parrot_tools.employees",
+        ):
+            with pytest.raises(ModuleNotFoundError):
+                import_module(removed_module)
+
+        tool_registry = import_module("parrot_tools").TOOL_REGISTRY
+        assert "employees" not in tool_registry
+        assert UserPreferences.__name__ == "UserPreferences"
+        assert EmployeeHierarchyService.MAX_DEPTH == 50
+        assert UserToolkit.tool_prefix == "user"
+        assert EmployeeToolkit.tool_prefix == "employee"
 
     @pytest.mark.asyncio
     async def test_layer2_resolver_still_active(self, shared_evaluator, frozen_environment):
