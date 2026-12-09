@@ -30,9 +30,7 @@ def _clear_ambient() -> None:
 
 
 def _pctx(user_id: str) -> PermissionContext:
-    return PermissionContext(
-        session=UserSession(user_id=user_id, tenant_id="t1", roles=frozenset({"staff"}))
-    )
+    return PermissionContext(session=UserSession(user_id=user_id, tenant_id="t1", roles=frozenset({"staff"})))
 
 
 def _profile(user_id: str = "42", employee_id: str | None = "E100", **overrides) -> EmployeeProfile:
@@ -51,7 +49,9 @@ def _profile(user_id: str = "42", employee_id: str | None = "E100", **overrides)
     return EmployeeProfile(**data)
 
 
-def _resolver(profile: EmployeeProfile | None, hierarchy: AsyncMock | None = None) -> tuple[SessionProfileResolver, AsyncMock]:
+def _resolver(
+    profile: EmployeeProfile | None, hierarchy: AsyncMock | None = None
+) -> tuple[SessionProfileResolver, AsyncMock]:
     userinfo = AsyncMock(spec=UserInfoService)
     userinfo.get_profile = AsyncMock(return_value=profile)
     fake_hierarchy = hierarchy if hierarchy is not None else AsyncMock(spec=EmployeeHierarchyService)
@@ -152,7 +152,10 @@ class TestSnapshots:
     @pytest.mark.asyncio
     async def test_snapshot_isolated_between_tasks(self) -> None:
         """Two concurrent tasks with different users each see their own snapshot."""
-        profiles = {"alice": _profile(user_id="alice", employee_id="E1"), "bob": _profile(user_id="bob", employee_id="E2")}
+        profiles = {
+            "alice": _profile(user_id="alice", employee_id="E1"),
+            "bob": _profile(user_id="bob", employee_id="E2"),
+        }
         userinfo = AsyncMock(spec=UserInfoService)
         userinfo.get_profile = AsyncMock(side_effect=lambda uid: profiles[uid])
         resolver = SessionProfileResolver(userinfo=userinfo, hierarchy=AsyncMock(spec=EmployeeHierarchyService))
@@ -204,7 +207,9 @@ class TestSnapshots:
         director = EmployeeRecord(employee_id="D001", display_name="Dir One", level=2)
         hierarchy = AsyncMock(spec=EmployeeHierarchyService)
         hierarchy.get_superiors = AsyncMock(return_value=[manager, director])
-        hierarchy.get_colleagues = AsyncMock(return_value=[EmployeeRecord(employee_id="C1"), EmployeeRecord(employee_id="C2")])
+        hierarchy.get_colleagues = AsyncMock(
+            return_value=[EmployeeRecord(employee_id="C1"), EmployeeRecord(employee_id="C2")]
+        )
         hierarchy.get_direct_reports = AsyncMock(return_value=[EmployeeRecord(employee_id="R1")])
         resolver, userinfo = _resolver(_profile(), hierarchy=hierarchy)
 
