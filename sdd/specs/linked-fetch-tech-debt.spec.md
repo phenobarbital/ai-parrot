@@ -71,7 +71,7 @@ two ledger issues open against the renderer's host lane:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:38c3a306d4fb550d95ddf408f139880370af3776f92baaec4e6bbeb9787a0546 evaluation_digest=sha256:8a6bbad11ed540b011dddc63a65ad72f73799f9d9b1a1acc2604f69b279098a3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ef1a2e0838ffda8bb96bbacf9943ad2a33ffa167c58ac5fce1945531b2ed0038 evaluation_digest=sha256:1000c34b5f460015490854dd61aae25f0865b10d8176e2322a7005a3a6f83cfe rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -284,18 +284,17 @@ Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Validation Contract
 
-runners:
-- kind: pytest
-  tests:
-  - packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_host_types.py
-  markers: none
-- kind: vitest
-  cwd: packages/ai-parrot-server/ui
-  tests:
-  - src/lib/components/agents/canvas/a2ui/linked/fetch.test.ts
-  - src/lib/components/agents/canvas/a2ui/linked/index.test.ts
-  - src/lib/components/agents/canvas/a2ui/linked/types.test.ts
-  - src/lib/components/agents/canvas/a2ui/A2UISurface.linked.test.ts
+tests:
+- packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_runtime.py
+- packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_refresh.py
+- packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_types.py
+- packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_surface.py
+- packages/ai-parrot-server/tests/ui/test_vitest_a2ui_linked_host_types.py
+markers: none
+
+> The pytest wrappers run the vitest suites (`fetch.test.ts`, `index.test.ts`, `types.test.ts`,
+> `A2UISurface.linked.test.ts`, the `host-types` typecheck), the same gate FEAT-972 used. They skip when `pnpm` or
+> `ui/node_modules` is absent, and a skip is not a pass.
 
 ### Test Data / Fixtures
 
@@ -491,7 +490,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:38c3a306d4fb550d95ddf408f139880370af3776f92baaec4e6bbeb9787a0546 evaluation_digest=sha256:8a6bbad11ed540b011dddc63a65ad72f73799f9d9b1a1acc2604f69b279098a3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ef1a2e0838ffda8bb96bbacf9943ad2a33ffa167c58ac5fce1945531b2ed0038 evaluation_digest=sha256:1000c34b5f460015490854dd61aae25f0865b10d8176e2322a7005a3a6f83cfe rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -529,10 +528,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:8a6bbad11ed540b011dddc63a65ad72f73799f9d9b1a1acc2604f69b279098a3",
+  "evaluation_digest": "sha256:1000c34b5f460015490854dd61aae25f0865b10d8176e2322a7005a3a6f83cfe",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:38c3a306d4fb550d95ddf408f139880370af3776f92baaec4e6bbeb9787a0546",
+  "input_digest": "sha256:ef1a2e0838ffda8bb96bbacf9943ad2a33ffa167c58ac5fce1945531b2ed0038",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
