@@ -42,17 +42,18 @@
       "title": "Contratos neutrales y validación SQL SQLite",
       "priority": "high",
       "effort": "M",
-      "file": "sdd/tasks/active/TASK-6276-ontology-sqlite-validation.md",
+      "file": "sdd/tasks/completed/TASK-6276-ontology-sqlite-validation.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independiente: crea el validador y neutraliza UpsertResult; no consume archivos nuevos de otras tareas.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T14:44:25+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6277",
