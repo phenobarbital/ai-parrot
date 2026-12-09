@@ -84,7 +84,7 @@
       "feature_id": "FEAT-999",
       "feature": "session-userdata-layer",
       "spec": "sdd/specs/session-userdata-layer.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -92,8 +92,9 @@
       "parallelism_notes": "No dependencies: creates auth/hierarchy.py and its own unit/PG tests. PG tests use a unique scratch table only with PARROT_TEST_PG_DSN; no shared schema, migration, lockfile or conftest changes.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:13:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6286-postgres-employee-hierarchy.md"
+      "completed_at": "2026-12-09T17:24:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6286-postgres-employee-hierarchy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6287",
