@@ -2419,8 +2419,17 @@ class AgentTalk(SafeUploadMixin, BaseView):
         elif response.status >= 400:
             self.logger.error("Background agent request returned HTTP %s", response.status)
 
-    async def _run_agent_request(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+    async def _run_agent_request(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
+
+        ``runner`` replaces the chat body (``_post_with_agent``) with another operation on the leased
+        instance, under the same lock, tool binding and lease release.
 
         Leases the instance of ``(tenant, agent, user, session)`` from the ``BotManager``, runs the request
         against it under that instance's own lock and releases the lease in ``finally`` — so streaming,
@@ -2453,12 +2462,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
         target = entry.bot if entry is not None else agent
         try:
-            return await self._run_locked(target, **kwargs)
+            return await self._run_locked(target, runner=runner, **kwargs)
         finally:
             if entry is not None:
                 await self.request.app.get("bot_manager").release_scoped_bot(entry)
 
-    async def _run_locked(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+    async def _run_locked(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Serialize HTTP users of a bot instance and restore exact tool/client bindings."""
         lock = getattr(agent, "_http_request_lock", None)
         if lock is None:
@@ -2470,6 +2485,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # Every client that runs the agent's tools is bound, a model-switching secondary included.
             with local_attributes(*tool_manager_targets(agent)):
                 try:
+                    if runner is not None:
+                        return await runner(agent)
                     return await self._post_with_agent(agent, **kwargs)
                 except DatasetPolicyError as exc:
                     self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
