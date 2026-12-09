@@ -448,13 +448,20 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         for operation_id, policy in sorted(policies.items()):
             required, optional = _ARGUMENT_CONTRACTS[operation_id]
             catalog_lines.append(
-                f"- {operation_id} (chapter={policy.chapter}; required={sorted(required)}; optional={sorted(optional)})"
+                f"- {operation_id} (chapter={policy.chapter}: {_CHAPTER_DESCRIPTIONS[policy.chapter]} "
+                f"required={sorted(required)}; optional={sorted(optional)})"
             )
         prompt = (
             "Select exactly one authorized company operation for the user query. "
             "Return a clarification instead when the request is ambiguous, asks for multiple operations or chapters, "
             "contains an unknown operation, or omits a required argument. Never derive identity or roles from the query.\n"
-            "Set decision to 'operation' or 'clarification'.\n"
+            "Set decision to 'operation' or 'clarification'. Prefer an operation whenever exactly one catalog "
+            "operation can answer the query; a question about what a chapter covers or how to read its figures "
+            "is answered by that chapter's overview operation, and splitting by currency is part of the finance "
+            "summary operations.\n"
+            "Fill only the arguments the chosen operation lists as required or optional and leave every other "
+            "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
+            "and always supply every required date for the operation.\n"
             f"Today's date: {date.today().isoformat()}.\n"
             "Resolve relative periods (this month, last month, yesterday) against today's date; "
             "never assume a year the query neither states nor implies relative to today.\n"

@@ -86,7 +86,7 @@ February 2026 in EUR and USD; workforce records for E001 and E002 only.
 | F3 | ana | Compara el real contra el presupuesto entre enero y febrero de 2026. | ok · `finance_budget_variance` | ✅ |
 | F4 | ana | Summarize actual revenue and expenses for February 2026. | ok · `finance_monthly_summary` | ✅ (English works) |
 | F5 | ana | Resume los ingresos. | ok · `finance_overview`, or ambiguous | ✅ varies between runs: knowledge-only overview (no dataset read) or a clarification |
-| F6 | ana | Resume las finanzas del mes pasado. | ambiguous, and no invented period | ⚠️ KI-1: the LLM selects **2023-10**; some runs answer `ok` for it, others fail validation by accident |
+| F6 | ana | Resume las finanzas del mes pasado. | ok · `finance_monthly_summary` for the previous calendar month (or ambiguous) | ✅ since FEAT-1003: the prompt carries today's date |
 
 ### HR directory
 

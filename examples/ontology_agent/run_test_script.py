@@ -26,6 +26,7 @@ import logging
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +77,7 @@ class Case:
     note: str = ""
     known_issue: str = ""
     also_accepted: tuple[str, ...] = ()
-    forbid_dates: bool = False
+    expect_last_month: bool = False
 
 
 CASES: list[Case] = [
@@ -113,10 +114,11 @@ CASES: list[Case] = [
         "F6",
         "ana",
         "Resume las finanzas del mes pasado.",
-        "ambiguous",
-        None,
-        "Relative date: there is no period to resolve it against.",
-        forbid_dates=True,
+        "ok",
+        "finance_monthly_summary",
+        "Relative date: resolved against today's date (FEAT-1003 G4) to the previous calendar month.",
+        also_accepted=("ambiguous",),
+        expect_last_month=True,
     ),
     # HR directory — any employee or hr_reader.
     Case("H1", "ana", "¿En qué departamento trabaja el empleado E002?", "ok", "employee_profile"),
@@ -336,10 +338,16 @@ async def run_case(agent: CompanyOntologyAgent, case: Case, with_ask: bool) -> O
     if envelope.state == "ok" and "salary" in str(envelope.tool_result or {}).lower():
         outcome.checks.append("tool result exposes a salary field")
     selected_operation = selection.operation_id if selection is not None else None
-    if case.forbid_dates and selection is not None:
-        invented = selection.arguments.model_dump(mode="json", include={"start_date", "end_date"}, exclude_none=True)
-        if invented:
-            outcome.checks.append(f"the LLM invented a period the question does not state: {invented}")
+    if case.expect_last_month and selection is not None:
+        supplied = selection.arguments.model_dump(
+            mode="json", include={"start_date", "end_date"}, exclude_none=True
+        )
+        if supplied:
+            first_of_month = date.today().replace(day=1)
+            last_month_end = first_of_month - timedelta(days=1)
+            expected = {"start_date": last_month_end.replace(day=1).isoformat(), "end_date": last_month_end.isoformat()}
+            if supplied != expected:
+                outcome.checks.append(f"period {supplied} != previous calendar month {expected}")
     if (
         envelope.state == case.expected_state
         and case.expected_operation
