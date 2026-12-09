@@ -121,17 +121,18 @@
       "title": "Toolkit ficticio de RRHH y gestión laboral",
       "priority": "medium",
       "effort": "M",
-      "file": "sdd/tasks/active/TASK-6280-ontology-demo-workforce.md",
+      "file": "sdd/tasks/completed/TASK-6280-ontology-demo-workforce.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independiente: usa AbstractToolkit ya existente y su propia fixture; no necesita el backend ni los modelos del agente.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T14:44:35+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6281",
