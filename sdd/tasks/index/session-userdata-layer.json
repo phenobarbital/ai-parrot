@@ -168,7 +168,7 @@
       "feature_id": "FEAT-999",
       "feature": "session-userdata-layer",
       "spec": "sdd/specs/session-userdata-layer.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -178,8 +178,9 @@
       "parallelism_notes": "Consumes SessionProfile, SessionProfileResolver and caller helpers from TASK-6287; hierarchy APIs from TASK-6286 and employee_id from TASK-6284 are transitive prerequisites. No shared files with TASK-6289.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:13:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6290-authorized-employee-toolkit.md"
+      "completed_at": "2026-12-09T17:43:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6290-authorized-employee-toolkit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6291",
