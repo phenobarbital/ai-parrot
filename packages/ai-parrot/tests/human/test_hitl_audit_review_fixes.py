@@ -170,6 +170,47 @@ async def test_caller_cancellation_returns_concurrent_terminal_winner(hitl_manag
 
 
 @pytest.mark.asyncio
+async def test_manager_close_does_not_journal_a_cancellation(hitl_manager) -> None:
+    """Shutdown drops the local waiter without deciding the interaction."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    journal = await hitl_manager.get_event_journal()
+    await hitl_manager.close()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    assert interaction.interaction_id not in journal.results
+    assert [event for event in journal.events if event.event_name == "hitl.interaction.cancelled"] == []
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_during_legacy_escalation_does_not_rehydrate(hitl_manager) -> None:
+    """A waiter taken by ``_escalate`` is resolved directly, never rehydrated."""
+    interaction = _interaction(timeout=30)
+    dispatched = asyncio.Event()
+
+    async def dispatch(interaction_arg: HumanInteraction, channel: str) -> None:
+        dispatched.set()
+
+    hitl_manager._dispatch_to_channel = AsyncMock(side_effect=dispatch)
+    hitl_manager._trigger_rehydration = AsyncMock()
+    waiter = asyncio.create_task(hitl_manager.request_human_input(interaction, channel="fake"))
+    await dispatched.wait()
+    hitl_manager._pending_futures.pop(interaction.interaction_id)  # what ``_escalate`` does
+    waiter.cancel()
+
+    assert (await waiter).status == InteractionStatus.CANCELLED
+    hitl_manager._trigger_rehydration.assert_not_awaited()
+    assert interaction.interaction_id not in hitl_manager._pending_futures
+
+
+@pytest.mark.asyncio
 async def test_legacy_escalation_child_keeps_parent_ingress_correlation(hitl_manager) -> None:
     """A legacy escalation child keeps ingress identity but not delivery identity."""
     received_at = datetime.now(timezone.utc)

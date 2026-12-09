@@ -1446,13 +1446,24 @@ class HumanInteractionManager:
             await self._dispatch_to_channel(interaction, channel)
             result: InteractionResult = await asyncio.shield(future)
             return result
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancellation:
+            if future.cancelled():
+                # ``close()`` dropped the local waiter: nobody cancelled the
+                # request, so it stays pending for suspend/resume.
+                return InteractionResult(
+                    interaction_id=interaction.interaction_id,
+                    status=InteractionStatus.CANCELLED,
+                )
+            if not future.done():
+                # Legacy escalation takes the waiter out of the map; put it
+                # back so the cancellation resolves it instead of rehydrating.
+                self._pending_futures[interaction.interaction_id] = future
             await self.cancel_pending(interaction.interaction_id, reason="caller_cancelled")
             stored = await self.get_result(interaction.interaction_id)
             if stored is None:
                 raise RuntimeError(
-                    "Caller cancellation completed without a stored result for " f"{interaction.interaction_id}"
-                )
+                    f"Caller cancellation completed without a stored result for {interaction.interaction_id}"
+                ) from cancellation
             return stored
         finally:
             if not timeout_task.done():
