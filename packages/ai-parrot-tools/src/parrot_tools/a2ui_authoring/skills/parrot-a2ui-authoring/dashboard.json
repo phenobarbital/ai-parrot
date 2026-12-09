@@ -1,0 +1,70 @@
+{
+  "version": "v1.0",
+  "createSurface": {
+    "surfaceId": "example-overview-dashboard",
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": ["summary-card", "trend-card", "detail-card"]
+      },
+      {"id": "summary-card", "component": "Card", "child": "summary"},
+      {
+        "id": "summary",
+        "component": "Column",
+        "children": ["summary-label", "summary-value", "summary-period"]
+      },
+      {
+        "id": "summary-label",
+        "component": "Text",
+        "text": "Resolved requests",
+        "variant": "body"
+      },
+      {
+        "id": "summary-value",
+        "component": "Text",
+        "text": {"path": "/summary/formattedResolved"},
+        "variant": "body"
+      },
+      {
+        "id": "summary-period",
+        "component": "Text",
+        "text": "This week",
+        "variant": "caption"
+      },
+      {"id": "trend-card", "component": "Card", "child": "trend"},
+      {
+        "id": "trend",
+        "component": "Column",
+        "children": ["trend-title", "trend-values"]
+      },
+      {
+        "id": "trend-title",
+        "component": "Text",
+        "text": "Daily resolution overview",
+        "variant": "body"
+      },
+      {
+        "id": "trend-values",
+        "component": "Text",
+        "text": {"path": "/summary/dailyOverview"},
+        "variant": "caption"
+      },
+      {"id": "detail-card", "component": "Card", "child": "detail"},
+      {
+        "id": "detail",
+        "component": "Text",
+        "text": {"path": "/summary/note"},
+        "variant": "body"
+      }
+    ],
+    "dataModel": {
+      "summary": {
+        "formattedResolved": "128 requests",
+        "dailyOverview": "Mon 24 · Tue 27 · Wed 25 · Thu 26 · Fri 26",
+        "note": "Synthetic example: 128 requests were resolved across five business days."
+      }
+    }
+  }
+}
