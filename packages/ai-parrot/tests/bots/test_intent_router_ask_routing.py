@@ -11,6 +11,7 @@ import pytest
 from parrot.bots.base import BaseBot
 from parrot.clients.base import AbstractClient
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
+from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlEventJournal
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
@@ -63,8 +64,8 @@ class _RecordingClient(AbstractClient):
 def _bot() -> tuple[BaseBot, _RecordingClient]:
     """A BaseBot with the recording client and in-memory conversation memory."""
     client = _RecordingClient()
-    bot = BaseBot(name="routing-probe", memory_type="memory", injection_detection=False, model="stub")
-    bot.configure_llm(llm=client)
+    bot = BaseBot(name="routing-probe", llm=client, memory_type="memory", injection_detection=False, model="stub")
+    bot.llm = client
     bot.configure_conversation_memory()
     return bot, client
 
@@ -74,6 +75,18 @@ def _routed(**kwargs: Any) -> RoutedContext:
     kwargs.setdefault("decision", RoutingDecision(routing_type=RoutingType.GRAPH_PAGEINDEX))
     kwargs.setdefault("trace", RoutingTrace())
     return RoutedContext(**kwargs)
+
+
+class _RecordingJournal(HitlEventJournal):
+    """Journal double that records appends without requiring Redis."""
+
+    def __init__(self) -> None:
+        self.events: list[HitlLifecycleEvent] = []
+
+    async def append(self, event: HitlLifecycleEvent) -> HitlLifecycleEvent:
+        stored = event.model_copy(update={"sequence": len(self.events) + 1})
+        self.events.append(stored)
+        return stored
 
 
 def _record(bot: Any) -> list:
@@ -226,7 +239,7 @@ async def test_hitl_journal_reentry_routes_once() -> None:
     """Spec §7: with a journal bound, ask() re-enters BaseBot.ask and the hook runs exactly once."""
     bot, _ = _bot()
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
-    bot.bind_hitl_journal(HitlEventJournal(redis=None))
+    bot.bind_hitl_journal(_RecordingJournal())
     response = await bot.ask("q", **_KWARGS)
     assert bot._resolve_routed_context.await_count == 1
     assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
