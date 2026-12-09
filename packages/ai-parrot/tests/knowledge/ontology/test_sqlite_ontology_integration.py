@@ -83,8 +83,7 @@ async def _make_store(tmp_path: Path, tenant_id: str = "tenant-alpha"):
 
 def test_factory_without_arango(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Proceso aislado bloquea imports graph_store/arango y usa factory SQLite real."""
-    script = textwrap.dedent(
-        """
+    script = textwrap.dedent("""
         import sys
         import tempfile
 
@@ -120,8 +119,7 @@ def test_factory_without_arango(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         assert "parrot.knowledge.ontology.graph_store" not in sys.modules
         assert "arango" not in sys.modules
         print("clean-process-ok")
-        """
-    )
+        """)
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -196,10 +194,7 @@ async def test_declared_pattern_with_entities(tmp_path: Path, monkeypatch: pytes
         ctx,
         DynamicQuery(
             dialect="sqlite",
-            text=(
-                "SELECT _from, _to, kind FROM edges "
-                "WHERE collection = :collection_reports_to AND _to = :manager"
-            ),
+            text=("SELECT _from, _to, kind FROM edges " "WHERE collection = :collection_reports_to AND _to = :manager"),
             bind_vars={"manager": "employees/alice"},
             collection_binds={"reports_to": "reports_to"},
         ),
@@ -334,10 +329,7 @@ async def test_failure_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     await store.upsert_nodes(
         ctx,
         "employees",
-        [
-            {"slug": f"emp-{index}", "name": f"Employee {index}", "department": "engineering"}
-            for index in range(100)
-        ],
+        [{"slug": f"emp-{index}", "name": f"Employee {index}", "department": "engineering"} for index in range(100)],
         "slug",
     )
     valid_query = DynamicQuery(
