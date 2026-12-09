@@ -28,6 +28,8 @@ from ..models import (
     HumanInteraction,
     HumanResponse,
     InteractionType,
+    HitlCommentRequired,
+    comment_requirement,
 )
 
 try:
@@ -129,6 +131,8 @@ class CLIHumanChannel(HumanChannel):
         if response_value is None:
             return True
 
+        comment = await self._prompt_comment(interaction, response_value)
+
         # Build and dispatch the response
         response = HumanResponse(
             interaction_id=interaction.interaction_id,
@@ -139,10 +143,17 @@ class CLIHumanChannel(HumanChannel):
             value=response_value,
             timestamp=datetime.now(timezone.utc),
             metadata={"channel": "cli", "terminal": True},
+            comment=comment,
         )
 
         if self._response_callback:
-            await self._response_callback(response)
+            try:
+                await self._response_callback(response)
+            except HitlCommentRequired:
+                self.console.print(
+                    "\n⚠️ [yellow]A reason is required for this decision; the request is still pending.[/yellow]\n"
+                )
+                return True
 
         self._pending.pop(interaction.interaction_id, None)
         return True
@@ -294,6 +305,32 @@ class CLIHumanChannel(HumanChannel):
         return await loop.run_in_executor(
             None, lambda: Prompt.ask(f"\n{self.prompt_prefix}")
         )
+
+    async def _prompt_comment(self, interaction: HumanInteraction, value: Any) -> Optional[str]:
+        """Ask for the comment of one decision (FEAT-996).
+
+        Args:
+            interaction: The interaction being answered.
+            value: The decision just captured.
+
+        Returns:
+            The trimmed comment, or ``None`` when none is asked for or none was given.
+        """
+        requirement = comment_requirement(interaction, value)
+        if requirement == "none":
+            return None
+        label = "Reason" if requirement == "required" else "Comment (optional)"
+        strict = requirement == "required" and interaction.comment_enforcement == "strict"
+        loop = asyncio.get_event_loop()
+        while True:
+            try:
+                text = await loop.run_in_executor(None, lambda: Prompt.ask(label, default=""))
+            except (EOFError, KeyboardInterrupt):
+                return None
+            text = (text or "").strip()
+            if text or not strict:
+                return text or None
+            self.console.print("[yellow]A reason is required.[/yellow]")
 
     async def _prompt_approval(
         self, interaction: HumanInteraction
