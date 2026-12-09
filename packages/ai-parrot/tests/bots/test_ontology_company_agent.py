@@ -547,19 +547,17 @@ def test_selection_sentinel_strings_become_none() -> None:
         CompanyArguments.model_validate({"employee_id": "employee-1"})
 
 
-def _prune(selection):
+def _prune(agent_cls: Any, selection: Any) -> Any:
     """Run the instance-level pruning on a minimal stand-in carrying only a logger."""
     import logging
     from types import SimpleNamespace
 
-    from ontology_agent import CompanyOntologyAgent
-
-    return CompanyOntologyAgent._prune_undeclared_arguments(SimpleNamespace(logger=logging.getLogger("t")), selection)
+    return agent_cls._prune_undeclared_arguments(SimpleNamespace(logger=logging.getLogger("t")), selection)
 
 
-def test_prune_drops_filler_and_keeps_declared_values() -> None:
+def test_prune_drops_filler_and_keeps_declared_values(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force-filled filler (record_kind, department) is dropped; declared arguments keep their values."""
-    from ontology_agent import CompanyOntologyAgent
+    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
     from ontology_agent_support.models import CompanySelection
 
     selection = CompanySelection.model_validate(
@@ -575,17 +573,17 @@ def test_prune_drops_filler_and_keeps_declared_values() -> None:
             },
         }
     )
-    pruned = _prune(selection)
+    pruned = _prune(agent_cls, selection)
     assert pruned.arguments.record_kind is None and pruned.arguments.department is None
     assert pruned.arguments.project == "OPS"
     assert pruned.arguments.start_date.isoformat() == "2026-01-01"
     assert pruned.arguments.end_date.isoformat() == "2026-01-15"
-    assert CompanyOntologyAgent._selection_arguments_complete(pruned)
+    assert agent_cls._selection_arguments_complete(pruned)
 
 
-def test_prune_keeps_a_period_the_operation_cannot_honour() -> None:
+def test_prune_keeps_a_period_the_operation_cannot_honour(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stated period on an operation without period arguments must end in a clarification, not a wrong answer."""
-    from ontology_agent import CompanyOntologyAgent
+    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
     from ontology_agent_support.models import CompanySelection
 
     selection = CompanySelection.model_validate(
@@ -595,18 +593,18 @@ def test_prune_keeps_a_period_the_operation_cannot_honour() -> None:
             "arguments": {"start_date": "2026-01-01", "end_date": "2026-01-31"},
         }
     )
-    assert not CompanyOntologyAgent._selection_arguments_complete(_prune(selection))
+    assert not agent_cls._selection_arguments_complete(_prune(agent_cls, selection))
 
 
-def test_prune_leaves_a_missing_required_argument_incomplete() -> None:
+def test_prune_leaves_a_missing_required_argument_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pruning never fills anything: a Jira selection without dates stays incomplete."""
-    from ontology_agent import CompanyOntologyAgent
+    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
     from ontology_agent_support.models import CompanySelection
 
     selection = CompanySelection.model_validate(
         {"decision": "operation", "operation_id": "jira_search", "arguments": {"project": "OPS", "record_kind": "contracts"}}
     )
-    assert not CompanyOntologyAgent._selection_arguments_complete(_prune(selection))
+    assert not agent_cls._selection_arguments_complete(_prune(agent_cls, selection))
 
 
 def test_seed_allows_nav_and_not_finance_for_jira() -> None:
