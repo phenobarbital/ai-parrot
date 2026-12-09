@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, ClassVar, Dict, Optional
 
 from .base import HumanChannel, ESCALATE_OPTION_KEY
-from ..models import HumanInteraction, HumanResponse, InteractionType
+from ..models import COMMENT_MAX_LENGTH, HumanInteraction, HumanResponse, InteractionType
 
 if TYPE_CHECKING:
     from ...handlers.user import UserSocketManager
@@ -194,6 +194,9 @@ class WebHumanChannel(HumanChannel):
             "timeout": interaction.timeout,
             "source_agent": interaction.source_agent,
             "deadline": deadline,
+            "comment_mode": interaction.comment_mode,
+            "comment_enforcement": interaction.comment_enforcement,
+            "comment_max_length": COMMENT_MAX_LENGTH,
         }
 
         # Populate options for choice-based types
@@ -203,6 +206,7 @@ class WebHumanChannel(HumanChannel):
                     "key": opt.key,
                     "label": opt.label,
                     "description": opt.description,
+                    "comment": opt.comment,
                 }
                 for opt in interaction.options
             ]
@@ -218,6 +222,7 @@ class WebHumanChannel(HumanChannel):
                     "key": ESCALATE_OPTION_KEY,
                     "label": "↑ Escalar",
                     "description": None,
+                    "comment": "none",
                 }
             )
 
