@@ -210,7 +210,7 @@ CASES: list[Case] = [
         "Busca incidencias del proyecto FINANCE en enero de 2026.",
         "denied",
         "jira_search",
-        "Project outside DEMO/OPS.",
+        "Project outside DEMO/OPS/NAV.",
     ),
     Case(
         "O6",

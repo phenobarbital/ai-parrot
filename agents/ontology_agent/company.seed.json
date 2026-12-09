@@ -157,7 +157,7 @@
       "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
       "steps": [{"toolkit": "JiraToolkit", "method": "jira_search_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}' ORDER BY updated DESC", "start_at": 0, "max_results": 100, "fields": "key,summary,status,updated", "summary_only": true}, "result_binding": "jira_issues", "empty_team_behavior": "fail"}],
       "dataset_names": [],
-      "projects": ["DEMO", "OPS"],
+      "projects": ["DEMO", "OPS", "NAV"],
       "max_rows": 100
     },
     {
@@ -171,7 +171,7 @@
       "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
       "steps": [{"toolkit": "JiraToolkit", "method": "jira_count_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}'", "group_by": ["status"]}, "result_binding": "jira_counts", "empty_team_behavior": "fail"}],
       "dataset_names": [],
-      "projects": ["DEMO", "OPS"],
+      "projects": ["DEMO", "OPS", "NAV"],
       "max_rows": 1000
     },
     {
@@ -188,14 +188,14 @@
         {"toolkit": "JiraToolkit", "method": "jira_aggregate_data", "credential_mode": "requesting_user", "parameters": {"dataframe_name": "jira_{{ extras.request_id }}", "group_by": ["status"], "aggregations": {"key": "count"}, "sort_by": "key", "ascending": false}, "result_binding": "jira_aggregate", "empty_team_behavior": "fail"}
       ],
       "dataset_names": [],
-      "projects": ["DEMO", "OPS"],
+      "projects": ["DEMO", "OPS", "NAV"],
       "max_rows": 100
     }
   ],
   "sources": [
     {"_key": "finance-datasets", "title": "DatasetManager finance sources", "kind": "dataset", "datasets": ["finance_actuals", "finance_budget"], "projects": [], "synthetic": false},
     {"_key": "demo-workforce", "title": "Fictional workforce fixture", "kind": "workforce", "datasets": [], "projects": [], "synthetic": true},
-    {"_key": "jira", "title": "Connected Jira projects", "kind": "jira", "datasets": [], "projects": ["DEMO", "OPS"], "synthetic": false}
+    {"_key": "jira", "title": "Connected Jira projects", "kind": "jira", "datasets": [], "projects": ["DEMO", "OPS", "NAV"], "synthetic": false}
   ],
   "skills": [
     {"_key": "finance-analysis", "name": "finance-analysis", "path": "skills/finance-analysis/SKILL.md"},

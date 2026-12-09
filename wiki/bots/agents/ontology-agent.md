@@ -217,7 +217,7 @@ The agent exposes this operation catalog only to the structured selection call:
 | `employee_profile` | `employee_id` | none | ID `E[0-9]{3}`; at most one profile |
 | `employees_by_department` | `department` | none | Exact, non-empty department |
 | `labor_records` | `employee_id`, `record_kind` | `start_date`, `end_date` | `record_kind` is one of `contracts`, `time_entries`, `leave_balances`, `absences`; dates ISO and ordered |
-| `jira_search` | `project`, `start_date`, `end_date` | none | Project in `DEMO` / `OPS`; window at most 31 days |
+| `jira_search` | `project`, `start_date`, `end_date` | none | Project in `DEMO` / `OPS` (demo) or `NAV` (real Jira); window at most 31 days |
 | `jira_count_by_status` | `project`, `start_date`, `end_date` | none | Same scope; count completeness required |
 | `jira_search_aggregate` | `project`, `start_date`, `end_date` | none | Search then aggregate over the request-local dataframe only |
 

@@ -42,7 +42,7 @@ PageIndex answer.
 | `employee_profile` | hr | an employee id `E###` | `employee` or `hr_reader` |
 | `employees_by_department` | hr | an exact department (`Finance`, `Operations`) | `employee` or `hr_reader` |
 | `labor_records` | labor | an employee id `E###` + a kind: contracts / time entries (jornada) / leave balances (vacaciones) / absences (ausencias); optional period | self, or `hr_reader` |
-| `jira_search` | operations | project `DEMO`/`OPS` + window ≤ 31 days | `operations_reader` |
+| `jira_search` | operations | project `DEMO`/`OPS` (demo) or `NAV` (real Jira) + window ≤ 31 days | `operations_reader` |
 | `jira_count_by_status` | operations | same + "count by status" | `operations_reader` |
 | `jira_search_aggregate` | operations | same + "search then aggregate" | `operations_reader` |
 
