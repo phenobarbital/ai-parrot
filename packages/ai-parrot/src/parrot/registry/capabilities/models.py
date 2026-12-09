@@ -15,7 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 if TYPE_CHECKING:
     # Forward reference only — avoids a runtime circular import between
@@ -142,6 +142,33 @@ class RoutingTrace(BaseModel):
     mode: Literal["normal", "exhaustive"] = "normal"
     entries: list[TraceEntry] = Field(default_factory=list)
     elapsed_ms: float = 0.0
+
+
+class RoutedContext(BaseModel):
+    """Outcome of intent routing for one ask()/ask_stream() turn (FEAT-1003).
+
+    ``context`` replaces the turn's vector context; ``direct_reply`` is returned to the
+    user without an LLM call (HITL clarification). At most one of the two is set; both
+    ``None`` means routing produced nothing and normal retrieval runs.
+
+    Args:
+        context: Routed context that replaces vector retrieval for the turn.
+        direct_reply: Clarifying question returned without an LLM call.
+        decision: The routing decision that produced this outcome.
+        trace: The routing trace of this turn.
+    """
+
+    context: Optional[str] = None
+    direct_reply: Optional[str] = None
+    decision: Optional[RoutingDecision] = None
+    trace: Optional[RoutingTrace] = None
+
+    @model_validator(mode="after")
+    def _at_most_one_payload(self) -> "RoutedContext":
+        """Raise ValueError when both ``context`` and ``direct_reply`` are set."""
+        if self.context is not None and self.direct_reply is not None:
+            raise ValueError("RoutedContext carries context or direct_reply, never both")
+        return self
 
 
 class IntentRouterConfig(BaseModel):
