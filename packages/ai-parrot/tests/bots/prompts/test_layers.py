@@ -42,7 +42,7 @@ class TestLayerPriority:
         assert LayerPriority.BEHAVIOR < LayerPriority.CUSTOM
 
     def test_all_ten_levels(self):
-        assert len(LayerPriority) == 10  # FEAT-778 added RULES
+        assert len(LayerPriority) == 11  # FEAT-778 added RULES; FEAT-999 added USERDATA
 
 
 # ── RenderPhase tests ──────────────────────────────────────────

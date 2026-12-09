@@ -240,10 +240,20 @@ without any navigator-auth change — out of scope for this feature.
 A profile-fetch failure during enrichment is logged as a warning and never
 blocks the tool call — evaluation proceeds with session-only attributes.
 
-## `UserInfo`/`UserProfileKB` coexistence
+## Session profile single source
 
-The existing knowledge bases in `parrot/stores/kb/user.py` (`UserInfo`,
-`UserProfileKB`) flatten `auth.vw_users` into prose facts for the system
-prompt's `<userdata>` block. `UserInfoService` (FEAT-406) is a separate,
-structured source feeding PBAC evaluation and `UserinfoTool`'s JSON output.
-Both coexist untouched — this feature does not migrate or remove the KBs.
+`UserInfoService` now supplies the structured `EmployeeProfile` used by both
+PBAC enrichment and `SessionProfileResolver`. The resolver renders the optional
+`<userdata>` prompt layer and backs `UserToolkit`/`EmployeeToolkit`, so policy
+evaluation and the LLM no longer read separate profile representations. The
+legacy `UserInfo` and `UserProfileKB` prose knowledge bases were removed in the
+FEAT-999 hard cut.
+
+PBAC gates toolkit calls by final tool name, such as `employee_get_info` or the
+`tool:employee_*` resource pattern. It does not authorize individual employee
+arguments. After a named `EmployeeToolkit` call is allowed, the toolkit applies
+its own fail-closed per-target `ALL`, `DEPARTMENT`, `SUBORDINATES`, or `SELF`
+check. Unknown and unauthorized targets deliberately return the same response.
+See [session userdata](session-userdata.md) for trusted identity and snapshot
+rules and [user and employee toolkits](../tools/user-employee-toolkits.md) for
+the target authorization contract.

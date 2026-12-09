@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -292,4 +292,15 @@ Exercise valid/invalid table names (including empty and three components), hosti
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6286
+- Feature: session-userdata-layer
+- Implementation SHA: 941570966a39bfb05104b0a8d5863f45e9c32615
+- Closed at (UTC): 2026-12-09T17:24:19+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 390.1s · Tokens: 138k/41k |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6284, TASK-6285, TASK-6286, TASK-6287, TASK-6288, TASK-6289, TASK-6290, TASK-6291
@@ -320,4 +320,15 @@ Run the exact techwiki command, inspect rendered/reference link targets and chec
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6292
+- Feature: session-userdata-layer
+- Implementation SHA: 3dd41fa79f22eca93e68975e3872b2b7dec95dba
+- Closed at (UTC): 2026-12-09T18:04:58+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 571.7s · Tokens: n/a |

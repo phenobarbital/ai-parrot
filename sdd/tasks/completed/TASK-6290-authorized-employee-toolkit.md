@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6287
@@ -273,4 +273,15 @@ Test every scope against self, subordinate, unrelated, same/different department
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6290
+- Feature: session-userdata-layer
+- Implementation SHA: cba21d26d63d3c7c082020e66ceb82155a0954f3
+- Closed at (UTC): 2026-12-09T17:43:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 359.8s · Tokens: 159k/43k |

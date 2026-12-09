@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6284, TASK-6286
@@ -361,4 +361,15 @@ Use per-test fresh task contexts so snapshots cannot contaminate tests. Exercise
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6287
+- Feature: session-userdata-layer
+- Implementation SHA: 0c9c74a99fd679452054882f9dcc627a73cd0921
+- Closed at (UTC): 2026-12-09T17:32:22+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 349.2s · Tokens: 3180k/16k |

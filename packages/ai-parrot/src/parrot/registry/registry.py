@@ -42,6 +42,7 @@ from ..models.basic import ModelConfig, ToolConfig
 from ..conf import AGENTS_DIR
 from ..auth.models import PolicyRuleConfig
 from ..auth.agent_guard import enforce_agent_access, AgentAccessDenied  # noqa: F401
+from ..auth.session_profile import UserdataConfig
 from ..tools.spec import AgentMCPServerSpec, ToolkitSpec, normalize_tooling
 from ..roost.directory import CapabilityMatch, Locality, RoostAgentConfig, locality_of, rank
 
@@ -251,6 +252,8 @@ class PromptConfig(BaseModel):
     remove: List[str] = Field(default_factory=list)
     add: List[Union[str, Dict[str, Any]]] = Field(default_factory=list)
     customize: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    # FEAT-999: opt-in session userdata (validated by UserdataConfig.coerce).
+    userdata: Optional[Union[bool, Dict[str, Any]]] = None
 
 
 class MCPLocalExposure(BaseModel):
@@ -894,6 +897,10 @@ class AgentRegistry:
         from ..bots.prompts.domain_layers import get_domain_layer
 
         builder = bot._prompt_builder
+        # FEAT-999: userdata is independent of layer mutations — normalize it
+        # before the builder-none early return.
+        if prompt_config.userdata is not None:
+            bot.userdata_config = UserdataConfig.coerce(prompt_config.userdata)
         has_prompt_mutations = bool(prompt_config.remove or prompt_config.add or prompt_config.customize)
         if builder is None and has_prompt_mutations:
             from ..bots.prompts.presets import get_preset
