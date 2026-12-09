@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-997 — Streamed (append-mode) narration on `/ws/speak`
 **Spec**: `sdd/specs/speak-ws-append-mode.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6272, TASK-6274
@@ -119,4 +119,9 @@ None (documentation).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-09 — implemented directly by sdd-worker (MCP coder server unavailable → sequential fallback).
+
+Added "Streamed narration (append mode, FEAT-997)" before `### End-to-End Flow` (frame table, unchanged server frames,
+chunking-independence, limits, error/recently-closed rules, cancellation, client recipe) and two Gotchas bullets (fixed
+`/ws/speak` error messages with the HTTP leak ledger ref; look-ahead cost). `parrot sdd techwiki check` → "Docs: required — ok".
+

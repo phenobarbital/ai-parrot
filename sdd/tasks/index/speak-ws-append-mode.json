@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T03:57:27Z",
-  "completed_at": null,
+  "completed_at": "2026-12-09T04:29:48+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -118,7 +118,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -129,8 +129,9 @@
       "parallelism_notes": "documents the shipped behaviour of TASK-6274 (protocol) and TASK-6272 (fixed error messages) in the wiki page",
       "assigned_to": null,
       "started_at": "2026-12-09T04:18:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6275-docs-streamed-narration.md"
+      "completed_at": "2026-12-09T04:29:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6275-docs-streamed-narration.md",
+      "verification": "verified"
     }
   ]
 }
