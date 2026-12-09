@@ -74,9 +74,7 @@ async def test_directory_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     """Return stable public profiles with explicit not-found and ID validation."""
     del tmp_path, monkeypatch
     fixture = _load_fixture()
-    fixture["employees"].append(
-        {"employee_id": "E003", "name": "Taylor Demo", "department": "Operations"}
-    )
+    fixture["employees"].append({"employee_id": "E003", "name": "Taylor Demo", "department": "Operations"})
     fixture["employees"].reverse()
     toolkit = DemoWorkforceToolkit(fixture)
     next(employee for employee in fixture["employees"] if employee["employee_id"] == "E001")["name"] = "Mutated"

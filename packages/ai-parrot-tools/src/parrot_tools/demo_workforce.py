@@ -9,7 +9,6 @@ from typing import Any, Literal
 from parrot.tools.toolkit import AbstractToolkit
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-
 __all__ = ["DemoWorkforceToolkit"]
 
 _SOURCE = "demo_workforce"
