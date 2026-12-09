@@ -61,7 +61,7 @@ runtime-agent capability, not a Codex repository skill.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c045423dbd59ffd2b2b6f9118018925852b83bcedc180e721780d6750de4656b evaluation_digest=sha256:44111608093030fa48ad8571c9ed6417b048592de39acd41bda6cdf54ad0e2b1 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:4911a3f49d1b684cd402c8dd77971f4c1ffd0273dbeb31ab4af2921021db8a87 evaluation_digest=sha256:a7336bf894b9ef596ef14605112d822c4075ea60f57e6a1a815666ba64a2d68b rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -387,6 +387,8 @@ tests:
 - packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py
 markers: none
 
+### Validation Notes
+
 The first three files are created by this feature; remaining operands are existing regression
 coverage. All run without a real LLM, external APIs, databases or an application server. Use
 `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-tools/src:packages/ai-parrot-visualizations/src`
@@ -587,7 +589,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c045423dbd59ffd2b2b6f9118018925852b83bcedc180e721780d6750de4656b evaluation_digest=sha256:44111608093030fa48ad8571c9ed6417b048592de39acd41bda6cdf54ad0e2b1 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:4911a3f49d1b684cd402c8dd77971f4c1ffd0273dbeb31ab4af2921021db8a87 evaluation_digest=sha256:a7336bf894b9ef596ef14605112d822c4075ea60f57e6a1a815666ba64a2d68b rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -633,10 +635,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:44111608093030fa48ad8571c9ed6417b048592de39acd41bda6cdf54ad0e2b1",
+  "evaluation_digest": "sha256:a7336bf894b9ef596ef14605112d822c4075ea60f57e6a1a815666ba64a2d68b",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c045423dbd59ffd2b2b6f9118018925852b83bcedc180e721780d6750de4656b",
+  "input_digest": "sha256:4911a3f49d1b684cd402c8dd77971f4c1ffd0273dbeb31ab4af2921021db8a87",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
