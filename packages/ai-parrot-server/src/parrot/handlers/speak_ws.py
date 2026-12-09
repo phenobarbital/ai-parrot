@@ -7,6 +7,8 @@ narration in flight per connection: a new ``speak`` supersedes the running one; 
 from __future__ import annotations
 
 import asyncio
+import base64
+import collections
 import contextlib
 import json
 import uuid
@@ -19,7 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .agent_speak import (
     MAX_SPEAK_CHARS,
     SpeakRequest,
+    SpeechSegment,
     SpeechSegmenter,
+    _duration_ms,
     resolve_tts_config,
     split_speech_segments,
     synthesize_segments,
@@ -165,6 +169,8 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
             ctx: Authenticated connection context supplied by the shared voice WebSocket base.
         """
         running: Optional[Tuple[str, asyncio.Task]] = None
+        intake: Optional[_StreamedNarration] = None  # set while ``running`` is a streamed narration
+        recently_closed: "collections.deque[str]" = collections.deque(maxlen=_RECENTLY_CLOSED)
         try:
             async for msg in ctx.ws:
                 if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.ERROR):
@@ -179,25 +185,124 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
                     await self.send_error(ctx.ws, "BAD_REQUEST", "Expected a JSON object.")
                     continue
 
+                if intake is not None and running is not None and running[1].done():
+                    # A streamed narration that ended on its own (completed, errored): late frames for it are ignored.
+                    recently_closed.append(running[0])
+                    running, intake = None, None
+
                 frame_type = data.get("type")
                 if frame_type == "ping":
                     await self._send_frame(ctx.ws, {"type": "pong"})
                 elif frame_type == "cancel":
                     await self._stop(running)
-                    running = None
+                    if intake is not None and running is not None:
+                        recently_closed.append(running[0])
+                    running, intake = None, None
                 elif frame_type == "speak":
-                    request_id, speak = await self._parse_speak(ctx, data)
-                    if speak is None:
-                        continue
-                    await self._stop(running)
-                    running = (request_id, asyncio.create_task(self._narrate(ctx, request_id, speak)))
+                    streamed = False
+                    if "stream" in data:
+                        stream = data.pop("stream")
+                        if not isinstance(stream, bool):
+                            await self._send_request_error(ctx, data, "stream", "Expected a boolean.")
+                            continue
+                        streamed = stream
+                    if streamed:
+                        if data.get("request_id") is None:
+                            await self._send_request_error(
+                                ctx, data, "request_id", "request_id is required for a streamed narration."
+                            )
+                            continue
+                        request_id, open_frame = await self._parse_stream_open(ctx, data)
+                        if open_frame is None:
+                            continue
+                        await self._stop(running)
+                        if intake is not None and running is not None:
+                            recently_closed.append(running[0])
+                        intake = _StreamedNarration(request_id, self.logger)
+                        if open_frame.text:
+                            intake.append(open_frame.text)
+                        running = (
+                            request_id,
+                            asyncio.create_task(self._narrate_stream(ctx, request_id, open_frame, intake)),
+                        )
+                    else:
+                        request_id, speak = await self._parse_speak(ctx, data)
+                        if speak is None:
+                            continue
+                        await self._stop(running)
+                        if intake is not None and running is not None:
+                            recently_closed.append(running[0])
+                        intake = None
+                        running = (request_id, asyncio.create_task(self._narrate(ctx, request_id, speak)))
                     # Let the task enter its ``try``: a task cancelled before its first step would never
                     # emit ``speech_cancelled``.
                     await asyncio.sleep(0)
+                elif frame_type in ("speak_append", "speak_end"):
+                    raw_id = data.get("request_id")
+                    target = str(raw_id)[:64] if raw_id is not None else None
+                    if intake is not None and running is not None and target == running[0]:
+                        if frame_type == "speak_end":
+                            intake.end()
+                        else:
+                            append = await self._parse_append(ctx, data, target)
+                            if append is not None:
+                                intake.append(append.text)
+                    elif target is None or target not in recently_closed:
+                        await self._send_request_error(
+                            ctx, data, "request_id", "No open streamed narration with this request_id."
+                        )
                 else:
                     await self.send_error(ctx.ws, "BAD_REQUEST", "Unknown frame type.")
         finally:
             await self._stop(running)
+
+    async def _send_request_error(self, ctx: VoiceWSContext, data: Dict[str, Any], field: str, message: str) -> None:
+        """Send a per-request ``BAD_REQUEST`` for ``field``, echoing the frame's ``request_id`` when it has one."""
+        extra: Dict[str, Any] = {"field": field}
+        if data.get("request_id") is not None:
+            extra["request_id"] = str(data["request_id"])[:64]
+        await self.send_error(ctx.ws, "BAD_REQUEST", message, **extra)
+
+    async def _parse_stream_open(
+        self, ctx: VoiceWSContext, data: Dict[str, Any]
+    ) -> Tuple[str, Optional[SpeakStreamOpen]]:
+        """Validate a ``speak`` frame with ``stream: true`` (its ``stream`` key already removed).
+
+        Returns:
+            The request id and the validated open frame, or ``None`` after an error frame was sent.
+        """
+        request_id = str(data["request_id"])[:64]
+        body = {key: value for key, value in data.items() if key not in ("type", "request_id")}
+        try:
+            return request_id, SpeakStreamOpen.model_validate(body)
+        except ValidationError as exc:
+            first_error = exc.errors()[0]
+            location = first_error["loc"]
+            await self.send_error(
+                ctx.ws,
+                "BAD_REQUEST",
+                first_error["msg"],
+                request_id=request_id,
+                field=location[0] if location else "body",
+            )
+            return request_id, None
+
+    async def _parse_append(self, ctx: VoiceWSContext, data: Dict[str, Any], request_id: str) -> Optional[SpeakAppend]:
+        """Validate a ``speak_append`` frame; a bad one is reported without closing the narration."""
+        body = {key: value for key, value in data.items() if key not in ("type", "request_id")}
+        try:
+            return SpeakAppend.model_validate(body)
+        except ValidationError as exc:
+            first_error = exc.errors()[0]
+            location = first_error["loc"]
+            await self.send_error(
+                ctx.ws,
+                "BAD_REQUEST",
+                first_error["msg"],
+                request_id=request_id,
+                field=location[0] if location else "text",
+            )
+            return None
 
     async def _parse_speak(self, ctx: VoiceWSContext, data: Dict[str, Any]) -> Tuple[str, Optional[SpeakRequest]]:
         """Validate a ``speak`` frame, reporting a per-request error when it is invalid.
@@ -293,3 +398,99 @@ class SpeakWSHandler(AuthenticatedVoiceWS):
             raise
         except Exception as exc:  # noqa: BLE001 - the client must always learn that its narration ended
             await self._send_narration_error(ctx, request_id, exc)
+
+    async def _narrate_stream(
+        self, ctx: VoiceWSContext, request_id: str, speak: SpeakStreamOpen, intake: _StreamedNarration
+    ) -> None:
+        """Synthesize ``intake`` segments keeping ``started - emitted < STREAM_SYNTH_LOOKAHEAD``.
+
+        ``speech_segment`` frames go out in index order; the window counts results that completed but were not sent
+        yet, so a blocked head never lets more than ``STREAM_SYNTH_LOOKAHEAD`` calls pile up. ``speech_complete``
+        carries ``truncated: true`` when text or segments were dropped. Cancellation cancels the TTS tasks, starts no
+        new call and sends ``speech_cancelled`` (a call already running in a worker thread may finish; its result is
+        dropped). Errors use the fixed messages of ``_send_narration_error``; ephemeral synthesizers are closed.
+
+        Args:
+            ctx: Authenticated connection context.
+            request_id: Identifier echoed on every frame of this narration.
+            speak: Validated opening frame (voice options).
+            intake: Text intake fed by the socket loop.
+        """
+        pending: "collections.deque[Tuple[str, asyncio.Task]]" = collections.deque()
+        next_task: Optional[asyncio.Task] = None
+        synthesizer = None
+        shared = True
+        try:
+            config, shared = resolve_tts_config(speak, ctx.agent)
+            from parrot.voice.tts.synthesizer import VoiceSynthesizer, get_shared_synthesizer
+
+            synthesizer = await get_shared_synthesizer(config) if shared else VoiceSynthesizer(config)
+
+            async def _synth(text: str) -> Any:
+                result = await synthesizer.synthesize(text, language=speak.language)
+                if not result.audio:
+                    raise RuntimeError("The text-to-speech backend returned no audio.")
+                return result
+
+            count = 0
+            intake_done = False
+            while True:
+                if next_task is None and not intake_done and len(pending) < STREAM_SYNTH_LOOKAHEAD:
+                    next_task = asyncio.ensure_future(intake.next_text())
+                waiting: set = set()
+                if pending:
+                    waiting.add(pending[0][1])
+                if next_task is not None:
+                    waiting.add(next_task)
+                if not waiting:
+                    break
+                await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                if next_task is not None and next_task.done():
+                    text = next_task.result()
+                    next_task = None
+                    if text is None:
+                        intake_done = True
+                    else:
+                        pending.append((text, asyncio.ensure_future(_synth(text))))
+                    continue
+                text, head = pending[0]
+                result = head.result()
+                segment = SpeechSegment(
+                    index=count,
+                    text=text,
+                    audio_base64=base64.b64encode(result.audio).decode("ascii"),
+                    audio_format=result.mime_format,
+                    duration_ms=_duration_ms(result.audio, result.mime_format, result.duration_s),
+                )
+                await self._send_frame(
+                    ctx.ws, {"type": "speech_segment", "request_id": request_id, **segment.model_dump()}
+                )
+                pending.popleft()
+                count += 1
+            if count == 0:
+                await self.send_error(
+                    ctx.ws, "BAD_REQUEST", "Text contains no speakable content.", request_id=request_id, field="text"
+                )
+                return
+            complete: Dict[str, Any] = {"type": "speech_complete", "request_id": request_id, "segments": count}
+            if intake.truncated:
+                complete["truncated"] = True
+            await self._send_frame(ctx.ws, complete)
+        except asyncio.CancelledError:
+            await self._send_frame(ctx.ws, {"type": "speech_cancelled", "request_id": request_id})
+            raise
+        except Exception as exc:  # noqa: BLE001 - the client must always learn that its narration ended
+            await self._send_narration_error(ctx, request_id, exc)
+        finally:
+            intake.close()
+            leftovers = [task for _, task in pending] + ([next_task] if next_task is not None else [])
+            for task in leftovers:
+                task.cancel()
+            if leftovers:
+                await asyncio.wait(leftovers)
+                for task in leftovers:
+                    if not task.cancelled():
+                        task.exception()  # retrieved on purpose: never logged, it may carry provider text
+            if synthesizer is not None and not shared:
+                with contextlib.suppress(Exception):
+                    await synthesizer.close()
