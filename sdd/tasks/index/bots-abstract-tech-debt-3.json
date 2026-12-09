@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T17:27:29.522479+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-09T17:41:33+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -63,7 +63,7 @@
       "feature_id": "FEAT-1001",
       "feature": "bots-abstract-tech-debt-3",
       "spec": "sdd/specs/bots-abstract-tech-debt-3.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "Serializes modifications to packages/ai-parrot/src/parrot/bots/abstract.py after TASK-6294; no semantic dependency.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6295-resilience-budget-validation.md"
+      "completed_at": "2026-12-09T17:41:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6295-resilience-budget-validation.md",
+      "verification": "verified"
     }
   ]
 }
