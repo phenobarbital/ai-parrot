@@ -30,12 +30,12 @@ class CompanyAgentConfig(BaseModel):
         return value
 
 
-_NULL_WORDS = frozenset({"", "null", "none"})
+_NULL_WORDS = frozenset({"", "null", "none", "nil", "n/a", "na", "nan", "undefined"})
 
 
 def _blank_to_none(value: Any) -> Any:
     """Return None for a str that is empty or a literal null word, else the value unchanged."""
-    if isinstance(value, str) and value.strip().lower() in _NULL_WORDS:
+    if isinstance(value, str) and value.strip().strip("_:<>[]()\"'").strip().lower() in _NULL_WORDS:
         return None
     return value
 

@@ -34,7 +34,7 @@ from parrot.skills.tools import SkillFileToolkit
 from parrot.tools.ambient_context import ambient_permission_context
 
 from ontology_agent_support.bootstrap import bootstrap_company_graph
-from ontology_agent_support.models import CompanyAgentConfig, CompanyPolicy, CompanySelection
+from ontology_agent_support.models import CompanyAgentConfig, CompanyArguments, CompanyPolicy, CompanySelection
 from ontology_agent_support.policy import CompanyPolicyExecutor
 
 _ASSETS_DIR = Path(__file__).with_name("ontology_agent")
@@ -459,9 +459,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "operation can answer the query; a question about what a chapter covers or how to read its figures "
             "is answered by that chapter's overview operation, and splitting by currency is part of the finance "
             "summary operations.\n"
-            "Fill only the arguments the chosen operation lists as required or optional and leave every other "
-            "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
-            "and always supply every required date for the operation.\n"
+            "Give dates as ISO YYYY-MM-DD and supply every required date for the operation.\n"
             f"Today's date: {date.today().isoformat()}.\n"
             "Resolve relative periods (this month, last month, yesterday) against today's date; "
             "never assume a year the query neither states nor implies relative to today.\n"
@@ -478,7 +476,27 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             self.logger.warning("Company operation selection failed", exc_info=True)
             return None
         output = getattr(result, "output", None)
-        return output if isinstance(output, CompanySelection) else None
+        if not isinstance(output, CompanySelection):
+            return None
+        return self._prune_undeclared_arguments(output)
+
+    @staticmethod
+    def _prune_undeclared_arguments(selection: CompanySelection) -> CompanySelection:
+        """Drop arguments the chosen operation does not declare (the schema forces the model to fill them).
+
+        The completeness check stays strict: only declared arguments survive, and
+        every required one must still be present.
+        """
+        contract = _ARGUMENT_CONTRACTS.get(selection.operation_id or "")
+        if contract is None:
+            return selection
+        declared = contract[0] | contract[1]
+        kept = {
+            name: value
+            for name, value in selection.arguments.model_dump(exclude_none=True).items()
+            if name in declared
+        }
+        return selection.model_copy(update={"arguments": CompanyArguments.model_validate(kept)})
 
     @staticmethod
     def _selection_arguments_complete(selection: CompanySelection) -> bool:

@@ -528,3 +528,36 @@ def test_selection_maps_literal_null_words_to_none() -> None:
     assert selection.arguments.start_date is None
     assert selection.arguments.end_date is None
     assert selection.clarification is None
+
+
+def test_selection_sentinel_strings_become_none() -> None:
+    """Sentinel strings such as "__NULL__" and ":null" are treated as not supplied."""
+    from ontology_agent_support.models import CompanyArguments
+
+    args = CompanyArguments.model_validate(
+        {"employee_id": "__null__", "start_date": "__NULL__", "end_date": ":null", "project": "N/A"}
+    )
+    assert args.employee_id is None and args.start_date is None
+    assert args.end_date is None and args.project is None
+
+
+def test_prune_undeclared_arguments_keeps_only_the_operation_contract() -> None:
+    """The schema forces junk like record_kind onto every selection; only declared arguments survive."""
+    from ontology_agent import CompanyOntologyAgent
+    from ontology_agent_support.models import CompanySelection
+
+    selection = CompanySelection.model_validate(
+        {
+            "decision": "operation",
+            "operation_id": "jira_search",
+            "arguments": {
+                "project": "OPS",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-15",
+                "record_kind": "leave_balances",
+            },
+        }
+    )
+    pruned = CompanyOntologyAgent._prune_undeclared_arguments(selection)
+    assert pruned.arguments.record_kind is None
+    assert CompanyOntologyAgent._selection_arguments_complete(pruned)
