@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-998 — Ontology Agent empresarial
 **Spec**: `sdd/specs/ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6276
@@ -304,4 +304,15 @@ En worktree, activar el venv compartido y usar `PYTHONPATH=packages/ai-parrot/sr
 
 ## Completion Note
 
-Pendiente: el ejecutor registrará autor, fecha, validaciones y desviaciones al completar la tarea.
+
+- Task: TASK-6277
+- Feature: ontology-agent
+- Implementation SHA: 72395f16fae409f5324647d77aea61599f1fdca3
+- Closed at (UTC): 2026-12-09T14:57:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 591s · Tokens: 2717424/34476 |

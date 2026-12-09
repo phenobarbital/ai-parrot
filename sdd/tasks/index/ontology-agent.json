@@ -61,11 +61,11 @@
       "title": "Backend completo SQLite y factory lazy",
       "priority": "high",
       "effort": "M",
-      "file": "sdd/tasks/active/TASK-6277-ontology-sqlite-store.md",
+      "file": "sdd/tasks/completed/TASK-6277-ontology-sqlite-store.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [
         "TASK-6276"
       ],
@@ -73,7 +73,8 @@
       "parallelism_notes": "TASK-6276 crea validate_sqlite_query y UpsertResult neutral; además ambas tareas modifican contracts.py y deben serializarse.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T14:57:40+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6278",
