@@ -499,9 +499,7 @@ async def test_first_response_clicked_and_proactive_cards_share_canonical_contex
 
         async def _update(activity):
             body = activity.attachments[0].content["body"]
-            proactive_texts.extend(
-                element["text"] for element in body if element.get("type") == "TextBlock"
-            )
+            proactive_texts.extend(element["text"] for element in body if element.get("type") == "TextBlock")
 
         turn_ctx.update_activity = AsyncMock(side_effect=_update)
         await build_fn(turn_ctx)
@@ -576,9 +574,7 @@ async def test_quorum_collective_cards_omit_opposing_last_clicker() -> None:
 
         async def _update(activity):
             body = activity.attachments[0].content["body"]
-            proactive_cards[activity.id] = [
-                element["text"] for element in body if element.get("type") == "TextBlock"
-            ]
+            proactive_cards[activity.id] = [element["text"] for element in body if element.get("type") == "TextBlock"]
 
         turn_ctx.update_activity = AsyncMock(side_effect=_update)
         await build_fn(turn_ctx)
@@ -616,9 +612,9 @@ async def test_quorum_collective_cards_omit_opposing_last_clicker() -> None:
         "act-2": _card_texts(turn_ctx),
     }
     for activity_id, texts in final_cards.items():
-        assert not any(text.startswith("Decided by") for text in texts), (
-            f"{activity_id} names an individual decider for a collective outcome: {texts!r}"
-        )
+        assert not any(
+            text.startswith("Decided by") for text in texts
+        ), f"{activity_id} names an individual decider for a collective outcome: {texts!r}"
         assert not any("Carla Contrarian" in text for text in texts)
         assert "Decided at 2026-12-08T15:00:00+00:00" in texts
     # No actions remain on the clicked resolved card.
@@ -665,9 +661,7 @@ async def test_concurrent_clicked_and_proactive_writes_terminal_wins() -> None:
         async def _update(activity):
             call_order.append("terminal")
             body = activity.attachments[0].content["body"]
-            proactive_texts.extend(
-                element["text"] for element in body if element.get("type") == "TextBlock"
-            )
+            proactive_texts.extend(element["text"] for element in body if element.get("type") == "TextBlock")
 
         proactive_ctx.update_activity = AsyncMock(side_effect=_update)
         await build_fn(proactive_ctx)

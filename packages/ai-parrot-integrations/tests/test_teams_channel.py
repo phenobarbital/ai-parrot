@@ -1143,9 +1143,7 @@ async def test_cancel_uses_configurable_withdrawal_reason() -> None:
 
         async def _update(activity):
             body = activity.attachments[0].content["body"]
-            seen_texts.extend(
-                element["text"] for element in body if element.get("type") == "TextBlock"
-            )
+            seen_texts.extend(element["text"] for element in body if element.get("type") == "TextBlock")
 
         turn_ctx.update_activity = AsyncMock(side_effect=_update)
         await build_fn(turn_ctx)
