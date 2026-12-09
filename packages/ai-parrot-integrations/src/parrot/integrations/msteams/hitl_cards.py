@@ -78,6 +78,7 @@ DEFAULT_TEXTS: Dict[str, str] = {
     "disabled": "This request is no longer active ({reason}).",
     "reply_recorded": "Response recorded.",
     "reply_not_recorded": "Response not recorded.",
+    "reply_retry": "Response not recorded. Please try again.",
     "submit": "Submit",
     "approve": "Approve",
     "reject": "Reject",

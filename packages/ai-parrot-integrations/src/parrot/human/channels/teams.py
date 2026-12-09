@@ -63,6 +63,7 @@ from parrot.human.channels.base import (
     HumanChannel,
     ResponseCallback,
 )
+from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
     HumanInteraction,
     HumanResponse,
@@ -369,7 +370,19 @@ class TeamsHumanChannel(HumanChannel):
         if self._response_callback is not None:
             # Read the question first: a terminal pass may delete the record while the callback runs.
             sent_before = await self._sent_store.get(interaction_id, delivery_id)
-            verdict = await self._response_callback(human_response)
+            try:
+                verdict = await self._response_callback(human_response)
+            except HitlAuditUnavailable:
+                # The journal could not durably record the receipt: tell the
+                # user to retry, never acknowledge success or mutate the card,
+                # and propagate the original failure.
+                try:
+                    await turn_context.send_activity(self._renderer.text("reply_retry"))
+                except Exception:  # noqa: BLE001
+                    self.logger.exception(
+                        "Failed to send retry feedback for %s", interaction_id
+                    )
+                raise
         else:
             self.logger.warning(
                 "No response callback registered; discarding response for %r.",
