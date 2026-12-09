@@ -20,6 +20,7 @@ Cross-feature dependency: The LLM routing path uses ``self.invoke()``
 (FEAT-069). If invoke() is not available, the mixin falls back gracefully to
 FREE_LLM.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -56,6 +57,7 @@ from parrot.skills.tenancy import current_skill_tenant  # FEAT-755
 # so that the router still works in environments without ontology dependencies.
 try:
     from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext
+
     _CONTEXT_ENVELOPE_AVAILABLE = True
 except ImportError:
     ContextEnvelope = None  # type: ignore[assignment,misc]
@@ -358,11 +360,7 @@ class IntentRouterMixin:
             f"Candidate output modes: {', '.join(candidates)}\n"
             'Respond with JSON only: {"output_mode": "<one of the candidates>"}'
         )
-        timeout = (
-            getattr(self._router_config, "strategy_timeout_s", 30.0)
-            if self._router_config is not None
-            else 30.0
-        )
+        timeout = getattr(self._router_config, "strategy_timeout_s", 30.0) if self._router_config is not None else 30.0
         try:
             from parrot.skills.tenancy import isolated_skill_scope
 
@@ -441,9 +439,7 @@ class IntentRouterMixin:
 
     # ── Core Routing ──────────────────────────────────────────────────────────
 
-    async def _route(
-        self, prompt: str
-    ) -> tuple[Optional[str], Optional[RoutingDecision], Optional[RoutingTrace]]:
+    async def _route(self, prompt: str) -> tuple[Optional[str], Optional[RoutingDecision], Optional[RoutingTrace]]:
         """Main routing logic: discover → candidate search → decide → execute.
 
         Returns:
@@ -462,9 +458,7 @@ class IntentRouterMixin:
         candidates: list[RouterCandidate] = []
         if self._capability_registry:
             try:
-                candidates = await self._capability_registry.search(
-                    prompt, top_k=self._router_config.max_cascades + 2
-                )
+                candidates = await self._capability_registry.search(prompt, top_k=self._router_config.max_cascades + 2)
             except Exception as exc:  # noqa: BLE001
                 _logger = getattr(self, "logger", logging.getLogger(__name__))
                 _logger.warning("Registry search failed: %s", exc)
@@ -534,9 +528,7 @@ class IntentRouterMixin:
         # Graph / PageIndex
         if getattr(self, "_ont_graph_store", None) or getattr(self, "graph_store", None):
             available.add(RoutingType.GRAPH_PAGEINDEX)
-        if getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        ):
+        if getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None):
             available.add(RoutingType.GRAPH_PAGEINDEX)
 
         # Vector search
@@ -656,9 +648,9 @@ class IntentRouterMixin:
             f"Available strategies: {strategy_names}\n"
             f"Registry candidates:{candidate_info if candidate_info else ' (none)'}\n\n"
             f"Respond with JSON: "
-            f'{{\"routing_type\": \"<strategy>\", \"confidence\": <0.0-1.0>, '
-            f'\"reasoning\": \"<brief explanation>\", '
-            f'\"cascades\": [\"<fallback1>\", \"<fallback2>\"]}}'
+            f'{{"routing_type": "<strategy>", "confidence": <0.0-1.0>, '
+            f'"reasoning": "<brief explanation>", '
+            f'"cascades": ["<fallback1>", "<fallback2>"]}}'
         )
 
         try:
@@ -789,11 +781,7 @@ class IntentRouterMixin:
         parts: list[str] = []
 
         # Exclude meta-strategies from exhaustive execution
-        exec_strategies = [
-            s
-            for s in strategies
-            if s not in (RoutingType.HITL, RoutingType.FALLBACK)
-        ]
+        exec_strategies = [s for s in strategies if s not in (RoutingType.HITL, RoutingType.FALLBACK)]
 
         for strategy in exec_strategies:
             entry_start = time.monotonic()
@@ -907,15 +895,13 @@ class IntentRouterMixin:
         # Try OntologyRAGMixin integration
         ontology_process = getattr(self, "ontology_process", None)
         if ontology_process:
-            perm_ctx = (
-                self._get_permission_context()
-                if hasattr(self, "_get_permission_context")
-                else {}
-            )
+            perm_ctx = self._get_permission_context() if hasattr(self, "_get_permission_context") else {}
             tenant_id = getattr(self, "_tenant_id", "default")
             try:
                 result = await ontology_process(
-                    prompt, user_context=perm_ctx, tenant_id=tenant_id,
+                    prompt,
+                    user_context=perm_ctx,
+                    tenant_id=tenant_id,
                 )
 
                 # --- ContextEnvelope branch logic (FEAT-159) ---
@@ -936,9 +922,7 @@ class IntentRouterMixin:
                             return self._format_envelope_context(envelope)
 
                         # Context is empty / None → fall through to unscoped PageIndex
-                        _logger.debug(
-                            "ontology_process ok but empty context; falling back to PageIndex"
-                        )
+                        _logger.debug("ontology_process ok but empty context; falling back to PageIndex")
 
                     elif envelope.state in ("disabled", "not_configured"):
                         # Silently fall through to the non-ontology paths below
@@ -970,9 +954,7 @@ class IntentRouterMixin:
                         pass
 
         # Try PageIndexRetriever (lazy import)
-        retriever = getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        )
+        retriever = getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None)
         if retriever:
             try:
                 result = await retriever.retrieve(prompt)
@@ -1041,10 +1023,7 @@ class IntentRouterMixin:
             mention = cl.get("mention", "")
             candidates = cl.get("candidates", [])
             cand_names = [c.get("name", str(c)) for c in candidates[:5]]
-            return (
-                f"Ambiguous reference '{mention}'. "
-                f"Did you mean: {', '.join(cand_names)}?"
-            )
+            return f"Ambiguous reference '{mention}'. " f"Did you mean: {', '.join(cand_names)}?"
 
         if state == "denied":
             reason = envelope.denial_reason or "Access denied."
@@ -1057,10 +1036,7 @@ class IntentRouterMixin:
             ap = envelope.auth_prompt or {}
             provider = ap.get("provider", "unknown provider")
             auth_url = ap.get("auth_url", "")
-            return (
-                f"Authorization required for {provider}. "
-                f"Please authenticate at: {auth_url}"
-            )
+            return f"Authorization required for {provider}. " f"Please authenticate at: {auth_url}"
 
         if state in ("render_error", "tool_failed"):
             return envelope.error or f"Pipeline error: {state}"
@@ -1131,8 +1107,7 @@ class IntentRouterMixin:
                         results = await search_fn(prompt)
                         if results:
                             return "\n".join(
-                                r.get("content", str(r)) if isinstance(r, dict) else str(r)
-                                for r in results
+                                r.get("content", str(r)) if isinstance(r, dict) else str(r) for r in results
                             )
                     except Exception:  # noqa: BLE001
                         pass
@@ -1166,9 +1141,7 @@ class IntentRouterMixin:
 
         # Enrich the tool-call path with PageIndex context so the LLM can
         # answer informational queries without misusing product tools.
-        retriever = getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        )
+        retriever = getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None)
         if retriever:
             try:
                 context = await retriever.retrieve(prompt)
@@ -1239,11 +1212,7 @@ class IntentRouterMixin:
         Returns:
             Enriched prompt string for the fallback LLM call.
         """
-        tried = ", ".join(
-            e.routing_type.value
-            for e in trace.entries
-            if not e.produced_context
-        )
+        tried = ", ".join(e.routing_type.value for e in trace.entries if not e.produced_context)
         if tried:
             summary = (
                 f"[Routing note: The following strategies were tried but produced no results: "
@@ -1271,9 +1240,7 @@ class IntentRouterMixin:
             Clarifying question string.
         """
         if candidates:
-            options = ", ".join(
-                f"'{c.entry.name}'" for c in candidates[:3]
-            )
+            options = ", ".join(f"'{c.entry.name}'" for c in candidates[:3])
             return (
                 f"I need a bit more context to answer your question accurately. "
                 f"Your query '{prompt}' could refer to: {options}. "

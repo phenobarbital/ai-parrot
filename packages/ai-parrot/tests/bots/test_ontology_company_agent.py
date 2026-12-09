@@ -18,6 +18,7 @@ from parrot.knowledge.ontology.schema import ContextEnvelope
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
 
+
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
     return Path(__file__).resolve().parents[4]
@@ -602,7 +603,11 @@ def test_prune_leaves_a_missing_required_argument_incomplete(monkeypatch: pytest
     from ontology_agent_support.models import CompanySelection
 
     selection = CompanySelection.model_validate(
-        {"decision": "operation", "operation_id": "jira_search", "arguments": {"project": "OPS", "record_kind": "contracts"}}
+        {
+            "decision": "operation",
+            "operation_id": "jira_search",
+            "arguments": {"project": "OPS", "record_kind": "contracts"},
+        }
     )
     assert not agent_cls._selection_arguments_complete(_prune(agent_cls, selection))
 

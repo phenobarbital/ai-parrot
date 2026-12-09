@@ -512,9 +512,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             return selection
         declared = contract[0] | contract[1]
         supplied = selection.arguments.model_dump(exclude_none=True)
-        kept = {
-            name: value for name, value in supplied.items() if name in declared or name in _PERIOD_ARGUMENTS
-        }
+        kept = {name: value for name, value in supplied.items() if name in declared or name in _PERIOD_ARGUMENTS}
         pruned = sorted(set(supplied) - set(kept))
         if pruned:
             self.logger.info("Company selection: pruned undeclared arguments %s for %s", pruned, selection.operation_id)

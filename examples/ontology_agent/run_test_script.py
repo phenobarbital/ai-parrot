@@ -339,9 +339,7 @@ async def run_case(agent: CompanyOntologyAgent, case: Case, with_ask: bool) -> O
         outcome.checks.append("tool result exposes a salary field")
     selected_operation = selection.operation_id if selection is not None else None
     if case.expect_last_month and selection is not None:
-        supplied = selection.arguments.model_dump(
-            mode="json", include={"start_date", "end_date"}, exclude_none=True
-        )
+        supplied = selection.arguments.model_dump(mode="json", include={"start_date", "end_date"}, exclude_none=True)
         if supplied:
             first_of_month = date.today().replace(day=1)
             last_month_end = first_of_month - timedelta(days=1)
