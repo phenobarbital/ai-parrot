@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Callable, ClassVar
+from typing import Any, Callable, ClassVar
 
 from pydantic import BaseModel, Field
 
 from parrot.knowledge.ontology.schema import TenantContext, TraversalPattern
 
-if TYPE_CHECKING:
-    from .graph_store import UpsertResult
+
+class UpsertResult(BaseModel):
+    """Result of a batch upsert operation, independent of the database backend."""
+
+    inserted: int = 0
+    updated: int = 0
+    unchanged: int = 0
 
 
 class DynamicQuery(BaseModel):
