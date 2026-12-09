@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 from datetime import date
 from decimal import Decimal
@@ -744,3 +745,90 @@ async def test_cleanup_concurrency_and_failures(tmp_path: Path, monkeypatch: pyt
     with pytest.raises(asyncio.CancelledError):
         await cancelled
     assert managers[-1] in cleaned
+
+
+@pytest.mark.asyncio
+async def test_setup_is_bounded_by_execution_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hung connected-mode table registration or skill load times out, calls no business tool and cleans up."""
+    executor, models = await _policy_executor(tmp_path, monkeypatch, mode="connected")
+    monkeypatch.setattr("ontology_agent_support.policy._EXECUTION_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setenv("COMPANY_FINANCE_DSN", "postgresql://readonly.example/company")
+    never = asyncio.Event()
+    calls: list[str] = []
+    cleaned: list[int] = []
+
+    async def dispatch_spy(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        """Record any business dispatch that escapes a hung setup."""
+        calls.append("dispatch")
+        return {}
+
+    real_cleanup = ToolManager.cleanup_toolkits
+
+    async def cleanup_spy(manager: ToolManager) -> None:
+        """Record cleanup while preserving production cleanup behavior."""
+        cleaned.append(id(manager))
+        await real_cleanup(manager)
+
+    async def hung_table_source(_self: DatasetManager, *_args: Any, **_kwargs: Any) -> str:
+        """Simulate a PostgreSQL registration that never answers."""
+        await never.wait()
+        return "unreachable"
+
+    monkeypatch.setattr("ontology_agent_support.policy.ToolCallDispatcher.dispatch", dispatch_spy)
+    monkeypatch.setattr(ToolManager, "cleanup_toolkits", cleanup_spy)
+    monkeypatch.setattr(DatasetManager, "add_table_source", hung_table_source)
+    finance = _seed_policy(models, "finance_monthly_summary")
+    selection = models.CompanySelection(
+        operation_id="finance_monthly_summary",
+        arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
+        clarification=None,
+    )
+    user = _user("user-e001", "finance_reader")
+
+    hung_tools = await asyncio.wait_for(executor.execute(finance, selection, user, _knowledge()), timeout=5)
+    assert hung_tools.state == "tool_failed"
+    assert hung_tools.error == "Company operation timed out."
+    assert len(cleaned) == 1
+
+    async def hung_skill(_name: str) -> ToolResult:
+        """Simulate a skill registry that never answers."""
+        await never.wait()
+        return ToolResult(status="error", success=False, result=None, error="unreachable")
+
+    monkeypatch.setattr(executor._skill_toolkit, "load_skill", hung_skill)
+    hung_skills = await asyncio.wait_for(executor.execute(finance, selection, user, _knowledge()), timeout=5)
+    assert hung_skills.state == "tool_failed"
+    assert hung_skills.error == "Company operation timed out."
+    assert calls == []
+    assert len(cleaned) == 1
+
+
+@pytest.mark.asyncio
+async def test_request_ids_are_random_hex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every execution gets a fresh UUID4 hex request id, never an object-address-derived one."""
+    executor, models = await _policy_executor(tmp_path, monkeypatch)
+    request_ids: list[str] = []
+
+    async def dispatch_spy(
+        _dispatcher: Any,
+        _step: Any,
+        _knowledge: list[dict[str, Any]],
+        _user_context: dict[str, Any],
+        extras: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Capture the request id handed to business dispatch."""
+        request_ids.append(extras["request_id"])
+        return {}
+
+    monkeypatch.setattr("ontology_agent_support.policy.ToolCallDispatcher.dispatch", dispatch_spy)
+    finance = _seed_policy(models, "finance_monthly_summary")
+    selection = models.CompanySelection(
+        operation_id="finance_monthly_summary",
+        arguments=models.CompanyArguments(start_date=date(2026, 1, 1), end_date=date(2026, 2, 1)),
+        clarification=None,
+    )
+    for _ in range(2):
+        await executor.execute(finance, selection, _user("user-e001", "finance_reader"), _knowledge())
+    assert len(request_ids) == 2
+    assert len(set(request_ids)) == 2
+    assert all(re.fullmatch(r"[0-9a-f]{32}", request_id) for request_id in request_ids)
