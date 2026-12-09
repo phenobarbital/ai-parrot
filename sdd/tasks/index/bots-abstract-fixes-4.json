@@ -45,14 +45,14 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates parrot/auth/session_pdp.py and its unit test; touches no shared file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:52:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6311-session-pdp-helpers.md"
     },
@@ -63,7 +63,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,7 +72,7 @@
       "parallel": true,
       "parallelism_notes": "Imports check_access_fresh and unmet_assurance_conditions from TASK-6311 (parrot/auth/session_pdp.py); sole writer of bots/abstract.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:52:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6312-session-pdp-wiring.md"
     },
@@ -83,7 +83,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -92,7 +92,7 @@
       "parallel": true,
       "parallelism_notes": "Documents AbstractBot.session() behaviour wired in TASK-6312 (bots/abstract.py) and the helpers TASK-6311 creates; docs task is last in the graph.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:52:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6313-session-pdp-docs.md"
     }
