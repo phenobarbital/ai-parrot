@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-997
 **Date**: 2026-12-08
 **Author**: Juan2coder (spec written unattended with Claude, `/sdd-spec --no-interview`)
-**Status**: draft (rev 0.2 — Codex adversarial review folded in, see §9)
+**Status**: draft (rev 0.3 — Juan's decision on Q6: fixed error messages on the legacy `speak` too; rev 0.2 Codex review, see §9)
 **Target version**: next ai-parrot-server minor
 
 > Review note for Jesús Lara (repo owner): this spec is written for your review. The
@@ -75,8 +75,12 @@ roughly the same length, a long answer plays with audible gaps between sentences
 - **G5** — Bounded look-ahead synthesis in streamed mode so sentence k+1 is being synthesized
   while sentence k is sent/played (fewer gaps with 3-7 s TTS).
 - **G6** — Total backward compatibility: the current `speak` frame (no `stream`), `cancel`,
-  `ping`, every server frame and every error code behave exactly as today (FEAT-1102 uses them
-  unchanged); `POST /api/v1/agents/speak/{agent_id}` is untouched.
+  `ping`, every server frame and every error **code** behave exactly as today (FEAT-1102 uses them
+  unchanged); `POST /api/v1/agents/speak/{agent_id}` is untouched. The one deliberate change on
+  the legacy path (rev 0.3, Juan, Q6): its `error` frames get the same **fixed messages** as the
+  streamed path (§2.6) instead of `str(exc)` — FEAT-1102 never reads `message`.
+- **G7** — No provider-derived error text on `/ws/speak`: neither the legacy nor the streamed
+  narration sends or logs `str(exc)` of a TTS/provider exception.
 
 ### Non-Goals (explicitly out of scope)
 - Server-side combined socket (`ask_stream` + narration in one socket) — evaluated in §2
@@ -106,7 +110,7 @@ roughly the same length, a long answer plays with audible gaps between sentences
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:65975951136b7e1f579a83274ec3518d8aaee2e6346e99e1befc03fb3307d712 evaluation_digest=sha256:e2fd2c7e90b2d31d0382b65284b65ec0f74602bc983867e682e0c770d51efe47 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0 evaluation_digest=sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, server
 
@@ -197,8 +201,9 @@ Behaviour:
    late `speak_append`/`speak_end` for it (client race after `cancel`) is ignored silently.
    `speak_append`/`speak_end` for any other unknown `request_id`, or for a non-stream narration,
    → `error BAD_REQUEST field=request_id`.
-6. **Errors.** A TTS failure mid-stream sends a per-request `error` frame with today's **codes**
-   and **fixed messages** — never `str(exc)` (the legacy path sends `str(exc)` for
+6. **Errors (both paths, G7).** A TTS failure — in a streamed narration or in a legacy `speak`
+   (`_narrate`, rev 0.3) — sends a per-request `error` frame with today's **codes**
+   and **fixed messages** — never `str(exc)` (today the legacy path sends `str(exc)` for
    `RuntimeError`/`ValueError`/`VoiceBackendUnavailable`, `speak_ws.py:146-149`, and Polly wraps its
    provider text in a `RuntimeError`, `polly_backend.py:157-159`):
    `VoiceOptionError` → `BAD_REQUEST` with its own validated message/`field`/`valid` (server-built,
@@ -303,7 +308,7 @@ None beyond the frame protocol and `SpeechSegmenter` (Module 1).
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: `SpeechSegmenter` (incremental cut points) | R7 | `split_speech_segments` — verified `agent_speak.py:80`; `MAX_SEGMENT_CHARS` `:34`. `SpeakableFlattener` (`liveavatar/speakable.py:87`) exists but is NOT reused: it drops code/tables (legacy narration reads them, `outputs/formats/text.py` `markdown_to_plain`), splits only on `.!?` (legacy also `…` + blank lines, `agent_speak.py:37-38`), emits a buffer-final `"13."` before `"5 %"` arrives, has no length bound, and lives in the optional `liveavatar` package — reusing it would break G3. Does NOT Exist: an incremental wrapper over `split_speech_segments` (query: `grep -rn "def feed" packages/*/src --include=*.py`) | G2, G3, AC2-AC4 | 1 extracted function, 1 reference function, 1 class (safe cut points, joiner, forced cut) | ~110 |
-| M2: streamed narration on `/ws/speak` | R7 | `SpeakWSHandler.serve/_stop/_parse_speak` `speak_ws.py:28,96,69`; `resolve_tts_config` `agent_speak.py:116`; `_duration_ms`/`SpeechSegment` `:151,:62`; `get_shared_synthesizer` `synthesizer.py:186`. Does NOT Exist: `speak_append`/`speak_end` frames (query: `grep -rn "speak_append\|speak_end" packages/*/src` → empty) | G1, G4, G5, G6, AC1, AC5-AC13 | 2 frame models, 1 narration helper (budget, watchdog), 1 narrate coroutine (window, fixed errors), serve dispatch | ~180 |
+| M2: streamed narration on `/ws/speak` | R7 | `SpeakWSHandler.serve/_stop/_parse_speak` `speak_ws.py:28,96,69`; `resolve_tts_config` `agent_speak.py:116`; `_duration_ms`/`SpeechSegment` `:151,:62`; `get_shared_synthesizer` `synthesizer.py:186`. Does NOT Exist: `speak_append`/`speak_end` frames (query: `grep -rn "speak_append\|speak_end" packages/*/src` → empty) | G1, G4, G5, G6, G7, AC1, AC5-AC14 | 2 frame models, 1 narration helper (budget, watchdog), 1 narrate coroutine (window, fixed errors), serve dispatch | ~180 |
 | M3: docs page update | R6 | `wiki/server/frontend/voice-stt-tts-endpoints.md` | §10 | one section | — |
 
 Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 2 · deferred 2 · est. new LOC ~290
@@ -454,6 +459,7 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_speak_ws_append_validation_keeps_stream` | M2 | an over-long `speak_append` → `error BAD_REQUEST field=text`; following appends still narrate |
 | `test_speak_ws_stream_cap_truncates` | M2 | text beyond `MAX_STREAM_CHARS` is not narrated; `speech_complete.truncated is True` |
 | `test_speak_ws_stream_tts_error` | M2 | provider error on sentence 2 → `error TTS_FAILED` with generic message (provider text absent), no later segments, later appends ignored |
+| `test_speak_ws_legacy_error_sanitized` | M2 | legacy `speak` (no `stream`): the fake backend raises `RuntimeError("Amazon Polly synthesis failed (X): SECRET")`, `ValueError("SECRET")`, `VoiceBackendUnavailable("SECRET")` → `TTS_FAILED "Narration failed."` / `TTS_UNAVAILABLE "Narration is not available."`; `SECRET` in no frame and no log record; a `VoiceOptionError` still carries its message, `field` and `valid` |
 | `test_speak_ws_stream_error_sanitized` | M2 | the fake backend raises `RuntimeError("Amazon Polly synthesis failed (X): SECRET")`, `ValueError("SECRET")` and `VoiceBackendUnavailable("SECRET")` in turn → frames carry `TTS_FAILED "Narration failed."` / `TTS_UNAVAILABLE "Narration is not available."`; `SECRET` appears in no frame and no log record (caplog) |
 | `test_speak_ws_stream_idle_timeout` | M2 | with the timeout patched to ~0.05 s, a stream without `speak_end` completes with `speech_complete` |
 | `test_speak_ws_stream_idle_activity_without_sentence` | M2 | timeout ~0.1 s; appends of `"word "` every 0.03 s for 0.5 s (no sentence end) do not time out; then silence → completes |
@@ -516,8 +522,13 @@ the look-ahead test.
 - [ ] **AC13** `speak` with `stream: false` behaves exactly as without `stream`; a non-boolean
       `stream` → `BAD_REQUEST field=stream`.
 - [ ] **AC11** Legacy compatibility: existing `test_speak_ws.py` and `test_agent_speak.py` pass
-      unchanged; a `speak` frame without `stream` behaves byte-for-byte as before; HTTP
+      unchanged; a `speak` frame without `stream` behaves byte-for-byte as before **except** the
+      `message` of `TTS_UNAVAILABLE` / `TTS_FAILED` error frames, now fixed (G6, AC14); HTTP
       `POST /api/v1/agents/speak` still rejects a `stream` key (extra=forbid).
+- [ ] **AC14** (G7) Legacy `speak`: `RuntimeError` / `ValueError` (e.g. Polly's wrapped provider
+      error) → `TTS_FAILED "Narration failed."`; `ImportError` / `VoiceBackendUnavailable` →
+      `TTS_UNAVAILABLE "Narration is not available."`; `VoiceOptionError` unchanged (server-built
+      message with `field`/`valid`); the exception text appears in no frame and no log record.
 - [ ] **AC12** No new server frame type; `speech_complete.truncated` is the only added field and
       only present when true.
 - [ ] Documentation page in §10 updated (`parrot sdd techwiki check`).
@@ -603,6 +614,8 @@ Verified against: `060870a9d9`
 | `packages/ai-parrot-server/src/parrot/handlers/speak_ws.py` | MODIFY | `                elif frame_type == "speak":` | `speak_ws.py:55` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/speak_ws.py` | MODIFY | `        running: Optional[Tuple[str, asyncio.Task]] = None` | `speak_ws.py:34` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/speak_ws.py` | MODIFY | `    async def _narrate(self, ctx: VoiceWSContext, request_id: str, speak: SpeakRequest) -> None:` (add `_narrate_stream` after `_narrate`) | `speak_ws.py:108` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/speak_ws.py` | MODIFY | `            await self.send_error(ctx.ws, "TTS_UNAVAILABLE", str(exc), request_id=request_id)` (fixed message, Q6) | `speak_ws.py:146` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/speak_ws.py` | MODIFY | `            await self.send_error(ctx.ws, "TTS_FAILED", str(exc), request_id=request_id)` (fixed message, Q6) | `speak_ws.py:149` | 1 |
 | `packages/ai-parrot-server/tests/handlers/test_speak_ws.py` | MODIFY | `async def test_ws_end_to_end(tts: SimpleNamespace, ws: Any) -> None:` (append tests after) | `test_speak_ws.py:153` | 1 |
 | `packages/ai-parrot-server/tests/handlers/test_agent_speak.py` | MODIFY | `def test_split_speech_segments_bounds_the_number_of_tts_calls() -> None:` (segmenter tests after) | `test_agent_speak.py:168` | 1 |
 | `wiki/server/frontend/voice-stt-tts-endpoints.md` | MODIFY | `## Configuration & Parameters` (add a section before) | `voice-stt-tts-endpoints.md:26` | 1 |
@@ -622,8 +635,10 @@ Verified against: `060870a9d9`
   `speech_segment` frame has been sent (so completed results count); await the head; on any exit
   cancel the rest and `asyncio.wait` them. Close the synthesizer only when ephemeral
   (`agent_speak.py:184-187`).
-- Error messages in `_narrate_stream` are constants; do not copy `_narrate`'s `str(exc)` lines
-  (`speak_ws.py:144-149`).
+- Error messages are module constants (`_MSG_UNAVAILABLE`, `_MSG_FAILED`) used by **both**
+  `_narrate` and `_narrate_stream`: replace `_narrate`'s `str(exc)` at `speak_ws.py:146` and `:149`
+  (the `VoiceOptionError` branch at `:142` keeps its server-built message). Best done as one shared
+  error-mapping helper so the two paths cannot drift.
 - Constants live at module level in `speak_ws.py` (tests monkeypatch `STREAM_IDLE_TIMEOUT_S`).
 
 ### Known Risks / Gotchas
@@ -639,9 +654,11 @@ Verified against: `060870a9d9`
   socket can leave up to 2 orphaned thread computations per superseded narration running in the
   default executor; delivery is never affected. Acceptable for the local backend; revisit if
   Supertonic is used with streamed voice under load.
-- **Legacy error text.** The legacy `_narrate` still sends `str(exc)` for
-  `RuntimeError`/`ValueError`/`VoiceBackendUnavailable` (`speak_ws.py:144-149`) — pre-existing,
-  not changed by G6; §8 Q6.
+- **Legacy error text — fixed here (Q6).** A client that displayed `message` would now show the
+  fixed text instead of the provider's; FEAT-1102 shows its own "Audio unavailable" and never reads
+  it. The HTTP `POST /api/v1/agents/speak` still returns `str(exc)` for
+  `ValueError` (400, `agent_speak.py:231`), `VoiceBackendUnavailable` (503, `:234`) and
+  `RuntimeError` (502, `:237`) — same leak, out of this socket's scope; §8 Q7.
 - **Gemini TTS concurrency.** Look-ahead doubles peak concurrent TTS calls per user. The shared
   synthesizer is already used concurrently by all sockets; quota impact is the open item §8 Q2.
 - **Reconnect.** `SpeakChannel` (navigator-svelte `speak-channel.svelte.ts:196-209`) re-sends the
@@ -660,7 +677,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:65975951136b7e1f579a83274ec3518d8aaee2e6346e99e1befc03fb3307d712 evaluation_digest=sha256:e2fd2c7e90b2d31d0382b65284b65ec0f74602bc983867e682e0c770d51efe47 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0 evaluation_digest=sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -706,10 +723,10 @@ Coverage:
       "path": "/home/juanfran1512/Documents/navigator/.sdd-clones/ap-speak-stream-spec/sdd/specs/speak-ws-append-mode.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:e2fd2c7e90b2d31d0382b65284b65ec0f74602bc983867e682e0c770d51efe47",
+  "evaluation_digest": "sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:65975951136b7e1f579a83274ec3518d8aaee2e6346e99e1befc03fb3307d712",
+  "input_digest": "sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -735,11 +752,13 @@ Coverage:
 - [ ] **Q4** `request_id` is truncated to 64 chars today (`speak_ws.py:80`). Streamed frames apply
       the same truncation, so appends must use the same truncated id. Recommendation: keep, and
       document "≤ 64 chars" for clients. — *Owner: implementer*
-- [ ] **Q6** The legacy `speak` path sends provider-derived `str(exc)` on `RuntimeError`/
+- [x] **Q6** The legacy `speak` path sends provider-derived `str(exc)` on `RuntimeError`/
       `ValueError`/`VoiceBackendUnavailable` (`speak_ws.py:144-149`; Polly embeds provider text,
-      `polly_backend.py:157-159`). Recommendation: fix it in the same PR with the §2.6 fixed messages
-      (FEAT-1102 shows a generic "Audio unavailable" and never reads `message`), or open a ledger
-      issue if G6's "byte-identical" must hold strictly. — *Owner: Jesús Lara*
+      `polly_backend.py:157-159`) — *Resolved by Juan (2026-12-08)*: yes, apply the §2.6 fixed
+      messages to the legacy `speak` too, in the same PR, within FEAT-997 (G6, G7, AC11, AC14).
+- [ ] **Q7** The HTTP narration endpoint has the same leak (`agent_speak.py:231`, `:234`, `:237`).
+      Recommendation: a separate ledger issue (HTTP contract, different consumers), not this
+      feature. — *Owner: Jesús Lara*
 - [x] **Q5** Option A (append mode) vs. Option B (combined server socket) — *Resolved in this
       spec (§2 Alternatives)*: A, because the widget's text path (AgentTalk) stays intact, the
       speak socket already narrates concurrently with frame intake, and B would need AgentTalk's
@@ -804,4 +823,5 @@ Summary: **9** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Juan2coder (with Claude) | Initial draft for review by Jesús Lara |
+| 0.3 | 2026-12-08 | Juan2coder (with Claude) | Q6 resolved by Juan: fixed error messages on the legacy `speak` too, same PR (G6 wording, new G7, AC11 note, AC14, legacy test, 2 edit sites); new Q7 (HTTP endpoint leak → ledger) |
 | 0.2 | 2026-12-08 | Juan2coder (with Claude) | Codex review folded (9/9 CONFIRM): chunking-independent segmentation (safe inline cut points, no count packing, 40-char joiner, forced cut), segment budget, bounded window, sanitized errors, narrowed cancel guarantee, monotonic idle watchdog, `stream:false`; §8 Q6 |
