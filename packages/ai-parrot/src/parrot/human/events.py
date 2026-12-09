@@ -21,6 +21,7 @@ Event name strings use dot-namespaced convention:
 - ``"hitl.chain.exhausted"`` — ``HitlChainExhaustedEvent``
 - ``"hitl.tier.decided"`` — ``HitlTierEvent`` (``kind`` ``approved`` / ``rejected``)
 - ``"hitl.interaction.cancelled"`` — ``HitlTierEvent`` (``kind`` ``cancelled``)
+- ``"hitl.tier.commented"`` — ``HitlTierEvent`` (``kind`` ``commented``): a comment attached after the decision
 
 FEAT-194 — TASK-1280
 """
@@ -29,7 +30,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, Literal, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
@@ -153,7 +154,17 @@ TierEventKind = Literal[
     "action_failed",
     "exhausted",
     "cancelled",
+    "commented",
 ]
+
+
+class ResponseComment(BaseModel):
+    """One vote's comment, as delivered in :attr:`HitlTierEvent.comments` (FEAT-996)."""
+
+    respondent: str
+    value: Any
+    comment: Optional[str] = None
+    comment_missing: bool = False
 
 
 class HitlTierEvent(BaseModel):
@@ -164,6 +175,7 @@ class HitlTierEvent(BaseModel):
     ``cause`` carries the manager's cause string for ``entered`` / ``advanced`` /
     ``escalated`` / ``timeout``; ``action_metadata`` is set for ``action_executed``
     and carries ``{"reason": ...}`` for ``action_failed`` and ``cancelled``.
+    ``comment`` / ``comment_missing`` describe the deciding response, while ``comments`` contains every vote.
     """
 
     kind: TierEventKind
@@ -178,6 +190,12 @@ class HitlTierEvent(BaseModel):
     source_agent: Optional[str] = None
     question: Optional[str] = None
     action_metadata: Dict[str, Any] = Field(default_factory=dict)
+    comment: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    """approved/rejected: the decider's comment; commented: the amended comment."""
+    comment_missing: bool = Field(default=False, exclude_if=lambda value: value is False)
+    """True when the decision required a comment and none was given (soft enforcement)."""
+    comments: List[ResponseComment] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """approved/rejected: every accumulated vote; commented: the amended vote only."""
     timestamp: datetime = Field(default_factory=_utcnow)
 
 
@@ -197,6 +215,7 @@ HitlEventName = Literal[
     "hitl.response.approved",
     "hitl.response.rejected",
     "hitl.response.escalated",
+    "hitl.response.commented",
     "hitl.tier.advanced",
     "hitl.tier.timed_out",
     "hitl.tier.action_before",
@@ -243,6 +262,9 @@ _ANSWER_EVENT_NAMES = {
 }
 _ALLOWED_DETAIL_KEYS = {
     "action_kind",
+    "comment",
+    "comment_missing",
+    "comment_truncated",
     "delivery_attribution",
     "error",
     "error_code",
