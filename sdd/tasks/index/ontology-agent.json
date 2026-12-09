@@ -82,11 +82,11 @@
       "title": "Integración SQLite con ontología y compatibilidad",
       "priority": "high",
       "effort": "S",
-      "file": "sdd/tasks/active/TASK-6278-ontology-sqlite-integration.md",
+      "file": "sdd/tasks/completed/TASK-6278-ontology-sqlite-integration.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [
         "TASK-6277"
       ],
@@ -94,7 +94,8 @@
       "parallelism_notes": "TASK-6277 crea SQLiteOntologyGraphStore y habilita create_ontology_graph_store(\"sqlite\"); se prueban esos símbolos reales.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T15:21:01+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6279",
@@ -102,11 +103,11 @@
       "title": "Modelos, ontología, skills y bootstrap empresarial",
       "priority": "high",
       "effort": "M",
-      "file": "sdd/tasks/active/TASK-6279-ontology-company-assets.md",
+      "file": "sdd/tasks/completed/TASK-6279-ontology-company-assets.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [
         "TASK-6277"
       ],
@@ -114,7 +115,8 @@
       "parallelism_notes": "TASK-6277 crea SQLiteOntologyGraphStore consumido por bootstrap_company_graph; esta tarea crea el test compartido que TASK-6281 ampliará.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T15:21:02+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6280",
