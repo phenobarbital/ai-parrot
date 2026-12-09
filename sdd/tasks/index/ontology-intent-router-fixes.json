@@ -47,7 +47,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -55,8 +55,9 @@
       "parallelism_notes": "No dependency: creates RoutedContext (registry/capabilities/models.py), AbstractBot._resolve_routed_context (bots/abstract.py), the ask()/ask_stream() call sites (bots/base.py) and tests/bots/test_intent_router_ask_routing.py.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6296-routed-context-ask-routing-hook.md"
+      "completed_at": "2026-12-09T19:13:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6296-routed-context-ask-routing-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6297",
