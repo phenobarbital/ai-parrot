@@ -3,7 +3,6 @@ from typing import List, Dict, Any, Optional
 
 from .redis import RedisKnowledgeBase
 
-
 class UserPreferences(RedisKnowledgeBase):
     """KB for user preferences stored in Redis."""
 

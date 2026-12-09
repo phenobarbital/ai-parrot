@@ -48,7 +48,7 @@ async def managed_agent(agent):
 
 async def get_agent():
     agent = Agent(
-        name='AskBuddy',
+        name="AskBuddy",
         use_kb=True,
         kb=facts,
         use_kb_selector=True,

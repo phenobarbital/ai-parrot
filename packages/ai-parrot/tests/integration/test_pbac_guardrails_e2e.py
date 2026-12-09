@@ -14,6 +14,7 @@ with a frozen `Environment` clock, verifying:
   (defense-in-depth, resolved spec Q4).
 - Tool-call arguments are never projected into policy evaluation.
 """
+
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -258,6 +259,7 @@ class TestTelemetry:
 
 
 class TestRegressions:
+
     def test_userdata_hard_cut(self) -> None:
         """Keep replacements importable and prove removed entry points are gone."""
         user_kb_module = import_module("parrot.stores.kb.user")

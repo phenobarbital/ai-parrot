@@ -37,7 +37,7 @@ facts = [
 
 async def get_agent():
     agent = BasicBot(
-        name='AskBuddy',
+        name="AskBuddy",
         use_kb=True,
         kb=facts,
         use_kb_selector=True,
