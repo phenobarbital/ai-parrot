@@ -715,7 +715,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.durable_floor_timeout_s = float(kwargs.get("durable_floor_timeout_s", self.durable_floor_timeout_s))
         if "resilience" in kwargs:
             _res = kwargs.get("resilience")
-            self.resilience = ResiliencePolicy.model_validate(_res) if isinstance(_res, dict) else _res
+            self.resilience = None if _res is None else ResiliencePolicy.model_validate(_res)
 
         # Conversation settings
         # FEAT-525: default changed from 50 to None. `None` means "use
@@ -1565,7 +1565,12 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         primary_err: Exception,
         **llm_kwargs: Any,
     ) -> Any:
-        """Run the call once on the secondary under a fresh deadline; raise the PRIMARY error ``from`` the secondary one."""
+        """Run the call once on the secondary under a fresh deadline; raise the PRIMARY error ``from`` the secondary one.
+
+        ``asyncio.CancelledError`` and ``BudgetError`` raised by the secondary are control-flow
+        errors, not ordinary failures: they propagate unchanged instead of being masked by the
+        primary error. Any other secondary failure raises the primary error chained from it.
+        """
         primary_info = self._client_info(client)
         self.logger.warning(
             "Primary LLM %s failed (%s: %s) — switching to secondary %s",
@@ -1584,6 +1589,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         try:
             async with secondary as entered:
                 response = await self._with_deadline(getattr(entered, method)(**llm_kwargs))
+        except (asyncio.CancelledError, BudgetError):
+            raise
         except Exception as secondary_err:  # noqa: BLE001
             self.logger.error(
                 "Secondary LLM %s also failed (%s: %s); raising primary error",
