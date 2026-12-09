@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1002 — Catalog-driven A2UI authoring skill
 **Spec**: `sdd/specs/a2ui-authoring-skill.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6304
@@ -324,10 +324,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6305
+- Feature: a2ui-authoring-skill
+- Implementation SHA: 12930315e11140750aa556203b33cc002f9df3a3
+- Closed at (UTC): 2026-12-09T19:50:59+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 594s · Tokens: 7.0M in / 24k out |
