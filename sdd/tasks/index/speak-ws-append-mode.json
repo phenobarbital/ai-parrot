@@ -97,7 +97,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -107,8 +107,9 @@
       "parallelism_notes": "uses SpeakStreamOpen/SpeakAppend/_StreamedNarration/constants from TASK-6273 and _send_narration_error from TASK-6272 (speak_ws.py); same files as TASK-6273",
       "assigned_to": null,
       "started_at": "2026-12-09T04:18:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6274-streamed-narration-socket.md"
+      "completed_at": "2026-12-09T04:29:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6274-streamed-narration-socket.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6275",
