@@ -123,7 +123,7 @@
       "feature_id": "FEAT-1003",
       "feature": "ontology-intent-router-fixes",
       "spec": "sdd/specs/ontology-intent-router-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,8 +133,9 @@
       "parallelism_notes": "Needs RoutedContext and the AbstractBot._resolve_routed_context super() terminal from TASK-6296 (registry/capabilities/models.py, bots/abstract.py), and appends to tests/bots/test_intent_router_ask_routing.py which TASK-6296 creates.",
       "assigned_to": null,
       "started_at": "2026-12-09T18:59:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6300-intent-router-mixin-routing-hook.md"
+      "completed_at": "2026-12-09T19:32:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6300-intent-router-mixin-routing-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6301",

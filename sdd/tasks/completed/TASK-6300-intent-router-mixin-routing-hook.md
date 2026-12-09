@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1003 — Ontology agent and IntentRouterMixin fixes
 **Spec**: `sdd/specs/ontology-intent-router-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6296
@@ -263,10 +263,15 @@ Spec §4 rows for M3: `test_mixin_hook_inactive_returns_none`, `test_mixin_hook_
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6300
+- Feature: ontology-intent-router-fixes
+- Implementation SHA: 32a7e6562830968453f9aaeedccfd04fb8b93e7d
+- Closed at (UTC): 2026-12-09T19:32:29+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 938s · Tokens: n/a |
