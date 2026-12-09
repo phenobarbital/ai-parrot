@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -166,19 +167,19 @@ class CompanyPolicyExecutor:
             if not allowed:
                 raise _PolicyDenied(reason or "authorization denied")
 
-            skills = await self._load_skills(policy.skill_names)
-            manager = ToolManager(include_search_tool=False)
-            request_id = f"{id(asyncio.current_task()):x}-{id(manager):x}"
-            await self._configure_tools(manager, policy)
-            dispatcher = ToolCallDispatcher(manager)
-            extras: dict[str, Any] = {
-                "arguments": arguments,
-                "request_id": request_id,
-                "skills": skills,
-                "approved_results": {},
-            }
-            step_results: dict[str, Any] = {}
             async with asyncio.timeout(_EXECUTION_TIMEOUT_SECONDS):
+                # Setup is bounded too: connected mode registers live data sources here.
+                skills = await self._load_skills(policy.skill_names)
+                manager = ToolManager(include_search_tool=False)
+                await self._configure_tools(manager, policy)
+                dispatcher = ToolCallDispatcher(manager)
+                extras: dict[str, Any] = {
+                    "arguments": arguments,
+                    "request_id": uuid.uuid4().hex,
+                    "skills": skills,
+                    "approved_results": {},
+                }
+                step_results: dict[str, Any] = {}
                 for step in policy.steps:
                     dispatch_step = self._execution_step(step, arguments)
                     dispatched = await dispatcher.dispatch(dispatch_step, knowledge, user_context, extras)
