@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1002 — Catalog-driven A2UI authoring skill
 **Spec**: `sdd/specs/a2ui-authoring-skill.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -460,10 +460,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6303
+- Feature: a2ui-authoring-skill
+- Implementation SHA: aa85b097db574c6372b6073f2fbaa43ddf1b935d
+- Closed at (UTC): 2026-12-09T19:20:05+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (kimi-k3 attempt 1 empty_delivery) · Duration: 1001s · Tokens: n/a |

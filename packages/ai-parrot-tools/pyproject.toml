@@ -152,6 +152,7 @@ include = ["parrot_tools*"]
 "parrot_tools.aws.policies" = ["*.json"]
 "parrot_tools.hooba.spec" = ["*.json"]
 "parrot_tools.hooba.rules" = ["*.yaml"]
+"parrot_tools.a2ui_authoring" = ["skills/*/*.md", "skills/*/*.json"]
 
 [tool.uv.sources]
 ai-parrot = { workspace = true }
