@@ -74,7 +74,7 @@ async def test_directory_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     """Return stable public profiles with explicit not-found and ID validation."""
     del tmp_path, monkeypatch
     fixture = _load_fixture()
-    fixture["employees"].append({"employee_id": "E003", "name": "Taylor Demo", "department": "Operations"})
+    fixture["employees"].append({"employee_id": "E004", "name": "Taylor Demo", "department": "Operations"})
     fixture["employees"].reverse()
     toolkit = DemoWorkforceToolkit(fixture)
     next(employee for employee in fixture["employees"] if employee["employee_id"] == "E001")["name"] = "Mutated"
@@ -82,15 +82,15 @@ async def test_directory_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     profile = await toolkit.employee_profile("E001")
     assert profile == {
         "employee_id": "E001",
-        "name": "Alex Demo",
-        "department": "Operations",
+        "name": "Ana Demo",
+        "department": "Finance",
         "status": "ok",
         "record_kind": "employee",
         "synthetic": True,
         "source": "demo_workforce",
     }
     profile["name"] = "Changed by caller"
-    assert (await toolkit.employee_profile("E001"))["name"] == "Alex Demo"
+    assert (await toolkit.employee_profile("E001"))["name"] == "Ana Demo"
 
     missing = await toolkit.employee_profile("E999")
     assert missing["status"] == "not_found"
@@ -102,7 +102,7 @@ async def test_directory_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             await toolkit.employee_profile(invalid_id)
 
     operations = await toolkit.employees_by_department("Operations")
-    assert [employee["employee_id"] for employee in operations] == ["E001", "E003"]
+    assert [employee["employee_id"] for employee in operations] == ["E003", "E004"]
     assert set(operations[0]) == {
         "employee_id",
         "name",
