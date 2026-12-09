@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-999 — Session userdata Layer, UserToolkit and EmployeeToolkit
 **Spec**: `sdd/specs/session-userdata-layer.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6288, TASK-6289, TASK-6290
@@ -390,4 +390,15 @@ Replace only the obsolete KB regression with import/registry removal checks and 
 
 ## Completion Note
 
-Written by the task finalizer after implementation and verification.
+
+- Task: TASK-6291
+- Feature: session-userdata-layer
+- Implementation SHA: 7fc03f67c7960df5ff8532073b5453a7a385b866
+- Closed at (UTC): 2026-12-09T17:54:24+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 497.3s · Tokens: n/a |
