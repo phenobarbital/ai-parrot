@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-1003
 **Date**: 2026-12-09
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
@@ -962,7 +962,7 @@ Coverage:
 - [ ] **Q1** — `examples/ontology_agent/run_test_script.py` is gitignored (`.gitignore:21`,
       `examples/**/*.py`) and exists only in the main checkout, so a worktree cannot update it.
       Other examples are force-tracked (`git ls-files examples/a2ui/`). Track it with
-      `git add -f` on `dev` before `/sdd-task`, or drop it from M8? — *Owner: Jesus Lara*
+      `git add -f` on `dev` before `/sdd-task`, or drop it from M8? — *Owner: Jesus Lara*: track it
 
 ---
 
