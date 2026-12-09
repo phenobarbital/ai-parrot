@@ -51,6 +51,22 @@ _INSERT = """
 """
 
 
+class _HitlAuditRedisBackend(RedisStreamsBackend):
+    """Retain malformed audit stream entries for recovery without acknowledging them."""
+
+    async def _decode_or_ack(
+        self,
+        stream: str,
+        msg_id: Any,
+        fields: dict[str, Any],
+        *,
+        context: str,
+        ack: bool = True,
+    ) -> EventEnvelope | None:
+        """Leave undecodable audit entries pending through the version-sensitive private decode seam."""
+        return await super()._decode_or_ack(stream, msg_id, fields, context=context, ack=False)
+
+
 class PostgresHitlAuditSubscriber:
     """Commit audit rows before returning to the Redis transport callback."""
 
@@ -102,7 +118,7 @@ class PostgresHitlAuditSubscriber:
         """
         if self._backend is not None:
             raise RuntimeError("the HITL audit subscriber is already started")
-        backend = RedisStreamsBackend(
+        backend = _HitlAuditRedisBackend(
             client=redis,
             streams=[stream],
             stream_key_fn=lambda _topic: stream,
