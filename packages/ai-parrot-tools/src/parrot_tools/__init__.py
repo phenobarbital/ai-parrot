@@ -31,6 +31,7 @@ TOOL_REGISTRY: dict[str, str] = {
     "data_frame_to_csv": "parrot_tools.csv_export.DataFrameToCSVTool",
     "database": "parrot_tools.db.DatabaseTool",
     "ddg_search": "parrot_tools.ddgsearch.DdgSearchTool",
+    "demo_workforce": "parrot_tools.demo_workforce.DemoWorkforceToolkit",
     "docker": "parrot_tools.docker.toolkit.DockerToolkit",
     "eda_report": "parrot_tools.edareport.EdaReportTool",
     "elasticsearch": "parrot_tools.elasticsearch.ElasticsearchTool",
