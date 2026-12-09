@@ -329,3 +329,18 @@ When you pick up this task:
 **Notes**: What was implemented, any deviations from scope, issues encountered.
 
 **Deviations from spec**: none | describe if any
+
+---
+
+## Blocked — Completion Note (sdd-worker, 2026-12-09)
+
+Not implemented. Two independent seats (agy/gemini-4-neon-high, gpt-5.6-sol) stopped with `empty_delivery` for the same reason: a contract conflict.
+
+- Scope/Blueprint (and spec §3 M7 / AC23) require adding `"comment": opt.comment` to EVERY option dict in `WebHumanChannel._build_question_payload` (and `"comment": "none"` on the escalate affordance).
+- `packages/ai-parrot/tests/human/test_web_channel.py::test_web_channel_send_single_choice` (lines ~41-59) asserts exact dict equality of options WITHOUT `comment`. That suite must pass unchanged (task AC + spec AC1), and the file is not in "Files to Modify".
+
+Decision needed (owner of the spec):
+- **A** — keep uniform option keys: add `test_web_channel.py` to Files to Modify / Complexity targets and update that assertion to include `"comment": "none"`.
+- **B** — keep the test unchanged: omit `"comment"` when it is `"none"` (also on the escalate affordance), and amend the task/spec accordingly.
+
+Re-dispatch hint: `HITLResponseHandler.post` (`web_hitl.py` ~323-332) docstring lists 200/400/404/503 and must also document 422.
