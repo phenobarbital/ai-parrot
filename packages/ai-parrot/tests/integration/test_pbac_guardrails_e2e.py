@@ -114,7 +114,8 @@ def frozen_environment(monkeypatch):
 
     def _freeze(hour: int, dow: int = 0, minute: int = 0):
         monkeypatch.setattr(
-            _env_mod, "Environment",
+            _env_mod,
+            "Environment",
             _FrozenEnvironmentFactory(hour=hour, minute=minute, dow=dow),
         )
 
@@ -199,7 +200,10 @@ class TestBusinessHoursE2E:
 
     @pytest.mark.asyncio
     async def test_engine_error_via_real_check_access_never_leaks_raw_message(
-        self, shared_evaluator, frozen_environment, monkeypatch,
+        self,
+        shared_evaluator,
+        frozen_environment,
+        monkeypatch,
     ):
         """Drives a genuine Rust-engine failure through the REAL,
         unmodified `PolicyEvaluator.check_access()` (not a mocked
@@ -238,7 +242,8 @@ class TestTelemetry:
         pipeline = GuardrailPipeline(on_telemetry=telemetry_entries.append)
         pipeline.add(PBACToolCallGuardrail(evaluator=shared_evaluator))
         ctx = _make_ctx(
-            _make_permission_context(), "demo_business_hours_only",
+            _make_permission_context(),
+            "demo_business_hours_only",
             arguments={"secret_arg": "should-never-appear-in-telemetry"},
         )
 
@@ -303,7 +308,8 @@ class TestRegressions:
         recorder = MagicMock(wraps=shared_evaluator.check_access)
         guardrail._evaluator.check_access = recorder
         ctx = _make_ctx(
-            _make_permission_context(), "demo_business_hours_only",
+            _make_permission_context(),
+            "demo_business_hours_only",
             arguments={"password": "hunter2", "ssn": "000-00-0000"},
         )
 

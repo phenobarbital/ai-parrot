@@ -3,6 +3,7 @@ from typing import List, Dict, Any, Optional
 
 from .redis import RedisKnowledgeBase
 
+
 class UserPreferences(RedisKnowledgeBase):
     """KB for user preferences stored in Redis."""
 
@@ -10,22 +11,14 @@ class UserPreferences(RedisKnowledgeBase):
         super().__init__(
             name="User Preferences",
             category="preferences",
-            activation_patterns=[
-                "preferences", "prefer", "like", "favorite",
-                "based on what I like", "my preferences"
-            ],
+            activation_patterns=["preferences", "prefer", "like", "favorite", "based on what I like", "my preferences"],
             namespace="user_prefs",
             use_hash_storage=True,
             ttl=86400 * 365,  # 1 year expiration
             **kwargs,
         )
 
-    async def search(
-        self,
-        query: str,
-        user_id: Optional[str] = None,
-        **kwargs
-    ) -> List[Dict[str, Any]]:
+    async def search(self, query: str, user_id: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:
         """
         Retrieve user preferences matching the query.
 
@@ -57,27 +50,20 @@ class UserPreferences(RedisKnowledgeBase):
                 if query_lower in str(value).lower():
                     relevance += 0.3
 
-                facts.append({
-                    'content': f"User prefers {key}: {value}",
-                    'metadata': {
-                        'preference': key,
-                        'value': value,
-                        'user_id': user_id
-                    },
-                    'source': 'user_preferences',
-                    'relevance': min(relevance, 1.0)  # Cap at 1.0
-                })
+                facts.append(
+                    {
+                        "content": f"User prefers {key}: {value}",
+                        "metadata": {"preference": key, "value": value, "user_id": user_id},
+                        "source": "user_preferences",
+                        "relevance": min(relevance, 1.0),  # Cap at 1.0
+                    }
+                )
 
         # Sort by relevance
-        facts.sort(key=lambda x: x['relevance'], reverse=True)
+        facts.sort(key=lambda x: x["relevance"], reverse=True)
         return facts
 
-    async def set_preference(
-        self,
-        user_id: str,
-        preference: str,
-        value: Any
-    ) -> bool:
+    async def set_preference(self, user_id: str, preference: str, value: Any) -> bool:
         """
         Set a single user preference.
 
@@ -91,12 +77,7 @@ class UserPreferences(RedisKnowledgeBase):
         """
         return await self.insert(user_id, value, field=preference)
 
-    async def get_preference(
-        self,
-        user_id: str,
-        preference: str,
-        default: Any = None
-    ) -> Any:
+    async def get_preference(self, user_id: str, preference: str, default: Any = None) -> Any:
         """
         Get a single user preference.
 
@@ -110,11 +91,7 @@ class UserPreferences(RedisKnowledgeBase):
         """
         return await self.get(user_id, field=preference, default=default)
 
-    async def delete_preference(
-        self,
-        user_id: str,
-        preference: str
-    ) -> bool:
+    async def delete_preference(self, user_id: str, preference: str) -> bool:
         """
         Delete a single user preference.
 
@@ -151,11 +128,7 @@ class UserPreferences(RedisKnowledgeBase):
         """
         return await self.delete(user_id)
 
-    async def update_preferences(
-        self,
-        user_id: str,
-        preferences: Dict[str, Any]
-    ) -> bool:
+    async def update_preferences(self, user_id: str, preferences: Dict[str, Any]) -> bool:
         """
         Update multiple preferences at once.
 
@@ -168,11 +141,7 @@ class UserPreferences(RedisKnowledgeBase):
         """
         return await self.update(user_id, preferences)
 
-    async def has_preference(
-        self,
-        user_id: str,
-        preference: str
-    ) -> bool:
+    async def has_preference(self, user_id: str, preference: str) -> bool:
         """
         Check if a user has a specific preference set.
 

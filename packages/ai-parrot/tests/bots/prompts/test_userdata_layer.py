@@ -8,6 +8,24 @@ from parrot.bots.prompts.layers import (
     RenderPhase,
 )
 from parrot.bots.prompts.builder import PromptBuilder
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from parrot.auth.hierarchy import EmployeeRecord
+from parrot.auth.permission import PermissionContext, UserSession
+from parrot.auth.session_profile import (
+    HierarchySummary,
+    SessionProfile,
+    SessionProfileResolver,
+    UserdataConfig,
+)
+from parrot.auth.userinfo import EmployeeProfile
+from parrot.bots.base import BaseBot
+from parrot.bots.chatbot import Chatbot
+from parrot.bots.prompts.layers import PromptLayer, RenderPhase
+from parrot.manager.manager import BotManager
+from parrot.registry.registry import AgentRegistry, PromptConfig
 
 # Exact template fixed by spec §3 Module 3 — do not reformat.
 EXPECTED_TEMPLATE = """<userdata>
@@ -120,25 +138,6 @@ class TestExplicitlyAddedLayer:
 # ──────────────────────────────────────────────────────────────────────────
 # FEAT-999 Module 4 (TASK-6288): prompt integration and config entry points.
 # ──────────────────────────────────────────────────────────────────────────
-
-import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-
-from parrot.auth.hierarchy import EmployeeRecord
-from parrot.auth.permission import PermissionContext, UserSession
-from parrot.auth.session_profile import (
-    HierarchySummary,
-    SessionProfile,
-    SessionProfileResolver,
-    UserdataConfig,
-)
-from parrot.auth.userinfo import EmployeeProfile
-from parrot.bots.base import BaseBot
-from parrot.bots.chatbot import Chatbot
-from parrot.bots.prompts.layers import PromptLayer, RenderPhase
-from parrot.manager.manager import BotManager
-from parrot.registry.registry import AgentRegistry, PromptConfig
 
 
 def _make_prompt_bot(*, userdata=None, caching: bool = False) -> BaseBot:
