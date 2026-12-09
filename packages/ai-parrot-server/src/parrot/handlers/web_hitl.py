@@ -332,6 +332,8 @@ class HITLResponseHandler(BaseView):
             200 — ``{"ok": true, "interaction_id": "..."}`` when receipt is recorded.
             400 — ``{"error": "..."}`` on missing/invalid request body.
             404 — ``{"error": "interaction not found"}`` for unknown IDs.
+            422 — ``{"error": "comment_required", "interaction_id": "..."}`` when the
+                  decision requires a comment and strict enforcement refuses it.
             503 — ``{"error": "... unavailable"}`` when the manager or audit
                   journal is unavailable.
         """
