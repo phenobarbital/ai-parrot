@@ -356,6 +356,11 @@ void unlisted;
 (The wrappers skip when `pnpm` / `ui/node_modules` are absent — a skip is NOT a pass: install the UI deps in the
 worktree's `packages/ai-parrot-server/ui` and run them for real; report in the Completion Note if impossible.)
 
+**Known pre-existing failure (`issue:459df0a859b6`)**: the surface wrapper also runs `A2UINode.test.ts`, where 2
+FEAT-611 format tests fail on a non-en-US host (`es_ES` here) on the untouched base; the file passes 22/22 with
+`LC_ALL=en_US.UTF-8`. Run the wrappers with `LC_ALL=en_US.UTF-8`. **Do NOT edit `A2UINode.test.ts`**: it is not in
+this task's file list, and a delivery that touches it is rejected.
+
 ---
 
 ## Test Specification

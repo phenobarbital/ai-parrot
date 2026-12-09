@@ -190,6 +190,10 @@ effect.
 
 (A skip — no `pnpm` / `ui/node_modules` — is NOT a pass.)
 
+**Known pre-existing failure (`issue:459df0a859b6`)**: the surface wrapper also runs `A2UINode.test.ts`, where 2
+FEAT-611 format tests fail on a non-en-US host (`es_ES` here) on the untouched base. Run the wrapper with
+`LC_ALL=en_US.UTF-8`. **Do NOT edit `A2UINode.test.ts`**: it is not in this task's file list.
+
 ---
 
 ## Test Specification
