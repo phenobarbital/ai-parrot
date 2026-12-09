@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import sys
 from contextvars import ContextVar
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -127,6 +128,7 @@ async def test_import_and_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
     client.selection = CompanySelection(
+        decision="operation",
         operation_id="finance_overview",
         arguments=CompanyArguments(),
         clarification=None,
@@ -156,6 +158,7 @@ async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         (
             _principal("finance-user", "finance_reader"),
             CompanySelection(
+                decision="operation",
                 operation_id="finance_overview",
                 arguments=CompanyArguments(),
                 clarification=None,
@@ -166,6 +169,7 @@ async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         (
             _principal("user-e001", "employee"),
             CompanySelection(
+                decision="operation",
                 operation_id="employee_profile",
                 arguments=CompanyArguments(employee_id="E001"),
                 clarification=None,
@@ -176,6 +180,7 @@ async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         (
             _principal("user-e001", "employee"),
             CompanySelection(
+                decision="operation",
                 operation_id="labor_records",
                 arguments=CompanyArguments(employee_id="E001", record_kind="contracts"),
                 clarification=None,
@@ -186,6 +191,7 @@ async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         (
             _principal("operations-user", "operations_reader"),
             CompanySelection(
+                decision="operation",
                 operation_id="jira_search",
                 arguments=CompanyArguments(project="DEMO", start_date="2026-01-01", end_date="2026-01-31"),
                 clarification=None,
@@ -229,6 +235,7 @@ async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.Monkey
 
     current_principal = _principal("finance-user", "finance_reader")
     client.selection = CompanySelection(
+        decision="operation",
         operation_id="invented_operation",
         arguments=CompanyArguments(),
         clarification=None,
@@ -237,6 +244,7 @@ async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.Monkey
     assert invented.state == "ambiguous"
 
     client.selection = CompanySelection(
+        decision="operation",
         operation_id="finance_monthly_summary",
         arguments=CompanyArguments(),
         clarification=None,
@@ -255,6 +263,7 @@ async def test_policy_revision_changes_decision(tmp_path: Path, monkeypatch: pyt
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
     client.selection = CompanySelection(
+        decision="operation",
         operation_id="finance_overview",
         arguments=CompanyArguments(),
         clarification=None,
@@ -291,6 +300,7 @@ async def test_terminal_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
     client.selection = CompanySelection(
+        decision="operation",
         operation_id="finance_overview",
         arguments=CompanyArguments(),
         clarification=None,
@@ -321,11 +331,13 @@ async def test_concurrent_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     def choose(prompt: str) -> CompanySelection:
         if "profile E001" in prompt:
             return CompanySelection(
+                decision="operation",
                 operation_id="employee_profile",
                 arguments=CompanyArguments(employee_id="E001"),
                 clarification=None,
             )
         return CompanySelection(
+            decision="operation",
             operation_id="labor_records",
             arguments=CompanyArguments(employee_id="E002", record_kind="leave_balances"),
             clarification=None,
@@ -369,3 +381,63 @@ async def test_concurrent_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     release.set()
     assert agent._company_context.get() is None
     await agent.shutdown()
+
+
+RECORDED_JIRA_SELECTION = {
+    "decision": "operation",
+    "operation_id": "jira_count_by_status",
+    "arguments": {
+        "project": "DEMO",
+        "start_date": "2026-01-01",
+        "end_date": "2026-01-31",
+        "employee_id": "",
+        "department": "",
+        "record_kind": None,
+    },
+    "clarification": "Contaré las incidencias por estado del proyecto DEMO en enero de 2026.",
+}
+
+
+@pytest.mark.asyncio
+async def test_selection_prompt_has_today(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorded invoke() prompt carries today's ISO date and the relative-period rule (AC13)."""
+    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
+    from ontology_agent_support.models import CompanyArguments, CompanySelection
+
+    monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
+    client.selection = CompanySelection(
+        decision="operation",
+        operation_id="finance_overview",
+        arguments=CompanyArguments(),
+        clarification=None,
+    )
+
+    result = await agent.ontology_process("Show me finance last month", {}, "demo-company")
+
+    assert result.state == "ok"
+    assert client.invoke.await_args is not None
+    prompt = client.invoke.await_args.args[0]
+    assert f"Today's date: {date.today().isoformat()}." in prompt
+    assert "Resolve relative periods (this month, last month, yesterday) against today's date;" in prompt
+    assert "never assume a year the query neither states nor implies relative to today." in prompt
+    assert "Set decision to 'operation' or 'clarification'." in prompt
+    await agent.shutdown()
+
+
+def test_recorded_jira_payload_parses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorded Gemini Jira payload validates and _selection_arguments_complete is True (AC16)."""
+    module = _load_agent_module(monkeypatch)
+    from ontology_agent_support.models import CompanySelection
+
+    selection = CompanySelection.model_validate(RECORDED_JIRA_SELECTION)
+
+    assert selection.decision == "operation"
+    assert selection.operation_id == "jira_count_by_status"
+    assert selection.clarification is None
+    assert selection.arguments.project == "DEMO"
+    assert selection.arguments.start_date == date(2026, 1, 1)
+    assert selection.arguments.end_date == date(2026, 1, 31)
+    assert selection.arguments.employee_id is None
+    assert selection.arguments.department is None
+    assert selection.arguments.record_kind is None
+    assert module.CompanyOntologyAgent._selection_arguments_complete(selection) is True
