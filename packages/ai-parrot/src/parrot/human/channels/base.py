@@ -46,6 +46,11 @@ CancelCallback = Callable[[str, str], Awaitable[bool]]
 # accepted answer, or None when the response was ignored.
 ResponseCallback = Callable[["HumanResponse"], Awaitable[Optional["PromptState"]]]
 
+# Signature of the late-comment callback registered by HumanInteractionManager
+# (FEAT-996): ``(interaction_id, respondent, response_id, comment)`` → True when
+# the comment was attached to that respondent's recorded decision.
+CommentCallback = Callable[[str, str, str, str], Awaitable[bool]]
+
 
 class HumanChannel(ABC):
     """Abstraction over a communication channel with humans.
@@ -176,6 +181,7 @@ class HumanChannel(ABC):
         state: "PromptState",
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
+        comment: Optional[str] = None,
     ) -> bool:
         """Change a prompt already sent to ``recipient`` so it shows ``state`` and accepts no answer.
 
@@ -189,6 +195,7 @@ class HumanChannel(ABC):
             state: What the prompt must now show.
             respondent: Display name (or id) of who decided, for APPROVED / REJECTED / COMPLETED.
             decided_at: When the state was reached (UTC).
+            comment: The deciding rationale to display, when the decision carried one (FEAT-996).
 
         Returns:
             True when a sent prompt was found and updated.
@@ -227,6 +234,20 @@ class HumanChannel(ABC):
         user-facing cancel UI (``/cancel`` command, ✕ button) should
         override this and store the callback so they can resolve pending
         interactions via the manager.
+        """
+
+    async def register_comment_handler(
+        self,
+        callback: CommentCallback,
+    ) -> None:
+        """Register a callback that attaches a late comment to a recorded decision.
+
+        The callback is :meth:`HumanInteractionManager.attach_comment`. It takes
+        ``(interaction_id, respondent, response_id, comment)`` and returns ``True``
+        when the comment was attached.
+
+        Default implementation is a no-op; channels that collect the comment after
+        the decision is recorded (Telegram) override this and store the callback.
         """
 
     # ── Introspection ─────────────────────────────────────────────────────
