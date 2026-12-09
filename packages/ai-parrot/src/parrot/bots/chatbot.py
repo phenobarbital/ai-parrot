@@ -24,6 +24,7 @@ from ..conf import (
 )
 from ..embeddings import get_model_recommendations
 from ..models.bots import BotModel
+from ..auth.session_profile import UserdataConfig
 from .base import BaseBot
 from ..tools import (
     AbstractTool,
@@ -419,6 +420,10 @@ class Chatbot(BaseBot):
 
         # Custom Knowledge Bases
         self.custom_kbs = self._from_db(bot, "custom_kbs", default=[])
+        # FEAT-999: opt-in session userdata from the existing JSONB prompt_config.
+        self.userdata_config = UserdataConfig.coerce(
+            (self._from_db(bot, "prompt_config", default={}) or {}).get("userdata")
+        )
         if self.custom_kbs:
             for kb_path in self.custom_kbs:
                 kb_class = self.import_kb_class(kb_path)
