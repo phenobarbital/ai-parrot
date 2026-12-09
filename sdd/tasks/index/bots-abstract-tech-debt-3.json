@@ -1,0 +1,79 @@
+{
+  "feature": "bots-abstract-tech-debt-3",
+  "feature_id": "FEAT-1001",
+  "spec": "sdd/specs/bots-abstract-tech-debt-3.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09T17:27:29.522479+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py",
+          "packages/ai-parrot/tests/bots/test_resilience_policy.py",
+          "packages/ai-parrot/tests/bots/test_resilience_stream.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:85f6511aaef61bebeff3cc3691ca30522e838a741ab2c5e2c20600308417bf2d"
+  },
+  "claim_actor": "agent:sdd-fix:c96cfeed",
+  "ledger_issues": [
+    "issue:98645ecb578c",
+    "issue:e47f40cdbbd1",
+    "issue:1958245eeb41"
+  ],
+  "tasks": [
+    {
+      "id": "TASK-6294",
+      "slug": "session-tenant-cache-isolation",
+      "title": "Correct HTTP tenant evaluation and explicit-identity cache isolation",
+      "feature_id": "FEAT-1001",
+      "feature": "bots-abstract-tech-debt-3",
+      "spec": "sdd/specs/bots-abstract-tech-debt-3.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First writer of abstract.py; uses existing real-PDP test fixtures.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6294-session-tenant-cache-isolation.md"
+    },
+    {
+      "id": "TASK-6295",
+      "slug": "resilience-budget-validation",
+      "title": "Preserve secondary budget failures and validate resilience inputs",
+      "feature_id": "FEAT-1001",
+      "feature": "bots-abstract-tech-debt-3",
+      "spec": "sdd/specs/bots-abstract-tech-debt-3.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6294"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serializes modifications to packages/ai-parrot/src/parrot/bots/abstract.py after TASK-6294; no semantic dependency.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6295-resilience-budget-validation.md"
+    }
+  ]
+}
