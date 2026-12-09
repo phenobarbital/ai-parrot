@@ -19,14 +19,14 @@
       "feature_id": "BRIEF-infographic-tenant-isolation",
       "feature": "infographic-tenant-isolation",
       "spec": "sdd/briefs/infographic-tenant-isolation.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T04:23:05+00:00",
       "completed_at": null,
       "file": "sdd/briefs/infographic-tenant-isolation/tasks/HOTFIX-infographic-tenant-isolation-1-route-infographic-through-scoped-lease.md"
     }
