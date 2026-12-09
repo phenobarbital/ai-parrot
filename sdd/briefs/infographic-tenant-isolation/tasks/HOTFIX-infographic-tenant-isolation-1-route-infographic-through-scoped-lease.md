@@ -2,7 +2,7 @@
 
 **Feature**: BRIEF-infographic-tenant-isolation — Infographic generation tenant isolation
 **Spec**: `sdd/briefs/infographic-tenant-isolation.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -268,8 +268,8 @@ async def test_limit_and_build_failure_do_not_fall_back(monkeypatch): ...       
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: Claude (sdd-start)
+**Date**: 2026-12-09
+**Notes**: runner seam on AgentTalk._run_agent_request/_run_locked; infographic now uses server tenant + lease + lock; client tenant/permission_context/persist_turn dropped. Code commit 4a7392edd5. New tests 4/4 pass; test_agenttalk_scoped_agents 14/14. test_agent_tool_manager_scope (2 fail) and test_infographic_render_route (14 fail) fail identically on the base without this change (environment: missing deps / pydantic model_rebuild).
 
 **Deviations from spec**: none
