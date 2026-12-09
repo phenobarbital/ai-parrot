@@ -1,4 +1,5 @@
 """Unit tests for A2UIAuthoringToolkit."""
+
 from __future__ import annotations
 
 import copy
@@ -11,7 +12,9 @@ from parrot.outputs.a2ui.catalog.base import DEFAULT_CATALOG_ID
 from parrot.outputs.a2ui.catalog.parrot import _interactions
 from parrot_tools.a2ui_authoring import A2UIAuthoringToolkit
 
-SKILL_DIR = Path(__file__).resolve().parents[1] / "src" / "parrot_tools" / "a2ui_authoring" / "skills" / "parrot-a2ui-authoring"
+SKILL_DIR = (
+    Path(__file__).resolve().parents[1] / "src" / "parrot_tools" / "a2ui_authoring" / "skills" / "parrot-a2ui-authoring"
+)
 
 EXPECTED_TOOLS = {
     "a2ui_load_skill",

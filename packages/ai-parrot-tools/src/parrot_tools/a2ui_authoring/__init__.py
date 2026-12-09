@@ -1,4 +1,5 @@
 """Read-only A2UI authoring toolkit backed by the packaged skill and live catalog."""
+
 from __future__ import annotations
 
 import asyncio
@@ -95,13 +96,9 @@ class A2UIAuthoringToolkit(SkillFileToolkit):
                 "Reinstall ai-parrot-tools with the packaged skills data."
             ) from exc
         except Exception as exc:
-            raise RuntimeError(
-                f"A2UI authoring skill bundle at {self._skill_dir} is invalid: {exc}"
-            ) from exc
+            raise RuntimeError(f"A2UI authoring skill bundle at {self._skill_dir} is invalid: {exc}") from exc
         if skill.name != _SKILL_NAME:
-            raise RuntimeError(
-                f"A2UI authoring skill bundle declares name {skill.name!r}; expected {_SKILL_NAME!r}."
-            )
+            raise RuntimeError(f"A2UI authoring skill bundle declares name {skill.name!r}; expected {_SKILL_NAME!r}.")
         self._file_registry.add(skill)
 
     async def describe_catalog(
