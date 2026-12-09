@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-998 — Ontology Agent empresarial
 **Spec**: `sdd/specs/ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6279, TASK-6280
@@ -261,4 +261,15 @@ En worktree, activar el venv compartido y usar `PYTHONPATH=packages/ai-parrot/sr
 
 ## Completion Note
 
-Pendiente: el ejecutor registrará autor, fecha, validaciones y desviaciones al completar la tarea.
+
+- Task: TASK-6281
+- Feature: ontology-agent
+- Implementation SHA: a295ed29064c77a62760715e156b7a0990f36e06
+- Closed at (UTC): 2026-12-09T15:39:51+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 851s · Tokens: n/a |

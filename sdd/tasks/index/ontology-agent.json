@@ -143,11 +143,11 @@
       "title": "Ejecutor autorizado de políticas y toolkits",
       "priority": "high",
       "effort": "M",
-      "file": "sdd/tasks/active/TASK-6281-ontology-company-policy.md",
+      "file": "sdd/tasks/completed/TASK-6281-ontology-company-policy.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [
         "TASK-6279",
         "TASK-6280"
@@ -156,7 +156,8 @@
       "parallelism_notes": "TASK-6279 crea CompanyPolicy/CompanySelection/CompanyExecution, configure_finance_datasets y el archivo de tests compartido; TASK-6280 crea DemoWorkforceToolkit y workforce.fixture.json que el ejecutor consume.",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T15:39:51+00:00",
+      "verification": "verified"
     },
     {
       "id": "TASK-6282",
