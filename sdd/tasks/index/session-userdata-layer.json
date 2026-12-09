@@ -103,7 +103,7 @@
       "feature_id": "FEAT-999",
       "feature": "session-userdata-layer",
       "spec": "sdd/specs/session-userdata-layer.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -114,8 +114,9 @@
       "parallelism_notes": "Consumes EmployeeProfile.employee_id from TASK-6284 and EmployeeRecord/EmployeeHierarchyService from TASK-6286. Sole writer of auth/__init__.py exports for both M2 and M8.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:13:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6287-session-profile-resolver.md"
+      "completed_at": "2026-12-09T17:32:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6287-session-profile-resolver.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6288",
