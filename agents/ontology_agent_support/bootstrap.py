@@ -369,7 +369,10 @@ def _validate_step_parameters(policy: CompanyPolicy) -> None:
                 max_results = step.parameters.get("max_results")
                 if isinstance(max_results, bool) or not isinstance(max_results, int) or max_results > policy.max_rows:
                     raise ValueError(f"policy {policy.policy_id!r} exceeds its Jira row limit")
-            if step.method == "jira_aggregate_data" and step.parameters.get("dataframe_name") != "jira_{{ extras.request_id }}":
+            if (
+                step.method == "jira_aggregate_data"
+                and step.parameters.get("dataframe_name") != "jira_{{ extras.request_id }}"
+            ):
                 raise ValueError(f"policy {policy.policy_id!r} does not isolate its Jira dataframe")
 
 
@@ -477,7 +480,10 @@ def _validate_seed(seed: _CompanySeed, ontology: Any, skill_texts: dict[str, str
             expected_source = "demo-workforce"
         else:
             expected_source = None
-        if expected_source is not None and (policy_ref, f"sources/{expected_source}") not in relation_sets["uses_source"]:
+        if (
+            expected_source is not None
+            and (policy_ref, f"sources/{expected_source}") not in relation_sets["uses_source"]
+        ):
             raise ValueError(f"policy {policy.policy_id!r} has no coherent source relation")
 
     if set(ontology.traversal_patterns) != operation_ids:
