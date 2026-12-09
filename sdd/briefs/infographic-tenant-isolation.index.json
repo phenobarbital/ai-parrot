@@ -1,0 +1,34 @@
+{
+  "feature": "infographic-tenant-isolation",
+  "feature_id": "BRIEF-infographic-tenant-isolation",
+  "spec": "sdd/briefs/infographic-tenant-isolation.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-08",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "light",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-infographic-tenant-isolation-1",
+      "slug": "route-infographic-through-scoped-lease",
+      "title": "Route infographic generation through the chat's tenant/lease/lock path",
+      "feature_id": "BRIEF-infographic-tenant-isolation",
+      "feature": "infographic-tenant-isolation",
+      "spec": "sdd/briefs/infographic-tenant-isolation.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/infographic-tenant-isolation/tasks/HOTFIX-infographic-tenant-isolation-1-route-infographic-through-scoped-lease.md"
+    }
+  ]
+}
