@@ -20,8 +20,7 @@ async def test_hierarchy_recursive_sql_pg() -> None:
     admin_db = AsyncDB("pg", dsn=dsn)
 
     async with await admin_db.connection() as conn:  # pylint: disable=E1101
-        _, err = await conn.execute(
-            f"""
+        _, err = await conn.execute(f"""
             CREATE TABLE {table} (
                 associate_id TEXT PRIMARY KEY,
                 associate_oid TEXT,
@@ -34,8 +33,7 @@ async def test_hierarchy_recursive_sql_pg() -> None:
                 region TEXT,
                 status TEXT NOT NULL
             )
-            """
-        )
+            """)
         assert err is None, f"Failed to create scratch table {table}: {err}"
 
     try:

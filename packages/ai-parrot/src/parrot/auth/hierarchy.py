@@ -571,12 +571,7 @@ class EmployeeHierarchyService:
         ):
             return {"relationship": "colleagues", "level": None}
 
-        if (
-            emp.department
-            and emp.department.strip()
-            and other.department
-            and emp.department == other.department
-        ):
+        if emp.department and emp.department.strip() and other.department and emp.department == other.department:
             return {"relationship": "same_department", "level": None}
 
         return {"relationship": "none", "level": None}
