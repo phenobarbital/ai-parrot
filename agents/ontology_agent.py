@@ -267,9 +267,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
 
         if envelope.state in {"disabled", "not_configured"}:
             return self._unavailable("Company ontology is unavailable.")
-        if envelope.state == "ok" and (
-            envelope.context is None or envelope.context.source.startswith("vector")
-        ):
+        if envelope.state == "ok" and (envelope.context is None or envelope.context.source.startswith("vector")):
             return self._unavailable("Company graph returned no governed result.")
         return envelope
 
@@ -406,9 +404,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             policy = CompanyPolicy.model_validate(payload)
             if not policy.enabled or not policy.authorization.default_deny:
                 continue
-            role_allowed = any(
-                rule.rule == "has_role" and rule.role in roles for rule in policy.authorization.rules
-            )
+            role_allowed = any(rule.rule == "has_role" and rule.role in roles for rule in policy.authorization.rules)
             self_service = policy.chapter == "labor" and any(
                 rule.rule == "target_is_self" for rule in policy.authorization.rules
             )
@@ -499,7 +495,11 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             raise ValueError("knowledge reference mismatch")
         if not all(isinstance(knowledge.get(field), str) and knowledge[field] for field in ("title", "body", "source")):
             raise ValueError("knowledge document is incomplete")
-        if len(policy.skill_names) != 1 or skill.get("_key") != policy.skill_names[0] or skill.get("name") != policy.skill_names[0]:
+        if (
+            len(policy.skill_names) != 1
+            or skill.get("_key") != policy.skill_names[0]
+            or skill.get("name") != policy.skill_names[0]
+        ):
             raise ValueError("skill reference mismatch")
         source_required = bool(policy.dataset_names or policy.projects or policy.chapter in {"hr", "labor"})
         if source_required and source is None:
