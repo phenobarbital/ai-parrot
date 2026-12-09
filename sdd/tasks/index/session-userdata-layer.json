@@ -147,7 +147,7 @@
       "feature_id": "FEAT-999",
       "feature": "session-userdata-layer",
       "spec": "sdd/specs/session-userdata-layer.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -157,8 +157,9 @@
       "parallelism_notes": "Consumes SessionProfileResolver, bind_tool_caller and tool_caller from TASK-6287; EmployeeHierarchyService from TASK-6286 is already a transitive prerequisite. Files are disjoint from TASK-6290.",
       "assigned_to": null,
       "started_at": "2026-12-09T17:13:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6289-self-scoped-user-toolkit.md"
+      "completed_at": "2026-12-09T17:43:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6289-self-scoped-user-toolkit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6290",
