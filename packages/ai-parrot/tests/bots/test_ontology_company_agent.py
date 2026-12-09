@@ -510,3 +510,21 @@ async def test_agent_ask_reaches_governed_context(tmp_path: Path, monkeypatch: p
     assert "1000.00" not in denied_context
     assert "policy-finance-overview" not in denied_context
     await agent.shutdown()
+
+
+def test_selection_maps_literal_null_words_to_none() -> None:
+    """LLMs emit the string "null"/"None" for unset values; they must validate as None."""
+    from ontology_agent_support.models import CompanySelection
+
+    selection = CompanySelection.model_validate(
+        {
+            "decision": "operation",
+            "operation_id": "jira_search_aggregate",
+            "arguments": {"employee_id": "null", "start_date": "None", "end_date": ""},
+            "clarification": "null",
+        }
+    )
+    assert selection.arguments.employee_id is None
+    assert selection.arguments.start_date is None
+    assert selection.arguments.end_date is None
+    assert selection.clarification is None

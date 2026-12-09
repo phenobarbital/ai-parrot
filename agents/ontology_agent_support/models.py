@@ -30,6 +30,16 @@ class CompanyAgentConfig(BaseModel):
         return value
 
 
+_NULL_WORDS = frozenset({"", "null", "none"})
+
+
+def _blank_to_none(value: Any) -> Any:
+    """Return None for a str that is empty or a literal null word, else the value unchanged."""
+    if isinstance(value, str) and value.strip().lower() in _NULL_WORDS:
+        return None
+    return value
+
+
 class CompanyArguments(BaseModel):
     """Typed arguments validated before a company operation executes."""
 
@@ -51,7 +61,7 @@ class CompanyArguments(BaseModel):
         """
         if not isinstance(data, dict):
             return data
-        return {key: None if isinstance(value, str) and not value.strip() else value for key, value in data.items()}
+        return {key: _blank_to_none(value) for key, value in data.items()}
 
     @model_validator(mode="after")
     def _validate_date_range(self) -> "CompanyArguments":
@@ -70,6 +80,17 @@ class CompanySelection(BaseModel):
     operation_id: str | None = None
     arguments: CompanyArguments
     clarification: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_words_to_none(cls, data: Any) -> Any:
+        """Map blank / literal "null" strings on the optional sides to None (dict input only)."""
+        if not isinstance(data, dict):
+            return data
+        return {
+            key: _blank_to_none(value) if key in {"operation_id", "clarification"} else value
+            for key, value in data.items()
+        }
 
     @model_validator(mode="after")
     def _validate_decision(self) -> "CompanySelection":
