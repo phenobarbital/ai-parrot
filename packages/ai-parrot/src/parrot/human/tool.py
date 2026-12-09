@@ -20,7 +20,6 @@ from .models import (
     WaitStrategy,
 )
 
-
 _CHOICE_TYPES = {
     InteractionType.SINGLE_CHOICE,
     InteractionType.MULTI_CHOICE,
