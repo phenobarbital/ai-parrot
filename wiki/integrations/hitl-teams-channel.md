@@ -393,6 +393,24 @@ channel-cancellation path. It replaces the latest live card with the configured
 disabled/withdrawn card. It is idempotent and returns `False` when there is no
 record, the recipient does not match, or the update fails.
 
+### New Text Keys
+
+The following text keys are now available for customization:
+
+| Key | English default |
+|---|---|
+| `reason_withdrawn` | `This request has been withdrawn.` |
+| `reply_retry` | `Please try again later.` |
+
+### Metadata Eligibility
+
+- **Non-decision cards**: Decision metadata (e.g., `decided_by`, `decided_at`) is omitted for non-decision cards.
+- **Collective decisions**: Collective decisions do not have individual attribution. The `decided_by` field is omitted for collective outcomes.
+
+### In-Process Ordering
+
+Card updates are best-effort and serialized within the same process. Cross-process exactly-once UI effects are not guaranteed. The manager ensures durability before success, but UI updates are cosmetic and may not reflect the exact order of events across processes.
+
 ---
 
 ## ConversationReference Cache

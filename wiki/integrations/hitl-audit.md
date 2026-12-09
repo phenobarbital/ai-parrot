@@ -52,6 +52,22 @@ All of these, plus `setup_hitl_policy`, are lazy exports of `parrot.human`. Impo
 them opens no connection and starts no task. `BaseBot.bind_hitl_journal(journal)` binds
 an agent.
 
+### Cancellation Evidence
+
+Cancellation events are recorded in the audit log with the `hitl.interaction.cancelled` topic. These events include the `interaction_id`, `actor_id`, and `reason` for cancellation.
+
+### Retryability
+
+Failed interactions can be retried. The retry mechanism ensures that the interaction is resent to the appropriate channel and tier. The `reply_retry` text key is used to inform the user that the interaction is being retried.
+
+### Undecodable-Entry Recovery
+
+Malformed audit entries are retained in the audit log and require operator intervention for recovery. There is no automatic poison-message deletion or new DLQ. Operators must manually inspect and correct these entries.
+
+### Legacy Child Correlation
+
+Child interactions inherit the correlation ID of their parent interaction. This ensures that all related interactions can be traced back to the original message.
+
 ## Configuration & Parameters
 
 ### Redis (state and journal)
