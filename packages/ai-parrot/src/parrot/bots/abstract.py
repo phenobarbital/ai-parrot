@@ -106,6 +106,8 @@ if TYPE_CHECKING:
     from .suggestions import SuggestionEngine, SuggestionProvider
 from ..models.status import AgentStatus
 from ..auth.permission import PermissionContext, identity_eval_context
+from ..auth.session_profile import UserdataConfig, SessionProfileResolver, render_userdata
+from .prompts.layers import USERDATA_LAYER
 
 # FEAT-111: StoreRouter integration (optional — fail-open if routing package absent)
 try:
@@ -383,6 +385,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         tools: List[Union[str, AbstractTool, ToolDefinition]] = None,
         tool_threshold: float = 0.7,  # Confidence threshold for tool usage,
         use_kb: bool = False,
+        userdata: "UserdataConfig | dict | bool | None" = None,
         local_kb: bool = False,
         debug: bool = False,
         strict_mode: bool = True,
@@ -676,6 +679,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.knowledge_bases: List[AbstractKnowledgeBase] = []
         self._kb: List[Dict[str, Any]] = kwargs.get("kb", [])
         self.use_kb: bool = use_kb
+        # FEAT-999: opt-in server-verified session userdata (disabled by default).
+        self.userdata_config: UserdataConfig = UserdataConfig.coerce(userdata)
+        self._session_profile_resolver: SessionProfileResolver = SessionProfileResolver()
         self._use_local_kb: bool = local_kb
         self.kb_selector: Optional[KBSelector] = None
         self.use_kb_selector: bool = kwargs.get("use_kb_selector", False)
@@ -4920,6 +4926,23 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 )
 
             kwargs.pop("active_skill_body", None)
+            # FEAT-999: resolve the request's server-verified userdata at this
+            # single funnel. The explicit permission context wins over the
+            # ambient binding (which happens later, at the LLM client).
+            permission_context = kwargs.pop("permission_context", None)
+            if self.userdata_config.enabled:
+                if self._prompt_builder.get("userdata") is None:
+                    self._prompt_builder.add(USERDATA_LAYER)
+                snapshot = None
+                try:
+                    snapshot = await self._session_profile_resolver.resolve(
+                        permission_context,
+                        include_hierarchy=self.userdata_config.hierarchy,
+                    )
+                except Exception as exc:  # fail-soft: userdata must never fail the request (AC7)
+                    self.logger.warning("userdata resolution failed, rendering without it: %s", exc)
+                # Server-owned: caller kwargs can never replace the trusted rendering.
+                kwargs["userdata"] = render_userdata(snapshot, self.userdata_config) if snapshot is not None else ""
             try:
                 result = self._build_prompt(
                     user_context=user_context,

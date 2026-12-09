@@ -1937,6 +1937,7 @@ class BaseBot(AbstractBot):
                 metadata=vector_metadata,
                 user_context=user_context,
                 memory_context=memory_context or None,
+                permission_context=permission_context,
                 user_id=user_id,
                 session_id=session_id,
                 tools_enabled=use_tools,
@@ -2768,6 +2769,7 @@ class BaseBot(AbstractBot):
                 metadata=vector_metadata,
                 user_context=user_context,
                 memory_context=_routed_skill_context or None,
+                permission_context=permission_context,
                 tools_enabled=use_tools,
                 **kwargs,
             )
