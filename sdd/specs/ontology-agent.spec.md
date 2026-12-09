@@ -18,7 +18,7 @@ docs:
 **Feature ID**: FEAT-998
 **Date**: 2026-12-09
 **Author**: Jesus Lara / Codex
-**Status**: review
+**Status**: approved
 **Target version**: siguiente entrega de desarrollo; sin compromiso de versión
 
 ## 1. Motivation & Business Requirements
