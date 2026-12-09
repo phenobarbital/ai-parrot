@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6266
@@ -324,16 +324,18 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6269
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: f538a6e21da12bc86412ffb4a2b5c4c23c386edd
+- Closed at (UTC): 2026-12-09T13:26:20+00:00
+- Fix commits: f538a6e21da12bc86412ffb4a2b5c4c23c386edd
 
-**Deviations from spec**: none | describe if any
-
----
-
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (a1 agy, a2 gpt-5.6-sol stopped on contract conflict, then amended; a3 merged) · Duration: 379s (a3) · Tokens: n/a |
 ## Amendment (2026-12-09, decision A)
 
 The first two dispatches stopped on a contract conflict: the uniform per-option `comment` key breaks the exact-dict assertion in `test_web_channel_send_single_choice`. Resolution:
