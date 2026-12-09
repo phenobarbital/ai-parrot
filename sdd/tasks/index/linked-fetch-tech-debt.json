@@ -40,14 +40,14 @@
       "feature_id": "FEAT-1004",
       "feature": "linked-fetch-tech-debt",
       "spec": "sdd/specs/linked-fetch-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates isHostAllowList + HostConfig.allowedPrefixes (linked/fetch.ts, linked/index.ts) and updates every host fixture in fetch.test.ts, index.test.ts, A2UISurface.linked.test.ts.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:38:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6307-host-allow-list-fail-closed.md"
     },
@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1004",
       "feature": "linked-fetch-tech-debt",
       "spec": "sdd/specs/linked-fetch-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6307: both modify fetchHostSource in linked/fetch.ts and describe('fetchHostSource') in linked/fetch.test.ts; its tests pass allowedPrefixes: ALLOW, which TASK-6307 introduces.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:38:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6308-host-row-cap.md"
     },
@@ -78,7 +78,7 @@
       "feature_id": "FEAT-1004",
       "feature": "linked-fetch-tech-debt",
       "spec": "sdd/specs/linked-fetch-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -87,7 +87,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6307: both modify A2UISurface.linked.test.ts, and its new tests need the HOSTS fixture with allowedPrefixes that TASK-6307 adds (else host sources stay snapshot-only).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:38:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6309-reactive-hosts-surface.md"
     },
@@ -98,7 +98,7 @@
       "feature_id": "FEAT-1004",
       "feature": "linked-fetch-tech-debt",
       "spec": "sdd/specs/linked-fetch-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -109,7 +109,7 @@
       "parallel": true,
       "parallelism_notes": "Documentation task (FEAT-801): documents HostConfig.allowedPrefixes/isHostAllowList from TASK-6307 (linked/index.ts, linked/fetch.ts), the row cap from TASK-6308 (linked/fetch.ts) and hosts replacement from TASK-6309 (A2UISurface.svelte); runs last.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-09T23:38:46+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6310-docs-host-allow-list.md"
     }
