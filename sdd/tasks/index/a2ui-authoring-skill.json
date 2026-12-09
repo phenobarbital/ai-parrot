@@ -1,0 +1,118 @@
+{
+  "feature": "a2ui-authoring-skill",
+  "feature_id": "FEAT-1002",
+  "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09T18:45:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-tools/tests/test_a2ui_authoring_assets.py",
+          "packages/ai-parrot-tools/tests/test_a2ui_authoring_toolkit.py",
+          "packages/ai-parrot/tests/unit/bots/test_a2ui_authoring.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_producer.py",
+          "packages/ai-parrot/tests/unit/bots/test_data_a2ui_authoring_contract.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:09c70a86f2479acf7d57539b7dc15b9715ccd44f6eec629478f3504d4312ed29"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6303",
+      "slug": "a2ui-authoring-skill-assets",
+      "title": "Packaged composite skill, recipes, and wheel smoke tests",
+      "feature_id": "FEAT-1002",
+      "feature": "a2ui-authoring-skill",
+      "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: creates the nine bundled skill/recipe/example assets, adds the setuptools package-data entry in packages/ai-parrot-tools/pyproject.toml, and creates asset/wheel conformance tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6303-a2ui-authoring-skill-assets.md"
+    },
+    {
+      "id": "TASK-6304",
+      "slug": "a2ui-authoring-toolkit",
+      "title": "Catalog-backed read-only A2UIAuthoringToolkit",
+      "feature_id": "FEAT-1002",
+      "feature": "a2ui-authoring-skill",
+      "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6303"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6303 (bundled skills/parrot-a2ui-authoring/ assets and package-data configuration loaded by A2UIAuthoringToolkit._open).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6304-a2ui-authoring-toolkit.md"
+    },
+    {
+      "id": "TASK-6305",
+      "slug": "a2ui-authoring-agent-activation",
+      "title": "BasicAgent a2ui_authoring flag, lifecycle setup, and prompt bootstrap",
+      "feature_id": "FEAT-1002",
+      "feature": "a2ui-authoring-skill",
+      "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6304"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6304 (lazily imports A2UIAuthoringToolkit from parrot_tools.a2ui_authoring and awaits _ensure_open inside BasicAgent._configure_a2ui_authoring).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6305-a2ui-authoring-agent-activation.md"
+    },
+    {
+      "id": "TASK-6306",
+      "slug": "a2ui-authoring-documentation",
+      "title": "Documentation — wiki/outputs/a2ui-authoring-skill.md",
+      "feature_id": "FEAT-1002",
+      "feature": "a2ui-authoring-skill",
+      "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6303",
+        "TASK-6304",
+        "TASK-6305"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the four bundled recipes/examples from TASK-6303, A2UIAuthoringToolkit and its four a2ui_* tools from TASK-6304, and BasicAgent.a2ui_authoring activation/lifecycle behavior from TASK-6305.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6306-a2ui-authoring-documentation.md"
+    }
+  ]
+}
