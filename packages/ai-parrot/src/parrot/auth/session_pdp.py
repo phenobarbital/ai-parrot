@@ -102,29 +102,19 @@ def _condition_met(key: str, expected: Any, actual: Any) -> bool:
         ``True`` when satisfied (or when ``expected`` imposes no requirement).
     """
     if key == "mfa":
-        if expected:
-            return actual is True
+        return actual is True if expected else True
+    if expected is None or (isinstance(expected, _COLLECTIONS) and not expected):
         return True
+    if not isinstance(expected, (str, *_COLLECTIONS)):
+        return False
+    wanted = (expected,) if isinstance(expected, str) else tuple(expected)
+    # Compare by equality, never by hashing: a TypeError here would fail open on the HTTP branch.
     if key == "auth_method":
-        if isinstance(expected, str):
-            return actual == expected
-        if isinstance(expected, _COLLECTIONS):
-            if not expected:
-                return True
-            return actual in expected
-        if expected is None:
-            return True
-        return False
+        return actual is not None and any(actual == item for item in wanted)
     if key == "amr":
-        if isinstance(expected, str):
-            return isinstance(actual, _COLLECTIONS) and expected in actual
-        if isinstance(expected, _COLLECTIONS):
-            if not expected:
-                return True
-            return isinstance(actual, _COLLECTIONS) and bool(set(actual) & set(expected))
-        if expected is None:
-            return True
-        return False
+        if not isinstance(actual, _COLLECTIONS):
+            return False
+        return any(value is not None and value == item for value in actual for item in wanted)
     return False
 
 

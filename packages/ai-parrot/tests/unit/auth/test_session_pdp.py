@@ -231,6 +231,22 @@ def test_assurance_amr_rules() -> None:
     assert unmet_assurance_conditions(_evaluator_with(policy_none), result, SimpleNamespace()) == ()
 
 
+@pytest.mark.parametrize(
+    ("conditions", "context"),
+    [
+        ({"auth_method": [None]}, {}),
+        ({"amr": [None]}, {"amr": [None]}),
+        ({"amr": [["otp"]]}, {"amr": ["pwd"]}),
+        ({"amr": ["otp"]}, {"amr": [{"method": "pwd"}]}),
+        ({"auth_method": {"otp"}}, {"auth_method": ["otp"]}),
+    ],
+)
+def test_assurance_odd_values_fail_closed(conditions, context) -> None:
+    """A missing or unhashable value is reported unmet; it never satisfies and never raises."""
+    evaluator = _evaluator_with(_policy("p", **conditions))
+    assert unmet_assurance_conditions(evaluator, _allowed("p"), SimpleNamespace(**context)) == tuple(conditions)
+
+
 def test_assurance_same_named_policies() -> None:
     result = _allowed("p")
     p1 = _policy("p", mfa=True)
