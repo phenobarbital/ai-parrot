@@ -1,0 +1,27 @@
+{
+  "synthetic": true,
+  "finance_actuals": [
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "sales", "category": "revenue", "amount": "1000.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "operations", "category": "expense", "amount": "400.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "sales", "category": "revenue", "amount": "800.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "operations", "category": "expense", "amount": "300.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "sales", "category": "revenue", "amount": "1200.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "operations", "category": "expense", "amount": "400.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "sales", "category": "revenue", "amount": "900.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "operations", "category": "expense", "amount": "350.00", "currency": "USD"}
+  ],
+  "finance_budget": [
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "sales", "category": "revenue", "amount": "1100.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "operations", "category": "expense", "amount": "450.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "sales", "category": "revenue", "amount": "850.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-01-01", "account": "operations", "category": "expense", "amount": "320.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "sales", "category": "revenue", "amount": "1250.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "operations", "category": "expense", "amount": "420.00", "currency": "EUR"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "sales", "category": "revenue", "amount": "950.00", "currency": "USD"},
+    {"tenant_id": "demo-company", "period_start": "2026-02-01", "account": "operations", "category": "expense", "amount": "360.00", "currency": "USD"}
+  ],
+  "expected_totals": {
+    "actuals": {"EUR": {"expense": "800.00", "revenue": "2200.00"}, "USD": {"expense": "650.00", "revenue": "1700.00"}},
+    "budget": {"EUR": {"expense": "870.00", "revenue": "2350.00"}, "USD": {"expense": "680.00", "revenue": "1800.00"}}
+  }
+}

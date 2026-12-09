@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-998 — Ontology Agent empresarial
 **Spec**: `sdd/specs/ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6276, TASK-6277, TASK-6279, TASK-6280, TASK-6281, TASK-6282
@@ -190,4 +190,15 @@ En worktree, activar el venv compartido y usar `PYTHONPATH=packages/ai-parrot/sr
 
 ## Completion Note
 
-Pendiente: el ejecutor registrará autor, fecha, validaciones y desviaciones al completar la tarea.
+
+- Task: TASK-6283
+- Feature: ontology-agent
+- Implementation SHA: de32b32a32d89d7378588b9855ff1cc426980b48
+- Closed at (UTC): 2026-12-09T16:06:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 306s · Tokens: 6980976/54254 |
