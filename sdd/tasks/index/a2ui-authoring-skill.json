@@ -41,7 +41,7 @@
       "feature_id": "FEAT-1002",
       "feature": "a2ui-authoring-skill",
       "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No dependencies: creates the nine bundled skill/recipe/example assets, adds the setuptools package-data entry in packages/ai-parrot-tools/pyproject.toml, and creates asset/wheel conformance tests.",
       "assigned_to": null,
       "started_at": "2026-12-09T19:00:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6303-a2ui-authoring-skill-assets.md"
+      "completed_at": "2026-12-09T19:20:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6303-a2ui-authoring-skill-assets.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6304",
