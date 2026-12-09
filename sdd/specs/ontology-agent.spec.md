@@ -66,7 +66,7 @@ de documentos y recorridos de la ontología; no se reduce el ejemplo al vocabula
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:4a4a3b083d38079da01d10eedb38a0cdfcba75211d050436d83ecec9353f724f evaluation_digest=sha256:84db7b5b6cf3473234b1e9a097e0192bc03ebc051581bd81a3f896e6c134bb76 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:da108c53084421b41ef7c60e1e05ee0c5e59938f6382d12da18596af7a5fefe3 evaluation_digest=sha256:90eeaa231b6265fe7f1954624fa9c411ce3d76803bfdb61cf5a9a0f8e073b845 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -658,6 +658,8 @@ tests:
 - packages/ai-parrot/tests/bots/test_intent_router_branch.py
 markers: none
 
+### Validation Notes
+
 Los seis primeros se CREAN en esta feature. Los dos últimos son regresiones existentes leídas.
 Tests cargan agents/ontology_agent.py con ruta derivada del root y monkeypatch.syspath_prepend
 para soporte; no dependen del cwd. No hay superficie del gate parrot e2e; omitir su frontmatter.
@@ -908,7 +910,7 @@ retornó pass sin entradas; evaluar documento completo con consequence gate.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:4a4a3b083d38079da01d10eedb38a0cdfcba75211d050436d83ecec9353f724f evaluation_digest=sha256:84db7b5b6cf3473234b1e9a097e0192bc03ebc051581bd81a3f896e6c134bb76 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:da108c53084421b41ef7c60e1e05ee0c5e59938f6382d12da18596af7a5fefe3 evaluation_digest=sha256:90eeaa231b6265fe7f1954624fa9c411ce3d76803bfdb61cf5a9a0f8e073b845 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -956,10 +958,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:84db7b5b6cf3473234b1e9a097e0192bc03ebc051581bd81a3f896e6c134bb76",
+  "evaluation_digest": "sha256:90eeaa231b6265fe7f1954624fa9c411ce3d76803bfdb61cf5a9a0f8e073b845",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:4a4a3b083d38079da01d10eedb38a0cdfcba75211d050436d83ecec9353f724f",
+  "input_digest": "sha256:da108c53084421b41ef7c60e1e05ee0c5e59938f6382d12da18596af7a5fefe3",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
