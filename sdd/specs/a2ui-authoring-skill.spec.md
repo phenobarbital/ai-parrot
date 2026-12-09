@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1002
 **Date**: 2026-12-09
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: Next development release after the current 2.3.0 baseline; no version bump in this feature.
 
 ## 1. Motivation & Business Requirements
