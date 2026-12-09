@@ -75,7 +75,7 @@
       "feature_id": "FEAT-997",
       "feature": "speak-ws-append-mode",
       "spec": "sdd/specs/speak-ws-append-mode.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -86,8 +86,9 @@
       "parallelism_notes": "imports SpeechSegmenter from TASK-6271 (agent_speak.py); modifies speak_ws.py and test_speak_ws.py after TASK-6272 (same files, uses _MSG_* placement)",
       "assigned_to": null,
       "started_at": "2026-12-09T04:18:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6273-streamed-narration-intake.md"
+      "completed_at": "2026-12-09T04:26:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6273-streamed-narration-intake.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6274",

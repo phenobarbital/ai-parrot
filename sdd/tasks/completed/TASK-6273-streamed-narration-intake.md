@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-997 — Streamed (append-mode) narration on `/ws/speak`
 **Spec**: `sdd/specs/speak-ws-append-mode.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6271, TASK-6272
@@ -235,4 +235,12 @@ async def test_intake_idle_watchdog(monkeypatch) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed**: 2026-12-09 — implemented directly by sdd-worker (MCP coder server unavailable → sequential fallback).
+
+- Added the six module constants, `SpeakStreamOpen`, `SpeakAppend` and `_StreamedNarration` (deque + Event intake,
+  char cap counted on accepted raw chars — the overflow is cut at the cap —, segment budget in `_push`, watchdog via
+  `call_later` re-armed on every accepted append and read from the module global at call time).
+- Additions beyond the skeleton (private/needed by TASK-6274): `ended` property, public `last_intake`, and a `_closed`
+  flag so an append after `close()` cannot re-arm the watchdog. `truncated` is public.
+- 4 intake tests added; 9 passed in `test_speak_ws.py`; ruff clean.
+
