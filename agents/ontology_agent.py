@@ -53,6 +53,17 @@ _ARGUMENT_CONTRACTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "jira_count_by_status": (frozenset({"project", "start_date", "end_date"}), frozenset()),
     "jira_search_aggregate": (frozenset({"project", "start_date", "end_date"}), frozenset()),
 }
+_OPERATION_DESCRIPTIONS = {
+    "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
+    "finance_monthly_summary": "actual revenue and expenses per currency for a period",
+    "finance_budget_variance": "actual figures compared against the budget for a period",
+    "employee_profile": "the public profile of one employee, looked up by employee id",
+    "employees_by_department": "the employees of one department",
+    "labor_records": "contracts, time entries, leave balances or absences of one employee (record_kind)",
+    "jira_search": "lists the Jira issues of a project in a period",
+    "jira_count_by_status": "counts the Jira issues of a project per status in a period",
+    "jira_search_aggregate": "searches Jira issues of a project in a period and aggregates the result",
+}
 _CHAPTER_DESCRIPTIONS = {
     "finance": "Read-only finance summaries and budget comparisons by period and currency.",
     "hr": "Fictional employee directory lookups.",
@@ -448,7 +459,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         for operation_id, policy in sorted(policies.items()):
             required, optional = _ARGUMENT_CONTRACTS[operation_id]
             catalog_lines.append(
-                f"- {operation_id} (chapter={policy.chapter}: {_CHAPTER_DESCRIPTIONS[policy.chapter]} "
+                f"- {operation_id}: {_OPERATION_DESCRIPTIONS[operation_id]} (chapter={policy.chapter}; "
                 f"required={sorted(required)}; optional={sorted(optional)})"
             )
         prompt = (
@@ -463,7 +474,9 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "line, taken from the query. Period arguments are ISO dates (YYYY-MM-DD): a query that states a period "
             "such as 'del 1 al 15 de enero de 2026' or 'entre el 1 de enero y el 31 de marzo de 2026' must yield "
             "start_date and end_date (2026-01-01 and 2026-01-15, then 2026-01-01 and 2026-03-31); this applies to "
-            "Jira operations as well. Use only the arguments the chosen operation lists.\n"
+            "Jira operations as well. When several operations could answer, choose the one whose description "
+            "matches the query most literally (a plain search is jira_search; per-status counts are "
+            "jira_count_by_status) instead of asking. Use only the arguments the chosen operation lists.\n"
             f"Today's date: {date.today().isoformat()}.\n"
             "Resolve relative periods (this month, last month, yesterday) against today's date; "
             "never assume a year the query neither states nor implies relative to today.\n"
