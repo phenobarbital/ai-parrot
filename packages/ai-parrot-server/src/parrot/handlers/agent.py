@@ -35,7 +35,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
-from parrot.handlers.caller_context import with_request_caller
+from parrot.handlers.caller_context import permission_context_for, with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -2541,6 +2541,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except ValueError as exc:
             return self.error(str(exc), status=400)
         tenant = await resolve_request_tenant(app, self.request)
+        # FEAT-1003: the server-resolved caller identity for every bot turn (never from the body,
+        # which had its `permission_context` dropped above). Mirrors with_request_caller.
+        try:
+            permission_context = await permission_context_for(
+                self.request, await get_scope_resolver(app).resolve(self.request)
+            )
+        except web.HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - identity failures must not widen access
+            self.logger.warning(
+                "Caller identity for agent %s could not be resolved; continuing as anonymous",
+                agent_name,
+                exc_info=True,
+            )
+            permission_context = None
 
         # Load user's tool_manager from session (configured via PATCH).
         # User-defined bots own their own ToolManager in the session cache
@@ -2762,6 +2777,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
                         sse=(stream_framing == "sse"),
+                        permission_context=permission_context,
                         tenant=tenant,
                         **data,
                     )
@@ -2771,6 +2787,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         question=query,
                         turn_id=followup_turn_id,
                         data=followup_data,
+                        permission_context=permission_context,
                         session_id=session_id,
                         user_id=user_id,
                         llm=llm,
@@ -2795,6 +2812,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         use_conversation_history=use_conversation_history,
                         output_mode=output_mode,
                         turn_id=client_message_id,
+                        permission_context=permission_context,
                         format_kwargs=format_kwargs,
                         llm=llm,
                         tenant=tenant,
