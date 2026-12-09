@@ -502,6 +502,40 @@ class TestTelegramProvenance:
         forged.answer.assert_awaited_once_with("⛔ Not authorized or link expired", show_alert=True)
 
     @pytest.mark.asyncio
+    async def test_voice_reply_audit_failure_asks_for_retry_and_propagates(self) -> None:
+        """A voice answer is not reported as a transcription error when the journal is down."""
+        channel = _telegram_channel(_TelegramRedis())
+        channel.bot = MagicMock()
+        channel.bot.send_message = AsyncMock()
+        channel.bot.get_file = AsyncMock(return_value=MagicMock(file_path="voice.ogg"))
+        channel.bot.download_file = AsyncMock()
+        channel.voice_config = MagicMock(
+            enabled=True, max_audio_duration_seconds=60, show_transcription=False, language=None
+        )
+        transcriber = MagicMock()
+        transcriber.transcribe_file = AsyncMock(return_value=MagicMock(text="yes"))
+        channel._get_transcriber = MagicMock(return_value=transcriber)
+
+        async def fail(response: HumanResponse) -> None:
+            raise HitlAuditUnavailable("journal unavailable")
+
+        await channel.register_response_handler(fail)
+        channel._awaiting_text[42] = "voice-1"
+        message = MagicMock()
+        message.chat.id = 42
+        message.from_user.id = 42
+        message.message_id = 7
+        message.voice.duration = 1
+        message.reply = AsyncMock()
+
+        with pytest.raises(HitlAuditUnavailable, match="journal unavailable"):
+            await channel._handle_voice_reply(message)
+
+        message.reply.assert_not_awaited()
+        channel.bot.send_message.assert_awaited_once()
+        assert channel._awaiting_text[42] == "voice-1"
+
+    @pytest.mark.asyncio
     async def test_terminal_update_prunes_only_matching_delivery(self) -> None:
         """Terminal cleanup removes the matching entry; stale and nonterminal passes keep it."""
         from parrot.human.models import PromptState

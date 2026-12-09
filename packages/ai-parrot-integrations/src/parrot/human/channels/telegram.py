@@ -1178,6 +1178,9 @@ class TelegramHumanChannel(HumanChannel):
 
             await self._finalize_text_response(message, result.text.strip())
 
+        except HitlAuditUnavailable:
+            # Retry feedback already went out: not a transcription error.
+            raise
         except Exception as exc:
             self.logger.error(
                 "Error transcribing HITL voice reply (chat %d): %s",
