@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1002",
       "feature": "a2ui-authoring-skill",
       "spec": "sdd/specs/a2ui-authoring-skill.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "Depends on TASK-6303 (bundled skills/parrot-a2ui-authoring/ assets and package-data configuration loaded by A2UIAuthoringToolkit._open).",
       "assigned_to": null,
       "started_at": "2026-12-09T19:00:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6304-a2ui-authoring-toolkit.md"
+      "completed_at": "2026-12-09T19:35:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6304-a2ui-authoring-toolkit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6305",
