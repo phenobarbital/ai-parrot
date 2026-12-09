@@ -34,7 +34,6 @@ TOOL_REGISTRY: dict[str, str] = {
     "docker": "parrot_tools.docker.toolkit.DockerToolkit",
     "eda_report": "parrot_tools.edareport.EdaReportTool",
     "elasticsearch": "parrot_tools.elasticsearch.ElasticsearchTool",
-    "employees": "parrot_tools.employees.EmployeesTool",
     "excel": "parrot_tools.excel.ExcelTool",
     "data_frame_to_excel": "parrot_tools.excel.DataFrameToExcelTool",
     "expert_knowledge": "parrot_tools.experts.toolkit.ExpertKnowledgeToolkit",

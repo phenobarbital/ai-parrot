@@ -1,9 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from parrot.bots import Agent
-from parrot.stores.kb.user import UserInfo
-from parrot.stores.kb.hierarchy import EmployeeHierarchyKB
-from parrot.interfaces.hierarchy import EmployeeHierarchyManager
+from parrot.tools.user_toolkit import UserToolkit
 
 facts = [
     {
@@ -49,27 +47,13 @@ async def managed_agent(agent):
         await agent.cleanup()
 
 async def get_agent():
-    pse = EmployeeHierarchyManager(
-        arango_host='localhost',
-        arango_port=8529,
-        db_name='navigator',
-        username='root',
-        password='12345678',
-        pg_employees_table='troc.troc_employees'
-    )
     agent = Agent(
         name='AskBuddy',
         use_kb=True,
         kb=facts,
         use_kb_selector=True,
-    )
-    # adding an specialized KB (user information)
-    agent.register_kb(UserInfo())
-    agent.register_kb(
-        EmployeeHierarchyKB(
-            permission_service=pse,
-            always_active=True
-        )
+        userdata={"hierarchy": True},
+        tools=UserToolkit().get_tools(),
     )
     embed_model = {
         "model": "thenlper/gte-base",
@@ -88,6 +72,8 @@ async def get_agent():
 
 
 async def ask_agent(agent, question, memory):
+    # Production transports must supply authenticated request state or a trusted
+    # PermissionContext; this conversation user_id is only a memory key.
     user_id = 35  # Example user ID
     session_id= "session_456"  # Example session ID
     return await agent.conversation(

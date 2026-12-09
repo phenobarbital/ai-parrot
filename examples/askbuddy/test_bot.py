@@ -1,6 +1,6 @@
 import asyncio
 from parrot.bots.basic import BasicBot
-from parrot.stores.kb.user import UserInfo, UserProfileKB
+from parrot.tools.user_toolkit import UserToolkit
 
 facts = [
     {
@@ -41,10 +41,9 @@ async def get_agent():
         use_kb=True,
         kb=facts,
         use_kb_selector=True,
+        userdata=True,
+        tools=UserToolkit().get_tools(),
     )
-    # adding an specialized KB (user information)
-    agent.register_kb(UserInfo())
-    agent.register_kb(UserProfileKB())
     embed_model = {
         "model": "thenlper/gte-base",
         "model_type": "huggingface"
@@ -62,6 +61,8 @@ async def get_agent():
 
 
 async def ask_agent(agent, question, memory):
+    # Production transports must supply authenticated request state or a trusted
+    # PermissionContext; this conversation user_id is only a memory key.
     user_id= 35  # Example user ID
     session_id= "session_456"  # Example session ID
     return await agent.conversation(
