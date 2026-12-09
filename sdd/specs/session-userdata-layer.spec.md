@@ -14,6 +14,7 @@ docs:
     - wiki/tools/hierarchy_tool.md
   api_modules:
     - parrot.auth.session_profile
+    - parrot.auth.hierarchy
     - parrot.tools.user_toolkit
     - parrot.tools.employee_toolkit
 ---
@@ -23,8 +24,8 @@ docs:
 **Feature ID**: FEAT-999
 **Date**: 2026-12-09
 **Author**: Jesus Lara
-**Status**: draft
-**Target version**: 3.0.0 (major — hard-cut removal of the legacy user knowledge bases and tools)
+**Status**: approved
+**Target version**: 3.0.0 (major — hard-cut removal of the legacy user knowledge bases, tools and the ArangoDB hierarchy)
 
 ---
 
@@ -47,21 +48,24 @@ is the wrong vehicle:
   `EmployeeProfile` by `UserInfoService` (FEAT-406, `parrot/auth/userinfo.py`), which feeds PBAC.
   The LLM and the policy engine therefore do not see the same profile.
 - `EmployeeHierarchyKB._get_employee_id` guesses the employee id from a `user_id` prefix
-  (`hierarchy.py` KB, `startswith(('E', 'EMP', 'A'))`).
+  (`startswith(('E', 'EMP', 'A'))`).
 - `EmployeesTool` (`parrot_tools/employees.py`) is one action-enum tool whose `employee_id` is written
   by the LLM and never authorised: any user can read anyone's hierarchy. `UserinfoTool`
   (`parrot/tools/userinfo.py`) does it right (identity from the session only), but covers only
   the profile.
+- The hierarchy backend, `EmployeeHierarchyManager` (`parrot/interfaces/hierarchy.py`), keeps a copy of
+  the Postgres `EMPLOYEES_TABLE` in ArangoDB (`import_from_postgres`, `hierarchy.py:224-247`), and
+  ArangoDB is being retired from the platform.
 
 The user decided to replace all of this with a framework capability: an opt-in flag that injects the
 session user's data into a `<userdata>` layer of the system prompt on every request, backed by a single
-source in `parrot.auth`, plus two core toolkits for detail on demand. Legacy pieces are removed in a
-major release (hard cut).
+source in `parrot.auth`, plus two core toolkits for detail on demand, with the hierarchy served
+directly from Postgres. Legacy pieces are removed in a major release (hard cut).
 
 ### Goals
 
 - **G1 — Single source.** One request-scoped `SessionProfile` built in `parrot.auth` from
-  `UserInfoService` (+ `EmployeeHierarchyManager` for the hierarchy summary). The LLM sees the same
+  `UserInfoService` (+ `EmployeeHierarchyService` for the hierarchy summary). The LLM sees the same
   `EmployeeProfile` PBAC evaluates.
 - **G2 — Opt-in `<userdata>` layer.** A declarative bot setting (`userdata`) — off by default — adds a
   REQUEST-phase prompt layer rendered on every request with an allowlisted profile summary plus,
@@ -75,7 +79,11 @@ major release (hard cut).
   superusers/admins see anyone, managers see their subordinates, everyone else only themselves;
   group → scope mapping configurable; PBAC gates each tool by name.
 - **G6 — Hard cut.** Remove `UserInfo`, `UserProfileKB`, `SessionStateKB`, `EmployeeHierarchyKB`,
-  `UserinfoTool` and `EmployeesTool`; keep `UserPreferences`.
+  `UserinfoTool`, `EmployeesTool` and the ArangoDB `EmployeeHierarchyManager`; keep `UserPreferences`.
+- **G7 — Hierarchy on Postgres.** A new `EmployeeHierarchyService` in `parrot.auth` queries
+  `EMPLOYEES_TABLE` directly with recursive SQL: no copy, no sync job, configured by the existing
+  `default_dsn` and `EMPLOYEES_TABLE` settings, so DB-configured bots get the hierarchy without extra
+  configuration.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -83,21 +91,26 @@ major release (hard cut).
   (`abstract.py:5102`, `5111`, `5126`) — tracked separately in the work ledger.
 - Changing `USER_SESSION_LAYER` or the `user_context` string pipeline; `<userdata>` is a separate layer.
 - Writing to `<userdata>` from tools — the toolkits read the snapshot, they never mutate it.
-- A DB migration: the DB-configured switch lives inside the existing `ai_bots.prompt_config` JSONB.
-- Deferred: name-based instantiation of the toolkits from `TOOL_REGISTRY` (DB `tools` lists) —
-  both need injected backends (`EmployeeHierarchyManager` has no navconfig settings); build it when a
-  DB-configured bot needs the toolkits without code.
-- Deferred: navconfig settings for a shared `EmployeeHierarchyManager` — when DB-configured bots need
-  the hierarchy summary (see §8 Q1).
-- Deferred: hierarchies keyed by a `primary_key` other than `employee_id` (see §7 Known Shortcuts).
+- A DB migration: the DB-configured switch lives inside the existing `ai_bots.prompt_config` JSONB, and
+  the hierarchy reads the existing `EMPLOYEES_TABLE`.
+- Retiring ArangoDB elsewhere (`knowledge/ontology/graph_store.py`, `knowledge/wiki/arango_store.py`,
+  `knowledge/wiki/sources_backend.py`, the `python-arango-async` dependency of ai-parrot-embeddings) —
+  separate work; this feature only removes the hierarchy's use of it.
+- A SQLite copy of the hierarchy — rejected: it needs an import/sync job and goes stale, while the
+  source already lives in Postgres.
+- Deferred: name-based instantiation of the toolkits from `TOOL_REGISTRY` (DB `tools` lists) — core
+  tools are outside `discovery.DEFAULT_SOURCES`; build it when a DB-configured bot needs the toolkits
+  without code.
 - Deferred: a shipped PBAC policy file for the new tools — operators write policies; §10 documents an
   example.
+- Deferred: caching hierarchy query results — add a TTL cache when profiling shows the per-request
+  queries matter (see §7 Known Shortcuts).
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9b295363e831cad2895ac19eb75e990701a82db212c1b555716338a1fe678e75 evaluation_digest=sha256:369046b328de56f1bf698494de3e63ea11d6ebf79f45bcec783be897ba730186 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:91dfc1a2797ae24f234297236bf37cc438d3d15c8ccafddfc601c42408ac8f2f evaluation_digest=sha256:1ce1b7fbe6aca6be94549cd804a3eb2b72bf9ce0a39ec9371e208a33dc16db5a rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -107,17 +120,24 @@ major release (hard cut).
 resolves the trusted user id (`resolve_session_user_id`: explicit `PermissionContext` → ambient
 permission context → the authenticated request of the bound `RequestContext` via
 `session_identity.resolve_user_id`), loads `EmployeeProfile` through `UserInfoService.get_profile`
-and, when asked, a `HierarchySummary` through `EmployeeHierarchyManager`. The result, a frozen
+and, when asked, a `HierarchySummary` through `EmployeeHierarchyService`. The result, a frozen
 `SessionProfile`, is bound to a module `ContextVar` for the running task. Any later caller in the same
 request (the prompt layer, a toolkit) asking for the **same user id** reuses it; a different user id
-never matches. Nothing is stored on the bot or the toolkit instance. Existing backend caches are
-untouched: `UserInfoService`'s per-user TTL cache (shared with PBAC) and the Redis
-`@cached_query` cache of `EmployeeHierarchyManager`.
+never matches. Nothing is stored on the bot or the toolkit instance. `UserInfoService`'s existing
+per-user TTL cache (shared with PBAC) is untouched.
 
-**Bridge to the hierarchy.** The ArangoDB hierarchy keys employees by `employee_id`
-(`_key = employee_id`, imported from `associate_id` — `interfaces/hierarchy.py:233-234,263-274`);
-the methods whose parameters are named `*_oid` actually take that key. `EmployeeProfile` therefore
-gains `employee_id`, read from `auth.vw_users.associate_id`. No prefix guessing.
+**Hierarchy backend (`parrot.auth.hierarchy`, new).** `EmployeeHierarchyService` replaces the ArangoDB
+`EmployeeHierarchyManager`. It reads the same source the ArangoDB import read — `EMPLOYEES_TABLE`
+(`conf.py:684`, default `troc.troc_employees`), rows with `status = 'Active'`, keyed by
+`associate_id`, parent `reports_to_associate_id` (`hierarchy.py:232-247`) — through `asyncdb`
+(`AsyncDB('pg', dsn=default_dsn)`, the pattern `UserInfoService` and `comm_center` already use).
+Chains use `WITH RECURSIVE` with a depth bound (`MAX_DEPTH = 50`) and a visited-path array, so a cycle
+in the HR data cannot loop. Every value is a bound parameter (`$1`…); the table name comes from
+configuration and is validated as a `schema.table` identifier before it is interpolated. Like
+`UserInfoService`, it builds its connection lazily, so it can be constructed with no arguments.
+
+**Bridge.** `EmployeeProfile` gains `employee_id`, read from `auth.vw_users.associate_id` — the same
+key `EMPLOYEES_TABLE` uses (`associate_id`). No prefix guessing.
 
 **Rendering (`<userdata>` layer).** `USERDATA_LAYER` (REQUEST phase, priority `USERDATA = 35`, between
 KNOWLEDGE and USER_SESSION, `cacheable=False`, rendered only when `$userdata` is non-empty) wraps the
@@ -132,11 +152,11 @@ cached prompt prefix — stays byte-identical.
 every path: `conversation`, `ask`, `ask_stream`, `invoke`, `VoiceBot` and `PandasAgent` (both call
 `super()`). When `self.userdata_config.enabled`, it ensures the layer is in the builder (same pattern as
 FEAT-707's `skill_active` layer, `abstract.py:4910-4921`), resolves the snapshot and passes
-`userdata=<text>` to `_build_prompt`, whose `**kwargs` already reach `request_context`. It does not use
-the `user_context` string: that string also carries output-mode instructions (`base.py:768-771`).
-`BaseBot.ask` / `ask_stream` bind the ambient permission context only after the prompt is built
-(`base.py:1983`, `2797`), so they pass `permission_context=` explicitly; `create_system_prompt` pops it
-before rendering.
+`userdata=<text>` to `_build_prompt`, whose `**kwargs` already reach `request_context`
+(`abstract.py:2033`). It does not use the `user_context` string: that string also carries output-mode
+instructions (`base.py:768-771`). `BaseBot.ask` / `ask_stream` bind the ambient permission context only
+after the prompt is built (`base.py:1983`, `2797`), so they pass `permission_context=` explicitly;
+`create_system_prompt` pops it before rendering.
 
 **Configuration (three entry points, one model).** `UserdataConfig(enabled, fields, hierarchy)`,
 coerced from `None | bool | dict`:
@@ -144,8 +164,8 @@ coerced from `None | bool | dict`:
 - DB (BotManager): `ai_bots.prompt_config["userdata"]`, applied in `BotManager._apply_prompt_config`;
   core `Chatbot` DB path reads the same key;
 - YAML registry: `PromptConfig.userdata`, applied in `AgentRegistry._apply_prompt_config`.
-The hierarchy backend is injected: `Agent(..., hierarchy_manager=EmployeeHierarchyManager(...))`.
-`hierarchy=True` without a manager logs one warning at configure time and renders the profile only.
+The bot owns one `SessionProfileResolver()`; its `EmployeeHierarchyService` is created lazily on the
+first hierarchy request. A hierarchy failure renders the profile only.
 
 **Toolkits (core, `parrot/tools/`).**
 - `UserToolkit` (`tool_prefix="user"`): `get_my_profile`, `get_my_managers(levels=1)`,
@@ -158,14 +178,15 @@ The hierarchy backend is injected: `Agent(..., hierarchy_manager=EmployeeHierarc
   `get_reports`, `get_relationship`. `employee` is an `employee_id` or an e-mail. Every call is
   authorised against the caller's `AccessScope`:
   `ALL` (groups in `scope_groups`, default `superuser`/`admin` — mirrors
-  `policies/defaults.yaml:allow_superuser_all`), else `SUBORDINATES` when the caller is a manager
-  (`is_manager`), else `SELF`. `DEPARTMENT` is available through `scope_groups` (for example an HR
-  group). A forbidden target and an unknown target return the **same** `forbidden` result, so
-  existence never leaks. PBAC (`PBACToolCallGuardrail`) still gates each tool by name before the
-  scope check.
+  `policies/defaults.yaml:allow_superuser_all`), else `SUBORDINATES` when the caller is a manager,
+  else `SELF` (resolved: plain employees only see themselves). `DEPARTMENT` is available through
+  `scope_groups` (for example an HR group). A forbidden target and an unknown target return the
+  **same** `forbidden` result, so existence never leaks. PBAC (`PBACToolCallGuardrail`) still gates
+  each tool by name before the scope check.
 
 **Hard cut.** Delete the legacy KBs (except `UserPreferences`), `UserinfoTool`, `EmployeesTool` and its
-`TOOL_REGISTRY` entry; update examples and tests; a migration page documents old → new.
+`TOOL_REGISTRY` entry, and the ArangoDB `EmployeeHierarchyManager` with its example; update examples and
+tests; a migration page documents old → new.
 
 ### Component Diagram
 
@@ -173,8 +194,8 @@ The hierarchy backend is injected: `Agent(..., hierarchy_manager=EmployeeHierarc
  HTTP / Telegram / Teams ──► PermissionContext / RequestContext(request)   (server-resolved)
                                    │
                                    ▼
-          parrot.auth.session_profile.SessionProfileResolver ──► UserInfoService.get_profile  (TTL cache, = PBAC)
-                   │      (per-task ContextVar snapshot)    └──► EmployeeHierarchyManager      (Redis cache)
+          parrot.auth.session_profile.SessionProfileResolver ──► UserInfoService.get_profile   (auth.vw_users, TTL cache = PBAC)
+                   │      (per-task ContextVar snapshot)    └──► EmployeeHierarchyService      (EMPLOYEES_TABLE, recursive SQL)
           ┌────────┴─────────────┐
           ▼                      ▼
  AbstractBot.create_system_prompt      UserToolkit / EmployeeToolkit (_pre_execute binds caller)
@@ -186,7 +207,7 @@ The hierarchy backend is injected: `Agent(..., hierarchy_manager=EmployeeHierarc
 | Existing Component | Integration Type | Notes |
 |---|---|---|
 | `UserInfoService` / `EmployeeProfile` | extends | + `employee_id` field (from `vw_users.associate_id`) |
-| `EmployeeHierarchyManager` | uses | summary + toolkit queries; injected, never constructed from settings |
+| `EMPLOYEES_TABLE` / `default_dsn` (`parrot.conf`) | uses | hierarchy source, read directly |
 | `PromptBuilder` / `PromptLayer` | extends | new `USERDATA_LAYER`, `LayerPriority.USERDATA = 35` |
 | `AbstractBot.create_system_prompt` | modifies | single wiring funnel for every ask path |
 | `BaseBot.ask` / `ask_stream` | modifies | pass `permission_context=` to `create_system_prompt` |
@@ -194,6 +215,7 @@ The hierarchy backend is injected: `Agent(..., hierarchy_manager=EmployeeHierarc
 | `AbstractToolkit._pre_execute` | overrides | bind the call's `_permission_context` |
 | `BotManager._apply_prompt_config`, `AgentRegistry._apply_prompt_config`, `Chatbot` DB load | modifies | read `prompt_config["userdata"]` |
 | `parrot_tools.TOOL_REGISTRY` | modifies | drop `"employees"` |
+| `EmployeeHierarchyManager` (ArangoDB) | removes | replaced by `EmployeeHierarchyService` |
 
 ### Data Models
 
@@ -203,15 +225,21 @@ class UserdataConfig(BaseModel):          # frozen, extra="forbid"
     fields: tuple[str, ...] = DEFAULT_USERDATA_FIELDS   # subset of EmployeeProfile fields
     hierarchy: bool = False
 
-class PersonRef(BaseModel):               # frozen
-    employee_id: str
+class EmployeeRecord(BaseModel):          # frozen — one EMPLOYEES_TABLE row
+    employee_id: str                      # associate_id
+    associate_oid: str | None = None
     display_name: str | None = None
-    email: str | None = None
-    title: str | None = None              # filled when the backend returns it
+    email: str | None = None              # corporate_email
+    job_code: str | None = None
+    position_id: str | None = None
+    department: str | None = None
+    program: str | None = None            # region
+    reports_to: str | None = None         # reports_to_associate_id
+    level: int = 0                        # distance from the queried employee (chains only)
 
 class HierarchySummary(BaseModel):        # frozen
-    manager: PersonRef | None = None      # level 1
-    director: PersonRef | None = None     # level 2 (the manager's manager)
+    manager: EmployeeRecord | None = None     # level 1
+    director: EmployeeRecord | None = None    # level 2 (the manager's manager)
     colleagues_count: int = 0
     direct_reports_count: int = 0
 
@@ -227,9 +255,10 @@ class AccessScope(str, Enum):
 ### New Public Interfaces
 
 See the §3 Interface Skeletons; public names: `UserdataConfig`, `SessionProfile`,
-`HierarchySummary`, `PersonRef`, `SessionProfileResolver`, `resolve_session_user_id`,
-`current_session_profile`, `render_userdata`, `USERDATA_LAYER`, `UserToolkit`, `EmployeeToolkit`,
-`AccessScope`, and the `AbstractBot` kwargs `userdata=` / `hierarchy_manager=`.
+`HierarchySummary`, `SessionProfileResolver`, `resolve_session_user_id`, `current_session_profile`,
+`bind_tool_caller`, `tool_caller`, `render_userdata`, `EmployeeRecord`, `EmployeeHierarchyService`,
+`USERDATA_LAYER`, `UserToolkit`, `EmployeeToolkit`, `AccessScope`, and the `AbstractBot` kwarg
+`userdata=`.
 
 ---
 
@@ -240,14 +269,15 @@ See the §3 Interface Skeletons; public names: `UserdataConfig`, `SessionProfile
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Profile bridge field | R6 | `EmployeeProfile` — verified: `parrot/auth/userinfo.py:44-77`; `get_profile` SELECT — `userinfo.py:168-170` | G1, AC2 | 1 field + 1 SELECT column + 1 kwarg | ~4 |
-| M2: Session profile resolver | R7 | `UserInfoService.get_profile` (`userinfo.py:149`), `EmployeeHierarchyManager.get_all_superiors/get_colleagues/get_direct_reports` (`interfaces/hierarchy.py:433,589,466`), `ambient_permission_context` (`tools/ambient_context.py:32`), `current_context` (`utils/helpers.py:62`), `resolve_user_id` (`auth/session_identity.py:92`), `html.escape` (stdlib). Nothing covers a request-scoped profile snapshot: Does NOT Exist `parrot.auth.session_profile` (query: `grep -rn "SessionProfile\|session_profile" packages/ai-parrot/src/parrot/`) | G1, G2, G3, AC1-AC7 | 4 models, 1 resolver, 3 functions | ~220 |
+| M2: Session profile resolver | R7 | `UserInfoService.get_profile` (`userinfo.py:149`), M8, `ambient_permission_context` (`tools/ambient_context.py:32`), `current_context` (`utils/helpers.py:62`), `resolve_user_id` (`auth/session_identity.py:92`), `html.escape` (stdlib). Nothing covers a request-scoped profile snapshot: Does NOT Exist `parrot.auth.session_profile` (query: `grep -rn "SessionProfile\|session_profile" packages/ai-parrot/src/parrot/`) | G1, G2, G3, AC1-AC7 | 3 models, 1 resolver, 5 functions | ~210 |
 | M3: `<userdata>` prompt layer | R7 | `PromptLayer` / `LayerPriority` — verified: `bots/prompts/layers.py:23-35,54-84`. Nothing covers the layer itself: Does NOT Exist `USERDATA_LAYER` / `LayerPriority.USERDATA` (query: `grep -rn "userdata" packages/ai-parrot/src/parrot/bots/prompts/`) | G2, AC3 | 1 enum member + 1 layer constant (condition) | ~15 |
-| M4: Bot wiring + config entry points | R6 | `create_system_prompt` funnel (`abstract.py:4885`), FEAT-707 layer-ensure pattern (`abstract.py:4910-4921`), `_build_prompt` `**kwargs` passthrough (`abstract.py:2033`), `_apply_prompt_config` (manager.py:794, registry.py:884), `Chatbot._from_db` (`chatbot.py:173`) | G2, G3, AC3-AC8 | ctor kwargs, 1 resolution block, 6 one-line config reads | ~60 |
-| M5: `UserToolkit` | R7 | `AbstractToolkit` (`tools/toolkit.py`), `_pre_execute` hook (`toolkit.py:513`), M2 resolver. Does NOT Exist `parrot.tools.user_toolkit` (query: `ls packages/ai-parrot/src/parrot/tools/ \| grep -i user`) | G4, AC9-AC11 | 1 class, 5 tools, 1 hook | ~140 |
-| M6: `EmployeeToolkit` | R7 | `AbstractToolkit`, `EmployeeHierarchyManager.is_manager/does_report_to/are_in_same_department/get_employee_info/get_relationship` (`hierarchy.py:907,399,760,631,1091`), `UserInfoService.get_profile_by_email` (`userinfo.py:197`), M2. Does NOT Exist any per-target authorisation for hierarchy queries (query: `grep -rn "does_report_to\|is_manager" packages/*/src --include=*.py`, only `hierarchy.py` and `employees.py`) | G5, AC12-AC16 | 1 enum, 1 class, 5 tools, scope + authorise helpers | ~220 |
-| M7: Hard cut | R6 | deletions at existing sites (`stores/kb/user.py:11,88,175`, `stores/kb/hierarchy.py`, `tools/userinfo.py`, `parrot_tools/employees.py`, `parrot_tools/__init__.py:37`) | G6, AC17-AC19 | deletions + example/test updates | ~0 (net negative) |
+| M4: Bot wiring + config entry points | R6 | `create_system_prompt` funnel (`abstract.py:4885`), FEAT-707 layer-ensure pattern (`abstract.py:4910-4921`), `_build_prompt` `**kwargs` passthrough (`abstract.py:2033`), `_apply_prompt_config` (manager.py:794, registry.py:884), `Chatbot._from_db` (`chatbot.py:173`) | G2, G3, AC3-AC8 | ctor kwarg, 1 resolution block, 6 one-line config reads | ~55 |
+| M5: `UserToolkit` | R7 | `AbstractToolkit` (`tools/toolkit.py`), `_pre_execute` hook (`toolkit.py:513`), M2, M8. Does NOT Exist `parrot.tools.user_toolkit` (query: `ls packages/ai-parrot/src/parrot/tools/ \| grep -i user`) | G4, AC9-AC11 | 1 class, 5 tools, 1 hook | ~140 |
+| M6: `EmployeeToolkit` | R7 | `AbstractToolkit`, M8, `UserInfoService.get_profile_by_email` (`userinfo.py:197`), M2. Does NOT Exist any per-target authorisation for hierarchy queries (query: `grep -rn "does_report_to\|is_manager" packages/*/src --include=*.py`, only `interfaces/hierarchy.py` and `parrot_tools/employees.py`) | G5, AC12-AC16 | 1 enum, 1 class, 5 tools, scope + authorise helpers | ~220 |
+| M7: Hard cut | R6 | deletions at existing sites (`stores/kb/user.py:11,88,175`, `stores/kb/hierarchy.py`, `tools/userinfo.py`, `parrot_tools/employees.py`, `parrot_tools/__init__.py:37`, `interfaces/hierarchy.py`, `examples/kb/hierarchy.py`) | G6, AC17-AC19, AC21 | deletions + example/test/docstring updates | ~0 (net negative) |
+| M8: Postgres hierarchy service | R7 | `asyncdb` `AsyncDB('pg', dsn=...)` pattern (`userinfo.py:112-120`), `default_dsn` / `EMPLOYEES_TABLE` (`conf.py:72,684`), the source query of the ArangoDB import (`interfaces/hierarchy.py:232-247`). Nothing queries the hierarchy in SQL: Does NOT Exist `parrot.auth.hierarchy` / `WITH RECURSIVE` over `EMPLOYEES_TABLE` (query: `grep -rn "WITH RECURSIVE\|reports_to_associate_id" packages/*/src --include=*.py`, only the ArangoDB import) | G7, AC20 | 1 model, 1 service, 9 methods | ~230 |
 
-Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 4 · deferred 5 · est. new LOC ~660
+Totals: 8 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 5 · deferred 3 · est. new LOC ~875
 
 - This table is binding downstream. A task that needs a public symbol, a file or a dependency that is
   not here goes back to the spec.
@@ -263,6 +293,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M5 | yes | method names, args, result shapes fixed in §3 | — |
 | M6 | no | — | authorisation logic (scope resolution, existence-hiding) is security-sensitive |
 | M7 | yes | file/class list fixed in §6 | — |
+| M8 | no | — | recursive SQL with cycle guard and identifier validation is correctness- and security-sensitive |
 
 ### Module 1: Profile bridge field
 - **Path**: `packages/ai-parrot/src/parrot/auth/userinfo.py`
@@ -275,7 +306,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       ...
       manager: ManagerRef | None = None  # verified: userinfo.py:77
       employee_id: str | None = None
-      """Hierarchy key: `auth.vw_users.associate_id` (= `_key` of the ArangoDB employee vertex)."""
+      """Hierarchy key: `auth.vw_users.associate_id` (= `EMPLOYEES_TABLE.associate_id`)."""
 
   # get_profile SELECT (verified: userinfo.py:168-170) gains `associate_id`;
   # EmployeeProfile(...) (verified: userinfo.py:181-193) gains employee_id=row.get("associate_id").
@@ -285,9 +316,9 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 2: Session profile resolver
 - **Path**: `packages/ai-parrot/src/parrot/auth/session_profile.py` (new); lazy exports added to
-  `parrot/auth/__init__.py` (`:43`, `:98`)
+  `parrot/auth/__init__.py` (`:43`, `:98`) for M2 and M8 names
 - **Responsibility**: trusted identity resolution, per-request snapshot, rendering.
-- **Depends on**: M1
+- **Depends on**: M1, M8
 - **Interface Skeleton**:
   ```python
   # packages/ai-parrot/src/parrot/auth/session_profile.py  (new)
@@ -308,7 +339,6 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           enabled unless it says `enabled: false`. Raises `pydantic.ValidationError` on unknown
           keys or a field name that is not an `EmployeeProfile` field."""
 
-  class PersonRef(BaseModel): ...          # fields as in §2 Data Models
   class HierarchySummary(BaseModel): ...   # fields as in §2 Data Models
   class SessionProfile(BaseModel): ...     # fields as in §2 Data Models
 
@@ -331,19 +361,21 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   class SessionProfileResolver:
       """Builds the request-scoped SessionProfile. Holds only backend handles, never user data."""
       def __init__(self, userinfo: UserInfoService | None = None,
-                   hierarchy: "EmployeeHierarchyManager | None" = None) -> None: ...
+                   hierarchy: EmployeeHierarchyService | None = None) -> None:
+          """Both default lazily: `UserInfoService()` at construction, `EmployeeHierarchyService()`
+          on first use of `hierarchy`."""
 
       @property
-      def hierarchy(self) -> "EmployeeHierarchyManager | None": ...
+      def hierarchy(self) -> EmployeeHierarchyService: ...
 
       async def resolve(self, permission_context: "PermissionContext | None" = None, *,
                         include_hierarchy: bool = False) -> SessionProfile | None:
           """Reuse `current_session_profile(uid)` when it already satisfies `include_hierarchy`;
-          otherwise load the profile (and, if asked and a hierarchy backend and
-          `profile.employee_id` exist, the summary: `get_all_superiors[:2]`, `len(get_colleagues)`,
-          `len(get_direct_reports)` gathered concurrently), bind and return it. Returns None when
-          there is no trusted identity or no profile row. Never raises: backend errors are logged
-          (`self.logger.warning`) and yield None (profile) or `hierarchy=None` (hierarchy)."""
+          otherwise load the profile (and, if asked and `profile.employee_id` is set, the summary:
+          `get_superiors(eid, levels=2)`, `len(get_colleagues(eid))`, `len(get_direct_reports(eid))`
+          gathered concurrently), bind and return it. Returns None when there is no trusted identity
+          or no profile row. Never raises: backend errors are logged (`self.logger.warning`) and
+          yield None (profile) or `hierarchy=None` (hierarchy)."""
 
   def render_userdata(snapshot: SessionProfile, config: UserdataConfig) -> str:
       """Allowlisted `config.fields` in their declared order, `key: value` lines, empty values
@@ -380,16 +412,15 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 4: Bot wiring and configuration entry points
 - **Path**: `bots/abstract.py`, `bots/base.py`, `bots/chatbot.py`, `registry/registry.py`
   (core); `manager/manager.py` (server)
-- **Responsibility**: the flag, the injected hierarchy backend, the single resolution point.
+- **Responsibility**: the flag and the single resolution point.
 - **Depends on**: M2, M3
 - **Interface Skeleton**:
   ```python
-  # abstract.py — AbstractBot.__init__ (kwargs next to `use_kb`, verified: abstract.py:385)
+  # abstract.py — AbstractBot.__init__ (kwarg next to `use_kb`, verified: abstract.py:385)
   userdata: "UserdataConfig | dict | bool | None" = None,
-  hierarchy_manager: "EmployeeHierarchyManager | None" = None,
   # attributes set next to `self.use_kb` (verified: abstract.py:678)
   self.userdata_config: UserdataConfig = UserdataConfig.coerce(userdata)
-  self._session_profile_resolver: SessionProfileResolver = SessionProfileResolver(hierarchy=hierarchy_manager)
+  self._session_profile_resolver: SessionProfileResolver = SessionProfileResolver()
 
   # abstract.py — create_system_prompt (verified: abstract.py:4885), after
   # `kwargs.pop("active_skill_body", None)` (verified: abstract.py:4922):
@@ -413,13 +444,11 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   # and AgentRegistry._apply_prompt_config, before `has_prompt_mutations = ...` (registry.py:897):
   #   if prompt_config.userdata is not None: bot.userdata_config = UserdataConfig.coerce(prompt_config.userdata)
   ```
-  When `userdata_config.hierarchy` is true and `hierarchy_manager` is None, `configure()` logs one
-  warning (`self.logger.warning`) and the layer renders the profile only.
 
 ### Module 5: `UserToolkit`
 - **Path**: `packages/ai-parrot/src/parrot/tools/user_toolkit.py` (new)
 - **Responsibility**: self-scoped detail on demand over the request snapshot.
-- **Depends on**: M2
+- **Depends on**: M2, M8
 - **Interface Skeleton**:
   ```python
   class UserToolkit(AbstractToolkit):  # AbstractToolkit verified: tools/toolkit.py
@@ -428,7 +457,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       MAX_RESULTS: ClassVar[int] = 200
 
       def __init__(self, resolver: SessionProfileResolver | None = None, **kwargs: Any) -> None:
-          """`resolver` defaults to `SessionProfileResolver()` (profile only, no hierarchy)."""
+          """`resolver` defaults to `SessionProfileResolver()`."""
 
       async def _pre_execute(self, tool_name: str, /, **kwargs: Any) -> None:
           """`bind_tool_caller(kwargs.get("_permission_context"))` — no instance state."""
@@ -445,20 +474,21 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def get_my_reports(self, depth: int | None = 1) -> dict:
           """Reports downwards. depth=1 direct reports; n recursive to n levels; None the whole
-          subtree (backend limit: 10 levels). depth < 1 → {"status": "invalid", ...}."""
+          subtree. depth < 1 → {"status": "invalid", ...}."""
 
       async def get_my_hierarchy(self) -> dict:
           """The HierarchySummary the <userdata> layer shows (manager, director, counts)."""
   ```
   Contract for every tool: no trusted identity → `{"status": "unavailable", "message": "No session
   user identified"}`; no profile → `{"status": "unavailable", "message": "Profile not found"}`; a
-  hierarchy tool with no backend or no `employee_id` → `{"status": "unavailable", "message":
-  "Hierarchy not available"}`; lists capped at `MAX_RESULTS` with `"truncated": true`. Never raises.
+  hierarchy tool when the profile has no `employee_id` or the backend fails → `{"status":
+  "unavailable", "message": "Hierarchy not available"}`; lists capped at `MAX_RESULTS` with
+  `"truncated": true`. Never raises.
 
 ### Module 6: `EmployeeToolkit`
 - **Path**: `packages/ai-parrot/src/parrot/tools/employee_toolkit.py` (new)
 - **Responsibility**: authorised queries about other employees.
-- **Depends on**: M2
+- **Depends on**: M2, M8
 - **Interface Skeleton**:
   ```python
   class AccessScope(str, Enum):
@@ -475,10 +505,9 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           {"superuser": AccessScope.ALL, "admin": AccessScope.ALL}
       )  # mirrors policies/defaults.yaml:allow_superuser_all
 
-      def __init__(self, hierarchy: EmployeeHierarchyManager,
-                   resolver: SessionProfileResolver | None = None,
+      def __init__(self, resolver: SessionProfileResolver | None = None,
                    scope_groups: Mapping[str, AccessScope] | None = None, **kwargs: Any) -> None:
-          """`resolver` defaults to `SessionProfileResolver(hierarchy=hierarchy)`;
+          """`resolver` defaults to `SessionProfileResolver()` (its `hierarchy` is the backend);
           `scope_groups` replaces DEFAULT_SCOPE_GROUPS when given."""
 
       async def _pre_execute(self, tool_name: str, /, **kwargs: Any) -> None:
@@ -486,11 +515,11 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def _caller_scope(self, caller: SessionProfile, permission_context: "PermissionContext | None") -> AccessScope:
           """Widest scope among groups (session roles ∪ profile.groups) present in scope_groups;
-          else SUBORDINATES when `is_manager(caller.profile.employee_id)`; else SELF."""
+          else SUBORDINATES when `hierarchy.is_manager(caller.profile.employee_id)`; else SELF."""
 
       async def _authorize(self, caller: SessionProfile, scope: AccessScope, target_id: str) -> bool:
-          """SELF: target == caller; SUBORDINATES: SELF or `does_report_to(target, caller)`;
-          DEPARTMENT: SELF or `are_in_same_department(caller, target)`; ALL: True.
+          """SELF: target == caller; SUBORDINATES: SELF or `hierarchy.reports_to(target, caller)`;
+          DEPARTMENT: SELF or `hierarchy.same_department(caller, target)`; ALL: True.
           A backend error denies (fail closed)."""
 
       async def get_info(self, employee: str) -> dict:
@@ -515,13 +544,56 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 7: Hard cut
 - **Path**: see §6 Edit Sites (DELETE / MODIFY rows).
-- **Responsibility**: remove the legacy KBs and tools; keep `UserPreferences`.
-- **Depends on**: M5, M6 (replacements exist before removal)
+- **Responsibility**: remove the legacy KBs, tools and the ArangoDB hierarchy; keep `UserPreferences`.
+- **Depends on**: M5, M6, M8 (replacements exist before removal)
 - **Interface Skeleton**: removals only — `UserInfo`, `UserProfileKB`, `SessionStateKB`
   (`stores/kb/user.py:11,88,175`), module `stores/kb/hierarchy.py`, module `tools/userinfo.py`,
-  module `parrot_tools/employees.py`, `TOOL_REGISTRY["employees"]`. `examples/askbuddy/test_agent.py`
-  and `test_bot.py` switch to `userdata=` / `UserToolkit`. Imports in `stores/kb/user.py` used only
-  by the removed classes are dropped.
+  module `parrot_tools/employees.py`, `TOOL_REGISTRY["employees"]`, module `interfaces/hierarchy.py`
+  (`EmployeeHierarchyManager`, `Employee`), `examples/kb/hierarchy.py`.
+  `examples/askbuddy/test_agent.py` and `test_bot.py` switch to `userdata=` / `UserToolkit`. Imports in
+  `stores/kb/user.py` used only by the removed classes are dropped. The `comm_center.py` docstring that
+  points at `parrot.interfaces.hierarchy` (`comm_center.py:79`) points at `parrot.auth.userinfo`.
+
+### Module 8: Postgres hierarchy service
+- **Path**: `packages/ai-parrot/src/parrot/auth/hierarchy.py` (new)
+- **Responsibility**: hierarchy queries over `EMPLOYEES_TABLE`, replacing ArangoDB.
+- **Depends on**: —
+- **Interface Skeleton**:
+  ```python
+  # packages/ai-parrot/src/parrot/auth/hierarchy.py  (new)
+  class EmployeeRecord(BaseModel): ...     # fields as in §2 Data Models
+
+  class EmployeeHierarchyService:
+      """Employee hierarchy read straight from Postgres `EMPLOYEES_TABLE` (FEAT-999).
+
+      Only rows with `status = 'Active'`; key `associate_id`, parent `reports_to_associate_id`.
+      Values are always bound parameters; the table name is validated as `[schema.]table`.
+      """
+      MAX_DEPTH: ClassVar[int] = 50   # recursion bound; chains also carry a visited-path array
+
+      def __init__(self, dsn: str | None = None, table: str | None = None) -> None:
+          """`dsn` defaults to `parrot.conf.default_dsn`, `table` to `EMPLOYEES_TABLE`; the
+          connection is created lazily. Raises `ValueError` when `table` is not a valid
+          `[schema.]table` identifier."""
+
+      async def get_employee(self, employee_id: str) -> EmployeeRecord | None: ...
+      async def get_superiors(self, employee_id: str, levels: int | None = None) -> list[EmployeeRecord]:
+          """Direct manager first (`level` 1, 2, …); `levels=None` the whole chain (≤ MAX_DEPTH)."""
+      async def get_direct_reports(self, employee_id: str) -> list[EmployeeRecord]: ...
+      async def get_subordinates(self, employee_id: str, depth: int | None = None) -> list[EmployeeRecord]:
+          """Whole subtree to `depth` levels (`None` = ≤ MAX_DEPTH), each with its `level`."""
+      async def get_colleagues(self, employee_id: str) -> list[EmployeeRecord]:
+          """Same `reports_to`, excluding the employee; empty when the employee has no manager."""
+      async def is_manager(self, employee_id: str) -> bool: ...
+      async def reports_to(self, employee_id: str, manager_id: str) -> bool:
+          """True when `manager_id` is anywhere in `employee_id`'s chain."""
+      async def same_department(self, employee_id: str, other_id: str) -> bool: ...
+      async def get_relationship(self, employee_id: str, other_id: str) -> dict:
+          """{"relationship": "same_person" | "manages" | "reports_to" | "colleagues" |
+          "same_department" | "none", "level": int | None} — `level` set for manages/reports_to."""
+  ```
+  No method raises for an unknown employee (empty list / None / False); database errors propagate to
+  the caller (M2 and M5/M6 catch them).
 
 ---
 
@@ -536,7 +608,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_snapshot_not_shared_across_users` | M2 | a snapshot for user A is never returned for user B |
 | `test_snapshot_isolated_between_tasks` | M2 | two concurrent tasks with different users each see their own snapshot |
 | `test_resolve_fail_soft` | M2 | `get_profile` raising → None; hierarchy backend raising → `hierarchy=None` |
-| `test_hierarchy_summary` | M2 | manager/director from `get_all_superiors[:2]`; counts from colleagues/direct reports |
+| `test_hierarchy_summary` | M2 | manager/director from `get_superiors(levels=2)`; counts from colleagues/direct reports |
 | `test_render_userdata_allowlist_and_escape` | M2 | only `fields` rendered in order; `</userdata>` in display_name escaped |
 | `test_userdata_layer_condition` | M3 | layer renders only for non-empty `$userdata`; `cacheable` is False |
 | `test_user_toolkit_no_session` | M5 | no caller → `unavailable` for every tool |
@@ -547,6 +619,11 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_employee_forbidden_hides_existence` | M6 | unknown and out-of-scope targets return identical results |
 | `test_employee_email_resolution` | M6 | `x@y` resolved via `get_profile_by_email` |
 | `test_employee_relationship_both_visible` | M6 | `get_relationship` denies when either side is out of scope |
+| `test_hierarchy_table_identifier_validation` | M8 | `"troc.troc_employees"` accepted; `"x; drop"`, `"a.b.c"`, `""` raise `ValueError` |
+| `test_hierarchy_params_bound` | M8 | every query passes ids as parameters, never interpolated (fake connection records SQL + params) |
+| `test_hierarchy_row_mapping` | M8 | rows map to `EmployeeRecord` (`associate_id`→`employee_id`, `corporate_email`→`email`, `region`→`program`) |
+| `test_hierarchy_levels_depth_bounds` | M8 | `levels`/`depth` None → MAX_DEPTH; values above MAX_DEPTH clamp; `< 1` raise `ValueError` |
+| `test_hierarchy_relationship_classification` | M8 | same_person / manages / reports_to / colleagues / same_department / none |
 
 ### Integration Tests
 | Test | Description |
@@ -554,19 +631,22 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_create_system_prompt_userdata` | bot with `userdata=True` renders `<userdata>` with the profile; flag off → no layer, prompt byte-identical to today |
 | `test_ask_passes_permission_context` | `ask(permission_context=pctx)` resolves the profile of `pctx.user_id`, ignoring `ask(user_id=)` |
 | `test_prompt_config_userdata_paths` | DB (`BotManager._apply_prompt_config`) and YAML (`PromptConfig.userdata`) set `userdata_config` |
+| `test_hierarchy_recursive_sql_pg` | runs only with `PARROT_TEST_PG_DSN` set (never `default_dsn`): creates a scratch table with a 4-level tree plus a cycle, checks superiors/subordinates/colleagues/reports_to and that the cycle terminates; drops the table |
 | `test_pbac_guardrails_e2e` (existing, updated) | still green without the removed KB regression test |
 
 ### Validation Contract
 
 tests:
 - packages/ai-parrot/tests/auth/test_session_profile.py
+- packages/ai-parrot/tests/auth/test_employee_hierarchy_service.py
+- packages/ai-parrot/tests/auth/test_employee_hierarchy_service_pg.py
 - packages/ai-parrot/tests/auth/test_userinfo_service.py
+- packages/ai-parrot/tests/auth/test_userinfo_by_email.py
 - packages/ai-parrot/tests/bots/prompts/test_userdata_layer.py
 - packages/ai-parrot/tests/bots/prompts/test_layers.py
 - packages/ai-parrot/tests/tools/test_user_toolkit.py
 - packages/ai-parrot/tests/tools/test_employee_toolkit.py
 - packages/ai-parrot/tests/integration/test_pbac_guardrails_e2e.py
-- packages/ai-parrot/tests/auth/test_userinfo_by_email.py
 - packages/ai-parrot/tests/unit/bots/test_memory_key_id.py
 markers: none
 
@@ -580,9 +660,13 @@ def profile() -> EmployeeProfile:
 
 @pytest.fixture
 def fake_hierarchy() -> AsyncMock:
-    """EmployeeHierarchyManager stand-in: get_all_superiors / get_colleagues / get_direct_reports /
-    get_all_subordinates / is_manager / does_report_to / are_in_same_department / get_employee_info /
-    get_relationship as AsyncMock with canned returns. No ArangoDB, no Redis."""
+    """EmployeeHierarchyService stand-in (spec=EmployeeHierarchyService): get_superiors /
+    get_colleagues / get_direct_reports / get_subordinates / is_manager / reports_to /
+    same_department / get_employee / get_relationship as AsyncMock with canned EmployeeRecords."""
+
+class FakeConnection:
+    """asyncdb connection double (as in tests/auth/test_userinfo_service.py:43) recording
+    (query, params) for fetch_all/fetch_one and returning queued rows."""
 ```
 
 ---
@@ -598,8 +682,8 @@ def fake_hierarchy() -> AsyncMock:
 - [ ] AC4 — No user data is stored on the bot or toolkit instance: two concurrent requests for different
       users on one shared agent each get their own `<userdata>` (test).
 - [ ] AC5 — Only allowlisted fields are rendered; every value is HTML-escaped.
-- [ ] AC6 — `hierarchy: true` renders manager, director and the two counts; without a hierarchy backend
-      it renders the profile only and logs one warning.
+- [ ] AC6 — `hierarchy: true` renders manager, director and the two counts with no configuration beyond
+      the existing `default_dsn` / `EMPLOYEES_TABLE`; a hierarchy failure renders the profile only.
 - [ ] AC7 — Any backend failure degrades to a prompt without (part of) `<userdata>`; `ask` never fails
       because of it.
 - [ ] AC8 — The flag is settable programmatically, through `ai_bots.prompt_config["userdata"]` and
@@ -609,7 +693,7 @@ def fake_hierarchy() -> AsyncMock:
       without a second `get_profile` call.
 - [ ] AC11 — `UserToolkit` works on a bot whose `userdata` flag is off.
 - [ ] AC12 — `EmployeeToolkit`: superuser/admin groups see anyone; managers see themselves and their
-      subordinates at any depth; other users only themselves.
+      subordinates at any depth; every other user sees only themselves.
 - [ ] AC13 — `scope_groups` overrides the group → scope mapping, including `DEPARTMENT`.
 - [ ] AC14 — Unknown and out-of-scope targets produce identical `forbidden` results.
 - [ ] AC15 — Authorisation backend errors deny (fail closed).
@@ -620,6 +704,10 @@ def fake_hierarchy() -> AsyncMock:
       `tests/test_rediskb.py` still collects.
 - [ ] AC18 — `examples/askbuddy/*` use the new API.
 - [ ] AC19 — The migration page maps every removed symbol to its replacement.
+- [ ] AC20 — Hierarchy queries read `EMPLOYEES_TABLE` (active rows only) with recursive SQL; ids are
+      bound parameters; the table name is validated; a cycle in the data terminates.
+- [ ] AC21 — `parrot.interfaces.hierarchy` (`EmployeeHierarchyManager`) and `examples/kb/hierarchy.py`
+      are gone; nothing in the user/employee path imports `arangoasync`.
 - [ ] All Validation Contract tests pass; `ruff check` clean on changed files.
 - [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7
@@ -636,7 +724,8 @@ from parrot.auth.permission import PermissionContext, UserSession             # 
 from parrot.auth.session_identity import resolve_user_id                      # verified: auth/session_identity.py:92
 from parrot.tools.ambient_context import ambient_permission_context           # verified: tools/ambient_context.py:32
 from parrot.utils.helpers import RequestContext, current_context              # verified: utils/helpers.py:7,62
-from parrot.interfaces.hierarchy import EmployeeHierarchyManager              # verified: interfaces/hierarchy.py:40
+from parrot.conf import default_dsn, EMPLOYEES_TABLE                          # verified: conf.py:72,684
+from asyncdb import AsyncDB                                                   # verified: auth/userinfo.py:20
 from parrot.tools.toolkit import AbstractToolkit                              # verified: tools/toolkit.py
 from parrot.bots.prompts.layers import PromptLayer, LayerPriority, RenderPhase  # verified: bots/prompts/layers.py:23,38,54
 ```
@@ -649,23 +738,13 @@ class EmployeeProfile(BaseModel):                                   # line 44
     groups: list[str] = []; programs: list[str] = []; worker_type; manager: ManagerRef | None  # lines 67-77
 class UserInfoService:                                              # line 80
     def __init__(self, dsn: str | None = None, cache_ttl: int = 600, cache_max_size: int = 500) -> None
+    def _get_db(self) -> AsyncDB                                    # lines 112-120, lazy AsyncDB("pg", dsn=...)
     async def get_profile(self, user_id: Any) -> EmployeeProfile | None          # line 149
     async def get_profile_by_email(self, email: str) -> EmployeeProfile | None   # line 197
 
-# parrot/interfaces/hierarchy.py  — every *_oid parameter is the vertex key = employee_id
-class EmployeeHierarchyManager(CacheMixin):                         # line 40
-    def __init__(self, arango_host='localhost', arango_port=8529, db_name='company_db',
-                 username='root', password='', **kwargs)            # line 55
-    async def does_report_to(self, employee_oid: str, boss_oid: str, limit: int = 1) -> bool   # line 399
-    async def get_all_superiors(self, employee_oid: str) -> List[Dict]   # line 433, direct boss → CEO, 1..10
-    async def get_direct_reports(self, boss_oid: str) -> List[Dict]      # line 466
-    async def get_all_subordinates(self, boss_oid: str, max_depth: int = 10) -> List[Dict]  # line 496
-    async def get_colleagues(self, employee_oid: str) -> List[Dict[str, Any]]   # line 589
-    async def get_employee_info(self, employee_oid: str) -> Optional[Dict]      # line 631
-    async def are_in_same_department(self, employee1: str, employee2: str) -> bool  # line 760
-    async def is_manager(self, employee_oid: str) -> bool                       # line 907
-    async def get_relationship(self, employee1: str, employee2: str) -> Dict[str, Any]  # line 1091
-    # result rows of superiors/reports carry employee_id, associate_oid, display_name, department, program, level
+# EMPLOYEES_TABLE column contract — the ArangoDB import's source query (interfaces/hierarchy.py:232-247):
+#   associate_id, associate_oid, first_name, last_name, display_name, job_code, position_id,
+#   corporate_email, department, reports_to_associate_id, region   WHERE status = 'Active'
 
 # parrot/bots/abstract.py
 class AbstractBot:
@@ -694,31 +773,34 @@ class PBACToolCallGuardrail(Guardrail):                              # line 53; 
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `SessionProfileResolver.resolve` | `UserInfoService.get_profile` | await | `auth/userinfo.py:149` |
-| `SessionProfileResolver.resolve` | `EmployeeHierarchyManager.get_all_superiors/get_colleagues/get_direct_reports` | `asyncio.gather` | `interfaces/hierarchy.py:433,589,466` |
+| `SessionProfileResolver.resolve` | `EmployeeHierarchyService.get_superiors/get_colleagues/get_direct_reports` | `asyncio.gather` | M8 |
 | `resolve_session_user_id` | `ambient_permission_context()` | call | `tools/ambient_context.py:32` |
 | `resolve_session_user_id` | `current_context()` + `resolve_user_id(request)` | call | `utils/helpers.py:62`, `auth/session_identity.py:92` |
+| `EmployeeHierarchyService` | `AsyncDB('pg', dsn=default_dsn)` | lazy connection | `auth/userinfo.py:112-120` (pattern) |
 | `AbstractBot.create_system_prompt` | `_build_prompt(**kwargs)` | `userdata=` kwarg | `abstract.py:4923-4931`, `2033` |
 | `BaseBot.ask` / `ask_stream` | `create_system_prompt` | `permission_context=` kwarg | `base.py:1934`, `2765` |
 | `UserToolkit` / `EmployeeToolkit` | `AbstractToolkit._pre_execute` | override | `tools/toolkit.py:513` |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`parrot.auth.session_profile`~~, ~~`SessionProfile`~~, ~~`UserdataConfig`~~ — created by M2.
-- ~~`EmployeeProfile.associate_oid`~~ / ~~`EmployeeProfile.employee_id`~~ — not on the model today;
-  M1 adds `employee_id` only (the hierarchy key), not `associate_oid`.
+- ~~`parrot.auth.hierarchy`~~, ~~`EmployeeHierarchyService`~~, ~~`EmployeeRecord`~~ — created by M8.
+- ~~`EmployeeProfile.employee_id`~~ / ~~`EmployeeProfile.associate_oid`~~ — not on the model today;
+  M1 adds `employee_id` only.
 - ~~`LayerPriority.USERDATA`~~, ~~`USERDATA_LAYER`~~ — created by M3.
 - ~~`parrot.tools.user_toolkit`~~, ~~`parrot.tools.employee_toolkit`~~, ~~`UserToolkit`~~,
   ~~`EmployeeToolkit`~~, ~~`AccessScope`~~ — created by M5/M6.
 - ~~Per-target authorisation for hierarchy queries~~ — `EmployeesTool` passes the LLM's `employee_id`
   straight to the backend (`parrot_tools/employees.py:149-199`); M6 adds it.
 - ~~`PermissionContext.employee_id`~~ — the permission context carries `user_id` only.
-- ~~navconfig settings for the ArangoDB hierarchy~~ (`ARANGO_*`/`HIERARCHY_*` in `parrot/conf.py`) —
-  only `EMPLOYEES_TABLE` exists (`conf.py:684`).
+- ~~SQL hierarchy queries~~ — the only `reports_to_associate_id` reader is the ArangoDB import
+  (`interfaces/hierarchy.py:243`); M8 adds the recursive queries.
 - ~~A core tool registry by name~~ — `discovery.DEFAULT_SOURCES` lists `parrot_tools` and
   `plugins.tools` only (`tools/discovery.py:22-26`).
 - ~~Argument-level PBAC conditions~~ — PBAC evaluates `tool:<name>` + subject groups; per-target
   checks belong in the toolkit.
 - ~~`OutputScrubber` for profile fields~~ — `security/redaction.py` targets secrets (`:1-5`); the
-  field allowlist is the control here.
+  field allowlist plus escaping is the control here.
+- After M7: ~~`parrot.interfaces.hierarchy`~~, ~~`EmployeeHierarchyManager`~~ — never import them.
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -730,6 +812,7 @@ Verified against: `416c3ba3a0`
 | `packages/ai-parrot/src/parrot/auth/userinfo.py` | MODIFY | `department_code, worker_type, manager_id, groups, programs` | `userinfo.py:169` | 1 |
 | `packages/ai-parrot/src/parrot/auth/userinfo.py` | MODIFY | `            manager=manager,` | `userinfo.py:192` | 1 |
 | `packages/ai-parrot/src/parrot/auth/session_profile.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/auth/hierarchy.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/auth/__init__.py` | MODIFY | `    "UserInfoService": "parrot.auth.userinfo",` | `__init__.py:43` | 1 |
 | `packages/ai-parrot/src/parrot/auth/__init__.py` | MODIFY | `    "UserInfoService",` | `__init__.py:98` | 1 |
 | `packages/ai-parrot/src/parrot/bots/prompts/layers.py` | MODIFY | `    USER_SESSION = 40` | `layers.py:31` | 1 |
@@ -748,13 +831,18 @@ Verified against: `416c3ba3a0`
 | `packages/ai-parrot/src/parrot/stores/kb/user.py` | MODIFY (delete classes) | `class UserInfo(AbstractKnowledgeBase):` … up to `class UserPreferences(RedisKnowledgeBase):` | `user.py:11`, `204` | 1 / 1 |
 | `packages/ai-parrot/src/parrot/stores/kb/hierarchy.py` | DELETE | — | — | — |
 | `packages/ai-parrot/src/parrot/tools/userinfo.py` | DELETE | — | — | — |
+| `packages/ai-parrot/src/parrot/interfaces/hierarchy.py` | DELETE | — | — | — |
 | `packages/ai-parrot-tools/src/parrot_tools/employees.py` | DELETE | — | — | — |
 | `packages/ai-parrot-tools/src/parrot_tools/__init__.py` | MODIFY | `    "employees": "parrot_tools.employees.EmployeesTool",` | `__init__.py:37` | 1 |
+| `packages/ai-parrot-server/src/parrot/handlers/comm_center.py` | MODIFY | ``    convention (see ``parrot.interfaces.hierarchy``).`` | `comm_center.py:79` | 1 |
 | `examples/askbuddy/test_agent.py` | MODIFY | `from parrot.stores.kb.user import UserInfo` | `test_agent.py:4` | 1 |
 | `examples/askbuddy/test_bot.py` | MODIFY | `from parrot.stores.kb.user import UserInfo, UserProfileKB` | `test_bot.py:3` | 1 |
+| `examples/kb/hierarchy.py` | DELETE | — | — | — |
 | `packages/ai-parrot/tests/integration/test_pbac_guardrails_e2e.py` | MODIFY | `from parrot.stores.kb.user import UserInfo, UserProfileKB` / `    def test_kb_regression(self):` | `:36`, `:258` | 1 / 1 |
 | `packages/ai-parrot/tests/tools/test_userinfo_tool.py` | DELETE | — | — | — |
 | `packages/ai-parrot/tests/auth/test_session_profile.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/auth/test_employee_hierarchy_service.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/auth/test_employee_hierarchy_service_pg.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/bots/prompts/test_userdata_layer.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/tools/test_user_toolkit.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/tools/test_employee_toolkit.py` | CREATE | — | — | — |
@@ -768,6 +856,7 @@ Verified against: `416c3ba3a0`
   `datacatalog/caller.py:158` `bind_caller`). `ReminderToolkit._pctx` (`tools/reminder.py:204`) is the
   anti-pattern.
 - Layer ensure-on-demand exactly like FEAT-707's `skill_active` layer (`abstract.py:4910-4921`).
+- Lazy `AsyncDB('pg', dsn=...)` construction as in `UserInfoService._get_db` (`userinfo.py:112-120`).
 - Fail-soft for prompt enrichment (as `PBACToolCallGuardrail._enrich_eval_context`,
   `pbac.py:98-142`); fail-closed for authorisation.
 - Tool contract: structured `{"status": ..., "message": ...}` results, never exceptions to the LLM
@@ -780,12 +869,13 @@ Verified against: `416c3ba3a0`
 - **Tool output persists in history.** What the toolkits return is saved in the conversation history,
   which is keyed per user (no cross-user mixing). Hierarchy detail therefore stays in that user's
   history until compaction; document it.
-- **Hierarchy cost.** The summary adds three ArangoDB queries per request when `hierarchy: true`;
-  they are Redis-cached (`@cached_query`, TTL 3600 s) and gathered concurrently.
-- **Hierarchy key.** The hierarchy `primary_key` is configurable (`hierarchy.py:84`); v1 assumes the
-  default `employee_id` (see Known Shortcuts).
-- **Misleading parameter names.** `EmployeeHierarchyManager` methods name the key `*_oid`, but it is
-  the `employee_id` vertex key. Pass `employee_id`.
+- **Database load.** `hierarchy: true` adds up to three queries per request against `default_dsn`; this
+  feature does not own `EMPLOYEES_TABLE`, so it cannot add an index on `reports_to_associate_id` —
+  document the recommended index for operators.
+- **Dirty HR data.** Cycles or self-references in `reports_to_associate_id` are expected in real
+  data; the recursion bound plus the visited-path array keeps every query finite.
+- **Table name injection.** `EMPLOYEES_TABLE` is configuration, not user input, but it is still
+  validated before interpolation; ids are never interpolated.
 - **Prompt cache.** The layer is REQUEST-phase and `cacheable=False`, placed after the cacheable
   CONFIGURE prefix, so prompt caching is unaffected.
 - **Major release.** Removing exported symbols is breaking by design (target 3.0.0); the migration
@@ -794,14 +884,13 @@ Verified against: `416c3ba3a0`
 ### External Dependencies
 | Package | Version | Reason |
 |---|---|---|
-| — | — | none new (`asyncdb`, `arangoasync`, `pydantic` already declared) |
+| — | — | none new (`asyncdb`, `pydantic` already declared); `arangoasync` stays for the knowledge packages |
 
 ### Known Shortcuts
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M2/M6 | hierarchy keyed by `EmployeeProfile.employee_id` | assumes `primary_key="employee_id"` | a deployment keys the hierarchy differently |
-| M5/M6 | `depth=None` maps to the backend's 10-level limit | org depth > 10 truncates | the hierarchy exceeds 10 levels |
+| M8 | no result cache on hierarchy queries | fine while `EMPLOYEES_TABLE` lookups by `associate_id` / `reports_to_associate_id` are indexed | profiling shows the per-request queries matter |
 
 ---
 
@@ -830,26 +919,36 @@ entries:
     rationale: "Shared singleton agents serve many users; instance state would mix them."
     rejected_alternatives: ["cache the rendered userdata on the bot"]
   - id: employee-toolkit-scoped-authorization
-    statement: EmployeeToolkit authorises every target against the caller's access scope (all, department, subordinates, self) and hides target existence on denial.
+    statement: EmployeeToolkit authorises every target against the caller's access scope (all, department, subordinates, self; plain employees default to self) and hides target existence on denial.
     relation: requires
     about: [tools, auth]
-    targets: [sym:packages/ai-parrot/src/parrot/interfaces/hierarchy.py#EmployeeHierarchyManager]
+    targets: [sym:packages/ai-parrot/src/parrot/tools/toolkit.py#AbstractToolkit._pre_execute]
     contradicts: []
     supersedes: []
     rationale: "PBAC gates tools by name only; per-target rules need the hierarchy."
-    rejected_alternatives: ["LLM-supplied employee_id without checks (EmployeesTool)"]
+    rejected_alternatives: ["LLM-supplied employee_id without checks (EmployeesTool)", "department scope for every employee"]
+  - id: hierarchy-on-postgres
+    statement: Employee hierarchy queries run on Postgres against EMPLOYEES_TABLE with bounded recursive SQL; the hierarchy no longer uses ArangoDB.
+    relation: constrains
+    about: [auth]
+    targets: [sym:packages/ai-parrot/src/parrot/interfaces/hierarchy.py#EmployeeHierarchyManager]
+    contradicts: []
+    supersedes: []
+    rationale: "ArangoDB is being retired and the hierarchy was only a copy of EMPLOYEES_TABLE; querying the source removes the copy and its sync job."
+    rejected_alternatives: ["keep ArangoDB", "SQLite copy of the hierarchy (needs an import/sync job and goes stale)"]
 ```
 
 ## Decision Waivers
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9b295363e831cad2895ac19eb75e990701a82db212c1b555716338a1fe678e75 evaluation_digest=sha256:369046b328de56f1bf698494de3e63ea11d6ebf79f45bcec783be897ba730186 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:91dfc1a2797ae24f234297236bf37cc438d3d15c8ccafddfc601c42408ac8f2f evaluation_digest=sha256:1ce1b7fbe6aca6be94549cd804a3eb2b72bf9ce0a39ec9371e208a33dc16db5a rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
 Findings:
 - `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:session-userdata-layer#userdata-single-source@1; scope: sym:packages/ai-parrot/src/parrot/auth/userinfo.py#UserInfoService; message: sym:packages/ai-parrot/src/parrot/auth/userinfo.py#UserInfoService impacts 7 dependent(s): sym:packages/ai-parrot-integrations/src/parrot/integrations/knowledge_upload/service.py#KnowledgeUploadService.__init__, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#TestGetProfileByEmail.test_ambiguous_returns_none, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#TestGetProfileByEmail.test_blank_email_skips_db, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#TestGetProfileByEmail.test_no_match_returns_none, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#TestGetProfileByEmail.test_profile_cache_reused, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#TestGetProfileByEmail.test_single_match_returns_profile, sym:packages/ai-parrot/tests/auth/test_userinfo_by_email.py#_make_service
+- `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:session-userdata-layer#employee-toolkit-scoped-authorization@1; scope: sym:packages/ai-parrot/src/parrot/tools/toolkit.py#AbstractToolkit._pre_execute; message: sym:packages/ai-parrot/src/parrot/tools/toolkit.py#AbstractToolkit._pre_execute impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/tools/toolkit.py#ToolkitTool._execute
 - `blast-radius` [advisory]; waived_by: not recorded; participants: adr:spec:session-userdata-layer#userdata-request-scoped@1; scope: sym:packages/ai-parrot/src/parrot/bots/abstract.py#AbstractBot.create_system_prompt; message: sym:packages/ai-parrot/src/parrot/bots/abstract.py#AbstractBot.create_system_prompt impacts 1 dependent(s): sym:packages/ai-parrot/tests/unit/bots/test_memory_key_id.py#test_system_prompt_contains_no_conversation_context_section
 
 Diagnostics:
@@ -858,7 +957,7 @@ Diagnostics:
 Coverage:
 - Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 - Unmapped tags: hierarchy, pbac, prompt-layers, toolkits, userdata
-- Targets resolved: 3/3
+- Targets resolved: 4/4
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -884,8 +983,8 @@ Coverage:
       "skills",
       "tools"
     ],
-    "targets_resolved": 3,
-    "targets_total": 3,
+    "targets_resolved": 4,
+    "targets_total": 4,
     "unmapped_tags": [
       "hierarchy",
       "pbac",
@@ -895,7 +994,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:369046b328de56f1bf698494de3e63ea11d6ebf79f45bcec783be897ba730186",
+  "evaluation_digest": "sha256:1ce1b7fbe6aca6be94549cd804a3eb2b72bf9ce0a39ec9371e208a33dc16db5a",
   "exit_code": 0,
   "findings": [
     {
@@ -917,6 +1016,23 @@ Coverage:
     },
     {
       "blocking": false,
+      "fingerprint": "sha256:816bad6b06a1ebc72cc379a8a3a2eaae5d6686855341abee09c911256932eace",
+      "kind": "blast-radius",
+      "message": "sym:packages/ai-parrot/src/parrot/tools/toolkit.py#AbstractToolkit._pre_execute impacts 1 dependent(s): sym:packages/ai-parrot/src/parrot/tools/toolkit.py#ToolkitTool._execute",
+      "participants": [
+        {
+          "decision_id": "adr:spec:session-userdata-layer#employee-toolkit-scoped-authorization",
+          "revision": 1
+        }
+      ],
+      "rule_version": 1,
+      "scope": [
+        "sym:packages/ai-parrot/src/parrot/tools/toolkit.py#AbstractToolkit._pre_execute"
+      ],
+      "waived_by": null
+    },
+    {
+      "blocking": false,
       "fingerprint": "sha256:af912e1ccb354861c5f48ebf9c320dd30ac62691203bfac18716e66452c019cd",
       "kind": "blast-radius",
       "message": "sym:packages/ai-parrot/src/parrot/bots/abstract.py#AbstractBot.create_system_prompt impacts 1 dependent(s): sym:packages/ai-parrot/tests/unit/bots/test_memory_key_id.py#test_system_prompt_contains_no_conversation_context_section",
@@ -933,7 +1049,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:9b295363e831cad2895ac19eb75e990701a82db212c1b555716338a1fe678e75",
+  "input_digest": "sha256:91dfc1a2797ae24f234297236bf37cc438d3d15c8ccafddfc601c42408ac8f2f",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -949,7 +1065,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:11d57bf4a0d8e54d839dfcb931b87da9dd60b980d2a68fb3926a2c444cf9092c",
+    "structural_revision": "sha256:3eeff12f1b999fc744877c382fd460283c59fde3ecdc908c2321ebc3b6f845a1",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -958,18 +1074,18 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Q1 — DB-configured bots get the hierarchy summary only if something supplies an
-      `EmployeeHierarchyManager`. Add navconfig settings (host/db/credentials) and a shared instance,
-      or keep hierarchy programmatic-only in v1? — *Owner: Jesus Lara*
-- [ ] Q2 — Should a plain employee's default scope stay `SELF`, or widen to `DEPARTMENT` (directory
-      lookups among peers)? v1 ships `SELF`. — *Owner: Jesus Lara*
+- [x] Q1 — Hierarchy for DB-configured bots — *Resolved with the user*: migrate the hierarchy off
+      ArangoDB, which is being retired. Backend chosen: Postgres, querying `EMPLOYEES_TABLE` directly
+      (the data already lives there; SQLite would need a copy and a sync job). Uses the existing
+      `default_dsn` / `EMPLOYEES_TABLE` settings, so DB-configured bots need nothing extra (G7, M8).
+- [x] Q2 — Default scope for plain employees — *Resolved with the user*: `SELF` only (AC12).
 - [x] Location of the source of truth — *Resolved with the user*: `parrot.auth`, not `parrot.security`.
 - [x] Rendering cadence — *Resolved with the user*: written on every request, never stored.
 - [x] Toolkit location — *Resolved with the user*: core (`parrot/tools/`), no dependency on ai-parrot-tools.
 - [x] Toolkit interaction with `<userdata>` — *Resolved with the user*: the toolkit reads the same request
       snapshot; it never writes to it.
 - [x] EmployeeToolkit audience — *Resolved with the user*: superusers see anyone, managers their
-      employees, extensible by group.
+      employees, other roles by group mapping.
 - [x] Legacy removal — *Resolved with the user*: hard cut in a major release, including `SessionStateKB`,
       `UserinfoTool` and `EmployeesTool`.
 
@@ -991,15 +1107,18 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Policy**: `required`
 - **Pages**:
   - `wiki/security/session-userdata.md` — create: the `userdata` flag, identity rules, layer format,
-    configuration entry points, risks (non-HTTP identity, history persistence).
+    configuration entry points, the Postgres hierarchy source and its recommended indexes, risks
+    (non-HTTP identity, history persistence).
   - `wiki/tools/user-employee-toolkits.md` — create: both toolkits, access scopes, `scope_groups`, an
     example PBAC policy for `employee_*` tools.
-  - `wiki/migration/feat-999-session-userdata-hard-cut.md` — create: removed symbol → replacement.
+  - `wiki/migration/feat-999-session-userdata-hard-cut.md` — create: removed symbol → replacement,
+    including `EmployeeHierarchyManager` → `EmployeeHierarchyService` (and the dropped ArangoDB import).
   - `wiki/prompts/layers-reference.md` — update: the `userdata` layer (priority 35, REQUEST).
   - `wiki/security/pbac-guardrails.md` — update: replace the "`UserInfo`/`UserProfileKB` coexistence"
     section (`:243`) with the single-source statement.
-  - `wiki/tools/hierarchy_tool.md` — update: point to `EmployeeToolkit`.
-- **API modules**: `parrot.auth.session_profile`, `parrot.tools.user_toolkit`, `parrot.tools.employee_toolkit`.
+  - `wiki/tools/hierarchy_tool.md` — update: point to `EmployeeToolkit` and the Postgres backend.
+- **API modules**: `parrot.auth.session_profile`, `parrot.auth.hierarchy`, `parrot.tools.user_toolkit`,
+  `parrot.tools.employee_toolkit`.
 
 ---
 
@@ -1007,11 +1126,12 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Isolation**: one feature worktree (`feat-FEAT-999-session-userdata-layer`); the sdd-coder engine
   gives each task its own sub-worktree.
-- **Module dependency graph**: M2 → M1 (`SessionProfile.profile.employee_id`); M4 → M2, M3
-  (`UserdataConfig`, `USERDATA_LAYER`); M5 → M2; M6 → M2; M7 → M5, M6 (replacements exist before the
-  removals). M1 and M3 are independent; M5 and M6 run concurrently after M2.
-- **Shared files**: `packages/ai-parrot/src/parrot/auth/__init__.py` (M2 only);
-  `tests/integration/test_pbac_guardrails_e2e.py` (M7 only). No file is modified by two modules.
+- **Module dependency graph**: M2 → M1 (`profile.employee_id`), M8 (`EmployeeRecord`,
+  `EmployeeHierarchyService`); M4 → M2, M3 (`UserdataConfig`, `USERDATA_LAYER`); M5 → M2, M8;
+  M6 → M2, M8; M7 → M5, M6, M8 (replacements exist before the removals). M1, M3 and M8 are independent;
+  M5 and M6 run concurrently after M2.
+- **Shared files**: `packages/ai-parrot/src/parrot/auth/__init__.py` (exports for M2 and M8 — one task
+  writes both entries, or the M8 task lands first). No other file is modified by two modules.
 - **Exclusive resources**: none (no lockfile, migration or native rebuild).
 - **Cross-feature dependencies**: none.
 
@@ -1022,3 +1142,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-09 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-09 | Jesus Lara | Q1: hierarchy moves from ArangoDB to Postgres (M8, G7, AC20-AC21); Q2: plain employees `SELF`; approved |
