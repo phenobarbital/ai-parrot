@@ -283,7 +283,7 @@ async def test_web_respond_comment_required_422(mock_manager) -> None:
       `comment_max_length` and a per-option `comment`.
 - [ ] Spec AC24: `POST /api/v1/agents/hitl/respond` accepts `comment` and passes it to the manager;
       `HitlCommentRequired` returns 422 with `{"error": "comment_required"}`.
-- [ ] Existing web suites pass unchanged (`test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`).
+- [ ] Existing web suites pass (`test_web_channel.py`, `test_web_hitl.py`, `test_web_hitl_reject.py`); `test_web_channel.py` only with the AC23 `"comment": "none"` update in `test_web_channel_send_single_choice`.
 - [ ] `ruff check` clean on `channels/web.py`, `handlers/web_hitl.py` and the new test file.
 
 ---
