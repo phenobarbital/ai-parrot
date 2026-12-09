@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T13:34:07.887495+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-09T16:06:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -186,11 +186,11 @@
       "title": "Documentation — SQLite instance store y ontology agent",
       "priority": "medium",
       "effort": "S",
-      "file": "sdd/tasks/active/TASK-6283-ontology-agent-documentation.md",
+      "file": "sdd/tasks/completed/TASK-6283-ontology-agent-documentation.md",
       "feature_id": "FEAT-998",
       "feature": "ontology-agent",
       "spec": "sdd/specs/ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "depends_on": [
         "TASK-6276",
         "TASK-6277",
@@ -203,7 +203,8 @@
       "parallelism_notes": "Documenta símbolos creados por TASK-6276 (UpsertResult/validador), TASK-6277 (SQLiteOntologyGraphStore), TASK-6279 (modelos/bootstrap), TASK-6280 (DemoWorkforceToolkit), TASK-6281 (CompanyPolicyExecutor), TASK-6282 (CompanyOntologyAgent).",
       "assigned_to": null,
       "started_at": "2026-12-09T14:16:07+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-09T16:06:40+00:00",
+      "verification": "verified"
     }
   ]
 }
