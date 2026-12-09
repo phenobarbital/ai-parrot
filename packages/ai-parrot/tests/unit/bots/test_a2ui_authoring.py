@@ -192,9 +192,9 @@ class TestA2UIAuthoringActivation:
 
             # Exactly the four prefixed tools are installed.
             tools = _a2ui_tools(agent)
-            assert all(tool is not None for tool in tools.values()), (
-                f"{cls.__name__} missing tools: {[n for n, t in tools.items() if t is None]}"
-            )
+            assert all(
+                tool is not None for tool in tools.values()
+            ), f"{cls.__name__} missing tools: {[n for n, t in tools.items() if t is None]}"
             assert agent._a2ui_authoring_toolkit is not None
 
             # The bootstrap layer is present, literal, cacheable, REQUEST-phase.
@@ -252,9 +252,7 @@ class TestA2UIAuthoringActivation:
             assert chunks, "ask_stream yielded nothing"
             streamed = fake.ask_calls[0].get("system_prompt", "")
             streamed_text = (
-                "".join(getattr(seg, "text", str(seg)) for seg in streamed)
-                if isinstance(streamed, list)
-                else streamed
+                "".join(getattr(seg, "text", str(seg)) for seg in streamed) if isinstance(streamed, list) else streamed
             )
             assert "A2UI Authoring" in streamed_text
 
