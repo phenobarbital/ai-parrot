@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-997
 **Date**: 2026-12-08
 **Author**: Juan2coder (spec written unattended with Claude, `/sdd-spec --no-interview`)
-**Status**: draft (rev 0.3 — Juan's decision on Q6: fixed error messages on the legacy `speak` too; rev 0.2 Codex review, see §9)
+**Status**: approved (rev 0.4, 2026-12-08 — Juan: all open questions resolved, §8; rev 0.3 Q6 legacy error messages; rev 0.2 Codex review, see §9)
 **Target version**: next ai-parrot-server minor
 
 > Review note for Jesús Lara (repo owner): this spec is written for your review. The
@@ -110,7 +110,7 @@ roughly the same length, a long answer plays with audible gaps between sentences
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0 evaluation_digest=sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8ed828fa7d9b66fb663c4cee1e8984343701bee6b35c09e30385f386e0f50aab evaluation_digest=sha256:95bd8bf4c85f4bc6dcd23b65dbcbf59cf2df86ffe8f8310292293ffd62c42e39 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: auth, server
 
@@ -658,7 +658,7 @@ Verified against: `060870a9d9`
   fixed text instead of the provider's; FEAT-1102 shows its own "Audio unavailable" and never reads
   it. The HTTP `POST /api/v1/agents/speak` still returns `str(exc)` for
   `ValueError` (400, `agent_speak.py:231`), `VoiceBackendUnavailable` (503, `:234`) and
-  `RuntimeError` (502, `:237`) — same leak, out of this socket's scope; §8 Q7.
+  `RuntimeError` (502, `:237`) — same leak, out of this socket's scope; tracked as ledger `issue:45990f2314d7` (§8 Q7).
 - **Gemini TTS concurrency.** Look-ahead doubles peak concurrent TTS calls per user. The shared
   synthesizer is already used concurrently by all sockets; quota impact is the open item §8 Q2.
 - **Reconnect.** `SpeakChannel` (navigator-svelte `speak-channel.svelte.ts:196-209`) re-sends the
@@ -677,7 +677,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0 evaluation_digest=sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8ed828fa7d9b66fb663c4cee1e8984343701bee6b35c09e30385f386e0f50aab evaluation_digest=sha256:95bd8bf4c85f4bc6dcd23b65dbcbf59cf2df86ffe8f8310292293ffd62c42e39 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -723,10 +723,10 @@ Coverage:
       "path": "/home/juanfran1512/Documents/navigator/.sdd-clones/ap-speak-stream-spec/sdd/specs/speak-ws-append-mode.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:e78b7c7372f6c2563807236e950c5af37a9fba9696bbb295a3500740c5a29f43",
+  "evaluation_digest": "sha256:95bd8bf4c85f4bc6dcd23b65dbcbf59cf2df86ffe8f8310292293ffd62c42e39",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:dbdc692c61fb8c5701d38319da4c6c3f1eb16acc6d43e78e30efe987ce8ae3a0",
+  "input_digest": "sha256:8ed828fa7d9b66fb663c4cee1e8984343701bee6b35c09e30385f386e0f50aab",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -741,24 +741,24 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Q1** Idle timeout value: 180 s treats a silent stream as ended. Recommendation: keep 180 s
-      (above pokemon_analyst's observed tool time); revisit with spec-6 telemetry. — *Owner: Jesús Lara*
-- [ ] **Q2** Look-ahead 2 doubles peak Gemini TTS concurrency per active narration. Is the TTS
+- [x] **Q1** Idle timeout value: 180 s treats a silent stream as ended. Recommendation: keep 180 s
+      (above pokemon_analyst's observed tool time); revisit with spec-6 telemetry. — *Owner: Jesús Lara* — *Resolved by Juan (2026-12-08): approved as recommended (180 s).*
+- [x] **Q2** Look-ahead 2 doubles peak Gemini TTS concurrency per active narration. Is the TTS
       quota OK with that? Recommendation: yes, keep 2 (one sentence playing + one ready);
-      lower to 1 via the constant if quota alarms. — *Owner: Jesús Lara*
-- [ ] **Q3** Should the legacy `speak` also get look-ahead synthesis? Recommendation: not in this
+      lower to 1 via the constant if quota alarms. — *Owner: Jesús Lara* — *Resolved by Juan (2026-12-08): approved as recommended (look-ahead 2).*
+- [x] **Q3** Should the legacy `speak` also get look-ahead synthesis? Recommendation: not in this
       feature (keeps FEAT-1102 byte-identical); a follow-up can switch `_narrate` to the same
-      ordered pipeline once streamed mode has run in production. — *Owner: Jesús Lara*
-- [ ] **Q4** `request_id` is truncated to 64 chars today (`speak_ws.py:80`). Streamed frames apply
+      ordered pipeline once streamed mode has run in production. — *Owner: Jesús Lara* — *Resolved by Juan (2026-12-08): approved as recommended (not in this feature).*
+- [x] **Q4** `request_id` is truncated to 64 chars today (`speak_ws.py:80`). Streamed frames apply
       the same truncation, so appends must use the same truncated id. Recommendation: keep, and
-      document "≤ 64 chars" for clients. — *Owner: implementer*
+      document "≤ 64 chars" for clients. — *Owner: implementer* — *Resolved by Juan (2026-12-08): approved as recommended.*
 - [x] **Q6** The legacy `speak` path sends provider-derived `str(exc)` on `RuntimeError`/
       `ValueError`/`VoiceBackendUnavailable` (`speak_ws.py:144-149`; Polly embeds provider text,
       `polly_backend.py:157-159`) — *Resolved by Juan (2026-12-08)*: yes, apply the §2.6 fixed
       messages to the legacy `speak` too, in the same PR, within FEAT-997 (G6, G7, AC11, AC14).
-- [ ] **Q7** The HTTP narration endpoint has the same leak (`agent_speak.py:231`, `:234`, `:237`).
-      Recommendation: a separate ledger issue (HTTP contract, different consumers), not this
-      feature. — *Owner: Jesús Lara*
+- [x] **Q7** The HTTP narration endpoint has the same leak (`agent_speak.py:231`, `:234`, `:237`) —
+      *Resolved by Juan (2026-12-08)*: separate ledger issue, out of this feature —
+      `issue:45990f2314d7` (vulnerability/minor, about `sym:…/agent_speak.py#_speak`).
 - [x] **Q5** Option A (append mode) vs. Option B (combined server socket) — *Resolved in this
       spec (§2 Alternatives)*: A, because the widget's text path (AgentTalk) stays intact, the
       speak socket already narrates concurrently with frame intake, and B would need AgentTalk's
@@ -823,5 +823,6 @@ Summary: **9** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-08 | Juan2coder (with Claude) | Initial draft for review by Jesús Lara |
+| 0.4 | 2026-12-08 | Juan2coder (with Claude) | Approved by Juan: Q1–Q4 resolved as recommended; Q7 → ledger `issue:45990f2314d7`; Status approved |
 | 0.3 | 2026-12-08 | Juan2coder (with Claude) | Q6 resolved by Juan: fixed error messages on the legacy `speak` too, same PR (G6 wording, new G7, AC11 note, AC14, legacy test, 2 edit sites); new Q7 (HTTP endpoint leak → ledger) |
 | 0.2 | 2026-12-08 | Juan2coder (with Claude) | Codex review folded (9/9 CONFIRM): chunking-independent segmentation (safe inline cut points, no count packing, 40-char joiner, forced cut), segment budget, bounded window, sanitized errors, narrowed cancel guarantee, monotonic idle watchdog, `stream:false`; §8 Q6 |
