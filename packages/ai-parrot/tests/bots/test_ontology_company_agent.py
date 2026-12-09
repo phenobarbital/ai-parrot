@@ -531,18 +531,34 @@ def test_selection_maps_literal_null_words_to_none() -> None:
 
 
 def test_selection_sentinel_strings_become_none() -> None:
-    """Sentinel strings such as "__NULL__" and ":null" are treated as not supplied."""
+    """Sentinel strings such as "__NULL__" and ":null" are treated as not supplied; near misses are not."""
+    import pytest
+    from pydantic import ValidationError
+
     from ontology_agent_support.models import CompanyArguments
 
     args = CompanyArguments.model_validate(
-        {"employee_id": "__null__", "start_date": "__NULL__", "end_date": ":null", "project": "N/A"}
+        {"employee_id": "__null__", "start_date": "None", "end_date": ":null", "project": "NULL"}
     )
     assert args.employee_id is None and args.start_date is None
     assert args.end_date is None and args.project is None
+    assert CompanyArguments.model_validate({"department": "NA", "project": "nullable"}).department == "NA"
+    with pytest.raises(ValidationError):
+        CompanyArguments.model_validate({"employee_id": "employee-1"})
 
 
-def test_prune_undeclared_arguments_keeps_only_the_operation_contract() -> None:
-    """The schema forces junk like record_kind onto every selection; only declared arguments survive."""
+def _prune(selection):
+    """Run the instance-level pruning on a minimal stand-in carrying only a logger."""
+    import logging
+    from types import SimpleNamespace
+
+    from ontology_agent import CompanyOntologyAgent
+
+    return CompanyOntologyAgent._prune_undeclared_arguments(SimpleNamespace(logger=logging.getLogger("t")), selection)
+
+
+def test_prune_drops_filler_and_keeps_declared_values() -> None:
+    """Force-filled filler (record_kind, department) is dropped; declared arguments keep their values."""
     from ontology_agent import CompanyOntologyAgent
     from ontology_agent_support.models import CompanySelection
 
@@ -554,10 +570,54 @@ def test_prune_undeclared_arguments_keeps_only_the_operation_contract() -> None:
                 "project": "OPS",
                 "start_date": "2026-01-01",
                 "end_date": "2026-01-15",
+                "department": "hr",
                 "record_kind": "leave_balances",
             },
         }
     )
-    pruned = CompanyOntologyAgent._prune_undeclared_arguments(selection)
-    assert pruned.arguments.record_kind is None
+    pruned = _prune(selection)
+    assert pruned.arguments.record_kind is None and pruned.arguments.department is None
+    assert pruned.arguments.project == "OPS"
+    assert pruned.arguments.start_date.isoformat() == "2026-01-01"
+    assert pruned.arguments.end_date.isoformat() == "2026-01-15"
     assert CompanyOntologyAgent._selection_arguments_complete(pruned)
+
+
+def test_prune_keeps_a_period_the_operation_cannot_honour() -> None:
+    """A stated period on an operation without period arguments must end in a clarification, not a wrong answer."""
+    from ontology_agent import CompanyOntologyAgent
+    from ontology_agent_support.models import CompanySelection
+
+    selection = CompanySelection.model_validate(
+        {
+            "decision": "operation",
+            "operation_id": "finance_overview",
+            "arguments": {"start_date": "2026-01-01", "end_date": "2026-01-31"},
+        }
+    )
+    assert not CompanyOntologyAgent._selection_arguments_complete(_prune(selection))
+
+
+def test_prune_leaves_a_missing_required_argument_incomplete() -> None:
+    """Pruning never fills anything: a Jira selection without dates stays incomplete."""
+    from ontology_agent import CompanyOntologyAgent
+    from ontology_agent_support.models import CompanySelection
+
+    selection = CompanySelection.model_validate(
+        {"decision": "operation", "operation_id": "jira_search", "arguments": {"project": "OPS", "record_kind": "contracts"}}
+    )
+    assert not CompanyOntologyAgent._selection_arguments_complete(_prune(selection))
+
+
+def test_seed_allows_nav_and_not_finance_for_jira() -> None:
+    """The real Jira project NAV is allowed on every Jira policy and on the source; FINANCE is not."""
+    import json
+    from pathlib import Path
+
+    seed = json.loads((Path(__file__).resolve().parents[4] / "agents/ontology_agent/company.seed.json").read_text())
+    jira_policies = [p for p in seed["policies"] if p["operation_id"].startswith("jira_")]
+    assert len(jira_policies) == 3
+    for policy in jira_policies:
+        assert "NAV" in policy["projects"] and "FINANCE" not in policy["projects"]
+    source = next(src for src in seed["sources"] if src["_key"] == "jira")
+    assert "NAV" in source["projects"]

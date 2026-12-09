@@ -30,7 +30,7 @@ class CompanyAgentConfig(BaseModel):
         return value
 
 
-_NULL_WORDS = frozenset({"", "null", "none", "nil", "n/a", "na", "nan", "undefined"})
+_NULL_WORDS = frozenset({"", "null", "none"})
 
 
 def _blank_to_none(value: Any) -> Any:
@@ -65,7 +65,10 @@ class CompanyArguments(BaseModel):
             "Required by every finance_* and jira_* operation; optional for labor_records."
         ),
     )
-    project: str | None = Field(default=None, description="Jira project key such as NAV (real Jira), or DEMO and OPS (demo mode) (jira_* only).")
+    project: str | None = Field(
+        default=None,
+        description="Jira project key such as NAV (real Jira), or DEMO and OPS (demo mode); jira_* only.",
+    )
     record_kind: Literal["contracts", "time_entries", "leave_balances", "absences"] | None = Field(
         default=None,
         description="Kind of labor record. Only for labor_records; leave empty for every other operation.",

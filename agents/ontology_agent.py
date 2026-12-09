@@ -53,6 +53,7 @@ _ARGUMENT_CONTRACTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "jira_count_by_status": (frozenset({"project", "start_date", "end_date"}), frozenset()),
     "jira_search_aggregate": (frozenset({"project", "start_date", "end_date"}), frozenset()),
 }
+_PERIOD_ARGUMENTS = frozenset({"start_date", "end_date"})
 _OPERATION_DESCRIPTIONS = {
     "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
     "finance_monthly_summary": "actual revenue and expenses per currency for a period",
@@ -498,22 +499,25 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         self.logger.debug("Company selection (before pruning): %s", output.model_dump_json())
         return self._prune_undeclared_arguments(output)
 
-    @staticmethod
-    def _prune_undeclared_arguments(selection: CompanySelection) -> CompanySelection:
-        """Drop arguments the chosen operation does not declare (the schema forces the model to fill them).
+    def _prune_undeclared_arguments(self, selection: CompanySelection) -> CompanySelection:
+        """Drop force-filled filler arguments the chosen operation does not declare.
 
-        The completeness check stays strict: only declared arguments survive, and
-        every required one must still be present.
+        The structured-output schema makes the model fill unrelated fields (``record_kind``, ``project``,
+        ``department``, ``employee_id``). Those are discarded. A period (``start_date``/``end_date``) the
+        operation does not declare is the user stating a constraint the operation cannot honour: it is kept,
+        so the strict completeness check fails and the user gets a clarification instead of a wrong answer.
         """
         contract = _ARGUMENT_CONTRACTS.get(selection.operation_id or "")
         if contract is None:
             return selection
         declared = contract[0] | contract[1]
+        supplied = selection.arguments.model_dump(exclude_none=True)
         kept = {
-            name: value
-            for name, value in selection.arguments.model_dump(exclude_none=True).items()
-            if name in declared
+            name: value for name, value in supplied.items() if name in declared or name in _PERIOD_ARGUMENTS
         }
+        pruned = sorted(set(supplied) - set(kept))
+        if pruned:
+            self.logger.info("Company selection: pruned undeclared arguments %s for %s", pruned, selection.operation_id)
         return selection.model_copy(update={"arguments": CompanyArguments.model_validate(kept)})
 
     @staticmethod
