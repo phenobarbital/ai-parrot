@@ -24,6 +24,7 @@ from navconfig.logging import logging
 
 # FEAT-153: PBAC agent-access enforcement
 from ..auth.agent_guard import enforce_agent_access, AgentAccessDenied  # noqa: F401
+from ..auth.session_profile import UserdataConfig
 
 # FEAT-598: default data-plane guard wiring (TASK-3805)
 from ..auth.pbac import setup_dataplane_guard
@@ -811,6 +812,10 @@ class BotManager:
         if not prompt_config:
             return
         builder = getattr(bot, "_prompt_builder", None)
+        # FEAT-999: userdata is independent of layer mutations — normalize it
+        # even when there are no remove/add/customize entries.
+        if "userdata" in prompt_config:
+            bot.userdata_config = UserdataConfig.coerce(prompt_config["userdata"])
         has_prompt_mutations = any(prompt_config.get(key) for key in ("remove", "add", "customize"))
         if builder is None and has_prompt_mutations:
             from ..bots.prompts.presets import get_preset
