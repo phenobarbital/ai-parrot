@@ -5,7 +5,7 @@ import inspect
 import re
 from datetime import datetime, time, timezone
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
 from uuid import uuid4
 
 import pytz
@@ -123,6 +123,19 @@ class ConsensusMode(str, Enum):
     QUORUM = "quorum"
 
 
+CommentMode = Literal["none", "optional", "required_on_reject", "required"]
+"""How an APPROVAL interaction asks for a comment with the decision (FEAT-996)."""
+
+OptionCommentMode = Literal["none", "optional", "required"]
+"""Comment requirement of one decision, or of one SINGLE_CHOICE option (FEAT-996)."""
+
+CommentEnforcement = Literal["soft", "strict"]
+"""soft: accept a decision whose required comment is missing and mark it; strict: refuse it (FEAT-996)."""
+
+COMMENT_MAX_LENGTH: int = 1000
+"""Longest comment the manager keeps; longer text is cut and flagged ``comment_truncated``."""
+
+
 class ChoiceOption(BaseModel):
     """A selectable option presented to the human."""
 
@@ -130,6 +143,8 @@ class ChoiceOption(BaseModel):
     label: str
     description: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    comment: OptionCommentMode = "none"
+    """Whether choosing this option allows ('optional') or demands ('required') a comment (SINGLE_CHOICE)."""
 
 
 class Severity(str, Enum):
@@ -558,6 +573,12 @@ class HumanInteraction(BaseModel):
     context: Optional[str] = None
     interaction_type: InteractionType = InteractionType.FREE_TEXT
     options: Optional[List[ChoiceOption]] = None
+    comment_mode: CommentMode = "none"
+    """Ask for a comment with the decision. APPROVAL only; ignored for every other interaction type."""
+    comment_enforcement: CommentEnforcement = "soft"
+    """soft: accept a missing required comment and mark it; strict: refuse it (HitlCommentRequired)."""
+    notify_comment: bool = True
+    """Include the deciding comment in the originator notice."""
     form_schema: Optional[Dict[str, Any]] = None
     default_response: Any = None
 
@@ -685,6 +706,8 @@ class HumanResponse(BaseModel):
     #   form          -> dict
     #   poll          -> str (key)
     value: Any
+    comment: Optional[str] = None
+    """Rationale captured with the decision. Channels pass the raw text; the manager normalizes it."""
 
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
@@ -709,6 +732,55 @@ class HumanResponse(BaseModel):
         if rt == InteractionType.FORM and not isinstance(v, dict):
             raise ValueError("form responses must be a dict")
         return self
+
+
+class HitlCommentRequired(ValueError):
+    """A decision that requires a comment arrived without one, under ``comment_enforcement="strict"``.
+
+    Raised by ``HumanInteractionManager.receive_response`` before anything is journaled, so the prompt
+    stays live: Teams replies asking for the reason, the web endpoint answers 422, the CLI re-prompts.
+    """
+
+    def __init__(self, interaction_id: str, decision: Any) -> None:
+        """Record which interaction and which decision were refused.
+
+        Args:
+            interaction_id: Interaction whose decision was refused.
+            decision: The refused decision value (bool for APPROVAL, option key for SINGLE_CHOICE).
+        """
+        super().__init__(f"interaction {interaction_id}: a comment is required for decision {decision!r}")
+        self.interaction_id = interaction_id
+        self.decision = decision
+
+
+def comment_requirement(interaction: HumanInteraction, value: Any) -> OptionCommentMode:
+    """Return the comment requirement of one decision.
+
+    APPROVAL (the value must be a bool, so the escalate sentinel string yields ``"none"``):
+    ``none`` → ``"none"``; ``optional`` → ``"optional"``; ``required`` → ``"required"``;
+    ``required_on_reject`` → ``"required"`` when ``value is False``, else ``"optional"``.
+    SINGLE_CHOICE: the ``comment`` of the option whose ``key == value``; ``"none"`` when no option matches.
+    Every other interaction type: ``"none"``.
+
+    Args:
+        interaction: The interaction the decision belongs to.
+        value: The decision value as delivered in ``HumanResponse.value``.
+
+    Returns:
+        ``"none"``, ``"optional"`` or ``"required"``.
+    """
+    if interaction.interaction_type == InteractionType.APPROVAL:
+        if not isinstance(value, bool):
+            return "none"
+        if interaction.comment_mode == "required_on_reject":
+            return "required" if value is False else "optional"
+        return interaction.comment_mode
+    if interaction.interaction_type == InteractionType.SINGLE_CHOICE:
+        for option in interaction.options or []:
+            if option.key == value:
+                return option.comment
+        return "none"
+    return "none"
 
 
 class InteractionResult(BaseModel):

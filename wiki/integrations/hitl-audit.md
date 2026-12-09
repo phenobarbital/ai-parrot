@@ -422,6 +422,7 @@ requires `interaction_id`. The "model requires" column is what validation enforc
 | `hitl.response.approved` | accepted individual APPROVAL answer `True` | `value=True` |
 | `hitl.response.rejected` | accepted individual APPROVAL answer `False` | `value=False` |
 | `hitl.response.escalated` | Escalate sentinel or detected escalation intent | `value` |
+| `hitl.response.commented` | a comment attached to an already-recorded decision (FEAT-996 amendment); `details.comment`, `causation_id` = the decision receipt | |
 | `hitl.tier.advanced` | committed cursor change; `details.skipped` marks a skipped tier | `from_level`, `to_level`, `cause` |
 | `hitl.tier.timed_out` | timer fired on a policy tier | `tier_level`, `tier_name` |
 | `hitl.tier.action_before` | committed before a NOTIFY/TICKET action; `details.action_kind`, `details.recipients` | `tier_level`, `tier_name` |
