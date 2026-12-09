@@ -60,13 +60,24 @@ _CHAPTER_DESCRIPTIONS = {
     "operations": "Bounded read-only Jira searches and aggregations.",
 }
 
+_GOVERNED_OUTCOME_RULES = """Governed company operations:
+- <knowledge_context> holds the result of exactly one authorized company operation, or the reason none ran. It is the only source of company facts.
+- "Access denied: ..." means the user is not authorized for that request: say so, give no data, do not guess it.
+- "Ambiguous reference ..." means no operation ran: ask the user for one chapter, an explicit period with its year, or an employee id (E###), and list the chapters you cover.
+- "Authorization required for ..." means the user must authenticate first: relay the link exactly.
+- An unavailability or error message means the company source is unavailable now: say so, never answer from memory.
+- Quote amounts, currencies, dates and ids exactly as given; never merge currencies.
+- Never state or infer identity, roles or authorization rules beyond what the context says."""
+
 
 @register_agent(name="ontology-agent")
 class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
     """SQLite company example whose business calls are governed by graph policy."""
 
+    extra_rag_rules: str = _GOVERNED_OUTCOME_RULES
+
     def __init__(self, company_config: CompanyAgentConfig | None = None, **kwargs: Any) -> None:
-        """Configure inert services without opening databases or network connections."""
+        """Configure inert services; the prompt comes from the PromptBuilder ``rag`` preset."""
         config = company_config or CompanyAgentConfig(
             graph_root=Path(os.environ.get("COMPANY_ONTOLOGY_ROOT", "artifacts/ontology-agent")),
             tenant_id=os.environ.get("COMPANY_ONTOLOGY_TENANT", "demo-company"),
@@ -79,10 +90,22 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         kwargs["vector_store"] = None
         kwargs["from_database"] = False
         kwargs.setdefault("llm", config.llm)
+        kwargs.setdefault("name", "Company Ontology Agent")
+        if kwargs.get("system_prompt") is None:
+            # FEAT-1003: the rag preset renders identity, <knowledge_scope> and <rag_policy>, so the routed
+            # governed result lands in <knowledge_context>. A caller-supplied system_prompt keeps the legacy path.
+            kwargs.setdefault("prompt_preset", "rag")
         kwargs.setdefault(
-            "system_prompt",
-            "Answer company questions only from the injected governed context. "
-            "Never invent business facts or execute tools.",
+            "role",
+            "the governed assistant for the demo company's finance, HR directory, labor records and Jira operations",
+        )
+        kwargs.setdefault(
+            "goal",
+            "Answer company questions only from the governed operation result provided for each request.",
+        )
+        kwargs.setdefault(
+            "capabilities",
+            "\n".join(f"- {chapter}: {description}" for chapter, description in _CHAPTER_DESCRIPTIONS.items()),
         )
         super().__init__(**kwargs)
         self._company_config = config

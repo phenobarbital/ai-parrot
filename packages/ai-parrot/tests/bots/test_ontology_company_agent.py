@@ -15,6 +15,8 @@ import pytest
 
 from parrot.clients.base import AbstractClient
 from parrot.knowledge.ontology.schema import ContextEnvelope
+from parrot.models import AIMessage
+from parrot.models.responses import CompletionUsage
 
 
 def _repo_root() -> Path:
@@ -441,3 +443,71 @@ def test_recorded_jira_payload_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     assert selection.arguments.department is None
     assert selection.arguments.record_kind is None
     assert module.CompanyOntologyAgent._selection_arguments_complete(selection) is True
+
+
+@pytest.mark.asyncio
+async def test_agent_uses_rag_prompt_builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The configured agent has a rag PromptBuilder, its name, the four chapters and the outcome rules (AC11)."""
+    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
+
+    assert agent.prompt_builder is not None
+    assert agent._system_prompt_base == ""
+    system_prompt = await agent.create_system_prompt(vector_context="probe")
+    knowledge_scope = system_prompt.split("<knowledge_scope>", 1)[1].split("</knowledge_scope>", 1)[0]
+    rag_policy = system_prompt.split("<rag_policy>", 1)[1].split("</rag_policy>", 1)[0]
+
+    assert "Company Ontology Agent" in system_prompt
+    for description in module._CHAPTER_DESCRIPTIONS.values():
+        assert description in knowledge_scope
+    assert module._GOVERNED_OUTCOME_RULES in rag_policy
+    await agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_agent_ask_reaches_governed_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline ask() with a bound identity puts the governed result inside <knowledge_context> (AC12)."""
+    _module, agent, client = await _configured_agent(tmp_path, monkeypatch)
+    from ontology_agent_support.models import CompanyArguments, CompanySelection
+
+    question = "Explain the finance chapter"
+    client.selection = CompanySelection(
+        decision="operation",
+        operation_id="finance_overview",
+        arguments=CompanyArguments(),
+        clarification=None,
+    )
+    client.ask = AsyncMock(
+        return_value=AIMessage(
+            input=question,
+            output="ok",
+            response="ok",
+            model="stub",
+            provider="stub",
+            usage=CompletionUsage(),
+        )
+    )
+
+    await agent.ask(
+        question,
+        permission_context=_principal("finance-user", "finance_reader"),
+        use_conversation_history=False,
+    )
+
+    assert client.ask.await_args is not None
+    system_prompt = client.ask.await_args.kwargs["system_prompt"]
+    governed_context = system_prompt.rsplit("<knowledge_context>", 1)[1].split("</knowledge_context>", 1)[0]
+    assert "[Source:" in governed_context
+    assert "Tool result:" in governed_context
+    assert "'steps': {}" in governed_context
+
+    client.ask.reset_mock()
+    await agent.ask(question, permission_context=None, use_conversation_history=False)
+
+    assert client.ask.await_args is not None
+    denied_prompt = client.ask.await_args.kwargs["system_prompt"]
+    denied_context = denied_prompt.rsplit("<knowledge_context>", 1)[1].split("</knowledge_context>", 1)[0]
+    assert "Access denied" in denied_context
+    assert "Tool result:" not in denied_context
+    assert "1000.00" not in denied_context
+    assert "policy-finance-overview" not in denied_context
+    await agent.shutdown()
