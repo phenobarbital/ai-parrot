@@ -57,12 +57,12 @@ _OPERATION_DESCRIPTIONS = {
     "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
     "finance_monthly_summary": "actual revenue and expenses per currency for a period",
     "finance_budget_variance": "actual figures compared against the budget for a period",
-    "employee_profile": "the public profile of one employee, looked up by employee id",
+    "employee_profile": "the public profile of one employee (name, department, role), looked up by employee id",
     "employees_by_department": "the employees of one department",
     "labor_records": "contracts, time entries, leave balances or absences of one employee (record_kind)",
     "jira_search": "lists the Jira issues of a project in a period",
-    "jira_count_by_status": "counts the Jira issues of a project per status in a period",
-    "jira_search_aggregate": "searches Jira issues of a project in a period and aggregates the result",
+    "jira_count_by_status": "only counts the Jira issues of a project per status in a period, without listing them",
+    "jira_search_aggregate": "searches the Jira issues of a project in a period and then aggregates them (for example by status); use it when the query asks to search or list AND aggregate",
 }
 _CHAPTER_DESCRIPTIONS = {
     "finance": "Read-only finance summaries and budget comparisons by period and currency.",
@@ -474,7 +474,8 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
             "and always supply every required date for the operation, including for Jira operations. "
             "When several operations could answer, choose the one whose description matches the query most "
-            "literally (a plain search is jira_search; per-status counts are jira_count_by_status) instead of "
+            "literally (a plain search is jira_search; a bare per-status count is jira_count_by_status; search plus aggregation is "
+            "jira_search_aggregate) instead of "
             "asking.\n"
             f"Today's date: {date.today().isoformat()}.\n"
             "Resolve relative periods (this month, last month, yesterday) against today's date; "
