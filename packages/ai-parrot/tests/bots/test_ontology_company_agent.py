@@ -18,7 +18,6 @@ from parrot.knowledge.ontology.schema import ContextEnvelope
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
 
-
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
     return Path(__file__).resolve().parents[4]
