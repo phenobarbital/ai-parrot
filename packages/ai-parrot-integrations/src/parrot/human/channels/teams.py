@@ -379,9 +379,7 @@ class TeamsHumanChannel(HumanChannel):
                 try:
                     await turn_context.send_activity(self._renderer.text("reply_retry"))
                 except Exception:  # noqa: BLE001
-                    self.logger.exception(
-                        "Failed to send retry feedback for %s", interaction_id
-                    )
+                    self.logger.exception("Failed to send retry feedback for %s", interaction_id)
                 raise
         else:
             self.logger.warning(
