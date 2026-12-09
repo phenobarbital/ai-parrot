@@ -290,9 +290,8 @@ graph TB
 
 ## 9.5 Intent Router — pre-RAG strategy selection
 
-`IntentRouterMixin` (`intent_router.py:118`) intercepts
-`conversation()` and decides **which retrieval backend** should handle
-the query.  It supports eight strategies via `RoutingType`:
+`IntentRouterMixin` (`intent_router.py:130`) routes ask()/ask_stream() through AbstractBot._resolve_routed_context — after the input guardrail, with identity bound, once per turn; a HITL decision returns the clarifying question without an LLM call; routed context replaces vector retrieval; conversation() keeps its own override; invoke() never routes.
+It supports eight strategies via `RoutingType`:
 
 | Strategy | Description | Handler |
 |----------|-------------|---------|
