@@ -10,17 +10,147 @@ import asyncio
 import contextlib
 import json
 import uuid
-from typing import Any, Dict, Optional, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from aiohttp import WSMsgType
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .agent_speak import SpeakRequest, resolve_tts_config, split_speech_segments, synthesize_segments
+from .agent_speak import (
+    MAX_SPEAK_CHARS,
+    SpeakRequest,
+    SpeechSegmenter,
+    resolve_tts_config,
+    split_speech_segments,
+    synthesize_segments,
+)
 from .agent_voice import VoiceBackendUnavailable, VoiceOptionError
 from .voice_ws import AuthenticatedVoiceWS, VoiceWSContext
 
 _MSG_UNAVAILABLE: str = "Narration is not available."
 _MSG_FAILED: str = "Narration failed."
+
+
+MAX_APPEND_CHARS: int = 4000
+MAX_STREAM_CHARS: int = 20000
+MAX_STREAM_SEGMENTS: int = 120
+STREAM_SYNTH_LOOKAHEAD: int = 2
+STREAM_IDLE_TIMEOUT_S: float = 180.0
+_RECENTLY_CLOSED: int = 16
+
+
+class SpeakStreamOpen(SpeakRequest):
+    """``speak`` frame with ``stream: true``; ``text`` is an optional first chunk."""
+
+    text: str = Field(default="", max_length=MAX_SPEAK_CHARS)
+
+
+class SpeakAppend(BaseModel):
+    """``speak_append`` body (minus type/request_id): ``text`` 1..MAX_APPEND_CHARS."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=MAX_APPEND_CHARS)
+
+
+class _StreamedNarration:
+    """Text intake of one streamed narration (FEAT-997 §2): segmenter, FIFO of ready segments, char and segment
+    budgets (overflow dropped and remembered as ``truncated``), monotonic ``last_intake`` with an idle watchdog
+    independent of reads, and an ended flag. ``append``/``end`` never await TTS."""
+
+    def __init__(self, request_id: str, logger: Any) -> None:
+        self.request_id = request_id
+        self.truncated: bool = False
+        self._logger = logger
+        self._segmenter = SpeechSegmenter()
+        self._loop = asyncio.get_running_loop()
+        self._ready: Deque[str] = deque()
+        self._wake = asyncio.Event()
+        self._chars = 0  # accepted raw characters
+        self._produced = 0  # segments queued so far (one TTS call each)
+        self._ended = False
+        self._closed = False
+        self.last_intake: float = self._loop.time()
+        self._watchdog: Optional[asyncio.TimerHandle] = None
+        self._arm_watchdog()
+
+    @property
+    def ended(self) -> bool:
+        """Whether the intake is closed (``end`` called, or the idle watchdog fired)."""
+        return self._ended
+
+    def append(self, text: str) -> None:
+        """Feed text; queue newly final segments; wake the narrator."""
+        if self._ended or self._closed:
+            return
+        self.last_intake = self._loop.time()
+        self._arm_watchdog()
+        room = MAX_STREAM_CHARS - self._chars
+        if len(text) > room:
+            if not self.truncated:
+                self._logger.info(
+                    "Narration %r reached the %d-char cap; the rest is dropped", self.request_id, MAX_STREAM_CHARS
+                )
+            self.truncated = True
+            text = text[: max(room, 0)]
+        self._chars += len(text)
+        if text:
+            self._push(self._segmenter.feed(text))
+
+    def end(self) -> None:
+        """Flush the segmenter into the queue and mark the intake closed."""
+        if self._ended:
+            return
+        if not self._closed:
+            self._push(self._segmenter.flush())
+        self._ended = True
+        self._cancel_watchdog()
+        self._wake.set()
+
+    async def next_text(self) -> Optional[str]:
+        """Next ready segment; ``None`` once ended and drained (the watchdog may have ended it)."""
+        while not self._ready:
+            if self._ended:
+                return None
+            self._wake.clear()
+            await self._wake.wait()
+        return self._ready.popleft()
+
+    def close(self) -> None:
+        """Cancel the idle watchdog (narration finished or cancelled)."""
+        self._closed = True
+        self._cancel_watchdog()
+
+    def _push(self, segments: List[str]) -> None:
+        """Queue ``segments`` within the per-narration segment budget; the overflow is dropped."""
+        for segment in segments:
+            if self._produced >= MAX_STREAM_SEGMENTS:
+                if not self.truncated:
+                    self._logger.info(
+                        "Narration %r reached the %d-segment budget; the rest is dropped",
+                        self.request_id,
+                        MAX_STREAM_SEGMENTS,
+                    )
+                self.truncated = True
+                break
+            self._produced += 1
+            self._ready.append(segment)
+        if segments:
+            self._wake.set()
+
+    def _arm_watchdog(self) -> None:
+        """(Re)schedule the idle watchdog; independent of whether the narrator is reading."""
+        self._cancel_watchdog()
+        self._watchdog = self._loop.call_later(STREAM_IDLE_TIMEOUT_S, self._on_idle)
+
+    def _cancel_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+
+    def _on_idle(self) -> None:
+        """No accepted intake for ``STREAM_IDLE_TIMEOUT_S``: behave exactly as ``speak_end``."""
+        self._watchdog = None
+        self.end()
 
 
 class SpeakWSHandler(AuthenticatedVoiceWS):

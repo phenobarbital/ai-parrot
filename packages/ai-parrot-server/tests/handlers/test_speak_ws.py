@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import types
 from types import SimpleNamespace
@@ -13,7 +14,9 @@ from aiohttp import web
 
 from parrot.core.ws_auth import TokenValidator
 from parrot.handlers import voice_ws
-from parrot.handlers.speak_ws import SpeakWSHandler
+from parrot.handlers import speak_ws
+from parrot.handlers.agent_speak import stream_speech_segments
+from parrot.handlers.speak_ws import SpeakWSHandler, _StreamedNarration
 
 
 class _ProviderError(Exception):
@@ -208,3 +211,59 @@ async def test_speak_ws_legacy_error_sanitized(
 
     assert "SECRET" not in caplog.text and all("SECRET" not in str(frame) for frame in frames)
     assert "failed (RuntimeError)" in caplog.text  # the log is captured, so the absence of SECRET is meaningful
+
+
+async def _drain(intake: _StreamedNarration) -> list[str]:
+    """Read segments until the intake reports it is ended and drained."""
+    out: list[str] = []
+    while (text := await asyncio.wait_for(intake.next_text(), timeout=1)) is not None:
+        out.append(text)
+    return out
+
+
+async def test_intake_queues_segments_in_order() -> None:
+    """Two appends plus ``end`` yield ``stream_speech_segments(full)`` and then ``None``."""
+    full = "The first sentence is long enough to count. The second sentence is long enough to count too. Tail text."
+    intake = _StreamedNarration("r", logging.getLogger("test"))
+    intake.append(full[:30])
+    intake.append(full[30:])
+    intake.end()
+    intake.end()  # idempotent
+    assert await _drain(intake) == stream_speech_segments(full)
+    assert intake.truncated is False
+    intake.append("ignored after end. Really.")
+    assert intake.ended and await intake.next_text() is None
+
+
+async def test_intake_char_cap_truncates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Text past ``MAX_STREAM_CHARS`` is not segmented and sets ``truncated``."""
+    monkeypatch.setattr(speak_ws, "MAX_STREAM_CHARS", 40)
+    intake = _StreamedNarration("r", logging.getLogger("test"))
+    intake.append("The first sentence is long enough here. ")
+    intake.append("Dropped sentence number two is also long. Dropped again.")
+    intake.end()
+    assert await _drain(intake) == ["The first sentence is long enough here."]
+    assert intake.truncated is True
+
+
+async def test_intake_segment_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Segments past ``MAX_STREAM_SEGMENTS`` are dropped and set ``truncated``."""
+    monkeypatch.setattr(speak_ws, "MAX_STREAM_SEGMENTS", 3)
+    intake = _StreamedNarration("r", logging.getLogger("test"))
+    intake.append("Alpha beta gamma delta epsilon zeta eta. " * 6)
+    intake.end()
+    assert len(await _drain(intake)) == 3
+    assert intake.truncated is True
+
+
+async def test_intake_idle_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watchdog ends the intake like ``end``; appends without a sentence end keep it open."""
+    monkeypatch.setattr(speak_ws, "STREAM_IDLE_TIMEOUT_S", 0.1)
+    intake = _StreamedNarration("r", logging.getLogger("test"))
+    for _ in range(12):  # 0.36 s of activity, well past the 0.1 s timeout, with no sentence ever completing
+        intake.append("word ")
+        await asyncio.sleep(0.03)
+        assert not intake.ended
+    assert await _drain(intake) == [("word " * 12).strip()]
+    assert intake.ended
+    intake.close()
