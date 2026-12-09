@@ -253,7 +253,7 @@ class PromptConfig(BaseModel):
     add: List[Union[str, Dict[str, Any]]] = Field(default_factory=list)
     customize: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     # FEAT-999: opt-in session userdata (validated by UserdataConfig.coerce).
-    userdata: Optional[Dict[str, Any]] = None
+    userdata: Optional[Union[bool, Dict[str, Any]]] = None
 
 
 class MCPLocalExposure(BaseModel):
