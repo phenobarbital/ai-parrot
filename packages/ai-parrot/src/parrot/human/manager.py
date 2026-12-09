@@ -1439,27 +1439,24 @@ class HumanInteractionManager:
         self._timeout_tasks[interaction.interaction_id] = timeout_task
 
         # 6. Dispatch to channel (may resolve the future synchronously
-        #    for CLI-style channels)
+        #    for CLI-style channels), then wait for resolution. Shielding the
+        #    future keeps caller cancellation from turning the local waiter
+        #    into a cancelled future before ``cancel_pending`` can resolve it.
         try:
             await self._dispatch_to_channel(interaction, channel)
-        except Exception:
-            timeout_task.cancel()
-            self._pending_futures.pop(interaction.interaction_id, None)
-            self._timeout_tasks.pop(interaction.interaction_id, None)
-            raise
-
-        # 7. Wait for resolution
-        try:
-            result: InteractionResult = await future
-            timeout_task.cancel()
+            result: InteractionResult = await asyncio.shield(future)
             return result
         except asyncio.CancelledError:
-            timeout_task.cancel()
-            return InteractionResult(
-                interaction_id=interaction.interaction_id,
-                status=InteractionStatus.CANCELLED,
-            )
+            await self.cancel_pending(interaction.interaction_id, reason="caller_cancelled")
+            stored = await self.get_result(interaction.interaction_id)
+            if stored is None:
+                raise RuntimeError(
+                    "Caller cancellation completed without a stored result for " f"{interaction.interaction_id}"
+                )
+            return stored
         finally:
+            if not timeout_task.done():
+                timeout_task.cancel()
             self._pending_futures.pop(interaction.interaction_id, None)
             self._timeout_tasks.pop(interaction.interaction_id, None)
 
@@ -3173,6 +3170,10 @@ class HumanInteractionManager:
 
         escalated = HumanInteraction(
             interaction_id=str(uuid4()),
+            correlation_id=interaction.correlation_id,
+            source_message_id=interaction.source_message_id,
+            source_message_received_at=interaction.source_message_received_at,
+            session_id=interaction.session_id,
             question=interaction.question,
             context=(
                 f"{interaction.context or ''}\n\n"
