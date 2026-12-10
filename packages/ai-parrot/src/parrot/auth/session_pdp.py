@@ -84,6 +84,8 @@ def check_access_fresh(
     Raises:
         Exception: Whatever ``check_access`` or ``invalidate_cache`` raised, after the cleanup.
     """
+    # shortcut: per-call invalidation drops the user's other cached decisions on every session,
+    # remove it when navigator-auth puts roles and assurance in its cache key.
     user = evaluator_cache_user(eval_ctx)
     _invalidate(evaluator, user)
     try:
@@ -141,6 +143,8 @@ def unmet_assurance_conditions(evaluator: Any, result: Any, eval_ctx: Any) -> tu
     matched = getattr(result, "matched_policy", None)
     if not getattr(result, "allowed", False) or not isinstance(matched, str) or not matched:
         return ()
+    # shortcut: post-check through the private ``_index``, with no fall-through to lower-priority
+    # policies; remove it when navigator-auth's engine evaluates ``conditions.context``.
     policies = [policy for policy in evaluator._index.all() if getattr(policy, "name", None) == matched]
     unmet: list[str] = []
     for key in ASSURANCE_CONDITION_KEYS:

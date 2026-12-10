@@ -104,7 +104,12 @@ of being blocked. Default is `fail_closed` when no covering policy sets
 
 `AbstractBot.session()` evaluates `agent:chat` on `agent:<bot.name>` against the shared PDP
 evaluator (`app["abac"]._evaluator`). By default the identity it evaluates is the **HTTP
-session's userinfo**: the check is exactly what it was before FEAT-975.
+session's userinfo**.
+
+Whichever identity is evaluated, the check is **fresh** (FEAT-1005): `check_access_fresh` drops the
+user's cached decisions right before and right after `check_access`, because navigator-auth's cache
+key has no roles; a user component of `""` clears the whole cache. An allow is then subject to the
+[assurance conditions](#assurance-conditions) of the winning policy.
 
 A host that has already authorized the caller itself (for example ReportBuilder, which decides
 per request who may edit) passes that decision instead:
@@ -129,9 +134,6 @@ else raises `TypeError` before any PDP lookup. When given and an evaluator is in
   when `ABAC_TENANT_TRUST_HEADERS` is on, an identity without its own pair lets the client pick
   the evaluated tenant through `X-Org-Id` / `X-Client-Id`; hosts that authorize on the server
   side should always put `org_id` / `client_id` in the identity's `metadata`;
-- the check is **fresh** on both branches (FEAT-1005): `check_access_fresh` drops the user's cached
-  decisions right before and right after `check_access`, because navigator-auth's cache key has no
-  roles; a user component of `""` clears the whole cache;
 - groups/programs/roles are validated first (`identity_eval_context`): a `str` where a collection is
   expected, a non-`str` element or a half/non-`int` tenant pair raises `TypeError`, which the explicit
   branch turns into a 401. `UserSession` itself refuses a `str`/`bytes` `roles`.

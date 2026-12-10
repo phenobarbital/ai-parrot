@@ -4,6 +4,7 @@ Harness: a real navigator-auth PDP + ``PolicyEvaluator`` installed by ``setup_pb
 ``tmp_path`` (only the audit log is replaced), a real ``BaseBot``, a real aiohttp request carrying the
 HTTP session the way ``navigator_session.get_session`` reads it, and real ``PermissionContext`` identities.
 """
+
 from __future__ import annotations
 
 import inspect
@@ -72,9 +73,7 @@ def pdp_app(tmp_path, monkeypatch) -> web.Application:
 
 def _request(app: web.Application, groups: Optional[list] = None, headers: Optional[dict] = None):
     request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app, headers=headers or {})
-    request[SESSION_OBJECT] = {
-        AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": list(groups or [])}
-    }
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": list(groups or [])}}
     return request
 
 
@@ -195,23 +194,29 @@ async def test_identity_type_checked(bot, monkeypatch, bad):
 def _bad_identities():
     return {
         "container-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": "rb_editors"})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": "rb_editors"})
+        ),
         "container-dict": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": {"rb_editors": 1}})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": {"rb_editors": 1}})
+        ),
         "element-int": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": ["rb_editors", 1]})),
-        "element-none": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": [None]})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": ["rb_editors", 1]})
+        ),
+        "element-none": PermissionContext(session=UserSession("42", "t", frozenset(), metadata={"groups": [None]})),
         "programs-container-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"programs": "p"})),
+            session=UserSession("42", "t", frozenset(), metadata={"programs": "p"})
+        ),
         "programs-element-int": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"programs": ["p", 1]})),
+            session=UserSession("42", "t", frozenset(), metadata={"programs": ["p", 1]})
+        ),
         "roles-element-int": PermissionContext(session=UserSession("42", "t", frozenset({1}), metadata={})),
         "tenant-half": PermissionContext(session=UserSession("42", "t", frozenset(), metadata={"org_id": 2})),
         "tenant-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"org_id": "2", "client_id": "2"})),
+            session=UserSession("42", "t", frozenset(), metadata={"org_id": "2", "client_id": "2"})
+        ),
         "tenant-bool": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"org_id": True, "client_id": 2})),
+            session=UserSession("42", "t", frozenset(), metadata={"org_id": True, "client_id": 2})
+        ),
     }
 
 
@@ -395,18 +400,20 @@ async def test_explicit_evaluator_error_cleans_up_same_user(bot, pdp_app, monkey
 
 
 def _tenant_deny(app: web.Application, org: int, client: int) -> None:
-    app["abac"]._evaluator.load_policies([
-        ResourcePolicy(
-            name=f"t{org}{client}_deny",
-            effect=PolicyEffect.DENY,
-            resources=["agent:alpha"],
-            actions=["agent:chat"],
-            subjects={"groups": ["rb_editors"]},
-            priority=10,
-            org_id=org,
-            client_id=client,
-        )
-    ])
+    app["abac"]._evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name=f"t{org}{client}_deny",
+                effect=PolicyEffect.DENY,
+                resources=["agent:alpha"],
+                actions=["agent:chat"],
+                subjects={"groups": ["rb_editors"]},
+                priority=10,
+                org_id=org,
+                client_id=client,
+            )
+        ]
+    )
 
 
 @pytest.mark.parametrize("pair", ["2-2", "3-3", "no-pair-default"])
