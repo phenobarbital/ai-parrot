@@ -207,9 +207,7 @@ def test_merge_operation_later_layer_replaces(tmp_path: Path) -> None:
     base_yaml = _write_yaml(
         tmp_path,
         "base.ontology.yaml",
-        _BASE_YAML.format(name="base")
-        + _GOVERNANCE_YAML
-        + """\
+        _BASE_YAML.format(name="base") + _GOVERNANCE_YAML + """\
     operations:
       get_employee:
         group: hr
@@ -274,9 +272,7 @@ def test_merge_rejects_unknown_group_or_entity() -> None:
 
     # dangling principal.entity.
     with pytest.raises(OntologyIntegrityError, match="principal.entity.*'Nope'"):
-        merger.merge_definitions(
-            [_layer("base", governance=_governance(principal=PrincipalDef(entity="Nope")))]
-        )
+        merger.merge_definitions([_layer("base", governance=_governance(principal=PrincipalDef(entity="Nope")))])
 
     # operation group missing from governance.groups.
     with pytest.raises(OntologyIntegrityError, match="'op'.*unknown group 'finance'"):
@@ -411,9 +407,7 @@ def test_merge_rejects_incompatible_shared_grants(tmp_path: Path) -> None:
     base_yaml = _write_yaml(
         tmp_path,
         "base.ontology.yaml",
-        _BASE_YAML.format(name="base")
-        + _GOVERNANCE_YAML
-        + """\
+        _BASE_YAML.format(name="base") + _GOVERNANCE_YAML + """\
     operations:
       op_one:
         group: hr

@@ -450,9 +450,7 @@ class OntologyMerger:
 
     # ── Operation merging (FEAT-1007 M1) ──
 
-    def _merge_operations(
-        self, result: dict[str, OperationDef], layer: dict[str, OperationDef], source: str
-    ) -> None:
+    def _merge_operations(self, result: dict[str, OperationDef], layer: dict[str, OperationDef], source: str) -> None:
         """Merge a layer's operations into ``result``.
 
         A later layer replaces an operation of the same name whole; no field-level merge.
@@ -574,9 +572,7 @@ class OntologyMerger:
             ("group_entity", governance.group_entity),
         ):
             if entity_name is not None and entity_name not in entity_names:
-                raise OntologyIntegrityError(
-                    f"governance.{label} references unknown entity '{entity_name}'"
-                )
+                raise OntologyIntegrityError(f"governance.{label} references unknown entity '{entity_name}'")
         if governance.principal is not None and governance.principal.entity not in entity_names:
             raise OntologyIntegrityError(
                 f"governance.principal.entity references unknown entity '{governance.principal.entity}'"
@@ -608,9 +604,7 @@ class OntologyMerger:
         grants_by_tool: dict[tuple[str, str], list[tuple[str, ToolGrant]]] = {}
         for operation_name, operation in merged.operations.items():
             for grant in operation.tools:
-                grants_by_tool.setdefault((grant.toolkit, grant.method), []).append(
-                    (operation_name, grant)
-                )
+                grants_by_tool.setdefault((grant.toolkit, grant.method), []).append((operation_name, grant))
         for (toolkit, method), grants in grants_by_tool.items():
             first_operation, first_grant = grants[0]
             first_signature = _grant_signature(first_grant)
