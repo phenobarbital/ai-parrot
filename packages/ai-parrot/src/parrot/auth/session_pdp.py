@@ -128,13 +128,26 @@ def _condition_met(key: str, expected: Any, actual: Any) -> bool:
 
 
 def _userinfo_entry(eval_ctx: Any, key: str) -> tuple[bool, Any]:
-    """``(present, value)`` of ``key`` in ``eval_ctx.userinfo`` (a mapping or an attribute object)."""
+    """``(present, value)`` of ``key`` in ``eval_ctx.userinfo``: a mapping key, else an attribute.
+
+    Never raises: a userinfo whose lookup fails counts as carrying an unusable value
+    (``(True, None)``), which satisfies no requirement. Raising here would fail open on the HTTP
+    branch of ``AbstractBot.session()``.
+    """
     userinfo = getattr(eval_ctx, "userinfo", None)
     if userinfo is None:
         return False, None
-    if isinstance(userinfo, Mapping):
-        return key in userinfo, userinfo.get(key)
-    return hasattr(userinfo, key), getattr(userinfo, key, None)
+    try:
+        if isinstance(userinfo, Mapping) and key in userinfo:
+            return True, userinfo[key]
+        # navigator-auth reads a non-``dict`` userinfo by attribute, so a mapping without the key
+        # is looked up that way too.
+        if hasattr(userinfo, key):
+            return True, getattr(userinfo, key)
+    except Exception:  # pylint: disable=broad-except
+        logger.debug("session userinfo lookup of %r failed: treated as unmet", key, exc_info=True)
+        return True, None
+    return False, None
 
 
 def _context_value(eval_ctx: Any, key: str) -> Any:

@@ -197,10 +197,12 @@ async def test_http_auth_method_condition(bot, tmp_path, monkeypatch):
         assert denied.value.reason == "Access denied to agent 'alpha'"
 
 
-async def test_http_amr_condition(bot, tmp_path, monkeypatch):
+async def test_http_amr_condition(bot, tmp_path, monkeypatch, caplog):
     """``amr`` lives only in the session userinfo; a matching method satisfies the policy."""
     app = _app(tmp_path, monkeypatch, ALLOW_AMR)
-    assert await _enter(bot, request=_session_request(app, amr=["pwd", "hwk"]), app=app) is True
+    with caplog.at_level(logging.WARNING, logger="parrot.bots.abstract"):
+        assert await _enter(bot, request=_session_request(app, amr=["pwd", "hwk"]), app=app) is True
+    assert "failing open" not in caplog.text  # allowed by the policy, not by an evaluator error
     for userinfo in ({"amr": ["pwd"]}, {"amr": "hwk"}, {}):
         with pytest.raises(web.HTTPUnauthorized) as denied:
             await _enter(bot, request=_session_request(app, **userinfo), app=app)
@@ -221,7 +223,12 @@ async def test_explicit_identity_never_satisfies_amr(bot, tmp_path, monkeypatch,
     app = _app(tmp_path, monkeypatch, ALLOW_AMR)
     request = _session_request(app, amr=["hwk"]) if with_request else None
     with pytest.raises(web.HTTPUnauthorized) as denied:
-        await _enter(bot, request=request, app=app, authorized_identity=_identity(groups=("staff",)))
+        await _enter(
+            bot,
+            request=request,
+            app=app,
+            authorized_identity=_identity(groups=("staff",), amr=["hwk"], mfa=True),
+        )
     assert denied.value.reason == "Access denied to agent 'alpha'"
 
 

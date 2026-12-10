@@ -314,6 +314,44 @@ def test_assurance_mfa_raw_userinfo_rules() -> None:
     assert unmet_assurance_conditions(evaluator, result, _ctx({"mfa": True})) == ("mfa",)
 
 
+class _AttrMapping(dict):
+    """A mapping that also exposes assurance values as attributes (not a plain ``dict`` lookup)."""
+
+    def __init__(self, **attrs: Any) -> None:
+        super().__init__(username="u")
+        self.__dict__.update(attrs)
+
+
+class _RaisingUserinfo:
+    """A userinfo object whose assurance accessors raise something other than AttributeError."""
+
+    @property
+    def amr(self) -> Any:
+        raise RuntimeError("session backend down")
+
+    mfa = amr
+
+
+def test_assurance_userinfo_lookup_fails_closed() -> None:
+    result = _allowed("p")
+    evaluator_mfa = _evaluator_with(_policy("p", mfa=True))
+    evaluator_amr = _evaluator_with(_policy("p", amr="hwk"))
+    # a mapping without the key but with the attribute: the attribute is the raw value
+    assert unmet_assurance_conditions(
+        evaluator_mfa, result, SimpleNamespace(mfa=True, userinfo=_AttrMapping(mfa="false"))
+    ) == ("mfa",)
+    assert (
+        unmet_assurance_conditions(evaluator_mfa, result, SimpleNamespace(mfa=True, userinfo=_AttrMapping(mfa=True)))
+        == ()
+    )
+    assert unmet_assurance_conditions(evaluator_amr, result, _ctx(_AttrMapping(amr=["hwk"]))) == ()
+    # an accessor that raises is reported unmet; it never propagates (that would fail open over HTTP)
+    assert unmet_assurance_conditions(evaluator_amr, result, _ctx(_RaisingUserinfo())) == ("amr",)
+    assert unmet_assurance_conditions(
+        evaluator_mfa, result, SimpleNamespace(mfa=True, userinfo=_RaisingUserinfo())
+    ) == ("mfa",)
+
+
 def test_shortcut_markers_present() -> None:
     """Spec section 7 declares two shortcuts; each implementation site carries its marker."""
     import inspect  # noqa: PLC0415
