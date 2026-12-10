@@ -585,19 +585,20 @@ A source with `kind: "host_endpoint"` is fetched by the renderer from the **host
 QuerySource and not through parrot-server. What a renderer must implement (reference implementation:
 `ui/src/lib/components/agents/canvas/a2ui/linked/`):
 
-- **`hosts` map, from the embedding application only.** `Record<hostId, {baseUrl, headers: () => HeadersInit}>`
+- **`hosts` map, from the embedding application only.** `Record<hostId, {baseUrl, headers: () => HeadersInit, allowedPrefixes: readonly string[]}>`
   (`A2UISurface` prop `hosts`, forwarded to `createLinkedLane`). Never read it from the envelope or from global
   config. Look a source's `host` (default `default`) up as an **own key** only (`constructor` / `__proto__` must not
-  resolve); ignore a `baseUrl` that is not absolute `https:` (or `http:` on `localhost`).
+  resolve); ignore a `baseUrl` that is not absolute `https:` (or `http:` on `localhost`). A host without a usable `allowedPrefixes` is treated as not configured: its sources stay on their snapshot and a `console.warn` names the host id. Replacing the `hosts` object recreates the lane; in-place mutation is not observed. On replacement, put every key of `staticSourceKeys(sources)` back to its envelope snapshot and ignore late replies from the old lane.
 - **Check before any credential is obtained.** In this order, and before `headers()` is called: the `endpoint`
-  passes the allow-list (`isSafeHostEndpoint`, the TS twin of the Python rule); the URL is built with the URL parser
+  passes the allow-list (`isSafeHostEndpoint`, the TS twin of the Python rule); the endpoint is admitted by the host's
+  `allowedPrefixes` (equal to an entry or under `entry + '/'`); the URL is built with the URL parser
   (`new URL(basePath + endpoint, base.origin)`, never string concatenation); its origin equals the base origin and
   its pathname equals exactly `basePath + endpoint`. Any failure reports `error`, keeps the rows, sends nothing.
 - **Request.** `POST` with `redirect: 'error'`, body `{"params": {…}}` plus `"refresh": true` only on a manual
   refresh; `params` carries only the overrides accepted by `setParam` (declared, unlocked, `editable !== false`).
   Do not read a response whose `res.url` has another origin.
 - **Response.** 200 `{"rows": […]}`; 204 → no rows; 404 → `unavailable` ("never denied"); anything else → `error`
-  with the previous rows kept. Then apply `transform.ops` / `transform.ref` exactly as for a slug source; a
+  with the previous rows kept. At most 5000 rows are kept (the first ones); beyond that the renderer warns. Then apply `transform.ops` / `transform.ref` exactly as for a slug source; a
   `derived` view may use a host source as its parent.
 - **Snapshot-only subgraph.** A host source whose host is not configured, and every source depending on it
   (transitively, through `from`, `join.with`, `union.sources`), is never scheduled, fetched or computed: it reports
@@ -606,6 +607,13 @@ QuerySource and not through parrot-server. What a renderer must implement (refer
 - **Server refresh never overwrites static keys.** When merging a `/refresh` response over the visible data model,
   skip every key of `staticSourceKeys(sources)`: the server returns their stored snapshot untouched. A static source
   on snapshot shows "live data is not available in this view", not "save the surface" (saving never enables a host).
+
+**Host endpoints must be read-only and POST-safe** (idempotent, no side effects), because every viewer POSTs to them on open and on each refresh.
+
+**Upgrade note for FEAT-972 embedders:** `allowedPrefixes` is required since FEAT-1004. It is a non-empty array of
+endpoint paths matched at a segment boundary (`/reports` admits `/reports/42/sources/sales/data`, not `/reportsX/1`).
+A TypeScript embedder gets a compile error until it adds the list; a JavaScript embedder's host sources fall back to
+their snapshots.
 
 Worked example: `ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json`
 (a slug source, a host source and a view derived from it); the endpoint accept/reject list lives in

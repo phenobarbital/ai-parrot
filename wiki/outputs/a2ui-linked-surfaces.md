@@ -81,9 +81,17 @@ API (for example a report builder's entity sources): the renderer POSTs to the h
 credentials, and ai-parrot never sees the request.
 
 **`host` is an identifier, never an address.** It matches `^[a-z][a-z0-9_-]{0,63}$` and defaults to `default`.
-The renderer holds a map from identifier to `{baseUrl, headers}` supplied by the embedding application (the
+The renderer holds a map from identifier to `{baseUrl, headers, allowedPrefixes}` supplied by the embedding application (the
 `hosts` prop of `A2UISurface` / `hosts` option of `createLinkedLane`) — never taken from the envelope. A source
 whose host is not configured keeps its snapshot and is never fetched.
+
+**`allowedPrefixes` is a fail-closed allow-list (FEAT-1004).** It is a non-empty array whose every entry passes the endpoint regex. An endpoint is admitted when it equals an entry or starts with `entry + '/'`. A host whose list is missing, empty or malformed is treated as not configured: its sources stay on their snapshot and a `console.warn` names the host id. An endpoint outside the list reports `error`, keeps rows and sends nothing.
+
+**Host endpoints must be read-only and POST-safe** (idempotent, no side effects), because every viewer POSTs to them on open and on each refresh.
+
+**Upgrade note for FEAT-972 embedders:** `allowedPrefixes` is now required. A TypeScript compile error flags it, and JavaScript callers fall back to snapshots until they add it.
+
+**Replacing the `hosts` prop recreates the lane**, refetching every source; in-place mutation is not observed. Pass a stable object. Host-fed rows return to the saved snapshot until the new lane fetches them, so removing a host never leaves its data on screen.
 
 **`endpoint` is a path, never an address.** It must match
 `^(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$` — an allow-list identical in Python (`HostDataSource`) and
@@ -101,7 +109,7 @@ Wire contract of the host endpoint:
 | Request | `POST <hostBaseUrl><endpoint>`, JSON `{"params": {…}, "refresh": true?}` — `refresh` only on a manual refresh |
 | `params` | current overrides of parameters declared in `params`, not `locked` and not `editable: false` (defaults and locked values are the host's to apply) |
 | Auth | the headers from the renderer's host configuration |
-| 200 | `{"rows": [ … ]}`; other keys are ignored |
+| 200 | `{"rows": [ … ]}`; other keys are ignored. At most 5000 rows are kept (the first ones); beyond that the renderer warns. |
 | 204 | zero rows |
 | 404 | "unavailable", never "denied" |
 | other | the source reports `error` and keeps its last rows |

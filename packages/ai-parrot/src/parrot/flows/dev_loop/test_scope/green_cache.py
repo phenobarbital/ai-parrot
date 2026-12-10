@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -33,6 +34,10 @@ CACHE_SCHEMA: int = 1
 SELECTOR_VERSION: str = "feat-699.1"
 
 _GREEN_STATUSES = frozenset({"passed", "skipped"})
+#: A test that drives a JS toolchain: it imports the repo's ``_vitest`` helper or resolves node/pnpm/npx.
+_JS_TOOLCHAIN_RE = re.compile(
+    r"""^\s*from\s+[\w.]*_vitest\s+import\b|\bwhich\(\s*["'](?:node|pnpm|npx)["']\s*\)""", re.MULTILINE
+)
 
 
 def cache_namespace(*, feature_id: str, base_ref: str, contract_digest: str) -> str:
@@ -89,11 +94,19 @@ def _module_paths(worktree: Path, module: str) -> list[str]:
     return found
 
 
+def _runs_js_toolchain(path: Path) -> bool:
+    """True when the test's outcome depends on JS/TS sources the manifest cannot see; unreadable counts too."""
+    try:
+        return _JS_TOOLCHAIN_RE.search(path.read_text(encoding="utf-8")) is not None
+    except (OSError, UnicodeDecodeError):
+        return True
+
+
 def _manifest(
     worktree: Path, target: str, marker_expression: str, imports: Mapping[str, list[str]]
 ) -> dict[str, str] | None:
     file_path = _file_part(target)
-    if not file_path.endswith(".py"):
+    if not file_path.endswith(".py") or _runs_js_toolchain(worktree / file_path):
         return None
     manifest: dict[str, str] = {}
 

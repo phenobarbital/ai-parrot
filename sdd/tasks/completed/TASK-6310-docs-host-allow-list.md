@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1004 — Linked host-fetch hardening (allow-list, row cap, reactive hosts)
 **Spec**: `sdd/specs/linked-fetch-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6307, TASK-6308, TASK-6309
@@ -178,10 +178,16 @@ Documentation only — no tests.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6310
+- Feature: linked-fetch-tech-debt
+- Implementation SHA: 6b44bbd159acfb1dc6f17182d32b61ac4133be89
+- Closed at (UTC): 2026-12-10T00:37:32+00:00
+- Fix commits: 6b44bbd159acfb1dc6f17182d32b61ac4133be89
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:0f1745e6a48128c6bc1feedb (upgrade note missing from the renderer guide; fixed in 6b44bbd159) |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 66.9s · Tokens: 523688/2516 |

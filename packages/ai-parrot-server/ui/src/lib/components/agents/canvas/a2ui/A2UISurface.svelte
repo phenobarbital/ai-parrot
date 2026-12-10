@@ -44,7 +44,8 @@
 		persistedSurfaceId?: string;
 		transformsBase?: string;
 		shareToken?: string;
-		/** FEAT-972: host-served source endpoints — supplied by the embedding application only (never the envelope). */
+		/** FEAT-972 / FEAT-1004: host-served source endpoints — supplied by the embedding application only (never the
+		 *  envelope). Replacing the object recreates the linked lane; mutating it in place is not observed. */
 		hosts?: Record<string, HostConfig>;
 	} = $props();
 
@@ -141,24 +142,41 @@
 	};
 	setContext(WIRE_INDEX_CONTEXT, wireIndex);
 
+	// The `hosts` object the current lane was built with (plain variable: never a dependency).
+	let laneHosts = untrack(() => hosts);
+
 	$effect(() => {
-		// `sources` is the ONLY tracked dependency: `start()` may call `onUpdate` synchronously, which
-		// reads and writes `statuses` / `baseDataModel` — tracking those would re-run this effect forever
-		// (effect_update_depth_exceeded).
+		// `sources` and `hosts` are the ONLY tracked dependencies (FEAT-1004: a replaced `hosts` object recreates the
+		// lane): `start()` may call `onUpdate` synchronously, which reads and writes `statuses` / `baseDataModel` —
+		// tracking those would re-run this effect forever (effect_update_depth_exceeded).
 		const resolved = sources;
+		const resolvedHosts = hosts;
 		return untrack(() => {
+			if (resolvedHosts !== laneHosts) {
+				laneHosts = resolvedHosts;
+				// Rows fetched with the previous configuration must not outlive it (a removed host, a tenant
+				// switch): host-fed keys go back to the envelope's snapshot until the new lane reports.
+				const snapshot = structuredClone(envelope.createSurface.dataModel ?? {}) as Record<string, unknown>;
+				const reset = { ...baseDataModel };
+				for (const key of staticKeys) reset[key] = snapshot[key];
+				baseDataModel = reset;
+			}
 			if (!resolved) {
 				lane = undefined;
 				statuses = {};
 				return undefined;
 			}
+			// `stop()` only halts the schedulers: a fetch already in flight still reports, and must not overwrite the
+			// rows of the lane that replaced this one (FEAT-1004).
+			let disposed = false;
 			const created = createLinkedLane(resolved, {
 				baseUrl: querySourceBaseUrl,
 				headers: querySourceHeaders,
 				transformsBase: transformsBase ?? `${config.apiBaseUrl}/static/a2ui/transforms`,
 				surface: { baseUrl: config.apiBaseUrl, surfaceId: persistedSurfaceId, shareToken, headers: getAuthHeaders },
-				hosts,
+				hosts: resolvedHosts,
 				onUpdate: (u: SourceUpdate) => {
+					if (disposed) return;
 					if (u.rows !== null) {
 						// S9/AC16: a source's rows always land as `dataModel[key] = {rows: [...]}` — the whole
 						// value is replaced, mirroring the Python executor's `data_model_patch` exactly.
@@ -170,6 +188,7 @@
 			lane = created;
 			created.start();
 			return () => {
+				disposed = true;
 				created.stop();
 				if (lane === created) lane = undefined;
 			};

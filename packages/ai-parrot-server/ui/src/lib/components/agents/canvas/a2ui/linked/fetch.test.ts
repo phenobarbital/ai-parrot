@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_MAX_FETCH_ROWS,
   FrameSelectionError,
   fetchHostSource,
   fetchSource,
   fetchSourceData,
   HostEndpointRejected,
+  isHostAllowList,
   SourceUnavailable,
 } from './fetch';
 import { deriveConditions } from './conditions';
@@ -276,14 +278,15 @@ describe('fetchHostSource', () => {
   const hostSource = (endpoint: unknown = '/reports/42/sources/sales/data'): HostDataSource =>
     ({ kind: 'host_endpoint', name: 'entity:sales', endpoint, target: '/sales/rows' }) as HostDataSource;
   const BASE = 'https://trusted.example/api';
+  const ALLOW = ['/reports'];
 
   it('encoded traversal never reaches fetch', async () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     const headers = vi.fn(() => ({ Authorization: 'Bearer t' }));
     for (const endpoint of ['/.%2e%2fadmin', '/%2e%2e/admin', '/a%2f..%2fadmin', '/%252e%252e/admin']) {
-      await expect(fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
-        HostEndpointRejected,
-      );
+      await expect(
+        fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW }),
+      ).rejects.toBeInstanceOf(HostEndpointRejected);
     }
     expect(spy).not.toHaveBeenCalled();
     expect(headers).not.toHaveBeenCalled();
@@ -300,9 +303,9 @@ describe('fetchHostSource', () => {
     try {
       const spy = vi.spyOn(globalThis, 'fetch');
       const headers = vi.fn(() => ({}));
-      await expect(fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
-        HostEndpointRejected,
-      );
+      await expect(
+        fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW }),
+      ).rejects.toBeInstanceOf(HostEndpointRejected);
       expect(spy).not.toHaveBeenCalled();
       expect(headers).not.toHaveBeenCalled();
     } finally {
@@ -314,9 +317,9 @@ describe('fetchHostSource', () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     const headers = vi.fn(() => ({ Authorization: 'Bearer t' }));
     for (const endpoint of [...HOST_REJECT, '.attacker.example/collect', '@evil.example/x', 7, null]) {
-      await expect(fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers })).rejects.toBeInstanceOf(
-        HostEndpointRejected,
-      );
+      await expect(
+        fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW }),
+      ).rejects.toBeInstanceOf(HostEndpointRejected);
     }
     expect(spy).not.toHaveBeenCalled();
     expect(headers).not.toHaveBeenCalled();
@@ -328,7 +331,7 @@ describe('fetchHostSource', () => {
     const json = vi.spyOn(res, 'json');
     const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(res);
     await expect(
-      fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}) }),
+      fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}), allowedPrefixes: ALLOW }),
     ).rejects.toBeInstanceOf(HostEndpointRejected);
     expect(json).not.toHaveBeenCalled();
     const [url, init] = spy.mock.calls[0] as [URL, RequestInit];
@@ -338,30 +341,112 @@ describe('fetchHostSource', () => {
 
   it('a Headers instance or pairs array still authenticates the host request', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rows: [] })));
-    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => new Headers({ Authorization: 'Bearer h' }) });
-    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => [['Authorization', 'Bearer p']] });
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => new Headers({ Authorization: 'Bearer h' }), allowedPrefixes: ALLOW });
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => [['Authorization', 'Bearer p']], allowedPrefixes: ALLOW });
     const sent = spy.mock.calls.map((c) => new Headers((c as [URL, RequestInit])[1].headers).get('authorization'));
     expect(sent).toEqual(['Bearer h', 'Bearer p']);
   });
 
   it('fetchHostSource posts params only', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rows: [{ a: 1 }] })));
-    const rows = await fetchHostSource(hostSource(), { region: 'EU' }, { baseUrl: `${BASE}/`, headers: () => ({ Authorization: 'Bearer t' }) });
+    const rows = await fetchHostSource(hostSource(), { region: 'EU' }, { baseUrl: `${BASE}/`, headers: () => ({ Authorization: 'Bearer t' }), allowedPrefixes: ALLOW });
     expect(rows).toEqual([{ a: 1 }]);
     const [url, init] = spy.mock.calls[0] as [URL, RequestInit];
     expect(url.href).toBe('https://trusted.example/api/reports/42/sources/sales/data');
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer t' });
     expect(JSON.parse(init.body as string)).toEqual({ params: { region: 'EU' } });
-    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}), refresh: true });
+    await fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers: () => ({}), allowedPrefixes: ALLOW, refresh: true });
     expect(JSON.parse((spy.mock.calls[1] as [URL, RequestInit])[1].body as string)).toEqual({ params: {}, refresh: true });
   });
 
   it('fetchHostSource 204 and 404', async () => {
-    const opts = { baseUrl: BASE, headers: () => ({}) };
+    const opts = { baseUrl: BASE, headers: () => ({}), allowedPrefixes: ALLOW };
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 204 }));
     expect(await fetchHostSource(hostSource(), {}, opts)).toEqual([]);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 }));
     await expect(fetchHostSource(hostSource(), {}, opts)).rejects.toBeInstanceOf(SourceUnavailable);
+  });
+
+  it('caps host rows at DEFAULT_MAX_FETCH_ROWS', async () => {
+    const rows = Array.from({ length: DEFAULT_MAX_FETCH_ROWS + 1 }, (_, i) => ({ i }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ rows })));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchHostSource(hostSource(), {}, {
+      baseUrl: BASE,
+      headers: () => ({}),
+      allowedPrefixes: ALLOW,
+    });
+    expect(result).toHaveLength(DEFAULT_MAX_FETCH_ROWS);
+    expect(result[0]).toEqual({ i: 0 });
+    expect(result[DEFAULT_MAX_FETCH_ROWS - 1]).toEqual({ i: DEFAULT_MAX_FETCH_ROWS - 1 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = warn.mock.calls[0][0] as string;
+    expect(message).toContain('entity:sales');
+    expect(message).toContain(String(DEFAULT_MAX_FETCH_ROWS + 1));
+    expect(message).toContain(String(DEFAULT_MAX_FETCH_ROWS));
+  });
+
+  it('host rows at or under the cap are untouched', async () => {
+    const rows = Array.from({ length: DEFAULT_MAX_FETCH_ROWS }, (_, i) => ({ i }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ rows })));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchHostSource(hostSource(), {}, {
+      baseUrl: BASE,
+      headers: () => ({}),
+      allowedPrefixes: ALLOW,
+    });
+    expect(result).toEqual(rows);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('an endpoint outside allowedPrefixes never reaches headers() or fetch', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const headers = vi.fn(() => ({ Authorization: 'Bearer t' }));
+    await expect(
+      fetchHostSource(hostSource('/orders/1/cancel'), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW }),
+    ).rejects.toBeInstanceOf(HostEndpointRejected);
+    expect(spy).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('allowedPrefixes matches at a segment boundary', async () => {
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(JSON.stringify({ rows: [] })));
+    const headers = vi.fn(() => ({}));
+    for (const endpoint of ['/reports', '/reports/42/sources/sales/data']) {
+      await fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW });
+    }
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockClear();
+    headers.mockClear();
+    for (const endpoint of ['/reportsX/1', '/report']) {
+      await expect(
+        fetchHostSource(hostSource(endpoint), {}, { baseUrl: BASE, headers, allowedPrefixes: ALLOW }),
+      ).rejects.toBeInstanceOf(HostEndpointRejected);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('an unusable allowedPrefixes admits nothing', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const headers = vi.fn(() => ({}));
+    for (const allowedPrefixes of [undefined, '/reports', [], ['/'], ['reports'], ['/a/../b'], ['/%2e']]) {
+      await expect(
+        fetchHostSource(hostSource(), {}, { baseUrl: BASE, headers, allowedPrefixes: allowedPrefixes as never }),
+      ).rejects.toBeInstanceOf(HostEndpointRejected);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('isHostAllowList', () => {
+    expect(isHostAllowList(['/reports'])).toBe(true);
+    expect(isHostAllowList(['/a', '/b/c'])).toBe(true);
+    for (const value of [undefined, '/reports', [], ['/'], ['reports'], ['/a/../b'], ['/%2e']]) {
+      expect(isHostAllowList(value)).toBe(false);
+    }
   });
 });

@@ -57,6 +57,23 @@ def test_second_run_is_cached(git_repo):
     assert any("green cache: skipped 1" in n for n in again.notes)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ._vitest import run_vitest\n\ndef test_ui():\n    run_vitest('src/a.test.ts')\n",
+        "import shutil\n\ndef test_js():\n    shutil.which('node')\n",
+        'import shutil\n\ndef test_js():\n    shutil.which("pnpm")\n',
+    ],
+)
+def test_targets_running_a_js_toolchain_are_never_cached(git_repo, source):
+    """Their outcome depends on JS/TS sources the manifest cannot see (issue:1043e31925da)."""
+    (git_repo / TEST).write_text(source)
+    _green(git_repo, _plan(git_repo, TEST))
+    again = gc.filter_cached(git_repo, _plan(git_repo, TEST), namespace=NS)
+    assert again.cached == ()
+    assert any(TEST in a for inv in again.invocations for a in inv.argv)
+
+
 def test_non_pytest_targets_pass_through_and_are_not_recorded(git_repo):
     target = TestTarget(path="src/example.test.ts", distribution="ui", reason="declared", runner="vitest")
     plan = ScopePlan(
