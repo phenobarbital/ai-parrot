@@ -14,6 +14,7 @@ docs:
     - parrot.knowledge.ontology.selection
     - parrot.knowledge.ontology.executor
     - parrot.knowledge.ontology.principal
+    - parrot.knowledge.ontology.seed
 ---
 
 # Feature Specification: OntologyAgent declarativo
@@ -66,6 +67,8 @@ Construir un segundo agente ontológico gobernado hoy significa copiar ese códi
   sirve de prueba de regresión.
 - G6: Los componentes nuevos hablan solo con los contratos `GraphDocumentStore` y
   `OntologyTraversalStore`; ninguno importa un backend concreto.
+- G7: Un agente siembra su grafo desde un fichero de seed validado contra la ontología, sin código
+  de siembra propio.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -75,8 +78,9 @@ Construir un segundo agente ontológico gobernado hoy significa copiar ese códi
 - Cambiar el pipeline no gobernado de `OntologyRAGMixin.ontology_process` (intent resolver,
   extracción de entidades, cadena de degradación, caché).
 - Operaciones de escritura: todas las operaciones siguen siendo de solo lectura.
-- Deferred: cargador de seed del grafo en core — `bootstrap.py` del ejemplo sigue sembrando el
-  grafo; se justificaría con un segundo agente que siembre desde ficheros.
+- Deferred: recrear una base de datos sembrada con otra revisión — borrar el fichero del tenant es
+  propio de SQLite y se queda en el ejemplo; lo justificaría una operación `drop_tenant` en el
+  contrato del store.
 - Deferred: lenguaje de restricciones general — solo entran `max_period_days` y `allowed_from`;
   una tercera restricción que no sea expresable con ellas lo justificaría.
 - Deferred: más de tres pasos por operación — el límite de FEAT-998 se conserva.
@@ -85,7 +89,7 @@ Construir un segundo agente ontológico gobernado hoy significa copiar ese códi
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:264c64dd73edcaa7a515586cbec35b74372174b11ae53277fee5af9423851278 evaluation_digest=sha256:b51433737729b273e8cbe6b9a79177b6ca990bf246f83fc6206fc274eebbb740 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce evaluation_digest=sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -289,10 +293,11 @@ class CompanyOntologyAgent(OntologyAgent):
 | M5: Policy executor | R7 | `AuthorizationChecker.check` — `authorization.py:91`; `ToolCallDispatcher.dispatch` — `tool_dispatcher.py:280`; `ToolManager.add_tool` / `cleanup_toolkits` — `packages/ai-parrot/src/parrot/tools/manager.py:931`, `:3184`; `SkillFileToolkit.load_skill` — `packages/ai-parrot/src/parrot/skills/tools.py:477`. Does NOT Exist `PolicyExecutor` (query: `git grep -n "class PolicyExecutor" origin/dev -- packages agents`) | G2, G6, AC10–AC13 | 1 model, 1 class, 2 type aliases | ~240 |
 | M6: Mixin entry | R6 | `OntologyRAGMixin.ontology_process` — `mixin.py:168`, merge line `mixin.py:207` | G4, AC14, AC15 | 1 attribute, 1 method, 1 changed line | ~60 |
 | M7: OntologyAgent | R7 | `IntentRouterMixin` hooks — `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py:514`, `:568`, `:1258`; `BasicAgent` — `packages/ai-parrot/src/parrot/bots/agent.py:63`; `TenantOntologyManager` — `tenant.py:29`; `create_ontology_graph_store` — `contracts.py:187`; `extra_rag_rules` — `packages/ai-parrot/src/parrot/bots/abstract.py:1966`. Does NOT Exist `OntologyAgent` (query: `git grep -n -E "class OntologyAgent\b" origin/dev -- packages agents`) | G2, G3, AC16–AC19 | 1 class | ~230 |
-| M8: Example migration | R2 | M1–M7 of this spec | G5, AC20–AC22 | YAML sections, agent subclass, normalizers + toolkit factories kept from the example | net −1,300 |
+| M8: Example migration | R2 | M1–M7 and M10 of this spec | G5, AC20–AC22 | YAML sections, agent subclass, normalizers + toolkit factories kept from the example | net −1,300 |
 | M9: Documentation | R7 | `wiki/bots/agents/ontology-agent.md` (existing page) | AC23 | 1 new page, 1 updated page | docs |
+| M10: Graph seed loader | R7 | `GraphDocumentStore.initialize_tenant` / `ensure_collection` / `upsert_nodes` / `create_edges` / `get_document` / `upsert_document` — verified: `contracts.py:35`, `:39`, `:43`, `:53`, `:65`, `:69`. Does NOT Exist `GraphSeedLoader` (query: `git grep -n -E "class GraphSeedLoader\|def load_graph_seed" origin/dev -- packages agents`) | G7, AC25–AC28 | 1 exception, 1 class | ~160 |
 
-Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 1 · new 7 · deferred 3 · est. new LOC ~1,200 (core), example net −1,300
+Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 1 · new 8 · deferred 3 · est. new LOC ~1,360 (core), example net −1,450
 
 #### Delegation-eligible modules
 
@@ -307,6 +312,7 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | M7 | no | — | MRO and lifecycle interplay with `IntentRouterMixin` / `BasicAgent` |
 | M8 | no | — | behaviour-preserving migration needs judgement on each ported test |
 | M9 | yes | page list in §10 | — |
+| M10 | yes | seed layout, validation list and marker protocol in the skeleton docstrings | — |
 
 ### Module 1: Operation schema
 - **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/schema.py`, `merger.py`
@@ -592,7 +598,7 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 ### Module 7: OntologyAgent
 - **Path**: `packages/ai-parrot/src/parrot/bots/ontology.py`
 - **Responsibility**: the agent class that wires M1–M6 into the router and the bot lifecycle.
-- **Depends on**: M1–M6
+- **Depends on**: M1–M6, M10
 - **Interface Skeleton**:
   ```python
   # bots/ontology.py  (new)
@@ -633,8 +639,12 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
           (verified: intent_router.py:169). Raises ValueError when the merged ontology has no
           governance or no operations."""
 
+      seed_file: str | None = None
+      """Seed file name under ontology_dir; None seeds nothing."""
+
       async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
-          """Hook called once before the catalog is built. Default does nothing."""
+          """Called once before the catalog is built. Runs GraphSeedLoader (M10) on seed_file
+          when it is set; StaleSeedError propagates."""
 
       def _get_permission_context(self) -> dict[str, Any]:
           """principal_from_ambient() without the login mapping."""
@@ -672,7 +682,8 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
   # agents/ontology_agent.py  (rewritten)
   @register_agent(name="ontology-agent")
   class CompanyOntologyAgent(OntologyAgent):
-      """Keeps: env-driven CompanyAgentConfig, seed_graph → bootstrap_company_graph,
+      """Keeps: env-driven CompanyAgentConfig, seed_file = 'company.seed.json', a seed_graph
+      override that recreates a stale demo database and retries,
       _is_ontology_enabled → True, demo principal_aliases from COMPANY_DEMO_PRINCIPALS."""
 
   # agents/ontology_agent_support/policy.py  (modifies; CompanyPolicyExecutor and its contract tables are removed)
@@ -687,12 +698,56 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
   - Seed: policies drop `steps`, `chapter`, `dataset_names`, `projects` in favour of `scope`
     (`projects`, `datasets`); seed `revision` is bumped.
   - `models.py` keeps `CompanyAgentConfig` only. `policy.py` keeps only the two functions above. `bootstrap.py` drops
-    `_SKILL_METHODS`, `_ALLOWED_METHODS` and `_validate_step_parameters`.
+    `_SKILL_METHODS`, `_ALLOWED_METHODS`, `_validate_step_parameters`, the seed models, `_validate_seed`
+    and `_seed_company_graph`; it keeps the finance fixture validation, `configure_finance_datasets`
+    and the SQLite stale-database removal, and passes its finance/skill digest to the loader as
+    `extra_checksum`.
 
 ### Module 9: Documentation
 - **Path**: `wiki/knowledge/ontology-governed-operations.md`, `wiki/bots/agents/ontology-agent.md`
 - **Responsibility**: document the YAML sections, the request cycle and how to build an agent.
 - **Depends on**: M7, M8
+
+### Module 10: Graph seed loader
+- **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/seed.py`
+- **Responsibility**: validate a seed file against the merged ontology and write it to the graph idempotently.
+- **Depends on**: M1, M3
+- **Interface Skeleton**:
+  ```python
+  # seed.py  (new)
+  class StaleSeedError(ValueError):
+      """The tenant graph was seeded from another revision or checksum."""
+
+  class GraphSeedLoader:
+      def __init__(self, documents: GraphDocumentStore, tenant_ctx: TenantContext) -> None: ...
+      # GraphDocumentStore verified: contracts.py:31
+
+      async def load(self, seed_path: Path, *, extra_checksum: str | None = None) -> bool:
+          """Seed the tenant graph; return False when this seed was already published.
+
+          Seed layout (JSON object): `revision` (int >= 1), `relations` (edge collection ->
+          list of {_from, _to, ...}), and every other key a node collection -> list of
+          documents. Read off the event loop.
+
+          Validation, all before the first write, each failure a ValueError:
+          - every node key is the `collection` of a declared entity, every relations key the
+            `edge_collection` of a declared relation;
+          - each document has its entity's key_field, unique within the collection, and
+            every property declared `required`;
+          - each edge endpoint `<collection>/<key>` names a seeded document of the
+            relation's from/to entity;
+          - when governance is set, each document of the policy entity validates as
+            GraphPolicy and its operation_id is a declared operation, unique in the seed.
+
+          Protocol: checksum = sha256 over canonical seed JSON, the merged ontology (without
+          layers and merge_timestamp) and extra_checksum. A state document in collection
+          `bootstrap_state`, key `seed`, holds {revision, checksum, ready}. Same revision and
+          checksum with ready=True → return False. Different revision or checksum →
+          StaleSeedError, nothing written. Otherwise write ready=False, ensure every entity
+          and relation collection, upsert nodes by key_field, create edges, then write
+          ready=True last.
+          """
+  ```
 
 ---
 
@@ -729,6 +784,11 @@ Totals: 9 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | `test_agent_denies_without_principal_or_tenant` | M7 | both denials |
 | `test_agent_governed_only_routing` | M7 | single strategy, fixed fallback text |
 | `test_agent_configure_requires_governance` | M7 | `ValueError` |
+| `test_seed_rejects_unknown_collection_and_dangling_edge` | M10 | one case per validation rule; store receives no write |
+| `test_seed_rejects_policy_for_undeclared_operation` | M10 | governance cross-check |
+| `test_seed_is_idempotent` | M10 | second `load` returns False and writes nothing |
+| `test_seed_stale_revision_or_checksum_raises` | M10 | `StaleSeedError` for each; `extra_checksum` change counts |
+| `test_seed_interrupted_run_resumes` | M10 | `ready=False` marker with same checksum seeds again |
 
 ### Integration Tests
 | Test | Description |
@@ -746,6 +806,7 @@ tests:
 - packages/ai-parrot/tests/knowledge/ontology/test_operation_selection.py
 - packages/ai-parrot/tests/knowledge/ontology/test_policy_executor.py
 - packages/ai-parrot/tests/knowledge/ontology/test_mixin_run_operation.py
+- packages/ai-parrot/tests/knowledge/ontology/test_graph_seed.py
 - packages/ai-parrot/tests/bots/test_ontology_agent.py
 - packages/ai-parrot/tests/bots/test_ontology_company_agent.py
 - packages/ai-parrot/tests/bots/test_ontology_company_policy.py
@@ -789,12 +850,16 @@ def bound_principal():
 - [ ] AC16: `OntologyAgent` denies when no principal is bound or tenants differ.
 - [ ] AC17: no `OntologyAgent` outcome carries a vector-sourced context.
 - [ ] AC18: with `governed_only`, the router offers only `GRAPH_PAGEINDEX` and the fallback prompt is the fixed text.
-- [ ] AC19: no module under `parrot/knowledge/ontology/` created by this spec, nor `parrot/bots/ontology.py`, imports `sqlite_store` or `graph_store`.
+- [ ] AC19: no module under `parrot/knowledge/ontology/` created by this spec (M10's `seed.py` included), nor `parrot/bots/ontology.py`, imports `sqlite_store` or `graph_store`.
 - [ ] AC20: the 28 behaviours covered by the two existing example test files pass on the migrated example (assertions on the `company-capabilities` / `company-identity` source labels move to `ontology-*`).
 - [ ] AC21: `agents/ontology_agent.py` has at most 90 lines; `agents/ontology_agent_support/policy.py` defines no `CompanyPolicyExecutor`, `_OPERATION_CONTRACTS` or `_ARGUMENT_CONTRACTS`; the string `__company_op_` appears nowhere in the repository.
 - [ ] AC22: each operation's argument names, steps and parameter templates appear in exactly one file (`company.ontology.yaml`).
 - [ ] AC23: documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] AC24: `ruff check` passes on every touched file.
+- [ ] AC25: `GraphSeedLoader.load` writes nothing when any validation rule in M10 fails.
+- [ ] AC26: loading the same seed twice leaves the graph unchanged and returns `False` the second time.
+- [ ] AC27: a changed revision, seed, ontology or `extra_checksum` raises `StaleSeedError` without writing.
+- [ ] AC28: the `ready=True` marker is the last write of a successful load.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
 
 ---
@@ -871,6 +936,12 @@ class ContextEnvelope(BaseModel):                                         # :629
 
 # knowledge/ontology/contracts.py
 class GraphDocumentStore(ABC):                                            # :31
+    async def initialize_tenant(self, ctx: TenantContext) -> None         # :35
+    async def ensure_collection(self, ctx: TenantContext, name: str, edge: bool = False) -> None  # :39
+    async def upsert_nodes(...)                                           # :43 — called as upsert_nodes(ctx, collection, documents, key_field)
+    async def create_edges(self, ctx: TenantContext, edge_collection: str, edges: list[dict[str, Any]]) -> int  # :53
+    async def get_document(self, ctx: TenantContext, collection: str, key: str) -> dict[str, Any] | None  # :65
+    async def upsert_document(self, ctx: TenantContext, collection: str, doc: dict[str, Any]) -> None  # :69
     async def get_all_nodes(self, ctx: TenantContext, collection: str) -> list[dict[str, Any]]  # :57
 class OntologyTraversalStore(ABC):                                        # :111
     async def find_by_field(self, ctx, collection: str, field: str, value: Any, *,
@@ -958,6 +1029,8 @@ class SkillFileToolkit(AbstractToolkit):                                  # :381
 - ~~`PolicyCatalog`~~, ~~`PolicyExecutor`~~, ~~`OperationSelector`~~, ~~`PrincipalResolver`~~ — created by M2–M5
 - ~~`OntologyRAGMixin.run_operation`~~, ~~`trust_session_identity`~~, ~~`governed_only`~~ — created by M6/M7
 - ~~`AbstractBot.expose_caller_identity`~~, ~~`AbstractBot._describe_caller`~~ — NOT on `origin/dev` at `3043d74dfb`; they exist only as unpushed local work (see §8 Q1)
+- ~~`parrot.knowledge.ontology.seed`~~ / ~~`GraphSeedLoader`~~ / ~~`StaleSeedError`~~ in core — created by M10 (the example has a private `_StaleSeedError`)
+- ~~a drop-tenant method on `GraphDocumentStore`~~ — the example deletes the SQLite file through `store._tenant_path(ctx)`
 - ~~`OntologyTraversalStore.get_all_nodes`~~ — `get_all_nodes` is on `GraphDocumentStore` only
 - ~~`ContextEnvelope` states `capabilities` / `identity`~~ — those outcomes use `state="ok"` with a `context.source` label
 - ~~a `UserInfoToolkit` class~~ — `parrot/auth/userinfo.py` holds `UserInfoService` (`:89`); this spec does not use it
@@ -979,6 +1052,7 @@ Verified against: `3043d74dfb`
 | `packages/ai-parrot/src/parrot/knowledge/ontology/policy.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/selection.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/executor.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/knowledge/ontology/seed.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/bots/ontology.py` | CREATE | — | — | — |
 | `agents/ontology_agent.py` | MODIFY | `class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):` | `ontology_agent.py:108` | 1 |
 | `agents/ontology_agent/company.ontology.yaml` | MODIFY | `traversal_patterns:` | `company.ontology.yaml:48` | 1 |
@@ -992,6 +1066,7 @@ Verified against: `3043d74dfb`
 | `packages/ai-parrot/tests/knowledge/ontology/test_operation_selection.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/knowledge/ontology/test_policy_executor.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/knowledge/ontology/test_mixin_run_operation.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/knowledge/ontology/test_graph_seed.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/bots/test_ontology_agent.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/bots/test_ontology_company_agent.py` | MODIFY | `from parrot.knowledge.ontology.schema import ContextEnvelope` | `test_ontology_company_agent.py:17` | 1 |
 | `packages/ai-parrot/tests/bots/test_ontology_company_policy.py` | MODIFY | `from parrot.auth.exceptions import AuthorizationRequired` | `test_ontology_company_policy.py:17` | 1 |
@@ -1013,6 +1088,8 @@ Verified against: `3043d74dfb`
 - **Selection quality.** The example prompt carries company-specific disambiguation hints (Jira search vs count vs aggregate, finance overview). They move into each operation's `description`. Deterministic tests use a fake client and will not see a regression; run `examples/ontology_agent/run_test_script.py` against a live model before closing M8.
 - **Structured-output filler.** Models fill unrelated optional fields; the pruning rule in M4 (drop undeclared, keep undeclared dates) is what turns an impossible period into a clarification instead of a wrong answer. Do not simplify it.
 - **`target_is_self` needs graph ids.** `AuthorizationChecker` compares `user_context["user_id"]` with resolved entity `_id`s, so M5 must pass `principal.entity_id` (`<collection>/<key>`), and a principal without an entity gets a value that matches nothing.
+- **Seed layout.** The loader accepts the current file shape (top-level keys are collection names), so `company.seed.json` changes only in its policy documents.
+- **Stale demo database.** The loader raises `StaleSeedError` and stops; only the example knows it may delete its SQLite file and retry, under the existing cross-process lock.
 - **Seed revision.** Changing the persisted policy shape invalidates existing demo databases; `bootstrap_company_graph(recreate_stale=True)` handles demo mode, connected mode needs the bumped revision.
 - **Ported tests reach into internals.** The two example test files load `agents/ontology_agent.py` by path and call private methods (`_select_operation`, `CompanyPolicyExecutor`). Port each test to the public surface of M3–M7 keeping its assertion; do not delete a behaviour because its entry point moved.
 - **`OntologyCache`.** The governed path does not read or write the ontology cache: a cached `EnrichedContext` has no `tool_result` and would bypass authorization.
@@ -1055,7 +1132,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:264c64dd73edcaa7a515586cbec35b74372174b11ae53277fee5af9423851278 evaluation_digest=sha256:b51433737729b273e8cbe6b9a79177b6ca990bf246f83fc6206fc274eebbb740 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce evaluation_digest=sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1103,10 +1180,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:b51433737729b273e8cbe6b9a79177b6ca990bf246f83fc6206fc274eebbb740",
+  "evaluation_digest": "sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:264c64dd73edcaa7a515586cbec35b74372174b11ae53277fee5af9423851278",
+  "input_digest": "sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1161,6 +1238,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - `parrot.knowledge.ontology.selection`
   - `parrot.knowledge.ontology.executor`
   - `parrot.knowledge.ontology.principal`
+  - `parrot.knowledge.ontology.seed`
 
 ---
 
@@ -1173,10 +1251,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - M4 → M1, M2, M3 (imports `GraphPolicy`, `Principal`)
   - M5 → M1, M2, M3 (imports `ResolvedPolicy`, `Principal`)
   - M6 → M3, M5 (imports `PolicyCatalog`, `PolicyExecutor`)
-  - M7 → M1–M6
+  - M10 → M1, M3 (reads entity/relation definitions, imports `GraphPolicy`)
+  - M7 → M1–M6, M10
   - M8 → M7
   - M9 → M7, M8
-  - M4 and M5 have no edge between them and run concurrently.
+  - M4, M5 and M10 have no edge between them and run concurrently.
 - **Shared files**: none across modules (`schema.py` + `merger.py` belong to M1, `mixin.py` to M6).
 - **Exclusive resources**: none (no lockfile, migration or native build).
 - **Cross-feature dependencies**: the caller-identity change to `bots/abstract.py` (§8 Q1) for M7's `_describe_caller` only. FEAT-998 is already merged.
@@ -1188,3 +1267,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-10 | Jesus Lara / Claude | Initial draft |
+| 0.2 | 2026-12-10 | Jesus Lara / Claude | Add M10 graph seed loader (was deferred) |
