@@ -56,9 +56,9 @@ The exported tool names and arguments are:
 | User | `user_get_my_reports` | `depth=1` | `reports` list and `truncated`. |
 | User | `user_get_my_hierarchy` | none | Manager/director/count summary used by userdata. |
 | Employee | `employee_get_info` | `employee` | `status: ok` and one `employee` record. |
-| Employee | `employee_get_managers` | `employee`, `levels=1` | `status: ok`, `managers`, `count`, and `truncated`. |
-| Employee | `employee_get_colleagues` | `employee` | `status: ok`, `colleagues`, `count`, and `truncated`. |
-| Employee | `employee_get_reports` | `employee`, `depth=1` | `status: ok`, `reports`, `count`, and `truncated`. |
+| Employee | `employee_get_managers` | `employee`, `levels=1` | `status: ok`, `managers`, `count`, `truncated`, and `message` when the list is empty. |
+| Employee | `employee_get_colleagues` | `employee` | `status: ok`, `colleagues`, `count`, `truncated`, and `message` when the list is empty. |
+| Employee | `employee_get_reports` | `employee`, `depth=1` | `status: ok`, `reports`, `count`, `truncated`, and `message` when the list is empty. |
 | Employee | `employee_get_relationship` | `employee`, `other_employee` | `status: ok`, relationship kind, and optional level. |
 
 `levels` and `depth` must be positive integers or `None`. `None` requests the full bounded traversal; the hierarchy
@@ -132,6 +132,8 @@ tools reuse the same task-local snapshot when the layer is enabled.
 - Employee targets that are unknown and targets that exist but are out of scope both return the identical
   `status: forbidden`, `Employee not found or not accessible` response. Do not replace it with a revealing error.
 - Employee list filtering happens before the 200-row cap, so even the `truncated` flag does not disclose hidden rows.
+- An empty employee list carries `message` ("No managers visible within your access scope.", and the `colleagues` / `reports` variants). The text is the same whether the employee has none or the caller's scope hid them, so it does not disclose hidden employees, and an empty list does not mean the employee has none.
+- Visibility for a list is resolved once per call: one `get_subordinates` lookup under `SUBORDINATES`, one `get_employee` lookup under `DEPARTMENT`, none under `ALL` / `SELF`. A backend failure there leaves only the caller's row.
 - Tool output is saved in per-user conversation history until compaction. Treat directory and hierarchy results as
   persistent conversation data.
 - Name-based construction of these core toolkits from a DB `tools` list is deferred. They have no replacement entry in
