@@ -43,18 +43,22 @@ class LocalKBMixin:
         """
         Get the kb/ directory for this agent.
 
-        Returns path to <_agents_dir or AGENTS_DIR>/<agent_name|agent_id>/kb/
+        Uses ``self.assets_dir / "kb"`` when exposed by ``AbstractBot``,
+        falling back to ``<_agents_dir or AGENTS_DIR>/<agent_id|name>/kb``.
         """
-        safe_name = None
-        if hasattr(self, 'agent_id'):
-            safe_name = self.agent_id.lower().replace(' ', '_')
+        assets = getattr(self, "assets_dir", None)
+        if assets is not None:
+            return Path(assets) / "kb"
 
-        elif hasattr(self, 'name'):
-            safe_name = self.name.lower().replace(' ', '_')
+        safe_name = None
+        if hasattr(self, "agent_id") and self.agent_id:
+            safe_name = self.agent_id.lower().replace(" ", "_")
+        elif hasattr(self, "name") and self.name:
+            safe_name = self.name.lower().replace(" ", "_")
         else:
             return None
         base_dir = getattr(self, "_agents_dir", None)
-        kb_dir = (Path(base_dir) if base_dir else Path(AGENTS_DIR)) / safe_name / 'kb'
+        kb_dir = (Path(base_dir) if base_dir else Path(AGENTS_DIR)) / safe_name / "kb"
         return kb_dir
 
     async def configure_local_kb(self) -> None:

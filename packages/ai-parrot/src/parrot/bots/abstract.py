@@ -10,6 +10,7 @@ from dataclasses import replace
 import os
 import re
 import uuid
+from pathlib import Path
 import contextlib
 from contextlib import asynccontextmanager
 from string import Template
@@ -287,6 +288,37 @@ class _TurnSaveLocks:
 
 _TURN_SAVE_LOCKS = _TurnSaveLocks()
 
+_GENERIC_BOT_CLASSES: frozenset[str] = frozenset(
+    {"AbstractBot", "BaseBot", "Chatbot", "BasicAgent", "Agent", "PandasAgent", "SQLAgent"}
+)
+_GENERIC_BOT_NAMES: frozenset[str] = frozenset({"", "agent", "bot", "chatbot", "basebot", "basicagent"})
+_CAMEL_BOUNDARY_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_BOUNDARY_2 = re.compile(r"([a-z0-9])([A-Z])")
+_NON_SLUG_CHARS = re.compile(r"[^a-z0-9._-]+")
+
+
+def _slugify_agent_id(value: str) -> str:
+    """Convert a class or display name into a filesystem-safe lowercase slug."""
+    step1 = _CAMEL_BOUNDARY_1.sub(r"\1_\2", value.strip())
+    step2 = _CAMEL_BOUNDARY_2.sub(r"\1_\2", step1)
+    slug = _NON_SLUG_CHARS.sub("_", step2.lower()).strip("._-")
+    return re.sub(r"_+", "_", slug)
+
+
+def _validate_safe_agent_id(agent_id: str) -> str:
+    """Reject empty or path-traversal agent identifiers before joining onto ``AGENTS_DIR``."""
+    cleaned = agent_id.strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or ".." in cleaned
+    ):
+        raise ValueError(f"Unsafe agent_id for assets_dir resolution: {agent_id!r}")
+    return cleaned
+
 
 class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):
     """AbstractBot.
@@ -324,6 +356,10 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     default_model: str = None
     temperature: float = 0.1
     description: str = None
+    agent_id: Optional[str] = None
+    _agents_dir: Optional[Union[str, Path]] = None
+    _assets_dir: Optional[Union[str, Path]] = None
+    _skills_dir: Optional[Union[str, Path]] = None
 
     # Events
     EVENT_STATUS_CHANGED = "status_changed"
@@ -472,6 +508,17 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
 
         # Basic Bot Information:
         self.name: str = name
+        if (agents_dir_arg := kwargs.pop("agents_dir", None)) is not None:
+            self._agents_dir = Path(agents_dir_arg)
+        if (assets_dir_arg := kwargs.pop("assets_dir", None)) is not None:
+            self._assets_dir = Path(assets_dir_arg)
+        if (skills_dir_arg := kwargs.pop("skills_dir", None)) is not None:
+            self._skills_dir = Path(skills_dir_arg)
+        explicit_agent_id = kwargs.pop("agent_id", None)
+        resolved_agent_id = explicit_agent_id or self.agent_id
+        if not resolved_agent_id:
+            resolved_agent_id = self._default_agent_id(name=name)
+        self.agent_id: str = str(resolved_agent_id)
 
         # Bot Description:
         self.description: str = kwargs.get("description", self.description or f"{self.name} Chatbot")
@@ -1501,6 +1548,83 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
 
     def __repr__(self):
         return f"<Bot.{self.__class__.__name__}:{self.name}>"
+
+    def _default_agent_id(self, name: Optional[str] = None) -> str:
+        """Compute a unique, deterministic fallback ``agent_id`` when none was explicitly configured.
+
+        Resolution order:
+        1. Snake-case slug of the concrete subclass name (when subclassing a framework bot/agent).
+        2. Snake-case slug of ``name`` when instantiating a generic base class with a custom name.
+        3. ``<class_slug>_<uuid8>`` when both class and name are generic/anonymous.
+
+        Args:
+            name: Optional display name (used when called before ``self.name`` is set).
+
+        Returns:
+            A filesystem-safe identifier suitable for ``AGENTS_DIR / <agent_id>``.
+        """
+        cls_name = type(self).__name__
+        if cls_name not in _GENERIC_BOT_CLASSES:
+            slug = _slugify_agent_id(cls_name)
+            if slug:
+                return slug
+        resolved_name = name if name is not None else getattr(self, "name", "")
+        if isinstance(resolved_name, str) and resolved_name.strip().lower() not in _GENERIC_BOT_NAMES:
+            slug = _slugify_agent_id(resolved_name)
+            if slug:
+                return slug
+        cls_slug = _slugify_agent_id(cls_name) or "agent"
+        token = getattr(self, "chatbot_id", None) or uuid.uuid4().hex
+        return f"{cls_slug}_{str(token)[:8]}"
+
+    def _resolve_assets_agent_id(self) -> str:
+        """Return the validated agent identifier used as the folder name under ``agents_dir``."""
+        raw = getattr(self, "agent_id", None)
+        if not isinstance(raw, str) or not raw.strip():
+            raw = self._default_agent_id()
+        return _validate_safe_agent_id(raw)
+
+    @property
+    def agents_dir(self) -> Path:
+        """Root directory holding all agent folders (``self._agents_dir`` or ``parrot.conf.AGENTS_DIR``)."""
+        if self._agents_dir is not None:
+            return Path(self._agents_dir)
+        from ..conf import AGENTS_DIR  # noqa: PLC0415
+
+        return Path(AGENTS_DIR)
+
+    @agents_dir.setter
+    def agents_dir(self, value: Optional[Union[str, Path]]) -> None:
+        """Override the root agents directory for this bot instance."""
+        self._agents_dir = Path(value) if value is not None else None
+
+    @property
+    def assets_dir(self) -> Path:
+        """Per-agent directory encapsulating identity, skills, kb, ontology, and other assets.
+
+        Returns an explicit ``_assets_dir`` / ``assets_dir`` override when configured,
+        otherwise ``self.agents_dir / <agent_id>``.
+        """
+        if self._assets_dir is not None:
+            return Path(self._assets_dir)
+        return self.agents_dir / self._resolve_assets_agent_id()
+
+    @assets_dir.setter
+    def assets_dir(self, value: Optional[Union[str, Path]]) -> None:
+        """Override the per-agent assets directory for this bot instance."""
+        self._assets_dir = Path(value) if value is not None else None
+
+    @property
+    def skills_dir(self) -> Path:
+        """Per-agent skills directory (explicit override or ``self.assets_dir / "skills"``)."""
+        if self._skills_dir is not None:
+            return Path(self._skills_dir)
+        return self.assets_dir / "skills"
+
+    @skills_dir.setter
+    def skills_dir(self, value: Optional[Union[str, Path]]) -> None:
+        """Override the per-agent skills directory for this bot instance."""
+        self._skills_dir = Path(value) if value is not None else None
 
     @property
     def llm(self):

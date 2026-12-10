@@ -48,11 +48,15 @@ class GlossaryMixin:
         """Resolve the base agents directory, in the same order as skills.
 
         Returns:
-            ``self._agents_dir`` when set, else ``parrot.conf.AGENTS_DIR``, else None.
+            ``self._agents_dir`` when set, else ``self.agents_dir`` from
+            ``AbstractBot``, else ``parrot.conf.AGENTS_DIR``, else None.
         """
         agents_dir = getattr(self, "_agents_dir", None)
         if agents_dir is not None:
             return Path(agents_dir)
+        bot_agents_dir = getattr(self, "agents_dir", None)
+        if bot_agents_dir is not None:
+            return Path(bot_agents_dir)
         try:
             from parrot.conf import AGENTS_DIR  # noqa: PLC0415
         except ImportError:
