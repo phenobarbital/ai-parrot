@@ -89,7 +89,7 @@ Construir un segundo agente ontológico gobernado hoy significa copiar ese códi
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce evaluation_digest=sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef evaluation_digest=sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -158,7 +158,8 @@ OntologyAgent.ontology_process
 | `AuthorizationChecker` | uses | una sola evaluación, dentro de `PolicyExecutor` |
 | `ToolCallDispatcher` | uses | render Jinja2 con `extras.arguments`, `extras.request_id`, `extras.policy` |
 | `SkillFileToolkit` | uses | carga la skill declarada por la operación |
-| `AbstractBot._describe_caller` | extends | prerrequisito: aún no está en `origin/dev` (ver §8 Q1) |
+| `AbstractBot._describe_caller` | extends | prerrequisito: llega a `dev` antes de M7 (§8 Q1) |
+| `IdentityMixin` | extends | `OntologyAgent` lo incluye en sus bases; rol, objetivo y capacidades salen de ficheros `identity/` |
 | `CompanyOntologyAgent` (ejemplo) | migrates | pasa a heredar de `OntologyAgent` |
 
 ### Data Models
@@ -606,8 +607,9 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   """Default extra_rag_rules: how to read ok / denied / ambiguous / auth_required /
   tool_failed results and the 'ontology-capabilities' and 'ontology-identity' sources."""
 
-  class OntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
-      # IntentRouterMixin verified: bots/mixins/intent_router.py:133 · BasicAgent: bots/agent.py:63
+  class OntologyAgent(IdentityMixin, IntentRouterMixin, OntologyRAGMixin, BasicAgent):
+      # IdentityMixin verified: bots/mixins/identity.py:40 · IntentRouterMixin: bots/mixins/intent_router.py:133
+      # BasicAgent: bots/agent.py:63
       """Agent whose business answers come only from governed ontology operations."""
 
       ontology_dir: Path | None = None
@@ -628,11 +630,14 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           principal_aliases: Mapping[str, str] | None = None,
           **kwargs: Any,
       ) -> None:
-          """Forces use_tools=False; defaults prompt_preset='rag' when no system_prompt is given;
-          derives `capabilities` from governance.groups at configure time."""
+          """Forces use_tools=False; defaults prompt_preset='rag' when no system_prompt is given.
+          Role, goal and capabilities follow IdentityMixin's order (kwarg, then identity file,
+          then class attribute); no company-specific default is set here. When none of them
+          gives `capabilities`, configure() derives it from governance.groups."""
 
       async def configure(self, app: web.Application | None = None) -> None:
-          """Idempotent. Builds TenantOntologyManager, the graph store
+          """Idempotent. After super().configure() calls _configure_identity() (verified:
+          bots/mixins/identity.py:130; inert unless enable_identity). Builds TenantOntologyManager, the graph store
           (create_ontology_graph_store — verified: contracts.py:187), calls seed_graph, loads
           skills (a rejected skill raises ValueError), builds resolver / catalog / selector /
           executor, registers one CapabilityEntry per group and calls configure_router
@@ -650,7 +655,12 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           """principal_from_ambient() without the login mapping."""
 
       def _describe_caller(self) -> dict[str, Any]:
-          """super() plus the principal entity record (see §8 Q1)."""
+          """super() plus the principal entity record. Requires the AbstractBot caller-identity
+          change on dev (§8 Q1)."""
+
+      @staticmethod
+      def _is_ontology_enabled() -> bool:   # overrides mixin.py:747
+          """Always True: the class is ontology-governed by definition (§8 Q4)."""
 
       def _discover_strategies(self, prompt: str) -> list[RoutingType]:   # verified: intent_router.py:514
           """[RoutingType.GRAPH_PAGEINDEX] when governed_only, else super()."""
@@ -683,8 +693,9 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   @register_agent(name="ontology-agent")
   class CompanyOntologyAgent(OntologyAgent):
       """Keeps: env-driven CompanyAgentConfig, seed_file = 'company.seed.json', a seed_graph
-      override that recreates a stale demo database and retries,
-      _is_ontology_enabled → True, demo principal_aliases from COMPANY_DEMO_PRINCIPALS."""
+      override that recreates a stale demo database and retries, enable_identity = True with
+      identity_dir = agents/ontology_agent/identity (role.md, goal.md, capabilities.md),
+      demo principal_aliases from COMPANY_DEMO_PRINCIPALS."""
 
   # agents/ontology_agent_support/policy.py  (modifies; CompanyPolicyExecutor and its contract tables are removed)
   def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> dict[str, ToolkitFactory]:
@@ -784,6 +795,8 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | `test_agent_denies_without_principal_or_tenant` | M7 | both denials |
 | `test_agent_governed_only_routing` | M7 | single strategy, fixed fallback text |
 | `test_agent_configure_requires_governance` | M7 | `ValueError` |
+| `test_agent_identity_from_files` | M7 | role/goal/capabilities read from `identity_dir`; capabilities fall back to governance groups |
+| `test_agent_always_ontology_enabled` | M7 | enabled with the global flag off |
 | `test_seed_rejects_unknown_collection_and_dangling_edge` | M10 | one case per validation rule; store receives no write |
 | `test_seed_rejects_policy_for_undeclared_operation` | M10 | governance cross-check |
 | `test_seed_is_idempotent` | M10 | second `load` returns False and writes nothing |
@@ -855,6 +868,8 @@ def bound_principal():
 - [ ] AC21: `agents/ontology_agent.py` has at most 90 lines; `agents/ontology_agent_support/policy.py` defines no `CompanyPolicyExecutor`, `_OPERATION_CONTRACTS` or `_ARGUMENT_CONTRACTS`; the string `__company_op_` appears nowhere in the repository.
 - [ ] AC22: each operation's argument names, steps and parameter templates appear in exactly one file (`company.ontology.yaml`).
 - [ ] AC23: documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
+- [ ] AC29: the migrated example sets no `role`, `goal` or `capabilities` in Python; they come from `agents/ontology_agent/identity/`.
+- [ ] AC30: `OntologyAgent` runs governed operations with the global ontology flag off.
 - [ ] AC24: `ruff check` passes on every touched file.
 - [ ] AC25: `GraphSeedLoader.load` writes nothing when any validation rule in M10 fails.
 - [ ] AC26: loading the same seed twice leaves the graph unchanged and returns `False` the second time.
@@ -885,6 +900,7 @@ from parrot.knowledge.ontology.tenant import TenantOntologyManager       # knowl
 from parrot.knowledge.ontology.cache import OntologyCache                # used by agents/ontology_agent.py:17
 from parrot.bots.agent import BasicAgent                                 # bots/agent.py:63
 from parrot.bots.mixins.intent_router import IntentRouterMixin           # bots/mixins/intent_router.py:133
+from parrot.bots.mixins.identity import IdentityMixin                    # bots/mixins/identity.py:40
 from parrot.registry import register_agent                               # used by agents/ontology_agent.py:22
 from parrot.registry.capabilities.models import (                        # registry/capabilities/models.py
     CapabilityEntry, IntentRouterConfig, ResourceType, RouterCandidate,
@@ -989,6 +1005,13 @@ class IntentRouterMixin:                                                  # :133
     def _format_non_ok_envelope(envelope) -> str                          # :1007
     async def _build_fallback_prompt(...)                                 # :1258
 
+# bots/mixins/identity.py
+class IdentityMixin:                                                      # :40
+    enable_identity: bool = False                                         # :59
+    identity_dir: Union[str, Path, None] = None                           # :60 (default <module_dir>/identity)
+    async def _configure_identity(self) -> None                           # :130 — call after super().configure()
+    # loads role.md, goal.md, capabilities.md, backstory.md, rationale.md
+
 # bots/abstract.py
 def get_client(self) -> AbstractClient                                    # :1504
 async def configure(self, app=None) -> None                               # :2112
@@ -1056,6 +1079,9 @@ Verified against: `3043d74dfb`
 | `packages/ai-parrot/src/parrot/bots/ontology.py` | CREATE | — | — | — |
 | `agents/ontology_agent.py` | MODIFY | `class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):` | `ontology_agent.py:108` | 1 |
 | `agents/ontology_agent/company.ontology.yaml` | MODIFY | `traversal_patterns:` | `company.ontology.yaml:48` | 1 |
+| `agents/ontology_agent/identity/role.md` | CREATE | — | — | — |
+| `agents/ontology_agent/identity/goal.md` | CREATE | — | — | — |
+| `agents/ontology_agent/identity/capabilities.md` | CREATE | — | — | — |
 | `agents/ontology_agent/company.seed.json` | MODIFY | `"policies"` | `company.seed.json:35` | 1 |
 | `agents/ontology_agent_support/models.py` | MODIFY | `class CompanyArguments(BaseModel):` | `models.py:76` | 1 |
 | `agents/ontology_agent_support/bootstrap.py` | MODIFY | `def _validate_step_parameters(policy: CompanyPolicy) -> None:` | `bootstrap.py:322` | 1 |
@@ -1092,6 +1118,7 @@ Verified against: `3043d74dfb`
 - **Stale demo database.** The loader raises `StaleSeedError` and stops; only the example knows it may delete its SQLite file and retry, under the existing cross-process lock.
 - **Seed revision.** Changing the persisted policy shape invalidates existing demo databases; `bootstrap_company_graph(recreate_stale=True)` handles demo mode, connected mode needs the bumped revision.
 - **Ported tests reach into internals.** The two example test files load `agents/ontology_agent.py` by path and call private methods (`_select_operation`, `CompanyPolicyExecutor`). Port each test to the public surface of M3–M7 keeping its assertion; do not delete a behaviour because its entry point moved.
+- **Identity and the `rag` preset.** `IdentityMixin` adds `CAPABILITIES_LAYER` to a clone of the prompt builder and hot-reloads it on `_build_prompt`. Check that the `rag` preset does not already render capabilities, so the block appears once.
 - **`OntologyCache`.** The governed path does not read or write the ontology cache: a cached `EnrichedContext` has no `tool_result` and would bypass authorization.
 - **Shared file.** M1 and M6 both live in `knowledge/ontology/`; only `schema.py`/`merger.py` (M1) and `mixin.py` (M6) are modified, and by one module each.
 
@@ -1132,7 +1159,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce evaluation_digest=sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef evaluation_digest=sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1180,10 +1207,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:c05b58b8d529a350aeb10f5f2b6c2deece82567a7ca08cd3549acbc2b74221bc",
+  "evaluation_digest": "sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:332c38f0af3c2ed3d384b1ed9a7f78a05fbba3f746375c20ca7c0d5945f762ce",
+  "input_digest": "sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1208,10 +1235,11 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Q1: `AbstractBot.expose_caller_identity` / `_describe_caller` exist only as unpushed local work (local `dev` commit `wip: ontology agent` plus working-tree edits). M7's `_describe_caller` override needs them on `dev` first. If they do not land, M7 drops that override and the identity envelope stays the only identity surface. — *Owner: Jesus Lara*
-- [ ] Q2: Step templates move out of the graph Policy node into the YAML (decision `operation-contract-in-yaml`). This changes the persisted policy shape of FEAT-998. Confirm before `/sdd-task`. — *Owner: Jesus Lara*
-- [ ] Q3: Sibling spec for federated knowledge planes: confirm that `OperationDef.plane` (a plane name, optional) is the right hook for it, or drop the field from M1. — *Owner: Jesus Lara*
-- [ ] Q4: `OntologyAgent` honours the global ontology feature flag (`_is_ontology_enabled`); the example keeps its always-on override. Decide during implementation whether an explicitly configured `OntologyAgent` should ignore the flag. — *Owner: implementer*
+- [x] Q1: Caller identity in `AbstractBot` — *Resolved by Jesus Lara, 2026-12-10*: `expose_caller_identity` / `_describe_caller` land on `dev` before M7 is implemented; M7 extends `_describe_caller`. In addition, the agent's own identity (role, goal, capabilities) comes from `IdentityMixin` files, not from constructor defaults.
+- [x] Q2: Step templates leave the graph Policy node — *Resolved by Jesus Lara, 2026-12-10*: confirmed. FEAT-998's choice is what forced the contract into Python; the YAML is the single source.
+- [x] Q3: `OperationDef.plane` — *Resolved by Jesus Lara, 2026-12-10*: it is the right hook; the federated knowledge planes spec is to be written as a sibling.
+- [x] Q4: Global ontology flag — *Resolved by Jesus Lara, 2026-12-10*: an `OntologyAgent` is ontology-enabled by being one; `_is_ontology_enabled` returns `True` in the class and the example drops its override.
+- [ ] Q5: The sibling planes spec may need a plane argument on the store contracts or on `TenantContext`. If its design changes a constructor signature of M3, M5 or M10, this spec is amended before `/sdd-task`. — *Owner: Jesus Lara*
 
 ---
 
@@ -1258,7 +1286,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - M4, M5 and M10 have no edge between them and run concurrently.
 - **Shared files**: none across modules (`schema.py` + `merger.py` belong to M1, `mixin.py` to M6).
 - **Exclusive resources**: none (no lockfile, migration or native build).
-- **Cross-feature dependencies**: the caller-identity change to `bots/abstract.py` (§8 Q1) for M7's `_describe_caller` only. FEAT-998 is already merged.
+- **Cross-feature dependencies**: the caller-identity change to `bots/abstract.py` (§8 Q1) must be on `dev` before M7. The sibling knowledge-planes spec is designed before `/sdd-task` (§8 Q5) and implemented after M1. FEAT-998 is already merged.
 
 ---
 
@@ -1268,3 +1296,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-10 | Jesus Lara / Claude | Initial draft |
 | 0.2 | 2026-12-10 | Jesus Lara / Claude | Add M10 graph seed loader (was deferred) |
+| 0.3 | 2026-12-10 | Jesus Lara / Claude | Resolve Q1–Q4; agent identity through IdentityMixin; always-enabled class |
