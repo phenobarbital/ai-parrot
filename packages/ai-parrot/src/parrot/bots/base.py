@@ -62,6 +62,7 @@ from parrot.core.events.lifecycle.events import (
 from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
 from parrot.observability.cost import last_call_cost as _last_call_cost
 from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
+from .internal_call import in_internal_llm_call
 from parrot.observability.context import (
     current_agent_name,
     current_memory_key_id,
@@ -1677,7 +1678,9 @@ class BaseBot(AbstractBot):
             # FEAT-224: pre-LLM output-mode routing. Runs once, and only when the
             # caller did not specify a mode (precedence: explicit > router > default).
             # No-op unless a routing mixin (IntentRouterMixin) is present.
-            if output_mode == OutputMode.DEFAULT:
+            # An internal LLM call (parrot.bots.internal_call) skips the whole
+            # step: it needs the raw LLM text, not a resolved/applied mode.
+            if output_mode == OutputMode.DEFAULT and not in_internal_llm_call():
                 _resolved_mode = await self._resolve_output_mode(question, ctx)
                 if _resolved_mode is not None:
                     output_mode = _resolved_mode
@@ -1760,8 +1763,12 @@ class BaseBot(AbstractBot):
 
             # FEAT-1003: pre-LLM intent routing, after the INPUT guardrail (a blocked input never
             # routes) and with the caller identity bound (restored by @scoped_permission_context).
+            # An internal LLM call never routes: it IS the router's own fallback.
             bind_ambient_permission_context(permission_context)
-            _intent_routed = await self._resolve_routed_context(_skill_question)
+            if in_internal_llm_call():
+                _intent_routed = None
+            else:
+                _intent_routed = await self._resolve_routed_context(_skill_question)
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
@@ -2627,7 +2634,9 @@ class BaseBot(AbstractBot):
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
-            output_mode = self._apply_default_output_mode(output_mode)
+            # An internal LLM call skips it: it needs the raw LLM text.
+            if not in_internal_llm_call():
+                output_mode = self._apply_default_output_mode(output_mode)
             _memory_user_id = user_id
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
@@ -2688,9 +2697,13 @@ class BaseBot(AbstractBot):
                 return
             prompt_for_llm = _input_outcome.content
 
-            # FEAT-1003: same routing step as ask().
+            # FEAT-1003: same routing step as ask(). An internal LLM call
+            # never routes: it IS the router's own fallback.
             bind_ambient_permission_context(permission_context)
-            _intent_routed = await self._resolve_routed_context(_skill_question)
+            if in_internal_llm_call():
+                _intent_routed = None
+            else:
+                _intent_routed = await self._resolve_routed_context(_skill_question)
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 yield _intent_routed.direct_reply
                 _hitl_reply = self._build_direct_skill_response(
