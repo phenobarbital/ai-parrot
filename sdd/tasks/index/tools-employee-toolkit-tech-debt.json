@@ -1,0 +1,93 @@
+{
+  "feature": "tools-employee-toolkit-tech-debt",
+  "feature_id": "FEAT-1006",
+  "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-10T01:30:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/tools/test_employee_toolkit.py",
+          "packages/ai-parrot/tests/integration/test_pbac_guardrails_e2e.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:428be14b90ac1b19d0fa416008858217b7853a349faffd5bf791471e514170ee"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6314",
+      "slug": "employee-visibility-predicate",
+      "title": "Resolve traversal visibility once per call in EmployeeToolkit._filter_and_cap",
+      "feature_id": "FEAT-1006",
+      "feature": "tools-employee-toolkit-tech-debt",
+      "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Root task: adds _visibility_predicate and rewrites the _filter_and_cap loop (employee_toolkit.py); adds four tests to test_employee_toolkit.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6314-employee-visibility-predicate.md"
+    },
+    {
+      "id": "TASK-6315",
+      "slug": "employee-empty-traversal-message",
+      "title": "Fixed, non-disclosing message on empty EmployeeToolkit traversal results",
+      "feature_id": "FEAT-1006",
+      "feature": "tools-employee-toolkit-tech-debt",
+      "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6314"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Shares employee_toolkit.py and test_employee_toolkit.py with TASK-6314 (same files, serialized after it); adds _traversal_result below TASK-6314's _filter_and_cap.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6315-employee-empty-traversal-message.md"
+    },
+    {
+      "id": "TASK-6316",
+      "slug": "docs-employee-traversal-visibility",
+      "title": "Documentation — empty-result message and per-call visibility lookup in the toolkits wiki page",
+      "feature_id": "FEAT-1006",
+      "feature": "tools-employee-toolkit-tech-debt",
+      "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6314",
+        "TASK-6315"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents _visibility_predicate from TASK-6314 and _traversal_result's message from TASK-6315 in wiki/tools/user-employee-toolkits.md.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6316-docs-employee-traversal-visibility.md"
+    }
+  ]
+}
