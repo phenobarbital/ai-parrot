@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1004 — Linked host-fetch hardening (allow-list, row cap, reactive hosts)
 **Spec**: `sdd/specs/linked-fetch-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -383,10 +383,15 @@ See the Implementation Blueprint's new `it` stubs: `fetch.test.ts` (4), `index.t
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6307
+- Feature: linked-fetch-tech-debt
+- Implementation SHA: 1642511b081b4ad00da191479635c849aa310a06
+- Closed at (UTC): 2026-12-10T00:25:58+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 (this execution; 5 earlier ones blocked by issue:459df0a859b6) · Duration: 261.5s · Tokens: 1632916/11478 |
