@@ -32,6 +32,7 @@ async def permission_context_for(request: web.Request, scope: RequestScope) -> P
         return None
 
     roles: set[str] = set()
+    login: dict[str, str] = {}
     user = getattr(request, "user", None)
     if user is not None:
         roles.update(_strings(getattr(user, "roles", None)))
@@ -47,6 +48,10 @@ async def permission_context_for(request: web.Request, scope: RequestScope) -> P
             userinfo = session.get(AUTH_SESSION_OBJECT)
             if isinstance(userinfo, dict):
                 roles.update(_strings(userinfo.get("roles")))
+                for name in ("username", "email"):
+                    value = userinfo.get(name)
+                    if isinstance(value, str) and value:
+                        login[name] = value
         except Exception:  # noqa: BLE001
             logger.debug("Session roles could not be read", exc_info=True)
 
@@ -56,7 +61,7 @@ async def permission_context_for(request: web.Request, scope: RequestScope) -> P
             user_id=scope.user_id,
             tenant_id=tenant_id,
             roles=frozenset(roles),
-            metadata={"groups": sorted(scope.groups), "programs": sorted(scope.tenants)},
+            metadata={"groups": sorted(scope.groups), "programs": sorted(scope.tenants), **login},
         ),
         channel="http",
     )

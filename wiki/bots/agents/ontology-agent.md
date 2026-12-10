@@ -255,6 +255,19 @@ closest operation, what it still needs (`record_kind`: contracts, time_entries, 
 absences), what it does not accept (a period on `employee_profile`), and every operation the
 caller may run — the inherited formatter lists only the first five and no reason.
 
+The caller is identified from host facts only (`_caller_identity()`): the roles and tenant of the
+principal, the seed employee whose `user_id` matches it (id, name, department), and the host login
+(`user_id`, plus `username` / `email`, which `permission_context_for()` copies from the server session
+into `UserSession.metadata`). Two things use it:
+
+- "Who am I?" selects the fourth decision, `"identity"`: `state="ok"`,
+  `context.source == "company-identity"`, with that identity plus the chapters and operations the
+  caller may use. Nothing is executed.
+- The selection prompt names the caller's employee, so a first-person request ("mis contratos de
+  2026") resolves to the caller's own `employee_id`. A caller with no employee record gets a
+  clarification. Authorization is unchanged: `target_is_self` is still checked by the executor
+  against the principal, never against what the selector chose.
+
 Both the clarification and the capability listing carry one example question per operation
 (`_OPERATION_EXAMPLES`, keyed like `_ARGUMENT_CONTRACTS`), and the prompt rules tell the synthesis
 LLM to answer an incomplete request with what is missing plus those examples, never with the bare

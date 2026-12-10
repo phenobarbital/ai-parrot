@@ -127,11 +127,11 @@ class CompanyArguments(BaseModel):
 
 
 class CompanySelection(BaseModel):
-    """One catalog operation, a clarification, or the capability listing, chosen explicitly by ``decision``."""
+    """One catalog operation, a clarification, the capability listing or the caller's identity, by ``decision``."""
 
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["operation", "clarification", "capabilities"]
+    decision: Literal["operation", "clarification", "capabilities", "identity"]
     operation_id: str | None = None
     arguments: CompanyArguments
     clarification: str | None = None
@@ -156,7 +156,7 @@ class CompanySelection(BaseModel):
             if not operation_id:
                 raise ValueError("decision 'operation' requires a non-empty operation_id")
             self.operation_id, self.clarification = operation_id, None
-        elif self.decision == "capabilities":
+        elif self.decision in {"capabilities", "identity"}:
             self.operation_id, self.clarification = None, None
         else:
             if not clarification:

@@ -137,9 +137,9 @@ CASES: list[Case] = [
         "L2",
         "ana",
         "Muéstrame mis contratos de 2026.",
-        "ambiguous",
-        None,
-        "'mis' cannot become E001: the selection never sees the caller's employee id.",
+        "ok",
+        "labor_records",
+        "'mis' resolves to E001: the selection prompt carries the caller's employee id.",
     ),
     Case(
         "L3",

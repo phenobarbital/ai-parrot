@@ -96,6 +96,7 @@ _GOVERNED_OUTCOME_RULES = """Governed company operations:
 - <knowledge_context> holds the result of exactly one authorized company operation, or the reason none ran. It is the only source of company facts.
 - "Access denied: ..." means the user is not authorized for that request: say so, give no data, do not guess it.
 - "[Source: company-capabilities]" lists the operations this user may run and ran none: it answers "what can you do" or a greeting. Describe them in plain language grouped by chapter, say what each one needs, give each operation's example question in the user's language, and do not present it as an error.
+- "[Source: company-identity]" is the authenticated user's own identity as the host provided it and ran no operation: answer "who am I" with the name, employee id, department, login, roles and the chapters they can use. It is not an error; when it has no employee record, say the login is not linked to a company employee.
 - "Ambiguous reference ..." means no operation ran because the request was incomplete, not that the user did something wrong: never answer with only that fact. Help the user finish the request: say in plain words what is missing or not accepted for the closest operation, show its example question, then offer the other operations this user may run with one example question each, grouped by chapter. Give the examples in the user's language, keeping ids, project keys and dates as written. Relative periods such as "this year" are understood, so never ask to restate one.
 - "Authorization required for ..." means the user must authenticate first: relay the link exactly.
 - An unavailability or error message means the company source is unavailable now: say so, never answer from memory.
@@ -154,6 +155,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         self._company_executor: CompanyPolicyExecutor | None = None
         self._company_configured = False
         self._demo_identities: dict[str, dict[str, Any]] = {}
+        self._company_employees: dict[str, dict[str, Any]] = {}
         self.enable_tools = False
         self.auto_tool_detection = False
 
@@ -177,7 +179,8 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             _ASSETS_DIR,
             recreate_stale=self._company_config.mode == "demo",
         )
-        self._demo_identities = await asyncio.to_thread(self._load_demo_identities)
+        self._company_employees = await asyncio.to_thread(self._load_company_employees)
+        self._demo_identities = self._resolve_demo_identities()
 
         skill_registry = SkillFileRegistry(_ASSETS_DIR / "skills")
         await skill_registry.load()
@@ -222,8 +225,23 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         )
         self._company_configured = True
 
-    def _load_demo_identities(self) -> dict[str, dict[str, Any]]:
-        """Resolve the configured demo principals against the committed seed employees.
+    @staticmethod
+    def _load_company_employees() -> dict[str, dict[str, Any]]:
+        """Read the committed seed employees keyed by their ``user_id``."""
+        seed = json.loads((_ASSETS_DIR / "company.seed.json").read_text(encoding="utf-8"))
+        return {
+            employee["user_id"]: {
+                "employee_id": employee["_key"],
+                "user_id": employee["user_id"],
+                "name": employee["name"],
+                "department": employee["department"],
+                "roles": sorted(set(employee["roles"])),
+            }
+            for employee in seed.get("employees", [])
+        }
+
+    def _resolve_demo_identities(self) -> dict[str, dict[str, Any]]:
+        """Resolve the configured demo principals against the seed employees.
 
         Returns:
             For each mapped host user id, the seed employee's ``user_id`` and sorted
@@ -232,28 +250,53 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         Raises:
             ValueError: If a configured demo principal is not a seed employee.
         """
-        principals = self._company_config.demo_principals
-        if not principals:
-            return {}
-        seed = json.loads((_ASSETS_DIR / "company.seed.json").read_text(encoding="utf-8"))
-        employees: dict[str, dict[str, Any]] = {}
-        for employee in seed.get("employees", []):
-            identity = {"user_id": employee["user_id"], "roles": sorted(set(employee["roles"]))}
-            employees[employee["_key"]] = identity
-            employees[employee["user_id"]] = identity
+        by_reference: dict[str, dict[str, Any]] = {}
+        for employee in self._company_employees.values():
+            by_reference[employee["employee_id"]] = employee
+            by_reference[employee["user_id"]] = employee
         identities: dict[str, dict[str, Any]] = {}
-        for host_user_id, principal in principals.items():
-            identity = employees.get(principal)
-            if identity is None:
+        for host_user_id, principal in self._company_config.demo_principals.items():
+            employee = by_reference.get(principal)
+            if employee is None:
                 raise ValueError("COMPANY_DEMO_PRINCIPALS names an employee that is not in the company seed.")
-            identities[host_user_id] = identity
+            identities[host_user_id] = {"user_id": employee["user_id"], "roles": list(employee["roles"])}
             self.logger.warning(
                 "Demo identity mapping is active: HTTP user %s acts as %s (%s)",
                 host_user_id,
-                identity["user_id"],
-                ", ".join(identity["roles"]),
+                employee["user_id"],
+                ", ".join(employee["roles"]),
             )
         return identities
+
+    def _caller_identity(self, principal: dict[str, Any]) -> dict[str, Any]:
+        """Describe the authenticated caller from host-provided facts only.
+
+        Args:
+            principal: The projection returned by ``_get_permission_context()``.
+
+        Returns:
+            Roles and tenant, the caller's seed employee record when one matches the
+            principal, and the host login (user id, username, email) when the bound
+            permission context carries it.
+        """
+        identity: dict[str, Any] = {"tenant": principal["tenant_id"], "roles": list(principal["roles"])}
+        employee = self._company_employees.get(principal["user_id"])
+        if employee is not None:
+            identity.update(
+                employee_id=employee["employee_id"], name=employee["name"], department=employee["department"]
+            )
+        session = getattr(ambient_permission_context(), "session", None)
+        if session is not None:
+            metadata = getattr(session, "metadata", None) or {}
+            login = {
+                "user_id": getattr(session, "user_id", None),
+                "username": metadata.get("username"),
+                "email": metadata.get("email"),
+            }
+            login = {name: value for name, value in login.items() if isinstance(value, str) and value}
+            if login:
+                identity["login"] = login
+        return identity
 
     def _get_permission_context(self) -> dict[str, Any]:
         """Project only the authenticated ambient principal into ontology policy fields."""
@@ -339,11 +382,14 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         if not policies:
             return ContextEnvelope(state="denied", denial_reason="No company operation is authorized.")
 
-        selection = await self._select_operation(query, policies)
+        caller = self._caller_identity(principal)
+        selection = await self._select_operation(query, policies, caller)
         if selection is None:
             return self._clarification(query, policies)
         if selection.decision == "capabilities":
             return self._capabilities(policies)
+        if selection.decision == "identity":
+            return self._identity(caller, policies)
         if selection.decision == "clarification":
             return self._clarification(query, policies, note=selection.clarification)
         policy = policies.get(selection.operation_id or "")
@@ -532,8 +578,31 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         self,
         query: str,
         policies: dict[str, CompanyPolicy],
+        caller: dict[str, Any] | None = None,
     ) -> CompanySelection | None:
-        """Ask the configured client for one typed selection from the authorized catalog."""
+        """Ask the configured client for one typed selection from the authorized catalog.
+
+        Args:
+            query: The user query.
+            policies: Operations the caller is authorized for.
+            caller: Host-provided caller identity; its employee id resolves first-person requests.
+
+        Returns:
+            The pruned selection, or ``None`` when the client fails or returns another type.
+        """
+        employee_id = (caller or {}).get("employee_id")
+        if employee_id:
+            caller_line = (
+                f"Caller (from the authenticated session, never from the query): employee {employee_id} "
+                f"({caller['name']}, {caller['department']}). First-person references (I, me, my, mine, yo, mi, mis) "
+                f"mean this employee: use {employee_id} as employee_id when the query asks for the caller's own "
+                "profile or records.\n"
+            )
+        else:
+            caller_line = (
+                "Caller: an authenticated user without an employee record; a request for the caller's own "
+                "profile or records needs a clarification.\n"
+            )
         catalog_lines = []
         for operation_id, policy in sorted(policies.items()):
             required, optional = _ARGUMENT_CONTRACTS[operation_id]
@@ -551,6 +620,9 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "summary operations.\n"
             "Set decision to 'capabilities' only when the user asks what you can do, asks for help or just greets, "
             "without requesting any company data.\n"
+            "Set decision to 'identity' only when the user asks who they are or which identity, roles or access "
+            "they have.\n"
+            f"{caller_line}"
             "Fill only the arguments the chosen operation lists as required or optional and leave every other "
             "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
             "and always supply every required date for the operation, including for Jira operations. "
@@ -754,6 +826,19 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         return ContextEnvelope(
             state="ok",
             context=EnrichedContext(source="company-capabilities", graph_context=operations),
+        )
+
+    @staticmethod
+    def _identity(caller: dict[str, Any], policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
+        """Return the caller's own host-provided identity without executing a business source."""
+        identity = {
+            **caller,
+            "chapters": sorted({policy.chapter for policy in policies.values()}),
+            "operations": sorted(policies),
+        }
+        return ContextEnvelope(
+            state="ok",
+            context=EnrichedContext(source="company-identity", graph_context=[identity]),
         )
 
     @staticmethod

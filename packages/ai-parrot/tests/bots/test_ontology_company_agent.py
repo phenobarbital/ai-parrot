@@ -232,7 +232,7 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
     module, agent, _client = await _configured_agent(
         tmp_path, monkeypatch, demo_principals={"35": "E001", "42": "user-e002"}
     )
-    from ontology_agent_support.models import CompanyAgentConfig
+    from ontology_agent_support.models import CompanyAgentConfig, CompanyArguments, CompanySelection
 
     current: Any = PermissionContext(
         session=UserSession(user_id="35", tenant_id="navigator", roles=frozenset({"superuser"})),
@@ -245,6 +245,34 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
         "roles": ["employee", "finance_reader"],
         "channel": "http",
     }
+
+    principal = agent._get_permission_context()
+    assert agent._caller_identity(principal) == {
+        "tenant": "demo-company",
+        "roles": ["employee", "finance_reader"],
+        "employee_id": "E001",
+        "name": "Ana Demo",
+        "department": "Finance",
+        "login": {"user_id": "35"},
+    }
+    current = PermissionContext(
+        session=UserSession(
+            user_id="35",
+            tenant_id="navigator",
+            roles=frozenset(),
+            metadata={"username": "jdoe", "email": "jdoe@example.com", "groups": []},
+        ),
+        channel="http",
+    )
+    _client.selection = CompanySelection(decision="identity", arguments=CompanyArguments())
+    identity = await agent.ontology_process("Who am I?", {}, "demo-company")
+    assert identity.state == "ok" and identity.context.source == "company-identity"
+    who = identity.context.graph_context[0]
+    assert who["name"] == "Ana Demo" and who["employee_id"] == "E001" and "finance" in who["chapters"]
+    assert who["login"] == {"user_id": "35", "username": "jdoe", "email": "jdoe@example.com"}
+    selector_prompt = _client.invoke.await_args.args[0]
+    assert "employee E001 (Ana Demo, Finance)" in selector_prompt
+    assert "use E001 as employee_id" in selector_prompt
 
     current = PermissionContext(session=UserSession(user_id="42", tenant_id="42", roles=frozenset()), channel="http")
     assert agent._get_permission_context()["user_id"] == "user-e002"
@@ -359,6 +387,8 @@ async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.Monkey
     client.selection = CompanySelection(
         decision="clarification", arguments=CompanyArguments(), clarification="Which chapter?"
     )
+    unlinked = await agent._select_operation("my contracts", {}, agent._caller_identity(current_principal))
+    assert unlinked is not None and "without an employee record" in client.invoke.await_args.args[0]
     noted = await agent.ontology_process("numbers", {}, "demo-company")
     assert "Selector note: Which chapter?" in agent._format_non_ok_envelope(noted)
     denied = module.ContextEnvelope(state="denied", denial_reason="nope")
