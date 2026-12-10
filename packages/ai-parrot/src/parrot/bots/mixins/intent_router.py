@@ -51,6 +51,7 @@ from parrot.registry.routing.route_labels import (  # FEAT-755
     set_output_shape,
 )
 from parrot.skills.tenancy import current_skill_tenant  # FEAT-755
+from parrot.bots.internal_call import internal_llm_call
 
 # Lazy import guard — ContextEnvelope and EnrichedContext are only available when
 # the knowledge.ontology package is installed.  We do a try/except at module level
@@ -364,7 +365,7 @@ class IntentRouterMixin:
         try:
             from parrot.skills.tenancy import isolated_skill_scope
 
-            with isolated_skill_scope():
+            with isolated_skill_scope(), internal_llm_call():
                 raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning("Output-mode LLM tie-breaker timed out; abstaining.")
@@ -656,7 +657,7 @@ class IntentRouterMixin:
         try:
             from parrot.skills.tenancy import isolated_skill_scope
 
-            with isolated_skill_scope():
+            with isolated_skill_scope(), internal_llm_call():
                 raw_response = await asyncio.wait_for(
                     invoke(routing_prompt),
                     timeout=self._router_config.strategy_timeout_s,
