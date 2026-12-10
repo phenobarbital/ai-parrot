@@ -423,6 +423,37 @@ class EmployeeToolkit(AbstractToolkit):
             visible.append(record.model_dump(mode="json"))
         return visible, truncated
 
+    def _traversal_result(
+        self,
+        employee_id: str,
+        key: str,
+        visible: list[dict[str, Any]],
+        truncated: bool,
+    ) -> dict[str, Any]:
+        """Build the success payload of a traversal tool.
+
+        Args:
+            employee_id: The authorized target's ``employee_id``.
+            key: The list key: ``"managers"``, ``"colleagues"`` or ``"reports"``.
+            visible: Rows already filtered and capped by :meth:`_filter_and_cap`.
+            truncated: The cap flag from :meth:`_filter_and_cap`.
+
+        Returns:
+            ``{"status": "ok", "employee_id", key: visible, "count": len(visible), "truncated"}``; when
+            ``visible`` is empty, also ``"message": f"No {key} visible within your access scope."``. The
+            message never depends on how many rows the backend returned.
+        """
+        result: dict[str, Any] = {
+            "status": "ok",
+            "employee_id": employee_id,
+            key: visible,
+            "count": len(visible),
+            "truncated": truncated,
+        }
+        if not visible:
+            result["message"] = f"No {key} visible within your access scope."
+        return result
+
     async def get_info(self, employee: str) -> dict:
         """Return basic information for a visible employee id or email.
 
@@ -458,7 +489,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``managers``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -484,13 +517,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, superiors)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "managers": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "managers", visible, truncated)
 
     async def get_colleagues(self, employee: str) -> dict:
         """Return colleagues visible under the caller's scope.
@@ -500,7 +527,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``colleagues``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -522,13 +551,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, colleagues)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "colleagues": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "colleagues", visible, truncated)
 
     async def get_reports(self, employee: str, depth: int | None = 1) -> dict:
         """Return reports for a visible employee within the caller's scope.
@@ -541,7 +564,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``reports``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -570,13 +595,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, reports)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "reports": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "reports", visible, truncated)
 
     async def get_relationship(self, employee: str, other_employee: str) -> dict:
         """Return a relationship only when both employees are visible.
