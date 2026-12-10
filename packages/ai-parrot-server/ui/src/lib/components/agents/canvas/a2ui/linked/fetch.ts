@@ -188,10 +188,19 @@ export async function fetchHostSource(
     headers: { 'Content-Type': 'application/json', ...headerRecord(headers) },
     body: JSON.stringify(opts.refresh ? { params, refresh: true } : { params }),
   });
+  // Defence in depth (FEAT-972 §2 step 3, kept by FEAT-1004): `redirect: 'error'` already refuses a redirect, but a
+  // platform, polyfill or test double that does not honour it must still never have another origin's body read.
   if (res.url && new URL(res.url).origin !== base.origin) throw new HostEndpointRejected(src.endpoint);
   if (res.status === 404) throw new SourceUnavailable(src.name);
   if (res.status === 204) return [];
   if (!res.ok) throw new Error(`host source '${src.name}' request failed (${res.status})`);
   const body = (await res.json()) as { rows?: unknown };
-  return Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
+  const rows = Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
+  if (rows.length > DEFAULT_MAX_FETCH_ROWS) {
+    console.warn(
+      `a2ui linked lane: host source '${src.name}' returned ${rows.length} rows; capped at ${DEFAULT_MAX_FETCH_ROWS}`,
+    );
+    return rows.slice(0, DEFAULT_MAX_FETCH_ROWS);
+  }
+  return rows;
 }
