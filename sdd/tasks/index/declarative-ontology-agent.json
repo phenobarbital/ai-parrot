@@ -211,7 +211,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -219,8 +219,9 @@
       "parallelism_notes": "no dependency: one protected hook in bots/mixins/intent_router.py plus a test in test_intent_router_ask_routing.py",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6327-router-classification-hook.md"
+      "completed_at": "2026-12-10T23:57:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6327-router-classification-hook.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6328",
