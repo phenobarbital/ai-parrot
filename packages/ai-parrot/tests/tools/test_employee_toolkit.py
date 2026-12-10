@@ -545,6 +545,7 @@ async def test_traversal_filters_out_of_scope_rows() -> None:
         "managers": [],
         "count": 0,
         "truncated": False,
+        "message": "No managers visible within your access scope.",
     }
     self_cols = await toolkit.get_colleagues("E_PEER_ENG")
     assert self_cols["status"] == "ok"
@@ -759,6 +760,57 @@ async def test_visibility_backend_error_fails_closed(caplog: pytest.LogCaptureFi
     assert result["status"] == "ok"
     assert [m["employee_id"] for m in result["managers"]] == ["E_MGR"]
     assert any(record.levelname == "WARNING" and "get_employee" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_empty_traversal_carries_fixed_message() -> None:
+    """Empty traversal lists carry a fixed message that does not depend on hidden rows (AC5)."""
+    profiles = {
+        "u-self": _profile("u-self", "E_PEER_ENG", groups=["staff"]),
+        "u-mgr": _profile("u-mgr", "E_MGR", groups=["staff"]),
+        "u-admin": _profile("u-admin", "E_SUB2", groups=["admin"]),
+    }
+    toolkit, _, _ = _make_toolkit(
+        profiles_by_uid=profiles,
+        scope_groups={"admin": AccessScope.ALL},
+    )
+
+    # (1) Hidden rows: SELF-scope caller's managers of E_PEER_ENG are all out of scope.
+    bind_tool_caller(_pctx("u-self"))
+    hidden = await toolkit.get_managers("E_PEER_ENG", levels=3)
+    assert hidden["status"] == "ok"
+    assert hidden["managers"] == []
+    assert hidden["message"] == "No managers visible within your access scope."
+
+    # (2) Genuinely none: ALL-scope caller asking for E_CEO's managers (E_CEO has none).
+    bind_tool_caller(_pctx("u-admin"))
+    genuinely_none = await toolkit.get_managers("E_CEO")
+    assert genuinely_none["status"] == "ok"
+    assert genuinely_none["managers"] == []
+    assert genuinely_none["message"] == "No managers visible within your access scope."
+
+    # The message is identical whether rows were hidden or none existed.
+    assert hidden["message"] == genuinely_none["message"]
+
+    # (3) Colleagues and reports variants carry their own fixed message.
+    bind_tool_caller(_pctx("u-self"))
+    cols = await toolkit.get_colleagues("E_PEER_ENG")
+    assert cols["status"] == "ok"
+    assert cols["colleagues"] == []
+    assert cols["message"] == "No colleagues visible within your access scope."
+
+    bind_tool_caller(_pctx("u-admin"))
+    reps = await toolkit.get_reports("E_SUB2", depth=2)
+    assert reps["status"] == "ok"
+    assert reps["reports"] == []
+    assert reps["message"] == "No reports visible within your access scope."
+
+    # (4) A non-empty list has no "message" key.
+    bind_tool_caller(_pctx("u-mgr"))
+    non_empty = await toolkit.get_colleagues("E_SUB1")
+    assert non_empty["status"] == "ok"
+    assert non_empty["colleagues"] != []
+    assert "message" not in non_empty
 
 
 @pytest.mark.asyncio
