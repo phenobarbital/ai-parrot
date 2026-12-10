@@ -1,4 +1,5 @@
 """FEAT-1005 — ``session()`` takes fresh, assurance-aware PDP decisions against a real PDP."""
+
 from __future__ import annotations
 
 import logging
@@ -89,9 +90,7 @@ async def bot():
 def _session_request(app: web.Application, **userinfo: Any):
     """Build a request whose HTTP session carries ``userinfo``."""
     request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app)
-    request[SESSION_OBJECT] = {
-        AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": ["staff"], **userinfo}
-    }
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": ["staff"], **userinfo}}
     return request
 
 
