@@ -1,11 +1,13 @@
-"""Example company agent governed by its SQLite ontology."""
+"""Example company agent governed by its SQLite ontology with file-based identity and ontology-scoped tools."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-from contextvars import ContextVar
+from collections.abc import AsyncGenerator
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -13,11 +15,13 @@ from typing import Any
 from aiohttp import web
 
 from parrot.bots.agent import BasicAgent
+from parrot.bots.base import RequestToolPreparation
+from parrot.bots.mixins import IdentityMixin
 from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.knowledge.ontology.cache import OntologyCache
 from parrot.knowledge.ontology.contracts import create_ontology_graph_store
 from parrot.knowledge.ontology.mixin import OntologyRAGMixin
-from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext, ResolvedIntent
+from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext
 from parrot.knowledge.ontology.tenant import TenantOntologyManager
 from parrot.registry import register_agent
 from parrot.registry.capabilities.models import (
@@ -35,33 +39,15 @@ from parrot.skills.tools import SkillFileToolkit
 from parrot.tools.ambient_context import ambient_permission_context
 
 from ontology_agent_support.bootstrap import bootstrap_company_graph
-from ontology_agent_support.models import CompanyAgentConfig, CompanyArguments, CompanyPolicy, CompanySelection
-from ontology_agent_support.policy import CompanyPolicyExecutor
+from ontology_agent_support.models import CompanyAgentConfig, CompanyPolicy
+from ontology_agent_support.tools import OntologyToolBundle, build_ontology_tools
 
-_ASSETS_DIR = Path(__file__).with_name("ontology_agent")
 _POLICY_FIELDS = frozenset(CompanyPolicy.model_fields)
-_ARGUMENT_CONTRACTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    "finance_overview": (frozenset(), frozenset()),
-    "finance_monthly_summary": (frozenset({"start_date", "end_date"}), frozenset()),
-    "finance_budget_variance": (frozenset({"start_date", "end_date"}), frozenset()),
-    "employee_profile": (frozenset({"employee_id"}), frozenset()),
-    "employees_by_department": (frozenset({"department"}), frozenset()),
-    "labor_records": (
-        frozenset({"employee_id", "record_kind"}),
-        frozenset({"start_date", "end_date"}),
-    ),
-    "jira_search": (frozenset({"project", "start_date", "end_date"}), frozenset()),
-    "jira_count_by_status": (frozenset({"project", "start_date", "end_date"}), frozenset()),
-    "jira_search_aggregate": (frozenset({"project", "start_date", "end_date"}), frozenset()),
-}
-_PERIOD_ARGUMENTS = frozenset({"start_date", "end_date"})
-_ARGUMENT_HINTS = {
-    "employee_id": "an employee id such as E001",
-    "department": "a department name",
-    "start_date": "the first day of the period",
-    "end_date": "the last day of the period",
-    "project": "a Jira project key",
-    "record_kind": "one of contracts, time_entries, leave_balances, absences",
+_CHAPTER_DESCRIPTIONS = {
+    "finance": "Read-only finance summaries and budget comparisons by period and currency.",
+    "hr": "Fictional employee directory lookups.",
+    "labor": "Self-service or HR-authorized fictional labor records.",
+    "operations": "Bounded read-only Jira searches and aggregations.",
 }
 _OPERATION_DESCRIPTIONS = {
     "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
@@ -71,47 +57,53 @@ _OPERATION_DESCRIPTIONS = {
     "employees_by_department": "the employees of one department",
     "labor_records": "contracts, time entries, leave balances or absences of one employee (record_kind)",
     "jira_search": "lists the Jira issues of a project in a period",
-    "jira_count_by_status": "only counts the Jira issues of a project per status in a period, without listing them",
-    "jira_search_aggregate": "searches the Jira issues of a project in a period and then aggregates them (for example by status); use it when the query asks to search or list AND aggregate",
-}
-_OPERATION_EXAMPLES = {
-    "finance_overview": "What does the finance chapter cover?",
-    "finance_monthly_summary": "Summarize the finances of January 2026.",
-    "finance_budget_variance": "Compare actuals against the budget for February 2026.",
-    "employee_profile": "Show the profile of employee E002.",
-    "employees_by_department": "List the employees of the Finance department.",
-    "labor_records": "Show the contracts of E001 for 2026.",
-    "jira_search": "List the Jira issues of project DEMO in January 2026.",
-    "jira_count_by_status": "How many Jira issues per status did project DEMO have in January 2026?",
-    "jira_search_aggregate": "Search the Jira issues of project OPS in January 2026 and aggregate them by status.",
-}
-_CHAPTER_DESCRIPTIONS = {
-    "finance": "Read-only finance summaries and budget comparisons by period and currency.",
-    "hr": "Fictional employee directory lookups.",
-    "labor": "Self-service or HR-authorized fictional labor records.",
-    "operations": "Bounded read-only Jira searches and aggregations.",
+    "jira_count_by_status": "counts the Jira issues of a project per status in a period",
+    "jira_search_aggregate": "searches the Jira issues of a project in a period and aggregates them by status",
 }
 
-_GOVERNED_OUTCOME_RULES = """Governed company operations:
-- <knowledge_context> holds the result of exactly one authorized company operation, or the reason none ran. It is the only source of company facts.
-- "Access denied: ..." means the user is not authorized for that request: say so, give no data, do not guess it.
-- "[Source: company-capabilities]" lists the operations this user may run and ran none: it answers "what can you do" or a greeting. Describe them in plain language grouped by chapter, say what each one needs, give each operation's example question in the user's language, and do not present it as an error.
-- "[Source: company-identity]" is the authenticated user's own identity as the host provided it and ran no operation: answer "who am I" with the name, employee id, department, login, roles and the chapters they can use. It is not an error; when it has no employee record, say the login is not linked to a company employee.
-- "Ambiguous reference ..." means no operation ran because the request was incomplete, not that the user did something wrong: never answer with only that fact. Help the user finish the request: say in plain words what is missing or not accepted for the closest operation, show its example question, then offer the other operations this user may run with one example question each, grouped by chapter. Give the examples in the user's language, keeping ids, project keys and dates as written. Relative periods such as "this year" are understood, so never ask to restate one.
-- "Authorization required for ..." means the user must authenticate first: relay the link exactly.
-- An unavailability or error message means the company source is unavailable now: say so, never answer from memory.
-- Quote amounts, currencies, dates and ids exactly as given; never merge currencies.
-- Never state or infer identity, roles or authorization rules beyond what the context says."""
+
+@dataclass
+class _OntologyTurnState:
+    """Per-request holder for ontology-authorized tools materialized during one turn."""
+
+    bundle: OntologyToolBundle | None = None
+
+
+class _OntologyTurnScope:
+    """Explicit async context manager binding and cleaning up one turn's ontology tools."""
+
+    def __init__(self, scope_var: ContextVar[_OntologyTurnState | None]) -> None:
+        """Bind to the agent's per-instance turn ContextVar."""
+        self._scope_var = scope_var
+        self._state: _OntologyTurnState | None = None
+        self._token: Token[_OntologyTurnState | None] | None = None
+
+    async def __aenter__(self) -> _OntologyTurnState:
+        """Install a fresh per-turn state in the active async context."""
+        self._state = _OntologyTurnState()
+        self._token = self._scope_var.set(self._state)
+        return self._state
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        """Reset the ContextVar and always release request-local toolkits."""
+        del exc_type, exc, tb
+        if self._token is not None:
+            self._scope_var.reset(self._token)
+            self._token = None
+        if self._state is not None and self._state.bundle is not None:
+            await self._state.bundle.cleanup()
+            self._state.bundle = None
 
 
 @register_agent(name="ontology-agent")
-class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
-    """SQLite company example whose business calls are governed by graph policy."""
+class CompanyOntologyAgent(IdentityMixin, IntentRouterMixin, OntologyRAGMixin, BasicAgent):
+    """SQLite company example whose identity lives in ``identity/`` and whose tools are governed by ontology."""
 
-    extra_rag_rules: str = _GOVERNED_OUTCOME_RULES
+    agent_id: str = "ontology_agent"
+    enable_identity: bool = True
 
     def __init__(self, company_config: CompanyAgentConfig | None = None, **kwargs: Any) -> None:
-        """Configure inert services; the prompt comes from the PromptBuilder ``rag`` preset."""
+        """Configure inert services; identity loads from ``identity/*.md`` and tools are scoped per request."""
         config = company_config or CompanyAgentConfig(
             graph_root=Path(os.environ.get("COMPANY_ONTOLOGY_ROOT", "artifacts/ontology-agent")),
             tenant_id=os.environ.get("COMPANY_ONTOLOGY_TENANT", "demo-company"),
@@ -119,54 +111,45 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             llm=os.environ.get("COMPANY_AGENT_LLM", "google:gemini-4-hydrogen"),
             demo_principals=os.environ.get("COMPANY_DEMO_PRINCIPALS"),
         )
-        kwargs["use_tools"] = False
+        use_tools = bool(kwargs.setdefault("use_tools", True))
         kwargs["cache"] = OntologyCache(redis_client=None)
         kwargs["llm_client"] = None
         kwargs["vector_store"] = None
         kwargs["from_database"] = False
         kwargs.setdefault("llm", config.llm)
         kwargs.setdefault("name", "Company Ontology Agent")
-        if kwargs.get("system_prompt") is None:
-            # FEAT-1003: the rag preset renders identity, <knowledge_scope> and <rag_policy>, so the routed
-            # governed result lands in <knowledge_context>. A caller-supplied system_prompt keeps the legacy path.
-            kwargs.setdefault("prompt_preset", "rag")
-        kwargs.setdefault(
-            "role",
-            "the governed assistant for the demo company's finance, HR directory, labor records and Jira operations",
-        )
-        kwargs.setdefault(
-            "goal",
-            "Answer company questions only from the governed operation result provided for each request.",
-        )
-        kwargs.setdefault(
-            "capabilities",
-            "\n".join(f"- {chapter}: {description}" for chapter, description in _CHAPTER_DESCRIPTIONS.items()),
-        )
         super().__init__(**kwargs)
         self._company_config = config
         self._tenant_id = config.tenant_id
-        self._company_context: ContextVar[dict[str, Any] | None] = ContextVar(
-            f"company_ontology_context_{id(self)}",
+        self._turn_tool_scope: ContextVar[_OntologyTurnState | None] = ContextVar(
+            f"company_ontology_turn_{id(self)}",
             default=None,
         )
         self._company_tenant_context: Any = None
         self._company_skill_registry: SkillFileRegistry | None = None
         self._company_skill_toolkit: SkillFileToolkit | None = None
-        self._company_executor: CompanyPolicyExecutor | None = None
         self._company_configured = False
         self._demo_identities: dict[str, dict[str, Any]] = {}
         self._company_employees: dict[str, dict[str, Any]] = {}
-        self.enable_tools = False
-        self.auto_tool_detection = False
+        self.enable_tools = use_tools
+        self.auto_tool_detection = use_tools
+
+    def _get_default_tools(self, tools: list[Any] | None, *, use_tools: bool = True) -> list[Any]:
+        """Keep global ``tool_manager`` free of default tools; business tools are materialized per ontology turn."""
+        del use_tools
+        return list(tools) if tools else []
 
     async def configure(self, app: web.Application | None = None) -> None:
-        """Configure the bot, seed the ready graph, load internal skills, and activate routing."""
+        """Configure the bot, identity layers, SQLite ontology graph, skills, and intent router."""
         await super().configure(app)
         if self._company_configured:
             return
 
+        await self._configure_identity()
+
+        assets_dir = self.assets_dir
         manager = TenantOntologyManager(
-            ontology_dir=_ASSETS_DIR,
+            ontology_dir=assets_dir,
             base_file="company.ontology.yaml",
             domains_dir="__no_domains__",
             clients_dir="__no_clients__",
@@ -176,13 +159,13 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         await bootstrap_company_graph(
             graph_store,
             tenant_context,
-            _ASSETS_DIR,
+            assets_dir,
             recreate_stale=self._company_config.mode == "demo",
         )
         self._company_employees = await asyncio.to_thread(self._load_company_employees)
         self._demo_identities = self._resolve_demo_identities()
 
-        skill_registry = SkillFileRegistry(_ASSETS_DIR / "skills")
+        skill_registry = SkillFileRegistry(self.skills_dir)
         await skill_registry.load()
         if skill_registry.rejects:
             raise ValueError("Company skills could not be loaded.")
@@ -204,16 +187,10 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         self._ont_vector_store = None
         self._ont_cache = OntologyCache(redis_client=None)
         self._ont_llm_client = None
-        self._ont_tool_manager = None
+        self._ont_tool_manager = self.tool_manager
         self._company_tenant_context = tenant_context
         self._company_skill_registry = skill_registry
         self._company_skill_toolkit = skill_toolkit
-        self._company_executor = CompanyPolicyExecutor(
-            self._company_config,
-            graph_store,
-            skill_toolkit,
-            _ASSETS_DIR,
-        )
         self.configure_router(
             IntentRouterConfig(
                 confidence_threshold=0.1,
@@ -225,10 +202,70 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         )
         self._company_configured = True
 
-    @staticmethod
-    def _load_company_employees() -> dict[str, dict[str, Any]]:
+    def _ontology_turn_scope(self) -> _OntologyTurnScope:
+        """Return an async context manager that binds and cleans up request-local ontology tools."""
+        return _OntologyTurnScope(self._turn_tool_scope)
+
+    async def ask(self, *args: Any, **kwargs: Any) -> Any:
+        """Run one turn with ontology-scoped tools bound and released on exit."""
+        async with self._ontology_turn_scope():
+            return await super().ask(*args, **kwargs)
+
+    async def conversation(self, *args: Any, **kwargs: Any) -> Any:
+        """Run one conversation turn with ontology-scoped tools bound and released on exit."""
+        async with self._ontology_turn_scope():
+            return await super().conversation(*args, **kwargs)
+
+    async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        """Stream one turn with ontology-scoped tools bound and released on exit."""
+        async with self._ontology_turn_scope():
+            async for chunk in super().ask_stream(*args, **kwargs):
+                yield chunk
+
+    async def execute_llm_call(self, client: Any, method: str = "ask", **llm_kwargs: Any) -> Any:
+        """Attach ontology-authorized request tools to ``ask()`` calls and disable tools when none are authorized."""
+        turn_state = self._turn_tool_scope.get()
+        if turn_state is not None:
+            tools = list(turn_state.bundle.tools) if turn_state.bundle is not None else []
+            allow_tools = bool(self.enable_tools and llm_kwargs.get("use_tools", True) and tools)
+            llm_kwargs["use_tools"] = allow_tools
+            llm_kwargs["tools"] = tools if allow_tools else []
+        return await super().execute_llm_call(client, method, **llm_kwargs)
+
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Any = None,
+    ) -> RequestToolPreparation:
+        """Attach ontology-authorized request tools to ``ask_stream()`` calls."""
+        turn_state = self._turn_tool_scope.get()
+        if turn_state is None:
+            return await super()._prepare_stream_request(
+                question,
+                llm=llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+                ctx=ctx,
+            )
+        tools = list(turn_state.bundle.tools) if turn_state.bundle is not None else []
+        allow_tools = bool(self.enable_tools and use_tools and tools)
+        return RequestToolPreparation(
+            use_tools=allow_tools,
+            structured_output=structured_output,
+            request_tools=tools if allow_tools else [],
+        )
+
+    def _load_company_employees(self) -> dict[str, dict[str, Any]]:
         """Read the committed seed employees keyed by their ``user_id``."""
-        seed = json.loads((_ASSETS_DIR / "company.seed.json").read_text(encoding="utf-8"))
+        seed = json.loads((self.assets_dir / "company.seed.json").read_text(encoding="utf-8"))
         return {
             employee["user_id"]: {
                 "employee_id": employee["_key"],
@@ -293,8 +330,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
                 "username": metadata.get("username"),
                 "email": metadata.get("email"),
             }
-            login = {name: value for name, value in login.items() if isinstance(value, str) and value}
-            if login:
+            if login := {name: value for name, value in login.items() if isinstance(value, str) and value}:
                 identity["login"] = login
         return identity
 
@@ -322,8 +358,6 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             return {}
         demo_identity = self._demo_identities.get(user_id) if channel == "http" else None
         if demo_identity is not None:
-            # Demo mode only: an authenticated HTTP session carries its host's tenant and roles,
-            # which never match the fictional seed, so a mapped user acts as its seed employee.
             return {
                 "user_id": demo_identity["user_id"],
                 "tenant_id": self._company_config.tenant_id,
@@ -339,6 +373,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
 
     def _discover_strategies(self, prompt: str) -> list[RoutingType]:
         """Expose only the governed graph branch, regardless of attached bot services."""
+        del prompt
         return [RoutingType.GRAPH_PAGEINDEX]
 
     def _fast_path(
@@ -348,6 +383,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         candidates: list[RouterCandidate],
     ) -> RoutingDecision:
         """Select the graph branch without a cascade or a free-LLM routing decision."""
+        del prompt, strategies
         return RoutingDecision(
             routing_type=RoutingType.GRAPH_PAGEINDEX,
             confidence=1.0,
@@ -363,8 +399,8 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         tenant_id: str,
         domain: str | None = None,
     ) -> ContextEnvelope:
-        """Validate ambient identity and a closed selection before running one graph pattern."""
-        del user_context
+        """Resolve the caller's authorized ontology plane and materialize its policy-guarded tools."""
+        del query, user_context, domain
         if not self._company_configured or self._company_tenant_context is None:
             return self._unavailable("Company ontology is not configured.")
 
@@ -376,162 +412,145 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
 
         try:
             policies = await self._authorized_policies(principal)
-        except Exception:
+        except Exception:  # noqa: BLE001
             self.logger.warning("Company operation catalog is unavailable", exc_info=True)
             return self._unavailable("Company operation catalog is unavailable.")
         if not policies:
             return ContextEnvelope(state="denied", denial_reason="No company operation is authorized.")
 
         caller = self._caller_identity(principal)
-        selection = await self._select_operation(query, policies, caller)
-        if selection is None:
-            return self._clarification(query, policies)
-        if selection.decision == "capabilities":
-            return self._capabilities(policies)
-        if selection.decision == "identity":
-            return self._identity(caller, policies)
-        if selection.decision == "clarification":
-            return self._clarification(query, policies, note=selection.clarification)
-        policy = policies.get(selection.operation_id or "")
-        if policy is None:
-            return self._clarification(query, policies)
-        if not self._selection_arguments_complete(selection):
-            return self._clarification(query, policies, selection=selection)
+        try:
+            chapter_nodes, knowledge_nodes = await self._load_ontology_plane_nodes()
+        except Exception:  # noqa: BLE001
+            self.logger.warning("Company ontology graph is unavailable", exc_info=True)
+            return self._unavailable("Company ontology graph is unavailable.")
 
-        pattern = self._company_tenant_context.ontology.traversal_patterns.get(policy.operation_id)
-        triggers = list(getattr(pattern, "trigger_intents", []) or []) if pattern is not None else []
-        if len(triggers) != 1 or not triggers[0].startswith("__company_op_") or not triggers[0].endswith("__"):
-            return self._unavailable("Company operation is not configured.")
+        skill_names = sorted({name for policy in policies.values() for name in policy.skill_names})
+        loaded_skills = await self._load_skills(skill_names)
 
-        context_token = self._company_context.set(
-            {
-                "selection": selection,
-                "arguments": selection.arguments.model_dump(mode="json", exclude_none=True),
-                "original_query": query,
-                "principal": principal,
-                "policy": policy,
-            }
+        turn_state = self._turn_tool_scope.get()
+        materialize = turn_state is not None and self.enable_tools
+        bundle = await build_ontology_tools(
+            self._company_config,
+            policies,
+            principal,
+            caller,
+            self.assets_dir,
+            materialize=materialize,
         )
-        try:
-            envelope = await super().ontology_process(
-                triggers[0],
-                user_context={},
-                tenant_id=self._company_config.tenant_id,
-                domain=domain,
+        if turn_state is not None:
+            if turn_state.bundle is not None:
+                await turn_state.bundle.cleanup()
+            turn_state.bundle = bundle
+
+        authorized_chapters = sorted({policy.chapter for policy in policies.values()})
+        chapter_entries: list[dict[str, Any]] = []
+        for chapter in authorized_chapters:
+            chapter_policies = sorted(
+                (policy for policy in policies.values() if policy.chapter == chapter),
+                key=lambda policy: policy.operation_id,
             )
-        except Exception:
-            self.logger.warning("Company ontology execution failed", exc_info=True)
-            return self._unavailable("Company operation is unavailable.")
-        finally:
-            self._company_context.reset(context_token)
-
-        if envelope.state in {"disabled", "not_configured"}:
-            return self._unavailable("Company ontology is unavailable.")
-        if envelope.state == "ok" and (envelope.context is None or envelope.context.source.startswith("vector")):
-            return self._unavailable("Company graph returned no governed result.")
-        return envelope
-
-    async def _run_graph_query(
-        self,
-        tenant_ctx: Any,
-        intent: ResolvedIntent,
-        pattern: Any,
-        params: dict[str, Any],
-    ) -> list[dict[str, Any]]:
-        """Require the selected declared pattern and add its typed operation bind."""
-        request = self._company_context.get()
-        if request is None or pattern is None:
-            raise ValueError("Company request context or traversal pattern is missing.")
-        selection = request["selection"]
-        if not isinstance(selection, CompanySelection) or intent.pattern != selection.operation_id:
-            raise ValueError("Resolved ontology intent does not match the selected operation.")
-        declared = tenant_ctx.ontology.traversal_patterns.get(selection.operation_id or "")
-        if declared is None or declared != pattern:
-            raise ValueError("Selected company traversal pattern is not declared.")
-        bound_params = dict(params)
-        if "operation_id" in bound_params and bound_params["operation_id"] != selection.operation_id:
-            raise ValueError("Operation bind conflicts with the selected company operation.")
-        bound_params["operation_id"] = selection.operation_id
-        try:
-            rows = await super()._run_graph_query(tenant_ctx, intent, pattern, bound_params)
-        except Exception as exc:
-            self.logger.warning("Company graph traversal failed: %s", type(exc).__name__)
-            return [{"_company_graph_unavailable": True}]
-        return rows or [{"_company_graph_unavailable": True}]
-
-    async def _build_and_dispatch(
-        self,
-        *,
-        query: str,
-        intent: Any,
-        pattern: Any,
-        tenant_id: str,
-        tenant_ctx: Any,
-        merged_ctx: dict[str, Any],
-        graph_result: list[dict[str, Any]],
-        graph_source: str,
-        cache_key: str,
-    ) -> ContextEnvelope:
-        """Validate one complete graph policy, execute it, and adapt its terminal result."""
-        del query, pattern, tenant_ctx, merged_ctx, cache_key
-        request = self._company_context.get()
-        executor = self._company_executor
-        if request is None or executor is None or tenant_id != self._company_config.tenant_id:
-            return self._unavailable("Company execution context is unavailable.")
-        if len(graph_result) != 1:
-            return self._unavailable("Company policy resolution was not unique.")
-
-        row = graph_result[0]
-        selection = request["selection"]
-        expected_policy = request["policy"]
-        principal = request["principal"]
-        if not isinstance(row, dict) or not isinstance(selection, CompanySelection):
-            return self._unavailable("Company policy result is invalid.")
-        if row.get("_company_graph_unavailable") is True:
-            return self._unavailable("Company graph returned no governed result.")
-        try:
-            policy_value = row.get("policy")
-            if not isinstance(policy_value, str):
-                raise ValueError("policy document is missing")
-            policy = CompanyPolicy.model_validate_json(policy_value)
-            knowledge = self._decode_graph_document(row.get("knowledge"), "knowledge")
-            skill = self._decode_graph_document(row.get("skill"), "skill")
-            source = self._decode_optional_graph_document(row.get("source"), "source")
-            self._validate_graph_policy(row, policy, expected_policy, selection, knowledge, skill, source)
-        except (TypeError, ValueError):
-            self.logger.warning("Company graph returned an invalid policy envelope", exc_info=True)
-            return self._unavailable("Company policy graph is incomplete.")
-
-        execution = await executor.execute(policy, selection, principal, [knowledge])
-        if execution.state == "ok":
-            metadata = {
-                "tenant": tenant_id,
-                "operation_id": policy.operation_id,
-                "chapter": policy.chapter,
-                "policy_id": execution.policy_id,
-                "revision": execution.revision,
-                "skills": list(policy.skill_names),
-                "sources": list(execution.sources),
-                "original_query": request["original_query"],
-                "intent_source": getattr(intent, "source", None),
+            chapter_knowledge = [
+                {
+                    "id": knowledge_id,
+                    "title": knowledge_nodes[knowledge_id].get("title"),
+                    "body": knowledge_nodes[knowledge_id].get("body"),
+                    "source": knowledge_nodes[knowledge_id].get("source"),
+                }
+                for knowledge_id in sorted({kid for policy in chapter_policies for kid in policy.knowledge_ids})
+                if knowledge_id in knowledge_nodes
+            ]
+            chapter_skills = {
+                skill_name: loaded_skills[skill_name]
+                for skill_name in sorted({sname for policy in chapter_policies for sname in policy.skill_names})
+                if skill_name in loaded_skills
             }
-            enriched = EnrichedContext(
-                source=graph_source,
-                graph_context=[knowledge],
-                intent=intent,
-                metadata=metadata,
+            chapter_entries.append(
+                {
+                    "chapter": chapter,
+                    "title": chapter_nodes.get(chapter, {}).get("title", chapter),
+                    "description": _CHAPTER_DESCRIPTIONS.get(chapter, ""),
+                    "source_status": bundle.source_status.get(chapter, "overview_only"),
+                    "knowledge": chapter_knowledge,
+                    "skills": chapter_skills,
+                    "operations": [
+                        {
+                            "policy_id": policy.policy_id,
+                            "operation_id": policy.operation_id,
+                            "revision": policy.revision,
+                            "description": _OPERATION_DESCRIPTIONS.get(policy.operation_id, ""),
+                            "datasets": list(policy.dataset_names),
+                            "projects": list(policy.projects),
+                            "max_rows": policy.max_rows,
+                            "allowed_tools": [f"{step.toolkit}.{step.method}" for step in policy.steps],
+                        }
+                        for policy in chapter_policies
+                    ],
+                }
             )
-            return ContextEnvelope(state="ok", context=enriched, tool_result=execution.result)
-        if execution.state == "denied":
-            return ContextEnvelope(state="denied", denial_reason=execution.error or "Access denied.")
-        if execution.state == "ambiguous":
-            return ContextEnvelope(
-                state="ambiguous",
-                clarification={"mention": request["original_query"], "candidates": []},
+
+        graph_context: list[dict[str, Any]] = [
+            {
+                "caller": caller,
+                "today": date.today().isoformat(),
+                "mode": self._company_config.mode,
+                "authorized_chapters": authorized_chapters,
+            },
+            *chapter_entries,
+        ]
+        if bundle.authorized_tool_names:
+            tool_hint = (
+                f"Authorized ontology tools for this request: {', '.join(bundle.authorized_tool_names)}. "
+                "Select and invoke only the tools required to answer the user's question, following each "
+                "chapter's skill instructions and policy boundaries."
             )
-        if execution.state == "auth_required":
-            return ContextEnvelope(state="auth_required", auth_prompt=execution.auth_prompt, error=execution.error)
-        return ContextEnvelope(state="tool_failed", error=execution.error or "Company operation failed.")
+        else:
+            tool_hint = "No business tools are available for this request. Answer strictly from the ontology context."
+
+        enriched = EnrichedContext(
+            source="ontology",
+            graph_context=graph_context,
+            tool_hint=tool_hint,
+            metadata={
+                "tenant": tenant_id,
+                "mode": self._company_config.mode,
+                "chapters": authorized_chapters,
+                "policy_ids": sorted(policy.policy_id for policy in policies.values()),
+                "revisions": {policy.policy_id: policy.revision for policy in policies.values()},
+                "operations": sorted(policies),
+                "skills": sorted(loaded_skills),
+                "authorized_tools": list(bundle.authorized_tool_names),
+                "source_status": dict(bundle.source_status),
+            },
+        )
+        return ContextEnvelope(state="ok", context=enriched)
+
+    async def _load_ontology_plane_nodes(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Read chapter and knowledge documents from the live SQLite ontology graph."""
+        chapters = await self._ont_graph_store.get_all_nodes(self._company_tenant_context, "chapters")
+        knowledge = await self._ont_graph_store.get_all_nodes(self._company_tenant_context, "knowledge")
+        chapter_map = {
+            str(row["_key"]): dict(row)
+            for row in chapters
+            if isinstance(row, dict) and isinstance(row.get("_key"), str)
+        }
+        knowledge_map = {
+            str(row["_key"]): dict(row)
+            for row in knowledge
+            if isinstance(row, dict) and isinstance(row.get("_key"), str)
+        }
+        return chapter_map, knowledge_map
+
+    async def _load_skills(self, skill_names: list[str]) -> dict[str, str]:
+        """Load the markdown bodies for the ontology-authorized skills."""
+        if self._company_skill_toolkit is None:
+            return {}
+        loaded: dict[str, str] = {}
+        for name in skill_names:
+            result = await self._company_skill_toolkit.load_skill(name)
+            if result.status == "done" and result.success and isinstance(result.result, str) and result.result:
+                loaded[name] = result.result
+        return loaded
 
     async def _build_fallback_prompt(self, prompt: str, trace: RoutingTrace) -> str:
         """Return a terminal availability message without facts or alternate retrieval instructions."""
@@ -542,7 +561,6 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         """Release internal toolkit state and delegate the bot shutdown lifecycle."""
         if self._company_skill_toolkit is not None:
             await self._company_skill_toolkit.cleanup()
-        self._company_executor = None
         self._company_skill_toolkit = None
         self._company_skill_registry = None
         self._company_configured = False
@@ -555,9 +573,10 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         return True
 
     async def _authorized_policies(self, principal: dict[str, Any]) -> dict[str, CompanyPolicy]:
-        """Read policy metadata only and return operations the principal may plausibly request."""
+        """Read enabled policy nodes and return operations the principal is authorized to use."""
         rows = await self._ont_graph_store.get_all_nodes(self._company_tenant_context, "policies")
         roles = set(principal["roles"])
+        has_employee_record = principal["user_id"] in self._company_employees
         policies: dict[str, CompanyPolicy] = {}
         for row in rows:
             payload = {name: row[name] for name in _POLICY_FIELDS if name in row}
@@ -565,258 +584,16 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             if not policy.enabled or not policy.authorization.default_deny:
                 continue
             role_allowed = any(rule.rule == "has_role" and rule.role in roles for rule in policy.authorization.rules)
-            self_service = policy.chapter == "labor" and any(
-                rule.rule == "target_is_self" for rule in policy.authorization.rules
+            self_service = (
+                policy.chapter == "labor"
+                and has_employee_record
+                and any(rule.rule == "target_is_self" for rule in policy.authorization.rules)
             )
             if role_allowed or self_service:
                 if policy.operation_id in policies:
                     raise ValueError("Duplicate operation policy in catalog.")
                 policies[policy.operation_id] = policy
         return policies
-
-    async def _select_operation(
-        self,
-        query: str,
-        policies: dict[str, CompanyPolicy],
-        caller: dict[str, Any] | None = None,
-    ) -> CompanySelection | None:
-        """Ask the configured client for one typed selection from the authorized catalog.
-
-        Args:
-            query: The user query.
-            policies: Operations the caller is authorized for.
-            caller: Host-provided caller identity; its employee id resolves first-person requests.
-
-        Returns:
-            The pruned selection, or ``None`` when the client fails or returns another type.
-        """
-        employee_id = (caller or {}).get("employee_id")
-        if employee_id:
-            caller_line = (
-                f"Caller (from the authenticated session, never from the query): employee {employee_id} "
-                f"({caller['name']}, {caller['department']}). First-person references (I, me, my, mine, yo, mi, mis) "
-                f"mean this employee: use {employee_id} as employee_id when the query asks for the caller's own "
-                "profile or records.\n"
-            )
-        else:
-            caller_line = (
-                "Caller: an authenticated user without an employee record; a request for the caller's own "
-                "profile or records needs a clarification.\n"
-            )
-        catalog_lines = []
-        for operation_id, policy in sorted(policies.items()):
-            required, optional = _ARGUMENT_CONTRACTS[operation_id]
-            catalog_lines.append(
-                f"- {operation_id}: {_OPERATION_DESCRIPTIONS[operation_id]} (chapter={policy.chapter}; "
-                f"required={sorted(required)}; optional={sorted(optional)})"
-            )
-        prompt = (
-            "Select exactly one authorized company operation for the user query. "
-            "Return a clarification instead when the request is ambiguous, asks for multiple operations or chapters, "
-            "contains an unknown operation, or omits a required argument. Never derive identity or roles from the query.\n"
-            "Set decision to 'operation' or 'clarification'. Prefer an operation whenever exactly one catalog "
-            "operation can answer the query; a question about what a chapter covers or how to read its figures "
-            "is answered by that chapter's overview operation, and splitting by currency is part of the finance "
-            "summary operations.\n"
-            "Set decision to 'capabilities' only when the user asks what you can do, asks for help or just greets, "
-            "without requesting any company data.\n"
-            "Set decision to 'identity' only when the user asks who they are or which identity, roles or access "
-            "they have.\n"
-            f"{caller_line}"
-            "Fill only the arguments the chosen operation lists as required or optional and leave every other "
-            "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
-            "and always supply every required date for the operation, including for Jira operations. "
-            "When several operations could answer, choose the one whose description matches the query most "
-            "literally (a plain search is jira_search; a bare per-status count is jira_count_by_status; search plus aggregation is "
-            "jira_search_aggregate) instead of "
-            "asking.\n"
-            f"Today's date: {date.today().isoformat()}.\n"
-            "Resolve relative periods (this month, last month, yesterday) against today's date; "
-            "never assume a year the query neither states nor implies relative to today.\n"
-            f"Authorized catalog:\n{chr(10).join(catalog_lines)}\n"
-            f"User query:\n{query}"
-        )
-        try:
-            result = await self.get_client().invoke(
-                prompt,
-                output_type=CompanySelection,
-                use_tools=False,
-            )
-        except Exception:
-            self.logger.warning("Company operation selection failed", exc_info=True)
-            return None
-        output = getattr(result, "output", None)
-        if not isinstance(output, CompanySelection):
-            return None
-        self.logger.debug("Company selection (before pruning): %s", output.model_dump_json())
-        return self._prune_undeclared_arguments(output)
-
-    def _prune_undeclared_arguments(self, selection: CompanySelection) -> CompanySelection:
-        """Drop force-filled filler arguments the chosen operation does not declare.
-
-        The structured-output schema makes the model fill unrelated fields (``record_kind``, ``project``,
-        ``department``, ``employee_id``). Those are discarded. A period (``start_date``/``end_date``) the
-        operation does not declare is the user stating a constraint the operation cannot honour: it is kept,
-        so the strict completeness check fails and the user gets a clarification instead of a wrong answer.
-        """
-        contract = _ARGUMENT_CONTRACTS.get(selection.operation_id or "")
-        if contract is None:
-            return selection
-        declared = contract[0] | contract[1]
-        supplied = selection.arguments.model_dump(exclude_none=True)
-        kept = {name: value for name, value in supplied.items() if name in declared or name in _PERIOD_ARGUMENTS}
-        pruned = sorted(set(supplied) - set(kept))
-        if pruned:
-            self.logger.info("Company selection: pruned undeclared arguments %s for %s", pruned, selection.operation_id)
-        return selection.model_copy(update={"arguments": CompanyArguments.model_validate(kept)})
-
-    @staticmethod
-    def _selection_arguments_complete(selection: CompanySelection) -> bool:
-        """Require exactly the declared argument set before any graph traversal or source call."""
-        operation_id = selection.operation_id
-        if operation_id not in _ARGUMENT_CONTRACTS:
-            return False
-        supplied = frozenset(selection.arguments.model_dump(mode="json", exclude_none=True))
-        required, optional = _ARGUMENT_CONTRACTS[operation_id]
-        return required <= supplied <= required | optional
-
-    @staticmethod
-    def _decode_graph_document(value: Any, label: str) -> dict[str, Any]:
-        """Decode one required JSON object returned by the declared SQLite pattern."""
-        if not isinstance(value, str):
-            raise ValueError(f"{label} document is missing")
-        decoded = json.loads(value)
-        if not isinstance(decoded, dict):
-            raise ValueError(f"{label} document is invalid")
-        return decoded
-
-    @classmethod
-    def _decode_optional_graph_document(cls, value: Any, label: str) -> dict[str, Any] | None:
-        """Decode an optional JSON object returned by the declared SQLite pattern."""
-        if value is None:
-            return None
-        return cls._decode_graph_document(value, label)
-
-    @staticmethod
-    def _validate_graph_policy(
-        row: dict[str, Any],
-        policy: CompanyPolicy,
-        expected_policy: CompanyPolicy,
-        selection: CompanySelection,
-        knowledge: dict[str, Any],
-        skill: dict[str, Any],
-        source: dict[str, Any] | None,
-    ) -> None:
-        """Cross-check graph row, persisted references, and the request-local selection."""
-        if (
-            row.get("policy_id") != policy.policy_id
-            or row.get("revision") != policy.revision
-            or policy.policy_id != expected_policy.policy_id
-            or policy.revision != expected_policy.revision
-            or policy.operation_id != selection.operation_id
-        ):
-            raise ValueError("policy identity or revision mismatch")
-        if len(policy.knowledge_ids) != 1 or knowledge.get("_key") != policy.knowledge_ids[0]:
-            raise ValueError("knowledge reference mismatch")
-        if not all(isinstance(knowledge.get(field), str) and knowledge[field] for field in ("title", "body", "source")):
-            raise ValueError("knowledge document is incomplete")
-        if (
-            len(policy.skill_names) != 1
-            or skill.get("_key") != policy.skill_names[0]
-            or skill.get("name") != policy.skill_names[0]
-        ):
-            raise ValueError("skill reference mismatch")
-        source_required = bool(policy.dataset_names or policy.projects or policy.chapter in {"hr", "labor"})
-        if source_required and source is None:
-            raise ValueError("source reference is missing")
-        if not source_required and source is not None:
-            raise ValueError("unexpected source reference")
-        if source is not None:
-            source_key = source.get("_key")
-            if policy.dataset_names and source_key != "finance-datasets":
-                raise ValueError("finance source reference mismatch")
-            if policy.projects and source_key != "jira":
-                raise ValueError("Jira source reference mismatch")
-            if policy.chapter in {"hr", "labor"} and source_key != "demo-workforce":
-                raise ValueError("workforce source reference mismatch")
-
-    @staticmethod
-    def _clarification(
-        query: str,
-        policies: dict[str, CompanyPolicy],
-        *,
-        selection: CompanySelection | None = None,
-        note: str | None = None,
-    ) -> ContextEnvelope:
-        """Build a bounded clarification envelope without executing a business source.
-
-        Args:
-            query: The user query that could not be resolved.
-            policies: Operations the caller is authorized for.
-            selection: An authorized operation whose arguments are incomplete or not accepted.
-            note: The selector's own reason for asking, when it returned a clarification.
-
-        Returns:
-            An ``ambiguous`` envelope naming the offered operations and, when known, the
-            closest operation with its missing and unsupported arguments.
-        """
-        clarification: dict[str, Any] = {
-            "mention": query,
-            "candidates": [
-                {
-                    "name": operation_id,
-                    "description": _OPERATION_DESCRIPTIONS[operation_id],
-                    "example": _OPERATION_EXAMPLES[operation_id],
-                }
-                for operation_id in sorted(policies)
-            ],
-        }
-        if selection is not None and selection.operation_id in _ARGUMENT_CONTRACTS:
-            required, optional = _ARGUMENT_CONTRACTS[selection.operation_id]
-            supplied = frozenset(selection.arguments.model_dump(mode="json", exclude_none=True))
-            clarification["operation"] = selection.operation_id
-            clarification["operation_description"] = _OPERATION_DESCRIPTIONS[selection.operation_id]
-            clarification["example"] = _OPERATION_EXAMPLES[selection.operation_id]
-            clarification["missing"] = sorted(required - supplied)
-            clarification["unsupported"] = sorted(supplied - required - optional)
-            clarification["hints"] = {name: _ARGUMENT_HINTS[name] for name in clarification["missing"]}
-        if note:
-            clarification["note"] = note
-        return ContextEnvelope(state="ambiguous", clarification=clarification)
-
-    @staticmethod
-    def _capabilities(policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
-        """List the caller's authorized operations without executing a business source."""
-        operations = []
-        for operation_id, policy in sorted(policies.items()):
-            required, optional = _ARGUMENT_CONTRACTS[operation_id]
-            operations.append(
-                {
-                    "chapter": policy.chapter,
-                    "operation": operation_id,
-                    "description": _OPERATION_DESCRIPTIONS[operation_id],
-                    "needs": sorted(required),
-                    "optional": sorted(optional),
-                    "example": _OPERATION_EXAMPLES[operation_id],
-                }
-            )
-        return ContextEnvelope(
-            state="ok",
-            context=EnrichedContext(source="company-capabilities", graph_context=operations),
-        )
-
-    @staticmethod
-    def _identity(caller: dict[str, Any], policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
-        """Return the caller's own host-provided identity without executing a business source."""
-        identity = {
-            **caller,
-            "chapters": sorted({policy.chapter for policy in policies.values()}),
-            "operations": sorted(policies),
-        }
-        return ContextEnvelope(
-            state="ok",
-            context=EnrichedContext(source="company-identity", graph_context=[identity]),
-        )
 
     @staticmethod
     def _unavailable(message: str) -> ContextEnvelope:

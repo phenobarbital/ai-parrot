@@ -1,9 +1,10 @@
-"""Company ontology agent routing, policy, and isolation integration tests."""
+"""Company ontology agent identity, ontology-scoped tool exposure, policy guardrails, and isolation tests."""
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 from contextvars import ContextVar
 from datetime import date
@@ -41,29 +42,42 @@ def _load_agent_module(monkeypatch: pytest.MonkeyPatch) -> Any:
     return module
 
 
-class _SelectionClient(AbstractClient):
-    """Offline client whose structured selection is controlled by each test."""
+class _StubOntologyClient(AbstractClient):
+    """Offline client that captures ``ask`` and ``ask_stream`` kwargs (including ``tools`` and ``use_tools``)."""
 
     client_type = "company-test"
     supported_models = ["stub"]
+    supports_enforced_request_tools = True
 
     def __init__(self) -> None:
-        """Initialize an offline client and an inspectable structured invocation mock."""
+        """Initialize an offline client with inspectable ``ask`` and ``ask_stream`` calls."""
         super().__init__(model="stub")
-        self.selection: Any = None
-        self.selector: Any = None
-        self.invoke = AsyncMock(side_effect=self._invoke_selection)
+        self.ask_calls: list[dict[str, Any]] = []
+        self.stream_calls: list[dict[str, Any]] = []
+        self.on_ask: Any = None
 
-    async def get_client(self) -> "_SelectionClient":
+    async def get_client(self) -> "_StubOntologyClient":
         """Return this in-process client."""
         return self
 
-    async def ask(self, prompt: str, **kwargs: Any) -> Any:
-        """Return a deterministic synthesis value; agent tests exercise the graph envelope directly."""
-        return "ok"
+    async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+        """Record call kwargs and optionally invoke a test hook before returning a deterministic AIMessage."""
+        record = {"prompt": prompt, **kwargs}
+        self.ask_calls.append(record)
+        if self.on_ask is not None:
+            await self.on_ask(record)
+        return AIMessage(
+            input=prompt,
+            output="ok",
+            response="ok",
+            model="stub",
+            provider="stub",
+            usage=CompletionUsage(),
+        )
 
     async def ask_stream(self, prompt: str, **kwargs: Any) -> Any:
-        """Yield one deterministic synthesis chunk."""
+        """Record stream call kwargs and yield one deterministic synthesis chunk."""
+        self.stream_calls.append({"prompt": prompt, **kwargs})
         yield "ok"
 
     async def resume(self, session_id: str, user_input: str, state: Any) -> Any:
@@ -72,19 +86,7 @@ class _SelectionClient(AbstractClient):
 
     async def invoke(self, prompt: str, **kwargs: Any) -> Any:
         """Satisfy the abstract structured-invocation contract."""
-        return await self._invoke_selection(prompt, **kwargs)
-
-    async def _invoke_selection(self, prompt: str, **kwargs: Any) -> Any:
-        """Wrap the selected model in the minimal ``InvokeResult.output`` contract."""
-        output = self.selector(prompt) if self.selector is not None else self.selection
-
-        class _Result:
-            """Minimal structured invocation result."""
-
-            def __init__(self, value: Any) -> None:
-                self.output = value
-
-        return _Result(output)
+        return {"prompt": prompt, **kwargs}
 
     async def close(self) -> None:
         """Close no external resources."""
@@ -106,12 +108,13 @@ async def _configured_agent(
     *,
     mode: str = "demo",
     demo_principals: dict[str, str] | None = None,
-) -> tuple[Any, Any, _SelectionClient]:
+    **agent_kwargs: Any,
+) -> tuple[Any, Any, _StubOntologyClient]:
     """Load and configure one agent with an isolated real SQLite graph."""
     module = _load_agent_module(monkeypatch)
     from ontology_agent_support.models import CompanyAgentConfig
 
-    client = _SelectionClient()
+    client = _StubOntologyClient()
     config = CompanyAgentConfig(
         graph_root=tmp_path / "graph",
         tenant_id="demo-company",
@@ -119,107 +122,354 @@ async def _configured_agent(
         llm="stub",
         demo_principals=demo_principals,
     )
-    agent = module.CompanyOntologyAgent(company_config=config, llm=client, injection_detection=False)
+    agent = module.CompanyOntologyAgent(
+        company_config=config,
+        llm=client,
+        injection_detection=False,
+        **agent_kwargs,
+    )
     await agent.configure()
     return module, agent, client
 
 
 @pytest.mark.asyncio
-async def test_import_and_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Import without credentials or network, then configure, query, and shut down with a simulated client."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
+async def test_identity_files_loaded_and_rendered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """IdentityMixin loads role, goal, capabilities, backstory, and rationale from identity/*.md."""
+    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
+
+    assert agent.enable_identity is True
+    assert agent.agent_id == "ontology_agent"
+    assert agent.assets_dir == agent.agents_dir / "ontology_agent"
+    assert agent.identity_dir is None
+    assert agent._identity_dir_resolved == agent.assets_dir / "identity"
+    assert not hasattr(module, "_ASSETS_DIR")
+    assert "finance, HR directory, labor records and Jira operations" in agent.role
+    assert "ontology-authorized chapters" in agent.goal
+    assert "DatasetManager" in agent.capabilities
+    assert "## ONTOLOGY PLANE" in agent.backstory
+    assert "dataset_fetch_dataset" in agent.backstory
+    assert "## ONTOLOGY & TOOL ROUTING" in agent.rationale
+
+    assert agent.prompt_builder is not None
+    assert "capabilities" in agent.prompt_builder.layer_names
+    assert "knowledge_scope" not in agent.prompt_builder.layer_names
+    assert "tools" in agent.prompt_builder.layer_names
+
+    system_prompt = await agent.create_system_prompt(vector_context="probe")
+    assert "<agent_identity>" in system_prompt
+    assert "Company Ontology Agent" in system_prompt
+    assert "<capabilities>" in system_prompt
+    assert "JiraToolkit" in system_prompt
+    assert "<response_style>" in system_prompt
+    assert "## ONTOLOGY & TOOL ROUTING" in system_prompt
+    assert "$current_date" not in system_prompt
+    assert "$local_time" not in system_prompt
+    assert date.today().isoformat() in system_prompt
+    await agent.shutdown()
+
+    # Explicit kwarg wins over identity/*.md file value
+    _, custom_agent, _ = await _configured_agent(
+        tmp_path / "custom",
+        monkeypatch,
+        role="a custom explicit role override",
+    )
+    assert custom_agent.role == "a custom explicit role override"
+    await custom_agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_identity_hot_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Editing an identity/*.md file takes effect on the next system-prompt build without restart."""
+    module = _load_agent_module(monkeypatch)
+    from ontology_agent_support.models import CompanyAgentConfig
+
+    identity_dir = tmp_path / "identity"
+    identity_dir.mkdir()
+    (identity_dir / "role.md").write_text("initial ontology role", encoding="utf-8")
+    (identity_dir / "rationale.md").write_text("INITIAL_RATIONALE_MARKER", encoding="utf-8")
+
+    class _LocalIdentityAgent(module.CompanyOntologyAgent):
+        identity_dir = tmp_path / "identity"
+
+    config = CompanyAgentConfig(
+        graph_root=tmp_path / "graph",
+        tenant_id="demo-company",
+        mode="demo",
+        llm="stub",
+    )
+    agent = _LocalIdentityAgent(company_config=config, llm=_StubOntologyClient(), injection_detection=False)
+    await agent.configure()
+
+    first = await agent.create_system_prompt(vector_context="probe")
+    assert "INITIAL_RATIONALE_MARKER" in first
+
+    (identity_dir / "rationale.md").write_text("RELOADED_RATIONALE_MARKER", encoding="utf-8")
+    second = await agent.create_system_prompt(vector_context="probe")
+    assert "RELOADED_RATIONALE_MARKER" in second
+    assert "INITIAL_RATIONALE_MARKER" not in second
+    await agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_import_lifecycle_and_default_tools_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import without credentials/network, enable_tools=True by default, global tool_manager stays empty."""
+    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
+
+    assert agent.enable_tools is True
+    assert agent.auto_tool_detection is True
+    # Only the framework's compaction recovery tool may be registered globally; zero business tools.
+    assert set(agent.tool_manager.list_tools()) <= {"read_omitted_content"}
+    assert agent._discover_strategies("anything") == [module.RoutingType.GRAPH_PAGEINDEX]
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_overview",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-
     result = await agent.ontology_process("Explain the finance chapter", {}, "demo-company")
 
     assert isinstance(result, ContextEnvelope)
     assert result.state == "ok"
     assert result.context is not None
-    assert result.context.metadata["policy_id"] == "policy-finance-overview"
-    assert result.tool_result is not None and result.tool_result["steps"] == {}
-    assert agent._discover_strategies("anything") == [module.RoutingType.GRAPH_PAGEINDEX]
-    assert not getattr(agent, "tools", [])
-    assert agent._company_context.get() is None
+    assert result.context.source == "ontology"
+    assert result.context.metadata["chapters"] == ["finance"]
+    assert result.context.metadata["authorized_tools"] == ["dataset_get_metadata", "dataset_fetch_dataset"]
+    assert "dataset_fetch_dataset" in (result.context.tool_hint or "")
+    assert agent._turn_tool_scope.get() is None
     await agent.shutdown()
     assert agent._company_configured is False
 
 
 @pytest.mark.asyncio
-async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Route real SQLite policy and skills through finance, HR, labor, and terminal demo Jira handling."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
+async def test_four_chapters_ontology_plane_by_role(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each role receives only its authorized ontology chapters, skills, and tools."""
+    module, demo_agent, _ = await _configured_agent(tmp_path / "demo", monkeypatch, mode="demo")
 
-    cases = [
-        (
-            _principal("finance-user", "finance_reader"),
-            CompanySelection(
-                decision="operation",
-                operation_id="finance_overview",
-                arguments=CompanyArguments(),
-                clarification=None,
-            ),
-            "ok",
-            "finance",
-        ),
-        (
-            _principal("user-e001", "employee"),
-            CompanySelection(
-                decision="operation",
-                operation_id="employee_profile",
-                arguments=CompanyArguments(employee_id="E001"),
-                clarification=None,
-            ),
-            "ok",
-            "hr",
-        ),
-        (
-            _principal("user-e001", "employee"),
-            CompanySelection(
-                decision="operation",
-                operation_id="labor_records",
-                arguments=CompanyArguments(employee_id="E001", record_kind="contracts"),
-                clarification=None,
-            ),
-            "ok",
-            "labor",
-        ),
-        (
-            _principal("operations-user", "operations_reader"),
-            CompanySelection(
-                decision="operation",
-                operation_id="jira_search",
-                arguments=CompanyArguments(project="DEMO", start_date="2026-01-01", end_date="2026-01-31"),
-                clarification=None,
-            ),
-            "tool_failed",
-            None,
-        ),
-    ]
     current_principal: dict[str, Any] = {}
     monkeypatch.setattr(module, "ambient_permission_context", lambda: current_principal)
 
-    for principal, selection, expected_state, chapter in cases:
-        current_principal.clear()
-        current_principal.update(principal)
-        client.selection = selection
-        result = await agent.ontology_process("Run the selected bounded operation", {}, "demo-company")
-        assert result.state == expected_state
-        if chapter is not None:
-            assert result.context is not None and result.context.metadata["chapter"] == chapter
-            assert result.context.metadata["skills"]
+    # 1. Finance reader -> finance only
+    current_principal.clear()
+    current_principal.update(_principal("finance-user", "finance_reader"))
+    fin = await demo_agent.ontology_process("finance summary", {}, "demo-company")
+    assert fin.state == "ok" and fin.context is not None
+    assert fin.context.metadata["chapters"] == ["finance"]
+    assert fin.context.metadata["skills"] == ["finance-analysis"]
+    assert fin.context.metadata["authorized_tools"] == ["dataset_get_metadata", "dataset_fetch_dataset"]
 
-    assert client.invoke.await_count == 4
-    assert all(call.kwargs["use_tools"] is False for call in client.invoke.await_args_list)
+    # 2. Seed employee (Ana Demo) -> hr + labor (self-service) + finance (her roles include finance_reader)
+    current_principal.clear()
+    current_principal.update(_principal("user-e001", "employee"))
+    emp = await demo_agent.ontology_process("my contracts", {}, "demo-company")
+    assert emp.state == "ok" and emp.context is not None
+    assert emp.context.metadata["chapters"] == ["hr", "labor"]
+    assert set(emp.context.metadata["skills"]) == {"employee-directory", "labor-management"}
+    assert set(emp.context.metadata["authorized_tools"]) == {
+        "employee_profile",
+        "employees_by_department",
+        "labor_records",
+    }
+
+    # 3. Operations reader in demo mode -> operations chapter present, Jira marked unavailable, zero Jira tools
+    current_principal.clear()
+    current_principal.update(_principal("ops-user", "operations_reader"))
+    ops_demo = await demo_agent.ontology_process("list Jira incidents in NAV", {}, "demo-company")
+    assert ops_demo.state == "ok" and ops_demo.context is not None
+    assert ops_demo.context.metadata["chapters"] == ["operations"]
+    assert ops_demo.context.metadata["skills"] == ["jira-operations"]
+    assert ops_demo.context.metadata["authorized_tools"] == []
+    assert ops_demo.context.metadata["source_status"]["operations"].startswith("unavailable:")
+    await demo_agent.shutdown()
+
+    # 4. Operations reader in connected mode -> read-only Jira tools authorized
+    _, connected_agent, _ = await _configured_agent(tmp_path / "connected", monkeypatch, mode="connected")
+    ops_live = await connected_agent.ontology_process("list Jira incidents in NAV", {}, "demo-company")
+    assert ops_live.state == "ok" and ops_live.context is not None
+    assert ops_live.context.metadata["chapters"] == ["operations"]
+    assert ops_live.context.metadata["source_status"]["operations"] == "available"
+    assert ops_live.context.metadata["authorized_tools"] == [
+        "jira_aggregate_data",
+        "jira_count_issues",
+        "jira_search_issues",
+    ]
+    await connected_agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ask_and_stream_expose_ontology_tools_to_gemini(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ask() and ask_stream() pass ontology-authorized tools to Gemini and disable tools when denied."""
+    _module, agent, client = await _configured_agent(tmp_path / "demo", monkeypatch, mode="demo")
+
+    # Finance caller gets DatasetManager read tools in ask()
+    await agent.ask(
+        "Summarize January 2026 finances",
+        permission_context=_principal("finance-user", "finance_reader"),
+        use_conversation_history=False,
+    )
+    assert len(client.ask_calls) == 1
+    call = client.ask_calls[0]
+    assert call["use_tools"] is True
+    assert [tool.name for tool in call["tools"]] == ["dataset_get_metadata", "dataset_fetch_dataset"]
+    governed_context = call["system_prompt"].split("<knowledge_context>\n", 1)[1].split("\n</knowledge_context>", 1)[0]
+    assert "[Source: ontology]" in governed_context
+    assert "finance-analysis" in governed_context
+    assert "Tool hint:" in governed_context
+    assert agent._turn_tool_scope.get() is None
+
+    # Unauthenticated caller -> denied, use_tools=False, tools=[]
+    await agent.ask(
+        "Summarize January 2026 finances",
+        permission_context=None,
+        use_conversation_history=False,
+    )
+    assert len(client.ask_calls) == 2
+    denied_call = client.ask_calls[1]
+    assert denied_call["use_tools"] is False
+    assert denied_call["tools"] == []
+    denied_context = (
+        denied_call["system_prompt"].split("<knowledge_context>\n", 1)[1].split("\n</knowledge_context>", 1)[0]
+    )
+    assert "Access denied" in denied_context
+    assert "finance-analysis" not in denied_context
+
+    # ask_stream() with employee gets HR + labor tools
+    chunks = [
+        chunk
+        async for chunk in agent.ask_stream(
+            "Show my contracts",
+            permission_context=_principal("user-e001", "employee"),
+            use_conversation_history=False,
+        )
+    ]
+    assert chunks[0] == "ok"
+    assert isinstance(chunks[-1], AIMessage)
+    assert len(client.stream_calls) == 1
+    stream_call = client.stream_calls[0]
+    assert stream_call["use_tools"] is True
+    assert {tool.name for tool in stream_call["tools"]} == {
+        "employee_profile",
+        "employees_by_department",
+        "labor_records",
+    }
+    assert agent._turn_tool_scope.get() is None
     await agent.shutdown()
+
+    # Connected mode: operations_reader gets JiraToolkit read-only tools in ask()
+    _, connected_agent, connected_client = await _configured_agent(tmp_path / "conn", monkeypatch, mode="connected")
+    await connected_agent.ask(
+        "Show Jira incidents for project NAV this week",
+        permission_context=_principal("ops-user", "operations_reader"),
+        use_conversation_history=False,
+    )
+    assert len(connected_client.ask_calls) == 1
+    jira_call = connected_client.ask_calls[0]
+    assert jira_call["use_tools"] is True
+    assert [tool.name for tool in jira_call["tools"]] == [
+        "jira_aggregate_data",
+        "jira_count_issues",
+        "jira_search_issues",
+    ]
+    await connected_agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ontology_tool_policy_guardrails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Materialized tools enforce dataset, self-service labor, and Jira project/row policy boundaries."""
+    _module, demo_agent, demo_client = await _configured_agent(tmp_path / "demo", monkeypatch, mode="demo")
+
+    # 1. Finance guardrail: allows finance_actuals SELECT, blocks unknown dataset and mutating SQL
+    finance_outcomes: dict[str, Any] = {}
+
+    async def _exercise_finance(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        finance_outcomes["ok"] = await tools["dataset_fetch_dataset"].execute(
+            name="finance_actuals",
+            sql="SELECT period_start, currency, category, amount FROM finance_actuals LIMIT 5",
+        )
+        finance_outcomes["bad_dataset"] = await tools["dataset_fetch_dataset"].execute(
+            name="secret_payroll",
+            sql="SELECT * FROM secret_payroll",
+        )
+        finance_outcomes["bad_sql"] = await tools["dataset_fetch_dataset"].execute(
+            name="finance_actuals",
+            sql="DELETE FROM finance_actuals",
+        )
+
+    demo_client.on_ask = _exercise_finance
+    await demo_agent.ask(
+        "Show finance actuals",
+        permission_context=_principal("finance-user", "finance_reader"),
+        use_conversation_history=False,
+    )
+    assert finance_outcomes["ok"].status == "success"
+    assert finance_outcomes["bad_dataset"].status == "error"
+    assert "Access denied" in (finance_outcomes["bad_dataset"].error or "")
+    assert finance_outcomes["bad_sql"].status == "error"
+    assert "Access denied" in (finance_outcomes["bad_sql"].error or "")
+
+    # 2. Labor guardrail (target_is_self): E001 can read E001, denied on E002
+    labor_outcomes: dict[str, Any] = {}
+
+    async def _exercise_labor_self(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        labor_outcomes["self"] = await tools["labor_records"].execute(
+            employee_id="E001",
+            record_kind="contracts",
+        )
+        labor_outcomes["other"] = await tools["labor_records"].execute(
+            employee_id="E002",
+            record_kind="contracts",
+        )
+
+    demo_client.on_ask = _exercise_labor_self
+    await demo_agent.ask(
+        "Show contracts",
+        permission_context=_principal("user-e001", "employee"),
+        use_conversation_history=False,
+    )
+    assert labor_outcomes["self"].status == "success"
+    assert labor_outcomes["self"].result["employee_id"] == "E001"
+    assert labor_outcomes["other"].status == "error"
+    assert "Access denied" in (labor_outcomes["other"].error or "")
+
+    # 3. Labor guardrail with hr_reader: allowed to read E002
+    hr_outcomes: dict[str, Any] = {}
+
+    async def _exercise_labor_hr(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        hr_outcomes["other"] = await tools["labor_records"].execute(
+            employee_id="E002",
+            record_kind="contracts",
+        )
+
+    demo_client.on_ask = _exercise_labor_hr
+    await demo_agent.ask(
+        "Show E002 contracts",
+        permission_context=_principal("user-e002", "hr_reader"),
+        use_conversation_history=False,
+    )
+    assert hr_outcomes["other"].status == "success"
+    assert hr_outcomes["other"].result["employee_id"] == "E002"
+    await demo_agent.shutdown()
+
+    # 4. Jira guardrail in connected mode: blocks unauthorized project, negated filter, and over-limit max_results
+    _, connected_agent, connected_client = await _configured_agent(tmp_path / "conn", monkeypatch, mode="connected")
+    jira_outcomes: dict[str, Any] = {}
+
+    async def _exercise_jira_guards(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        search = tools["jira_search_issues"]
+        jira_outcomes["bad_project"] = await search.execute(jql="project = FINANCE AND updated >= -7d")
+        jira_outcomes["no_project"] = await search.execute(jql="status = Open")
+        jira_outcomes["negated"] = await search.execute(jql="project != NAV")
+        jira_outcomes["too_many"] = await search.execute(jql="project = NAV", max_results=5000)
+
+    connected_client.on_ask = _exercise_jira_guards
+    await connected_agent.ask(
+        "Search Jira issues",
+        permission_context=_principal("ops-user", "operations_reader"),
+        use_conversation_history=False,
+    )
+    for key in ("bad_project", "no_project", "negated", "too_many"):
+        assert jira_outcomes[key].status == "error"
+        assert "Access denied" in (jira_outcomes[key].error or "")
+    await connected_agent.shutdown()
 
 
 @pytest.mark.asyncio
@@ -232,7 +482,7 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
     module, agent, _client = await _configured_agent(
         tmp_path, monkeypatch, demo_principals={"35": "E001", "42": "user-e002"}
     )
-    from ontology_agent_support.models import CompanyAgentConfig, CompanyArguments, CompanySelection
+    from ontology_agent_support.models import CompanyAgentConfig
 
     current: Any = PermissionContext(
         session=UserSession(user_id="35", tenant_id="navigator", roles=frozenset({"superuser"})),
@@ -255,6 +505,7 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
         "department": "Finance",
         "login": {"user_id": "35"},
     }
+
     current = PermissionContext(
         session=UserSession(
             user_id="35",
@@ -264,15 +515,12 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
         ),
         channel="http",
     )
-    _client.selection = CompanySelection(decision="identity", arguments=CompanyArguments())
-    identity = await agent.ontology_process("Who am I?", {}, "demo-company")
-    assert identity.state == "ok" and identity.context.source == "company-identity"
-    who = identity.context.graph_context[0]
-    assert who["name"] == "Ana Demo" and who["employee_id"] == "E001" and "finance" in who["chapters"]
-    assert who["login"] == {"user_id": "35", "username": "jdoe", "email": "jdoe@example.com"}
-    selector_prompt = _client.invoke.await_args.args[0]
-    assert "employee E001 (Ana Demo, Finance)" in selector_prompt
-    assert "use E001 as employee_id" in selector_prompt
+    envelope = await agent.ontology_process("Who am I?", {}, "demo-company")
+    assert envelope.state == "ok" and envelope.context is not None
+    caller_block = envelope.context.graph_context[0]["caller"]
+    assert caller_block["name"] == "Ana Demo" and caller_block["employee_id"] == "E001"
+    assert caller_block["login"] == {"user_id": "35", "username": "jdoe", "email": "jdoe@example.com"}
+    assert "finance" in envelope.context.metadata["chapters"]
 
     current = PermissionContext(session=UserSession(user_id="42", tenant_id="42", roles=frozenset()), channel="http")
     assert agent._get_permission_context()["user_id"] == "user-e002"
@@ -318,7 +566,7 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
             llm="stub",
             demo_principals={"35": "E999"},
         ),
-        llm=_SelectionClient(),
+        llm=_StubOntologyClient(),
         injection_detection=False,
     )
     with pytest.raises(ValueError, match="COMPANY_DEMO_PRINCIPALS"):
@@ -326,106 +574,15 @@ async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.asyncio
-async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject absent/mismatched identity and invented or incomplete selections before source execution."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
-
-    current_principal: dict[str, Any] | None = None
-    monkeypatch.setattr(module, "ambient_permission_context", lambda: current_principal)
-    assert (await agent.ontology_process("finance", {}, "demo-company")).state == "denied"
-    assert client.invoke.await_count == 0
-
-    current_principal = _principal("finance-user", "finance_reader", tenant_id="other")
-    assert (await agent.ontology_process("finance", {}, "demo-company")).state == "denied"
-    assert client.invoke.await_count == 0
-
-    current_principal = _principal("finance-user", "finance_reader")
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="invented_operation",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-    invented = await agent.ontology_process("invent something", {}, "demo-company")
-    assert invented.state == "ambiguous"
-
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_monthly_summary",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-    incomplete = await agent.ontology_process("monthly finance", {}, "demo-company")
-    assert incomplete.state == "ambiguous"
-    assert incomplete.clarification["operation"] == "finance_monthly_summary"
-    assert incomplete.clarification["missing"] == ["end_date", "start_date"]
-    rendered = agent._format_non_ok_envelope(incomplete)
-    assert rendered.startswith("Ambiguous reference 'monthly finance'. No operation ran.")
-    assert "It still needs: end_date (the last day of the period); start_date" in rendered
-    assert "labor_records (" in rendered
-    assert "_format_non_ok_envelope" not in vars(module.CompanyOntologyAgent)
-    assert 'Example question for it: "Summarize the finances of January 2026."' in rendered
-    assert 'example: "Show the contracts of E001 for 2026."' in rendered
-    assert set(module._OPERATION_EXAMPLES) == set(module._ARGUMENT_CONTRACTS) == set(module._OPERATION_DESCRIPTIONS)
-
-    current_principal = _principal("finance-user", "finance_reader", "employee")
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="employee_profile",
-        arguments=CompanyArguments(employee_id="E001", start_date="2026-01-01", end_date="2026-12-31"),
-    )
-    period = await agent.ontology_process("employee current year E001", {}, "demo-company")
-    assert period.state == "ambiguous" and period.clarification["missing"] == []
-    assert "It does not accept: end_date, start_date." in agent._format_non_ok_envelope(period)
-
-    client.selection = CompanySelection(
-        decision="operation", operation_id="labor_records", arguments=CompanyArguments(employee_id="E001")
-    )
-    labor = agent._format_non_ok_envelope(await agent.ontology_process("E001 this year", {}, "demo-company"))
-    assert "It still needs: record_kind (one of contracts, time_entries, leave_balances, absences)." in labor
-
-    client.selection = CompanySelection(
-        decision="clarification", arguments=CompanyArguments(), clarification="Which chapter?"
-    )
-    unlinked = await agent._select_operation("my contracts", {}, agent._caller_identity(current_principal))
-    assert unlinked is not None and "without an employee record" in client.invoke.await_args.args[0]
-    noted = await agent.ontology_process("numbers", {}, "demo-company")
-    assert "Selector note: Which chapter?" in agent._format_non_ok_envelope(noted)
-    denied = module.ContextEnvelope(state="denied", denial_reason="nope")
-    assert agent._format_non_ok_envelope(denied) == "Access denied: nope"
-
-    client.selection = CompanySelection(decision="capabilities", arguments=CompanyArguments())
-    capabilities = await agent.ontology_process("what are you able to do?", {}, "demo-company")
-    assert capabilities.state == "ok" and capabilities.tool_result is None
-    assert capabilities.context.source == "company-capabilities"
-    listed = {item["operation"]: item for item in capabilities.context.graph_context}
-    assert {"finance_overview", "finance_monthly_summary", "finance_budget_variance"} <= set(listed)
-    assert not any(operation.startswith("jira_") for operation in listed)
-    assert listed["finance_monthly_summary"]["needs"] == ["end_date", "start_date"]
-    assert listed["finance_overview"]["example"] == "What does the finance chapter cover?"
-    assert "Source: company-capabilities" in agent._format_envelope_context(capabilities)
-    assert agent._company_context.get() is None
-    await agent.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_policy_revision_changes_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Changing a policy revision in another graph changes the same prompt's decision without code changes."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
+async def test_policy_revision_changes_authorized_plane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disabling policies in SQLite updates the ontology plane and authorized tools without code changes."""
+    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_overview",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-    prompt = "Explain the finance chapter"
-    first = await agent.ontology_process(prompt, {}, "demo-company")
+    first = await agent.ontology_process("Explain the finance chapter", {}, "demo-company")
     assert first.state == "ok" and first.context is not None
-    assert first.context.metadata["revision"] == 1
+    assert "policy-finance-overview" in first.context.metadata["policy_ids"]
+    assert first.context.metadata["revisions"]["policy-finance-overview"] == 1
 
     policy = await agent._ont_graph_store.get_document(
         agent._company_tenant_context,
@@ -440,33 +597,26 @@ async def test_policy_revision_changes_decision(tmp_path: Path, monkeypatch: pyt
         [policy],
         "policy_id",
     )
-    second = await agent.ontology_process(prompt, {}, "demo-company")
-    assert second.state == "ambiguous"
-    assert second.context is None and second.tool_result is None
+    second = await agent.ontology_process("Explain the finance chapter", {}, "demo-company")
+    assert second.state == "ok" and second.context is not None
+    assert "policy-finance-overview" not in second.context.metadata["policy_ids"]
     await agent.shutdown()
 
 
 @pytest.mark.asyncio
 async def test_terminal_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Graph and selection failures terminate without PageIndex, vector, or business-source fallback."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
+    """Graph failures terminate without PageIndex, vector fallback, or leaking driver secrets."""
+    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
 
     monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_overview",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
     agent._pageindex_retriever = AsyncMock()
     agent._ont_vector_store = AsyncMock()
-    agent._ont_graph_store.execute_pattern = AsyncMock(side_effect=RuntimeError("driver secret"))
+    agent._ont_graph_store.get_all_nodes = AsyncMock(side_effect=RuntimeError("driver secret"))
 
     result = await agent.ontology_process("Explain finance", {}, "demo-company")
 
     assert result.state == "tool_failed"
-    assert result.error == "Company graph returned no governed result."
+    assert result.error == "Company operation catalog is unavailable."
     agent._pageindex_retriever.retrieve.assert_not_awaited()
     agent._ont_vector_store.similarity_search.assert_not_awaited()
     assert "secret" not in result.error
@@ -474,199 +624,60 @@ async def test_terminal_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
-async def test_concurrent_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Interleaved requests retain their own principal and selection and restore context after cancellation."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
+async def test_concurrent_turns_isolate_tools_and_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent ask() turns keep per-principal tools isolated and release context on exit or cancellation."""
+    _module, agent, client = await _configured_agent(tmp_path, monkeypatch, mode="demo")
 
-    ambient: ContextVar[dict[str, Any] | None] = ContextVar("test_company_principal", default=None)
-    monkeypatch.setattr(module, "ambient_permission_context", ambient.get)
-
-    def choose(prompt: str) -> CompanySelection:
-        if "profile E001" in prompt:
-            return CompanySelection(
-                decision="operation",
-                operation_id="employee_profile",
-                arguments=CompanyArguments(employee_id="E001"),
-                clarification=None,
-            )
-        return CompanySelection(
-            decision="operation",
-            operation_id="labor_records",
-            arguments=CompanyArguments(employee_id="E002", record_kind="leave_balances"),
-            clarification=None,
-        )
-
-    client.selector = choose
-
-    async def run(query: str, principal: dict[str, Any]) -> ContextEnvelope:
-        token = ambient.set(principal)
-        try:
-            await asyncio.sleep(0)
-            return await agent.ontology_process(query, {}, "demo-company")
-        finally:
-            ambient.reset(token)
-
-    profile, labor = await asyncio.gather(
-        run("profile E001", _principal("employee-1", "employee")),
-        run("labor E002", _principal("hr-user", "hr_reader")),
-    )
-    assert profile.state == "ok" and labor.state == "ok"
-    assert profile.context is not None and profile.context.metadata["operation_id"] == "employee_profile"
-    assert labor.context is not None and labor.context.metadata["operation_id"] == "labor_records"
-    assert profile.tool_result != labor.tool_result
-    assert agent._company_context.get() is None
-
+    seen: dict[str, list[str]] = {}
     entered = asyncio.Event()
     release = asyncio.Event()
-    original_execute = agent._ont_graph_store.execute_pattern
 
-    async def blocked_execute(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        entered.set()
-        await release.wait()
-        return await original_execute(*args, **kwargs)
+    async def _record(call: dict[str, Any]) -> None:
+        prompt = call["prompt"]
+        seen[prompt] = [tool.name for tool in call["tools"]]
+        if prompt == "cancel-me":
+            entered.set()
+            await release.wait()
+        await asyncio.sleep(0)
 
-    agent._ont_graph_store.execute_pattern = blocked_execute
-    cancelled = asyncio.create_task(run("profile E001", _principal("employee-1", "employee")))
+    client.on_ask = _record
+
+    await asyncio.gather(
+        agent.ask(
+            "finance-turn",
+            permission_context=_principal("finance-user", "finance_reader"),
+            use_conversation_history=False,
+        ),
+        agent.ask(
+            "employee-turn",
+            permission_context=_principal("user-e001", "employee"),
+            use_conversation_history=False,
+        ),
+    )
+
+    assert seen["finance-turn"] == ["dataset_get_metadata", "dataset_fetch_dataset"]
+    assert set(seen["employee-turn"]) == {"employee_profile", "employees_by_department", "labor_records"}
+    assert agent._turn_tool_scope.get() is None
+
+    cancelled = asyncio.create_task(
+        agent.ask(
+            "cancel-me",
+            permission_context=_principal("finance-user", "finance_reader"),
+            use_conversation_history=False,
+        )
+    )
     await entered.wait()
     cancelled.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled
     release.set()
-    assert agent._company_context.get() is None
+    assert agent._turn_tool_scope.get() is None
     await agent.shutdown()
 
 
-RECORDED_JIRA_SELECTION = {
-    "decision": "operation",
-    "operation_id": "jira_count_by_status",
-    "arguments": {
-        "project": "DEMO",
-        "start_date": "2026-01-01",
-        "end_date": "2026-01-31",
-        "employee_id": "",
-        "department": "",
-        "record_kind": None,
-    },
-    "clarification": "Contaré las incidencias por estado del proyecto DEMO en enero de 2026.",
-}
-
-
-@pytest.mark.asyncio
-async def test_selection_prompt_has_today(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recorded invoke() prompt carries today's ISO date and the relative-period rule (AC13)."""
-    module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
-
-    monkeypatch.setattr(module, "ambient_permission_context", lambda: _principal("finance-user", "finance_reader"))
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_overview",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-
-    result = await agent.ontology_process("Show me finance last month", {}, "demo-company")
-
-    assert result.state == "ok"
-    assert client.invoke.await_args is not None
-    prompt = client.invoke.await_args.args[0]
-    assert f"Today's date: {date.today().isoformat()}." in prompt
-    assert "Resolve relative periods (this month, last month, yesterday) against today's date;" in prompt
-    assert "never assume a year the query neither states nor implies relative to today." in prompt
-    assert "Set decision to 'operation' or 'clarification'." in prompt
-    await agent.shutdown()
-
-
-def test_recorded_jira_payload_parses(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recorded Gemini Jira payload validates and _selection_arguments_complete is True (AC16)."""
-    module = _load_agent_module(monkeypatch)
-    from ontology_agent_support.models import CompanySelection
-
-    selection = CompanySelection.model_validate(RECORDED_JIRA_SELECTION)
-
-    assert selection.decision == "operation"
-    assert selection.operation_id == "jira_count_by_status"
-    assert selection.clarification is None
-    assert selection.arguments.project == "DEMO"
-    assert selection.arguments.start_date == date(2026, 1, 1)
-    assert selection.arguments.end_date == date(2026, 1, 31)
-    assert selection.arguments.employee_id is None
-    assert selection.arguments.department is None
-    assert selection.arguments.record_kind is None
-    assert module.CompanyOntologyAgent._selection_arguments_complete(selection) is True
-
-
-@pytest.mark.asyncio
-async def test_agent_uses_rag_prompt_builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The configured agent has a rag PromptBuilder, its name, the four chapters and the outcome rules (AC11)."""
-    module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
-
-    assert agent.prompt_builder is not None
-    assert agent._system_prompt_base == ""
-    system_prompt = await agent.create_system_prompt(vector_context="probe")
-    knowledge_scope = system_prompt.split("<knowledge_scope>", 1)[1].split("</knowledge_scope>", 1)[0]
-    rag_policy = system_prompt.split("<rag_policy>", 1)[1].split("</rag_policy>", 1)[0]
-
-    assert "Company Ontology Agent" in system_prompt
-    for description in module._CHAPTER_DESCRIPTIONS.values():
-        assert description in knowledge_scope
-    assert module._GOVERNED_OUTCOME_RULES in rag_policy
-    await agent.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_agent_ask_reaches_governed_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Offline ask() with a bound identity puts the governed result inside <knowledge_context> (AC12)."""
-    _module, agent, client = await _configured_agent(tmp_path, monkeypatch)
-    from ontology_agent_support.models import CompanyArguments, CompanySelection
-
-    question = "Explain the finance chapter"
-    client.selection = CompanySelection(
-        decision="operation",
-        operation_id="finance_overview",
-        arguments=CompanyArguments(),
-        clarification=None,
-    )
-    client.ask = AsyncMock(
-        return_value=AIMessage(
-            input=question,
-            output="ok",
-            response="ok",
-            model="stub",
-            provider="stub",
-            usage=CompletionUsage(),
-        )
-    )
-
-    await agent.ask(
-        question,
-        permission_context=_principal("finance-user", "finance_reader"),
-        use_conversation_history=False,
-    )
-
-    assert client.ask.await_args is not None
-    system_prompt = client.ask.await_args.kwargs["system_prompt"]
-    governed_context = system_prompt.rsplit("<knowledge_context>", 1)[1].split("</knowledge_context>", 1)[0]
-    assert "[Source:" in governed_context
-    assert "Tool result:" in governed_context
-    assert "'steps': {}" in governed_context
-
-    client.ask.reset_mock()
-    await agent.ask(question, permission_context=None, use_conversation_history=False)
-
-    assert client.ask.await_args is not None
-    denied_prompt = client.ask.await_args.kwargs["system_prompt"]
-    denied_context = denied_prompt.rsplit("<knowledge_context>", 1)[1].split("</knowledge_context>", 1)[0]
-    assert "Access denied" in denied_context
-    assert "Tool result:" not in denied_context
-    assert "1000.00" not in denied_context
-    assert "policy-finance-overview" not in denied_context
-    await agent.shutdown()
-
-
-def test_selection_maps_literal_null_words_to_none() -> None:
-    """LLMs emit the string "null"/"None" for unset values; they must validate as None."""
+def test_selection_maps_literal_null_words_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LLMs emit the string 'null'/'None' for unset values; CompanySelection still validates them as None."""
+    _load_agent_module(monkeypatch)
     from ontology_agent_support.models import CompanySelection
 
     selection = CompanySelection.model_validate(
@@ -683,93 +694,9 @@ def test_selection_maps_literal_null_words_to_none() -> None:
     assert selection.clarification is None
 
 
-def test_selection_sentinel_strings_become_none() -> None:
-    """Sentinel strings such as "__NULL__" and ":null" are treated as not supplied; near misses are not."""
-    import pytest
-    from pydantic import ValidationError
-
-    from ontology_agent_support.models import CompanyArguments
-
-    args = CompanyArguments.model_validate(
-        {"employee_id": "__null__", "start_date": "None", "end_date": ":null", "project": "NULL"}
-    )
-    assert args.employee_id is None and args.start_date is None
-    assert args.end_date is None and args.project is None
-    assert CompanyArguments.model_validate({"department": "NA", "project": "nullable"}).department == "NA"
-    with pytest.raises(ValidationError):
-        CompanyArguments.model_validate({"employee_id": "employee-1"})
-
-
-def _prune(agent_cls: Any, selection: Any) -> Any:
-    """Run the instance-level pruning on a minimal stand-in carrying only a logger."""
-    import logging
-    from types import SimpleNamespace
-
-    return agent_cls._prune_undeclared_arguments(SimpleNamespace(logger=logging.getLogger("t")), selection)
-
-
-def test_prune_drops_filler_and_keeps_declared_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force-filled filler (record_kind, department) is dropped; declared arguments keep their values."""
-    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
-    from ontology_agent_support.models import CompanySelection
-
-    selection = CompanySelection.model_validate(
-        {
-            "decision": "operation",
-            "operation_id": "jira_search",
-            "arguments": {
-                "project": "OPS",
-                "start_date": "2026-01-01",
-                "end_date": "2026-01-15",
-                "department": "hr",
-                "record_kind": "leave_balances",
-            },
-        }
-    )
-    pruned = _prune(agent_cls, selection)
-    assert pruned.arguments.record_kind is None and pruned.arguments.department is None
-    assert pruned.arguments.project == "OPS"
-    assert pruned.arguments.start_date.isoformat() == "2026-01-01"
-    assert pruned.arguments.end_date.isoformat() == "2026-01-15"
-    assert agent_cls._selection_arguments_complete(pruned)
-
-
-def test_prune_keeps_a_period_the_operation_cannot_honour(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stated period on an operation without period arguments must end in a clarification, not a wrong answer."""
-    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
-    from ontology_agent_support.models import CompanySelection
-
-    selection = CompanySelection.model_validate(
-        {
-            "decision": "operation",
-            "operation_id": "finance_overview",
-            "arguments": {"start_date": "2026-01-01", "end_date": "2026-01-31"},
-        }
-    )
-    assert not agent_cls._selection_arguments_complete(_prune(agent_cls, selection))
-
-
-def test_prune_leaves_a_missing_required_argument_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pruning never fills anything: a Jira selection without dates stays incomplete."""
-    agent_cls = _load_agent_module(monkeypatch).CompanyOntologyAgent
-    from ontology_agent_support.models import CompanySelection
-
-    selection = CompanySelection.model_validate(
-        {
-            "decision": "operation",
-            "operation_id": "jira_search",
-            "arguments": {"project": "OPS", "record_kind": "contracts"},
-        }
-    )
-    assert not agent_cls._selection_arguments_complete(_prune(agent_cls, selection))
-
-
 def test_seed_allows_nav_and_not_finance_for_jira() -> None:
     """The real Jira project NAV is allowed on every Jira policy and on the source; FINANCE is not."""
-    import json
-    from pathlib import Path
-
-    seed = json.loads((Path(__file__).resolve().parents[4] / "agents/ontology_agent/company.seed.json").read_text())
+    seed = json.loads((_repo_root() / "agents/ontology_agent/company.seed.json").read_text(encoding="utf-8"))
     jira_policies = [p for p in seed["policies"] if p["operation_id"].startswith("jira_")]
     assert len(jira_policies) == 3
     for policy in jira_policies:
