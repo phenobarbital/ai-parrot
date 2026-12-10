@@ -18,8 +18,8 @@ docs:
 **Feature ID**: FEAT-1008
 **Date**: 2026-12-10
 **Author**: Jesus Lara / Claude
-**Status**: draft
-**Specification revision**: 0.4 — review fixes and reuse contracts
+**Status**: approved
+**Specification revision**: 0.5 — open questions closed; approved
 **Target version**: siguiente entrega de desarrollo; sin compromiso de versión
 
 ---
@@ -93,7 +93,7 @@ conocimiento como documentos (`get_all_nodes`) y concede herramientas guardadas 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204 evaluation_digest=sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e7454344d843b303abeb0c81db77f390a2975a8bcb5b7ddd38d13d7dc70c8824 evaluation_digest=sha256:220198ad4e81b987ab10c4faaf1d56051d39bf43c14969f3f992a881a8ecf3aa rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -1000,7 +1000,7 @@ Additional v0.4 anchors verified against: `502d7e6136`.
 - **Predicates and limits.** Filtering/truncating before resolving identity can expose a shadowed document or omit the true global top-N. Use M2's complete winner map and backend predicate reuse; the final requested limit is applied only once. The additional read cost is explicit, never a reason to return an incorrect page.
 - **Cross-plane endpoints.** The current SQLite writer rejects missing local endpoints and its native traversal checks local nodes. M2 adds an opt-in external-endpoint writer over the existing transaction and uses one federated BFS, even with one edge owner. Local validation remains the default; no placeholder documents or silent unsupported-backend fallback.
 - **One dialect.** `edges_incident` matches on `_from` / `_to` with a full `_id` in the SQLite store and on other fields in the ArangoDB store, and `TraversalPattern.query_templates` is keyed by dialect. A federation over mixed dialects would need id translation and one template per dialect; the constructor rejects it.
-- **Backend replacement.** When the server-side store lands (FEAT-824 D-P3), it must honour the tenant mapping of §2: the plane's tenant decides the physical location. FEAT-824 G1-12 asks that store for no cross-tenant read; a shared plane is read by every tenant through its own literal tenant id, which that requirement has to allow.
+- **Backend replacement.** When the server-side store lands (FEAT-824 D-P3), it must honour the tenant mapping of §2: the plane's tenant decides the physical location. FEAT-824 G1-12 (no cross-tenant read) isolates each connection inside its own namespace/database; a shared plane is read through its own literal tenant id and its own context, so no connection reads outside its namespace and G1-12 holds (§8 Q6). That store must therefore let one agent hold a context per plane tenant (its own plus `shared`), with each plane's credentials supplied through `options_env`.
 - **Ontology cache.** `OntologyCache` keys carry no plane component. A republished plane is seen after the owner publishes `ontology:invalidate:<tenant>` or the entry expires; a shared plane needs one message per tenant. M5 combines the graph skip snapshot with explicit hydration degradation, including caught required-page/missing-reference failures. The governed path of FEAT-1007 does not use the cache.
 - **Tenant loosening a base policy.** Allowed by decision: a tenant plane that reuses a `policy_id` replaces the base policy, including with a wider one. The plane owner is trusted; there is no lock in this spec.
 - **Schema plane surface.** Reuse `SchemaPlaneService.from_dir(..., read_only=True).store.get_page` and the existing rendered page. Use `lookup` only for shorthand normalization; `LookupResult` is not a page and has no title/body. Re-verify these public seams at task time.
@@ -1097,7 +1097,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204 evaluation_digest=sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:e7454344d843b303abeb0c81db77f390a2975a8bcb5b7ddd38d13d7dc70c8824 evaluation_digest=sha256:220198ad4e81b987ab10c4faaf1d56051d39bf43c14969f3f992a881a8ecf3aa rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1145,7 +1145,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662",
+  "evaluation_digest": "sha256:220198ad4e81b987ab10c4faaf1d56051d39bf43c14969f3f992a881a8ecf3aa",
   "exit_code": 0,
   "findings": [
     {
@@ -1187,7 +1187,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204",
+  "input_digest": "sha256:e7454344d843b303abeb0c81db77f390a2975a8bcb5b7ddd38d13d7dc70c8824",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1222,8 +1222,8 @@ Coverage:
 - [x] Review corrections — *Accepted by Jesus Lara, 2026-12-10*: apply all five findings and reuse recommendations to the spec. v0.4 defines winner-before-filter semantics, opt-in external endpoints and federated BFS, strict principal availability, explicit hydration outcomes, stored schema-page reuse and common merger orchestration. Runtime verification remains pending implementation.
 - [x] Schema and procedure planes — *Resolved by Jesus Lara, 2026-12-10*: in scope. The procedure plane is read as a `wiki` plane; the schema plane has its own kind.
 - [x] Backend of graph planes — *Resolved by Jesus Lara, 2026-12-10*: nothing against ArangoDB; `sqlite` now, since the feature under test is the federation logic and the SurrealDB store has no spec.
-- [ ] Q5: Should a base policy be lockable against tenant shadowing (a `global_only`-style flag)? Deferred in §1; decide when a base policy must not be relaxed. — *Owner: Jesus Lara*
-- [ ] Q6: Does FEAT-824 G1-12 ("no cross-tenant read") allow a shared plane read through its own tenant id? To settle when the server-side store is specified. — *Owner: Jesus Lara*
+- [x] Q5: Should a base policy be lockable against tenant shadowing (a `global_only`-style flag)? — **Deferred by Jesus Lara, 2026-12-10 — non-blocking follow-up:** no lock in FEAT-1008. The §1 Non-Goal stands: a tenant plane that reuses a `policy_id` replaces the base policy, and the plane owner is trusted (§7 "Tenant loosening a base policy"). Reopen as its own feature, modelled on `global_only` in skills (FEAT-707), when a base policy appears that no tenant may relax. — *Owner: Jesus Lara*
+- [x] Q6: Does FEAT-824 G1-12 ("no cross-tenant read") allow a shared plane read through its own tenant id? — *Resolved by Jesus Lara, 2026-12-10*: yes. G1-12 isolates each connection inside its own namespace/database; the spike check (`scripts/spikes/surrealdb_g1/checks/graph.py`, G1-12) proves that a connection opened for tenant B cannot read tenant A's data. A shared plane is a namespace of its own, opened with its own literal tenant id and context (§2, AC9), so no connection reads outside its namespace. Obligation for the future server-side store: allow one agent to hold a context per plane tenant, with each plane's credentials supplied through `options_env` (§7 "Backend replacement").
 
 ---
 
@@ -1234,7 +1234,7 @@ The initial design-research run was skipped (no accepted exploration document); 
 draft against source at `502d7e6136` and used an independent read-only reviewer. The reviewer
 confirmed findings 1, 2, 3 and 5 plus the schema-page and merger recommendations; finding 4 was
 verified directly against FEAT-1007's principal contract. The user accepted all changes for v0.4.
-This is design evidence, not a passing implementation test run or approval of the still-draft spec.
+This is design evidence, not a passing implementation test run; the spec itself was approved in v0.5.
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
@@ -1285,6 +1285,7 @@ explicit requirements in §4 and unchecked acceptance criteria in §5.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.5 | 2026-12-10 | Jesus Lara / Claude | Open questions closed: Q5 deferred as a non-blocking follow-up (no base-policy lock); Q6 resolved (G1-12 compatible with a shared plane read through its own tenant id; server-store obligation added to §7). Spec approved |
 | 0.4 | 2026-12-10 | Jesus Lara / Codex | Applied all five review findings and reuse recommendations: correct layered filtering/top-N, opt-in external endpoint writes over shared SQLite transaction and federated BFS, principal fail-closed reads, explicit hydration/cache outcomes, stored schema pages and common merger orchestration; aligned contracts, scope, tests, AC25–AC29 and dependency graph |
 | 0.1 | 2026-12-10 | Jesus Lara / Claude | Initial draft |
 | 0.3 | 2026-12-10 | Jesus Lara / Claude | Aligned with FEAT-1007 version 0.5 (guarded tools per turn): operation-level plane selection removed; M3 becomes catalog knowledge hydration |
