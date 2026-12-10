@@ -44,7 +44,8 @@
 		persistedSurfaceId?: string;
 		transformsBase?: string;
 		shareToken?: string;
-		/** FEAT-972: host-served source endpoints — supplied by the embedding application only (never the envelope). */
+		/** FEAT-972 / FEAT-1004: host-served source endpoints — supplied by the embedding application only (never the
+		 *  envelope). Replacing the object recreates the linked lane; mutating it in place is not observed. */
 		hosts?: Record<string, HostConfig>;
 	} = $props();
 
@@ -142,10 +143,11 @@
 	setContext(WIRE_INDEX_CONTEXT, wireIndex);
 
 	$effect(() => {
-		// `sources` is the ONLY tracked dependency: `start()` may call `onUpdate` synchronously, which
-		// reads and writes `statuses` / `baseDataModel` — tracking those would re-run this effect forever
-		// (effect_update_depth_exceeded).
+		// `sources` and `hosts` are the ONLY tracked dependencies (FEAT-1004: a replaced `hosts` object recreates the
+		// lane): `start()` may call `onUpdate` synchronously, which reads and writes `statuses` / `baseDataModel` —
+		// tracking those would re-run this effect forever (effect_update_depth_exceeded).
 		const resolved = sources;
+		const resolvedHosts = hosts;
 		return untrack(() => {
 			if (!resolved) {
 				lane = undefined;
@@ -157,7 +159,7 @@
 				headers: querySourceHeaders,
 				transformsBase: transformsBase ?? `${config.apiBaseUrl}/static/a2ui/transforms`,
 				surface: { baseUrl: config.apiBaseUrl, surfaceId: persistedSurfaceId, shareToken, headers: getAuthHeaders },
-				hosts,
+				hosts: resolvedHosts,
 				onUpdate: (u: SourceUpdate) => {
 					if (u.rows !== null) {
 						// S9/AC16: a source's rows always land as `dataModel[key] = {rows: [...]}` — the whole

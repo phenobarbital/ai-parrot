@@ -400,7 +400,7 @@ describe('host sources (FEAT-972)', () => {
     return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/refresh')) return refresh ? refresh() : new Response('{}');
-      if (url.startsWith('https://rb.example/api/')) {
+      if (url.startsWith('https://rb.example/api/') || url.startsWith('https://rb2.example/api/')) {
         return new Response(JSON.stringify({ rows: [{ region: 'LIVE-EU', amount: 3 }] }));
       }
       return new Response(JSON.stringify([{ program: 'live-prog', day: 'd', visits: 1 }]));
@@ -434,6 +434,38 @@ describe('host sources (FEAT-972)', () => {
     render(A2UISurface, { envelope: envelopeWithSource({ transform: { python: { name: 'x' } } }) });
     await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
     expect(screen.getByTestId('notice-snapshot-sales').textContent).toContain('save the surface');
+  });
+
+  it('hosts supplied after mount recreate the lane', async () => {
+    const spy = hostFetch();
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope() });
+    await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
+    expect(callsTo(spy, 'rb.example')).toHaveLength(0);
+    await rerender({ hosts: HOSTS }); // ONLY hosts — see Key Constraints
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    expect(callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data')).toHaveLength(1);
+  });
+
+  it('replacing hosts points the lane at the new host', async () => {
+    const spy = hostFetch();
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    const oldHostCalls = callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data').length;
+
+    await rerender({
+      hosts: {
+        reportbuilder: {
+          baseUrl: 'https://rb2.example/api',
+          headers: () => ({}),
+          allowedPrefixes: ['/reports'],
+        },
+      },
+    });
+
+    await waitFor(() =>
+      expect(callsTo(spy, 'https://rb2.example/api/reports/42/sources/sales/data')).toHaveLength(1),
+    );
+    expect(callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data')).toHaveLength(oldHostCalls);
   });
 
   it('server refresh keeps live host rows', async () => {
