@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_MAX_FETCH_ROWS,
   FrameSelectionError,
   fetchHostSource,
   fetchSource,
@@ -365,6 +366,38 @@ describe('fetchHostSource', () => {
     expect(await fetchHostSource(hostSource(), {}, opts)).toEqual([]);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 }));
     await expect(fetchHostSource(hostSource(), {}, opts)).rejects.toBeInstanceOf(SourceUnavailable);
+  });
+
+  it('caps host rows at DEFAULT_MAX_FETCH_ROWS', async () => {
+    const rows = Array.from({ length: DEFAULT_MAX_FETCH_ROWS + 1 }, (_, i) => ({ i }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ rows })));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchHostSource(hostSource(), {}, {
+      baseUrl: BASE,
+      headers: () => ({}),
+      allowedPrefixes: ALLOW,
+    });
+    expect(result).toHaveLength(DEFAULT_MAX_FETCH_ROWS);
+    expect(result[0]).toEqual({ i: 0 });
+    expect(result[DEFAULT_MAX_FETCH_ROWS - 1]).toEqual({ i: DEFAULT_MAX_FETCH_ROWS - 1 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = warn.mock.calls[0][0] as string;
+    expect(message).toContain('entity:sales');
+    expect(message).toContain(String(DEFAULT_MAX_FETCH_ROWS + 1));
+    expect(message).toContain(String(DEFAULT_MAX_FETCH_ROWS));
+  });
+
+  it('host rows at or under the cap are untouched', async () => {
+    const rows = Array.from({ length: DEFAULT_MAX_FETCH_ROWS }, (_, i) => ({ i }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ rows })));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchHostSource(hostSource(), {}, {
+      baseUrl: BASE,
+      headers: () => ({}),
+      allowedPrefixes: ALLOW,
+    });
+    expect(result).toEqual(rows);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('an endpoint outside allowedPrefixes never reaches headers() or fetch', async () => {
