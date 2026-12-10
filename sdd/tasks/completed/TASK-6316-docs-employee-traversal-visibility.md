@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1006 — EmployeeToolkit traversal visibility — one lookup per call, explicit empty results
 **Spec**: `sdd/specs/tools-employee-toolkit-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6314, TASK-6315
@@ -158,10 +158,15 @@ Documentation only — no tests.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6316
+- Feature: tools-employee-toolkit-tech-debt
+- Implementation SHA: ced769bc36eaec2f15751ce051ec495fd9dfa6e9
+- Closed at (UTC): 2026-12-10T00:15:44+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 51.9s · Tokens: 416623 in / 1417 out |

@@ -1,6 +1,6 @@
 """Employee directory tools with per-target authorization (FEAT-999)."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, ClassVar
@@ -306,6 +306,89 @@ class EmployeeToolkit(AbstractToolkit):
 
         return record, None
 
+    async def _visibility_predicate(
+        self,
+        caller: SessionProfile,
+        scope: AccessScope,
+    ) -> Callable[[EmployeeRecord], bool]:
+        """Build, with at most one hierarchy call, the traversal-row predicate equivalent to ``_authorize``.
+
+        ``ALL`` and ``SELF`` make no call. ``SUBORDINATES`` calls ``get_subordinates(caller_id, depth=None)``
+        once and admits the caller plus those ids. ``DEPARTMENT`` calls ``get_employee(caller_id)`` once and
+        admits the caller plus rows whose non-blank ``department`` equals the caller's non-blank department.
+        A blank row id is never admitted; a blank caller id admits nothing unless the scope is ``ALL``.
+
+        Only valid for rows of a traversal whose target was authorized first (see ``_filter_and_cap``).
+
+        Args:
+            caller: Authenticated caller's ``SessionProfile``.
+            scope: Caller's resolved :class:`AccessScope`.
+
+        Returns:
+            A synchronous predicate over traversal rows. When the hierarchy call raises, a warning is logged
+            and the predicate admits only the caller's own row (fail closed).
+        """
+        caller_id = caller.profile.employee_id
+        caller_ok = isinstance(caller_id, str) and bool(caller_id.strip())
+
+        def _row_id(record: EmployeeRecord) -> str | None:
+            rid = record.employee_id
+            return rid if isinstance(rid, str) and rid.strip() else None
+
+        if scope == AccessScope.ALL:
+            return lambda record: _row_id(record) is not None
+        if not caller_ok:
+            return lambda record: False
+
+        def _self_only(record: EmployeeRecord) -> bool:
+            return _row_id(record) == caller_id
+
+        if scope == AccessScope.SUBORDINATES:
+            try:
+                rows = await self._resolver.hierarchy.get_subordinates(caller_id, depth=None)
+            except Exception as exc:
+                self.logger.warning(
+                    "EmployeeToolkit: get_subordinates failed for caller=%s: %s",
+                    caller_id,
+                    exc,
+                )
+                return _self_only
+            ids = frozenset(rid for row in rows if (rid := _row_id(row)) is not None)
+            return lambda record: _self_only(record) or _row_id(record) in ids
+
+        if scope == AccessScope.DEPARTMENT:
+            try:
+                caller_record = await self._resolver.hierarchy.get_employee(caller_id)
+            except Exception as exc:
+                self.logger.warning(
+                    "EmployeeToolkit: get_employee failed for caller=%s: %s",
+                    caller_id,
+                    exc,
+                )
+                return _self_only
+            department = (
+                caller_record.department
+                if caller_record is not None
+                and isinstance(caller_record.department, str)
+                and caller_record.department.strip()
+                else None
+            )
+
+            def _same_department(record: EmployeeRecord) -> bool:
+                if _self_only(record):
+                    return True
+                row_department = record.department
+                return (
+                    department is not None
+                    and isinstance(row_department, str)
+                    and bool(row_department.strip())
+                    and row_department == department
+                )
+
+            return _same_department
+
+        return _self_only
+
     async def _filter_and_cap(
         self,
         caller: SessionProfile,
@@ -314,7 +397,8 @@ class EmployeeToolkit(AbstractToolkit):
     ) -> tuple[list[dict[str, Any]], bool]:
         """Filter traversal rows by caller scope and cap at :attr:`MAX_RESULTS`.
 
-        Filtering precedes capping so out-of-scope employees are never exposed
+        Visibility is resolved once per call through :meth:`_visibility_predicate`; no hierarchy call is made
+        when ``records`` is empty. Filtering precedes capping so out-of-scope employees are never exposed
         directly or indirectly via the ``truncated`` flag.
 
         Args:
@@ -325,16 +409,50 @@ class EmployeeToolkit(AbstractToolkit):
         Returns:
             ``(serialized_visible_records, truncated)``.
         """
+        if not records:
+            return [], False
+        visible_row = await self._visibility_predicate(caller, scope)
         visible: list[dict[str, Any]] = []
         truncated = False
         for record in records:
-            if not await self._authorize(caller, scope, record.employee_id):
+            if not visible_row(record):
                 continue
             if len(visible) >= self.MAX_RESULTS:
                 truncated = True
                 break
             visible.append(record.model_dump(mode="json"))
         return visible, truncated
+
+    def _traversal_result(
+        self,
+        employee_id: str,
+        key: str,
+        visible: list[dict[str, Any]],
+        truncated: bool,
+    ) -> dict[str, Any]:
+        """Build the success payload of a traversal tool.
+
+        Args:
+            employee_id: The authorized target's ``employee_id``.
+            key: The list key: ``"managers"``, ``"colleagues"`` or ``"reports"``.
+            visible: Rows already filtered and capped by :meth:`_filter_and_cap`.
+            truncated: The cap flag from :meth:`_filter_and_cap`.
+
+        Returns:
+            ``{"status": "ok", "employee_id", key: visible, "count": len(visible), "truncated"}``; when
+            ``visible`` is empty, also ``"message": f"No {key} visible within your access scope."``. The
+            message never depends on how many rows the backend returned.
+        """
+        result: dict[str, Any] = {
+            "status": "ok",
+            "employee_id": employee_id,
+            key: visible,
+            "count": len(visible),
+            "truncated": truncated,
+        }
+        if not visible:
+            result["message"] = f"No {key} visible within your access scope."
+        return result
 
     async def get_info(self, employee: str) -> dict:
         """Return basic information for a visible employee id or email.
@@ -371,7 +489,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``managers``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -397,13 +517,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, superiors)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "managers": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "managers", visible, truncated)
 
     async def get_colleagues(self, employee: str) -> dict:
         """Return colleagues visible under the caller's scope.
@@ -413,7 +527,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``colleagues``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -435,13 +551,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, colleagues)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "colleagues": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "colleagues", visible, truncated)
 
     async def get_reports(self, employee: str, depth: int | None = 1) -> dict:
         """Return reports for a visible employee within the caller's scope.
@@ -454,7 +564,9 @@ class EmployeeToolkit(AbstractToolkit):
 
         Returns:
             Structured dict containing visible ``reports``, ``count``, and
-            ``truncated`` on success, or an error envelope.
+            ``truncated`` on success, or an error envelope. Only employees
+            visible under the caller's access scope are listed; an empty list
+            carries ``message`` and does not mean the employee has none.
         """
         caller, pctx, error = await self._resolve_caller()
         if error is not None or caller is None:
@@ -483,13 +595,7 @@ class EmployeeToolkit(AbstractToolkit):
             return {"status": "unavailable", "message": "Hierarchy not available"}
 
         visible, truncated = await self._filter_and_cap(caller, scope, reports)
-        return {
-            "status": "ok",
-            "employee_id": record.employee_id,
-            "reports": visible,
-            "count": len(visible),
-            "truncated": truncated,
-        }
+        return self._traversal_result(record.employee_id, "reports", visible, truncated)
 
     async def get_relationship(self, employee: str, other_employee: str) -> dict:
         """Return a relationship only when both employees are visible.
