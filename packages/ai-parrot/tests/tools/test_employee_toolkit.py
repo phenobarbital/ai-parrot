@@ -692,9 +692,7 @@ async def test_filter_and_cap_makes_bounded_hierarchy_calls() -> None:
     assert hierarchy.reports_to.await_count == 0
     assert hierarchy.get_subordinates.await_count == 0
     assert truncated is False
-    assert {row["employee_id"] for row in visible} == {"E_SUB1", "E_SUB2"} | {
-        f"E_EXTRA_{idx:03d}" for idx in range(30)
-    }
+    assert {row["employee_id"] for row in visible} == {"E_SUB1", "E_SUB2"} | {f"E_EXTRA_{idx:03d}" for idx in range(30)}
 
 
 @pytest.mark.asyncio
@@ -739,9 +737,7 @@ async def test_visibility_backend_error_fails_closed(caplog: pytest.LogCaptureFi
         result = await toolkit.get_managers("E_SUB2", levels=None)
     assert result["status"] == "ok"
     assert [m["employee_id"] for m in result["managers"]] == ["E_MGR"]
-    assert any(
-        record.levelname == "WARNING" and "get_subordinates" in record.getMessage() for record in caplog.records
-    )
+    assert any(record.levelname == "WARNING" and "get_subordinates" in record.getMessage() for record in caplog.records)
 
     # DEPARTMENT: get_employee raising on the visibility call (second call) leaves only the caller's own row.
     toolkit, _, hierarchy = _make_toolkit(profiles_by_uid=profiles, scope_groups={"hr": AccessScope.DEPARTMENT})
