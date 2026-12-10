@@ -35,7 +35,9 @@
   "claim_actor": "agent:sdd-fix:76e3f2dd",
   "ledger_issues": [
     "issue:589d68ffdf5c",
-    "issue:e4a30c5d889b"
+    "issue:e4a30c5d889b",
+    "issue:d8123739831f",
+    "issue:2c96cbd07a5f"
   ],
   "tasks": [
     {
