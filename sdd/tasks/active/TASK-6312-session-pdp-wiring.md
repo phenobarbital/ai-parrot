@@ -405,10 +405,22 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**BLOCKED — not completed (2026-12-10, execution `8ac1129d-9b69-477f-b483-e03d224c8038`).**
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+The contract contradicts itself. This task requires every test in
+`test_session_authorized_identity.py` to pass unchanged, but 6 of them assert that HTTP-branch
+decisions stay in the evaluator cache, which spec G1 / AC2 forbid:
 
-**Deviations from spec**: none | describe if any
+- `test_http_session_tenant_header_precedence[trusted|untrusted]` (line 315): `assert evaluator._cache`
+  after the HTTP deny.
+- `test_explicit_malformed_username_denies_before_cache_access[4 params]` (lines 358-360): after an
+  HTTP allow, `calls == ["check"]` (no invalidation) and a non-empty cache.
+
+Evidence: three attempts (kimi-k3 twice, gpt-5.6-sol once) reported the same conflict. The attempt-3
+branch `feat-FEAT-1005-bots-abstract-fixes-4--TASK-6312-a3-8ac1129d9b69477fb483e03d224c8038`
+(`fd8ca92440`, not merged, not yet reviewed) was re-run by the worker: 109 passed, exactly these 6 failed.
+
+Proposed resolution (needs owner approval): add `test_session_authorized_identity.py` to this task's
+files (MODIFY) and update only those assertions — capture the tenant pair from the `check_access`
+call instead of reading the cache; expect `["invalidate", "check", "invalidate"]` for the HTTP allow
+and seed the "unrelated entry" with a direct `check_access` for another user.
