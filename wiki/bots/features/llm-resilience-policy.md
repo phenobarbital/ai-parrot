@@ -22,11 +22,11 @@ deadline, no secondary client and no `retry_policy` passed to any client.
 
 ## Public API
 
-- [`ResiliencePolicy`](ref:parrot.clients.models.ResiliencePolicy) — what a bot declares
-- [`LLMRetryPolicy`](ref:parrot.clients.models.LLMRetryPolicy) — retry/backoff handed to clients
-- [`AbstractBot.execute_llm_call`](ref:parrot.bots.abstract.AbstractBot.execute_llm_call) — deadline + cross-provider fallback
-- [`AbstractBot.execute_llm_stream`](ref:parrot.bots.abstract.AbstractBot.execute_llm_stream) — first-chunk guard
-- [`AbstractBot.should_switch_on`](ref:parrot.bots.abstract.AbstractBot.should_switch_on) — which errors trigger the secondary
+- [`ResiliencePolicy`](ref:parrot.clients.models) — what a bot declares
+- [`LLMRetryPolicy`](ref:parrot.clients.models) — retry/backoff handed to clients
+- [`AbstractBot.execute_llm_call`](ref:parrot.bots.abstract) — deadline + cross-provider fallback
+- [`AbstractBot.execute_llm_stream`](ref:parrot.bots.abstract) — first-chunk guard
+- [`AbstractBot.should_switch_on`](ref:parrot.bots.abstract) — which errors trigger the secondary
 
 ## Configuration & Parameters
 

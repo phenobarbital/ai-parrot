@@ -1,0 +1,237 @@
+{
+  "feature": "session-userdata-layer",
+  "feature_id": "FEAT-999",
+  "spec": "sdd/specs/session-userdata-layer.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09T16:52:06.649687+00:00",
+  "completed_at": "2026-12-09T18:04:58+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/auth/test_session_profile.py",
+          "packages/ai-parrot/tests/auth/test_employee_hierarchy_service.py",
+          "packages/ai-parrot/tests/auth/test_employee_hierarchy_service_pg.py",
+          "packages/ai-parrot/tests/auth/test_userinfo_service.py",
+          "packages/ai-parrot/tests/auth/test_userinfo_by_email.py",
+          "packages/ai-parrot/tests/bots/prompts/test_userdata_layer.py",
+          "packages/ai-parrot/tests/bots/prompts/test_layers.py",
+          "packages/ai-parrot/tests/tools/test_user_toolkit.py",
+          "packages/ai-parrot/tests/tools/test_employee_toolkit.py",
+          "packages/ai-parrot/tests/integration/test_pbac_guardrails_e2e.py",
+          "packages/ai-parrot/tests/unit/bots/test_memory_key_id.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c0c65d791abab26f047cbc9945ee4f67052e76cbd1ccb15780405765ea0b819c"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6284",
+      "slug": "userdata-profile-bridge",
+      "title": "Profile bridge: associate_id on EmployeeProfile",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: modifies only auth/userinfo.py and runs existing profile/email regressions.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:24:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6284-userdata-profile-bridge.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6285",
+      "slug": "userdata-prompt-layer",
+      "title": "Add the conditional userdata prompt layer",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: owns layers.py and creates test_userdata_layer.py; TASK-6288 later extends that test file.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:24:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6285-userdata-prompt-layer.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6286",
+      "slug": "postgres-employee-hierarchy",
+      "title": "Implement the Postgres employee hierarchy service",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: creates auth/hierarchy.py and its own unit/PG tests. PG tests use a unique scratch table only with PARROT_TEST_PG_DSN; no shared schema, migration, lockfile or conftest changes.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:24:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6286-postgres-employee-hierarchy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6287",
+      "slug": "session-profile-resolver",
+      "title": "Resolve and render trusted request-scoped profiles",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6284",
+        "TASK-6286"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes EmployeeProfile.employee_id from TASK-6284 and EmployeeRecord/EmployeeHierarchyService from TASK-6286. Sole writer of auth/__init__.py exports for both M2 and M8.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:32:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6287-session-profile-resolver.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6288",
+      "slug": "userdata-bot-wiring",
+      "title": "Wire userdata through bot prompts and configuration",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6285",
+        "TASK-6287"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes USERDATA_LAYER from TASK-6285 and UserdataConfig/SessionProfileResolver/render_userdata from TASK-6287. Also serializes the test_userdata_layer.py writer after TASK-6285 creates it.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:43:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6288-userdata-bot-wiring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6289",
+      "slug": "self-scoped-user-toolkit",
+      "title": "Add UserToolkit over the request snapshot",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6287"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes SessionProfileResolver, bind_tool_caller and tool_caller from TASK-6287; EmployeeHierarchyService from TASK-6286 is already a transitive prerequisite. Files are disjoint from TASK-6290.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:43:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6289-self-scoped-user-toolkit.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6290",
+      "slug": "authorized-employee-toolkit",
+      "title": "Add EmployeeToolkit with scoped authorization",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6287"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes SessionProfile, SessionProfileResolver and caller helpers from TASK-6287; hierarchy APIs from TASK-6286 and employee_id from TASK-6284 are transitive prerequisites. No shared files with TASK-6289.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:43:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6290-authorized-employee-toolkit.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6291",
+      "slug": "session-userdata-hard-cut",
+      "title": "Remove legacy user KBs, tools and ArangoDB hierarchy",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6288",
+        "TASK-6289",
+        "TASK-6290"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Examples consume userdata constructor wiring from TASK-6288 and UserToolkit from TASK-6289; the replacement smoke regression imports EmployeeToolkit from TASK-6290. EmployeeHierarchyService from TASK-6286 is already a transitive prerequisite.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T17:54:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6291-session-userdata-hard-cut.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6292",
+      "slug": "session-userdata-documentation",
+      "title": "Documentation — session userdata, toolkits, migration and updated reference pages",
+      "feature_id": "FEAT-999",
+      "feature": "session-userdata-layer",
+      "spec": "sdd/specs/session-userdata-layer.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6284",
+        "TASK-6285",
+        "TASK-6286",
+        "TASK-6287",
+        "TASK-6288",
+        "TASK-6289",
+        "TASK-6290",
+        "TASK-6291"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents employee_id from TASK-6284, USERDATA_LAYER from TASK-6285, EmployeeHierarchyService/EmployeeRecord from TASK-6286, SessionProfileResolver/UserdataConfig from TASK-6287, bot config entry points from TASK-6288, UserToolkit from TASK-6289, EmployeeToolkit/AccessScope from TASK-6290, and the final removals/examples from TASK-6291.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T17:13:48+00:00",
+      "completed_at": "2026-12-09T18:04:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6292-session-userdata-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

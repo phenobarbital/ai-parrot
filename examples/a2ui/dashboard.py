@@ -138,7 +138,9 @@ WIDGETS: list[dict[str, Any]] = [
 
 def build_dashboard_agent(llm: str | None = None) -> Agent:
     """Build the deterministic Polestar dashboard agent."""
-    toolkit = QuerysourceToolkit(programs=["polestar"])
+    # Provision CatalogEntry rows and set connection_env to the name of the environment variable holding the DSN.
+    # The empty grant matches visible entries but remains default-deny until those entries are provisioned.
+    toolkit = QuerysourceToolkit(programs=["polestar"], data_catalog={})
     prompt = (
         "You build dashboards. Call qs_build_linked_dashboard exactly once with the following `sources` and "
         "`widgets`, unchanged, and title 'Polestar graduates dashboard'. Then reply with one short sentence.\n"

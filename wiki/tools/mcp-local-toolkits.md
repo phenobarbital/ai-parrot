@@ -160,6 +160,36 @@ importable.
 
 ---
 
+## Data catalog authorization
+
+The packaged `querysource` template keeps data access default-deny: add a declarative `data_catalog` grant
+only after an administrator has provisioned matching entries through `/api/v1/datacatalog`. The template
+does not write DSNs or catalog secrets; a catalog entry uses `connection_env` to name an environment variable
+that the local MCP process inherits.
+
+```yaml
+toolkits:
+  querysource:
+    class: parrot_tools.querysource.toolkit.QuerysourceToolkit
+    kwargs:
+      data_catalog:
+        categories: [finance]
+      programs: [acme]
+      allow_uncataloged: true  # temporary migration fallback only
+    env: {}
+```
+
+For `parrot mcp-local querysource`, a caller with no login is anonymous and can see only `public` catalog
+entries. `allow_uncataloged` requires the explicit `programs` list shown above and is limited to that list;
+remove it after the migration. It does not turn `programs=None` into a catalog bypass.
+
+This is the FEAT-228 reversal: an absent permission context is public-only instead of fail-open. It also
+depends on FEAT-989 before server-mediated calls can supply the complete caller tenant set. The 30-second
+catalog cache means a revoke can take that long to reach another worker. See [Data Catalog](data-catalog.md)
+for the clearance policy, tenant shadowing, REST administration, and the code-only `TRUSTED_INTERNAL` rule.
+
+---
+
 ## Exposing an agent
 
 A registered agent's own async methods can be served the same way, without writing a toolkit:

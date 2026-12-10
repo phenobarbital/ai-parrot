@@ -1,0 +1,251 @@
+{
+  "revision": 1,
+  "chapters": [
+    {"_key": "finance", "title": "Finanzas"},
+    {"_key": "hr", "title": "Recursos humanos"},
+    {"_key": "labor", "title": "Gestión laboral"},
+    {"_key": "operations", "title": "Operaciones"}
+  ],
+  "knowledge": [
+    {
+      "_key": "finance-guide",
+      "title": "Lectura financiera",
+      "body": "Ingresos, gastos, margen y presupuesto se comparan por periodo y moneda; monedas distintas nunca se suman.",
+      "source": "company-handbook"
+    },
+    {
+      "_key": "hr-guide",
+      "title": "Directorio ficticio",
+      "body": "El directorio contiene perfiles laborales públicos y departamentos ficticios, no datos personales sensibles.",
+      "source": "company-handbook"
+    },
+    {
+      "_key": "labor-guide",
+      "title": "Registros laborales ficticios",
+      "body": "Contratos, jornada, vacaciones y ausencias son ejemplos informativos; no constituyen decisiones ni asesoría legal.",
+      "source": "company-handbook"
+    },
+    {
+      "_key": "operations-guide",
+      "title": "Métricas operativas",
+      "body": "Las métricas Jira se acotan por proyecto y ventana; una página de búsqueda no representa el total.",
+      "source": "company-handbook"
+    }
+  ],
+  "policies": [
+    {
+      "policy_id": "policy-finance-overview",
+      "chapter": "finance",
+      "operation_id": "finance_overview",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["finance-guide"],
+      "skill_names": ["finance-analysis"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
+      "steps": [],
+      "dataset_names": [],
+      "projects": [],
+      "max_rows": 100
+    },
+    {
+      "policy_id": "policy-finance-monthly-summary",
+      "chapter": "finance",
+      "operation_id": "finance_monthly_summary",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["finance-guide"],
+      "skill_names": ["finance-analysis"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
+      "steps": [
+        {
+          "toolkit": "DatasetManager",
+          "method": "fetch_dataset",
+          "credential_mode": "requesting_user",
+          "parameters": {
+            "name": "finance_actuals",
+            "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_actuals WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"
+          },
+          "result_binding": "finance_actuals",
+          "empty_team_behavior": "fail"
+        }
+      ],
+      "dataset_names": ["finance_actuals"],
+      "projects": [],
+      "max_rows": 1000
+    },
+    {
+      "policy_id": "policy-finance-budget-variance",
+      "chapter": "finance",
+      "operation_id": "finance_budget_variance",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["finance-guide"],
+      "skill_names": ["finance-analysis"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
+      "steps": [
+        {
+          "toolkit": "DatasetManager",
+          "method": "fetch_dataset",
+          "credential_mode": "requesting_user",
+          "parameters": {"name": "finance_actuals", "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_actuals WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"},
+          "result_binding": "finance_actuals",
+          "empty_team_behavior": "fail"
+        },
+        {
+          "toolkit": "DatasetManager",
+          "method": "fetch_dataset",
+          "credential_mode": "requesting_user",
+          "parameters": {"name": "finance_budget", "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_budget WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"},
+          "result_binding": "finance_budget",
+          "empty_team_behavior": "fail"
+        }
+      ],
+      "dataset_names": ["finance_actuals", "finance_budget"],
+      "projects": [],
+      "max_rows": 1000
+    },
+    {
+      "policy_id": "policy-employee-profile",
+      "chapter": "hr",
+      "operation_id": "employee_profile",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["hr-guide"],
+      "skill_names": ["employee-directory"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "employee"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
+      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "employee_profile", "credential_mode": "requesting_user", "parameters": {"employee_id": "{{ extras.arguments.employee_id }}"}, "result_binding": "employee_profile", "empty_team_behavior": "fail"}],
+      "dataset_names": [],
+      "projects": [],
+      "max_rows": 1
+    },
+    {
+      "policy_id": "policy-employees-by-department",
+      "chapter": "hr",
+      "operation_id": "employees_by_department",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["hr-guide"],
+      "skill_names": ["employee-directory"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "employee"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
+      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "employees_by_department", "credential_mode": "requesting_user", "parameters": {"department": "{{ extras.arguments.department }}"}, "result_binding": "employees", "empty_team_behavior": "fail"}],
+      "dataset_names": [],
+      "projects": [],
+      "max_rows": 100
+    },
+    {
+      "policy_id": "policy-labor-records",
+      "chapter": "labor",
+      "operation_id": "labor_records",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["labor-guide"],
+      "skill_names": ["labor-management"],
+      "authorization": {"rules": [{"rule": "target_is_self"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
+      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "labor_records", "credential_mode": "requesting_user", "parameters": {"employee_id": "{{ extras.arguments.employee_id }}", "record_kind": "{{ extras.arguments.record_kind }}", "start_date": "{{ extras.arguments.start_date }}", "end_date": "{{ extras.arguments.end_date }}"}, "result_binding": "labor_records", "empty_team_behavior": "fail"}],
+      "dataset_names": [],
+      "projects": [],
+      "max_rows": 100
+    },
+    {
+      "policy_id": "policy-jira-search",
+      "chapter": "operations",
+      "operation_id": "jira_search",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["operations-guide"],
+      "skill_names": ["jira-operations"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
+      "steps": [{"toolkit": "JiraToolkit", "method": "jira_search_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}' ORDER BY updated DESC", "start_at": 0, "max_results": 100, "fields": "key,summary,status,updated", "summary_only": true}, "result_binding": "jira_issues", "empty_team_behavior": "fail"}],
+      "dataset_names": [],
+      "projects": ["DEMO", "OPS", "NAV"],
+      "max_rows": 100
+    },
+    {
+      "policy_id": "policy-jira-count-by-status",
+      "chapter": "operations",
+      "operation_id": "jira_count_by_status",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["operations-guide"],
+      "skill_names": ["jira-operations"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
+      "steps": [{"toolkit": "JiraToolkit", "method": "jira_count_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}'", "group_by": ["status"]}, "result_binding": "jira_counts", "empty_team_behavior": "fail"}],
+      "dataset_names": [],
+      "projects": ["DEMO", "OPS", "NAV"],
+      "max_rows": 1000
+    },
+    {
+      "policy_id": "policy-jira-search-aggregate",
+      "chapter": "operations",
+      "operation_id": "jira_search_aggregate",
+      "revision": 1,
+      "enabled": true,
+      "knowledge_ids": ["operations-guide"],
+      "skill_names": ["jira-operations"],
+      "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
+      "steps": [
+        {"toolkit": "JiraToolkit", "method": "jira_search_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}' ORDER BY updated DESC", "start_at": 0, "max_results": 100, "fields": "key,summary,status,updated", "store_as_dataframe": true, "dataframe_name": "jira_{{ extras.request_id }}", "summary_only": false}, "result_binding": "jira_page", "empty_team_behavior": "fail"},
+        {"toolkit": "JiraToolkit", "method": "jira_aggregate_data", "credential_mode": "requesting_user", "parameters": {"dataframe_name": "jira_{{ extras.request_id }}", "group_by": ["status"], "aggregations": {"key": "count"}, "sort_by": "key", "ascending": false}, "result_binding": "jira_aggregate", "empty_team_behavior": "fail"}
+      ],
+      "dataset_names": [],
+      "projects": ["DEMO", "OPS", "NAV"],
+      "max_rows": 100
+    }
+  ],
+  "sources": [
+    {"_key": "finance-datasets", "title": "DatasetManager finance sources", "kind": "dataset", "datasets": ["finance_actuals", "finance_budget"], "projects": [], "synthetic": false},
+    {"_key": "demo-workforce", "title": "Fictional workforce fixture", "kind": "workforce", "datasets": [], "projects": [], "synthetic": true},
+    {"_key": "jira", "title": "Connected Jira projects", "kind": "jira", "datasets": [], "projects": ["DEMO", "OPS", "NAV"], "synthetic": false}
+  ],
+  "skills": [
+    {"_key": "finance-analysis", "name": "finance-analysis", "path": "skills/finance-analysis/SKILL.md"},
+    {"_key": "employee-directory", "name": "employee-directory", "path": "skills/employee-directory/SKILL.md"},
+    {"_key": "labor-management", "name": "labor-management", "path": "skills/labor-management/SKILL.md"},
+    {"_key": "jira-operations", "name": "jira-operations", "path": "skills/jira-operations/SKILL.md"}
+  ],
+  "employees": [
+    {"_key": "E001", "user_id": "user-e001", "name": "Ana Demo", "department": "Finance", "roles": ["employee", "finance_reader"]},
+    {"_key": "E002", "user_id": "user-e002", "name": "Bruno Demo", "department": "People", "roles": ["employee", "hr_reader"]},
+    {"_key": "E003", "user_id": "user-e003", "name": "Carla Demo", "department": "Operations", "roles": ["employee", "operations_reader"]}
+  ],
+  "relations": {
+    "governed_by": [
+      {"_from": "chapters/finance", "_to": "policies/policy-finance-overview", "kind": "governed_by"},
+      {"_from": "chapters/finance", "_to": "policies/policy-finance-monthly-summary", "kind": "governed_by"},
+      {"_from": "chapters/finance", "_to": "policies/policy-finance-budget-variance", "kind": "governed_by"},
+      {"_from": "chapters/hr", "_to": "policies/policy-employee-profile", "kind": "governed_by"},
+      {"_from": "chapters/hr", "_to": "policies/policy-employees-by-department", "kind": "governed_by"},
+      {"_from": "chapters/labor", "_to": "policies/policy-labor-records", "kind": "governed_by"},
+      {"_from": "chapters/operations", "_to": "policies/policy-jira-search", "kind": "governed_by"},
+      {"_from": "chapters/operations", "_to": "policies/policy-jira-count-by-status", "kind": "governed_by"},
+      {"_from": "chapters/operations", "_to": "policies/policy-jira-search-aggregate", "kind": "governed_by"}
+    ],
+    "has_knowledge": [
+      {"_from": "chapters/finance", "_to": "knowledge/finance-guide", "kind": "has_knowledge"},
+      {"_from": "chapters/hr", "_to": "knowledge/hr-guide", "kind": "has_knowledge"},
+      {"_from": "chapters/labor", "_to": "knowledge/labor-guide", "kind": "has_knowledge"},
+      {"_from": "chapters/operations", "_to": "knowledge/operations-guide", "kind": "has_knowledge"}
+    ],
+    "uses_source": [
+      {"_from": "policies/policy-finance-monthly-summary", "_to": "sources/finance-datasets", "kind": "uses_source"},
+      {"_from": "policies/policy-finance-budget-variance", "_to": "sources/finance-datasets", "kind": "uses_source"},
+      {"_from": "policies/policy-employee-profile", "_to": "sources/demo-workforce", "kind": "uses_source"},
+      {"_from": "policies/policy-employees-by-department", "_to": "sources/demo-workforce", "kind": "uses_source"},
+      {"_from": "policies/policy-labor-records", "_to": "sources/demo-workforce", "kind": "uses_source"},
+      {"_from": "policies/policy-jira-search", "_to": "sources/jira", "kind": "uses_source"},
+      {"_from": "policies/policy-jira-count-by-status", "_to": "sources/jira", "kind": "uses_source"},
+      {"_from": "policies/policy-jira-search-aggregate", "_to": "sources/jira", "kind": "uses_source"}
+    ],
+    "requires_skill": [
+      {"_from": "policies/policy-finance-overview", "_to": "skills/finance-analysis", "kind": "requires_skill"},
+      {"_from": "policies/policy-finance-monthly-summary", "_to": "skills/finance-analysis", "kind": "requires_skill"},
+      {"_from": "policies/policy-finance-budget-variance", "_to": "skills/finance-analysis", "kind": "requires_skill"},
+      {"_from": "policies/policy-employee-profile", "_to": "skills/employee-directory", "kind": "requires_skill"},
+      {"_from": "policies/policy-employees-by-department", "_to": "skills/employee-directory", "kind": "requires_skill"},
+      {"_from": "policies/policy-labor-records", "_to": "skills/labor-management", "kind": "requires_skill"},
+      {"_from": "policies/policy-jira-search", "_to": "skills/jira-operations", "kind": "requires_skill"},
+      {"_from": "policies/policy-jira-count-by-status", "_to": "skills/jira-operations", "kind": "requires_skill"},
+      {"_from": "policies/policy-jira-search-aggregate", "_to": "skills/jira-operations", "kind": "requires_skill"}
+    ]
+  }
+}

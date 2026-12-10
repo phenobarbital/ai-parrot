@@ -37,6 +37,28 @@ _SPEECH_TO_TTS_BACKEND = {"google_tts": "google", "supertonic": "supertonic", "a
 _NATIVE_MIME = {"google": "audio/wav", "supertonic": "audio/wav", "polly": "audio/mpeg"}
 _MIME_EXT = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/pcm": "pcm"}
 
+#: FEAT-1002 (TASK-6305): short, literal, cacheable bootstrap appended to the
+#: system prompt when ``a2ui_authoring=True``. Kept under 1,000 characters so
+#: provider prompt caching stays effective; never substituted (``literal=True``).
+_A2UI_AUTHORING_BOOTSTRAP = (
+    "## A2UI Authoring\n"
+    "You can author A2UI surfaces (dashboards, widgets, infographics, adaptive cards).\n"
+    "Before emitting any A2UI JSON:\n"
+    "1. Call `a2ui_load_skill` (name: parrot-a2ui-authoring) to load the authoring rules.\n"
+    "2. Call `a2ui_describe_catalog` for the target catalog's components and constraints.\n"
+    "3. Build one full createSurface envelope and call `a2ui_validate_surface` on it.\n"
+    "Only emit the envelope after validation succeeds; fix every reported issue first.\n"
+    "Use `a2ui_read_skill_asset` to read bundled examples referenced by the skill."
+)
+
+#: Tool names installed by the A2UI authoring toolkit (prefixed by ``a2ui_``).
+_A2UI_AUTHORING_TOOL_NAMES: Tuple[str, ...] = (
+    "a2ui_load_skill",
+    "a2ui_read_skill_asset",
+    "a2ui_describe_catalog",
+    "a2ui_validate_surface",
+)
+
 
 class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
     """Represents an Agent in Navigator.
@@ -61,6 +83,13 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
     #: :class:`~parrot.tools.working_memory.task_memory.config.TaskMemoryRuntime`
     #: before ``configure()`` to opt in.
     task_memory_runtime: Optional[Any] = None
+
+    #: FEAT-1002 (TASK-6305): opt-in A2UI authoring activation. ``False``
+    #: (default) leaves the agent completely untouched — no ``parrot_tools``
+    #: import, no tools, no prompt text. ``True`` lazily installs one
+    #: per-instance ``A2UIAuthoringToolkit`` and a short literal prompt
+    #: bootstrap during ``configure()``.
+    a2ui_authoring: bool = False
 
     agent_id: Optional[str] = None
     agent_name: Optional[str] = None
@@ -107,6 +136,17 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         self.speech_tts_options = dict(self.speech_tts_options)
         self.agent_id = self.agent_id or agent_id
         self.agent_name = self.agent_name or name
+        # FEAT-1002 (TASK-6305): consume a2ui_authoring from kwargs so it never
+        # leaks into super().__init__ / provider kwargs. An explicit value
+        # (including False) overrides a subclass's class-attribute default.
+        if "a2ui_authoring" in kwargs:
+            authoring_flag = kwargs.pop("a2ui_authoring")
+        else:
+            authoring_flag = self.a2ui_authoring
+        if not isinstance(authoring_flag, bool):
+            raise ValueError(f"a2ui_authoring must be a bool, got {type(authoring_flag).__name__}: {authoring_flag!r}")
+        self.a2ui_authoring = authoring_flag
+        self._a2ui_authoring_toolkit: Optional[Any] = None
         for memory_option in (
             "enable_episodic_memory",
             "enable_user_memory",
@@ -193,7 +233,13 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         tool's worker process (``snapshot()``) and therefore cannot run in
         the synchronous ``__init__`` anymore — it runs here instead, after
         the base configuration completes.
+
+        FEAT-1002 (TASK-6305): the A2UI authoring toolkit and prompt bootstrap
+        install BEFORE ``super().configure(app)`` so both the normal and the
+        streaming prompt paths see the four ``a2ui_*`` tools and the bootstrap.
         """
+        if not self.configure_is_noop(app):
+            await self._configure_a2ui_authoring()
         await super().configure(app)
         if self.configure_skipped:
             return
@@ -202,6 +248,70 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         await self._wire_tool_namespaces_into_working_memory()
         await self._start_task_memory_runtime()
         self._adopt_task_memory_from_toolkits()
+
+    async def _configure_a2ui_authoring(self) -> None:
+        """Install the instance's read-only authoring toolkit and one short bootstrap when opted in.
+
+        Missing dependency/assets, invalid flag or occupied names fail clearly; no auto-install,
+        shared skill mutation or duplicate registration. Disabled instances return without imports.
+        """
+        # Strict bool validation (a post-__init__ mutation must not sneak a
+        # truthy string/int through): ``isinstance(1, bool)`` is False while
+        # ``isinstance(True, int)`` is True, so bool-checks reject 1/0/"false".
+        if not isinstance(self.a2ui_authoring, bool):
+            raise ValueError(
+                f"a2ui_authoring must be a bool, got {type(self.a2ui_authoring).__name__}: {self.a2ui_authoring!r}"
+            )
+        if not self.a2ui_authoring:
+            # Disabled: zero parrot_tools imports, zero tool/prompt mutation.
+            return
+        if self._a2ui_authoring_toolkit is None:
+            # Lazy import: core must never import the optional satellite at
+            # module scope (circular dependency + disabled-agent isolation).
+            try:
+                from parrot_tools.a2ui_authoring import A2UIAuthoringToolkit
+            except ImportError as exc:
+                raise RuntimeError(
+                    "a2ui_authoring=True requires the optional 'ai-parrot-tools' package "
+                    f"(parrot_tools.a2ui_authoring), which could not be imported: {exc}. "
+                    "Install it with `uv add ai-parrot-tools` or set a2ui_authoring=False."
+                ) from exc
+            toolkit = A2UIAuthoringToolkit(skill_max_tokens=getattr(self, "skill_max_tokens", None))
+            # Open (parse the bundled skill) BEFORE mutating any tool/prompt
+            # state: a missing/invalid/oversize bundle fails with zero
+            # partial registration.
+            await toolkit._ensure_open()
+            # Atomic collision preflight: ALL four names must be free before
+            # ANY tool is registered, so a conflict never leaves a partial set.
+            occupied = [name for name in _A2UI_AUTHORING_TOOL_NAMES if self.tool_manager.get_tool(name) is not None]
+            if occupied:
+                raise RuntimeError(
+                    "a2ui_authoring cannot install its toolkit: tool name(s) already registered: "
+                    f"{occupied}. Rename the conflicting tool(s) or set a2ui_authoring=False. "
+                    "No a2ui_* tool was registered and the prompt was not modified."
+                )
+            self.tool_manager.register_toolkit(toolkit)
+            self._a2ui_authoring_toolkit = toolkit
+        # Prompt bootstrap: one short literal cacheable REQUEST-phase layer,
+        # added by name so PromptBuilder.add replaces idempotently. Legacy
+        # callers (explicit system_prompt=..., no builder) get the exact same
+        # constant appended once to system_prompt_template.
+        builder = getattr(self, "_prompt_builder", None)
+        if builder is not None:
+            from .prompts.layers import LayerPriority, PromptLayer, RenderPhase
+
+            builder.add(
+                PromptLayer(
+                    name="a2ui_authoring",
+                    priority=LayerPriority.CUSTOM,
+                    template=_A2UI_AUTHORING_BOOTSTRAP,
+                    phase=RenderPhase.REQUEST,
+                    cacheable=True,
+                    literal=True,
+                )
+            )
+        elif _A2UI_AUTHORING_BOOTSTRAP not in self.system_prompt_template:
+            self.system_prompt_template = f"{self.system_prompt_template}\n\n{_A2UI_AUTHORING_BOOTSTRAP}"
 
     async def _start_task_memory_runtime(self) -> None:
         """Start the durable task-memory runtime, when one is configured.

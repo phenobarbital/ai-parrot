@@ -336,7 +336,7 @@ claude --agent sdd-worker --setting-sources project,local \
   -p "Implement all tasks for $FEAT_ID" \
   2>&1 | tee .autopilot/worker-output.log
 
-WORKER_EXIT=$?
+WORKER_EXIT=${PIPESTATUS[0]}  # `$?` would be tee's status
 if [[ $WORKER_EXIT -ne 0 ]]; then
     echo "❌ sdd-worker failed. Check .autopilot/worker-output.log"
     exit 1
@@ -425,11 +425,14 @@ fi
 # Push feature branch
 git push origin HEAD
 
+# This feature's spec only: `sdd/specs/` holds every feature's spec.
+SPEC_FILE=$(jq -r --arg id "$FEAT_ID" 'select(.feature_id? == $id) | .spec' sdd/tasks/index/*.json | head -1)
+
 # Create PR against the flow's base_branch
 PR_URL=$(gh pr create \
   --base "$BASE_BRANCH" \
   --head "$(git branch --show-current)" \
-  --title "feat($FEAT_ID): $(cat sdd/specs/*.spec.md | head -1 | sed 's/# //')" \
+  --title "feat($FEAT_ID): $(grep -m1 '^# ' "${SPEC_FILE:-/dev/null}" | sed 's/^# //')" \
   --body-file .autopilot/review-report.md \
   2>&1)
 
@@ -439,12 +442,23 @@ echo "PR created: $PR_URL"
 # Stage 5: PR REVIEW against Jira AC (pr-review)
 # ──────────────────────────────────────────────
 # Extract Jira key from spec metadata
-JIRA_KEY=$(grep -oP '(?<=jira:\s)\S+' sdd/specs/*.spec.md || echo "")
+JIRA_KEY=$(grep -ohP '(?<=jira:\s)\S+' "${SPEC_FILE:-/dev/null}" | head -1)
 
-if [[ -n "$JIRA_KEY" ]]; then
+# /pr-review is optional: `parrot sdd install` does not ship it, so the stage runs only where the repository has it.
+if [[ -z "$JIRA_KEY" ]]; then
+    PR_REVIEW="⏭ skipped (no Jira key)"
+elif [[ ! -f .claude/commands/pr-review.md ]]; then
+    PR_REVIEW="⏭ skipped (/pr-review not installed)"
+else
     claude -p "/pr-review $PR_URL $JIRA_KEY --auto-draft" \
       2>&1 | tee .autopilot/pr-review-output.log
+    if [[ ${PIPESTATUS[0]} -eq 0 ]]; then  # `$?` would be tee's status
+        PR_REVIEW="✅"
+    else
+        PR_REVIEW="❌ failed (see .autopilot/pr-review-output.log)"
+    fi
 fi
+echo "Jira AC review: $PR_REVIEW"
 
 # ──────────────────────────────────────────────
 # Stage 6: NOTIFY
@@ -457,7 +471,7 @@ echo "
 ║  Review:      ✅ Approved (iter: $REVIEW_ITERATION)║
 ║  QA:          ✅ $QA_VERDICT                       ║
 ║  PR:          $PR_URL                             ║
-║  Jira review: $([ -n "$JIRA_KEY" ] && echo "✅" || echo "⏭ skipped") ║
+║  Jira review: $PR_REVIEW ║
 ╚══════════════════════════════════════════════════╝
 
 Next: Review and merge the PR.
@@ -734,7 +748,7 @@ claude --agent code-reviewer -p "Review feat-071"
 
 # Human reviews code, then:
 /sdd-done FEAT-071
-/pr-review <PR_URL> PROJ-123
+/pr-review <PR_URL> PROJ-123   # optional: only where the repository provides /pr-review
 ```
 
 ### Background Execution (tmux)
@@ -804,7 +818,7 @@ curl -s -X POST "$SLACK_WEBHOOK_URL" \
 | `.claude/commands/sdd-fromjira.md` | Command | Interactive Jira-seeded planner | exists |
 | `.claude/agents/sdd-autopilot.md` | Agent | Autonomous orchestrator (this doc) | exists |
 | `.claude/agents/qa-runner.md` | Agent | Test execution & reporting | exists |
-| `.claude/commands/pr-review.md` | Command | PR vs Jira AC review | see `pr-review` skill |
+| `.claude/commands/pr-review.md` | Command | PR vs Jira AC review | optional — not shipped by `parrot sdd install` |
 
 ---
 

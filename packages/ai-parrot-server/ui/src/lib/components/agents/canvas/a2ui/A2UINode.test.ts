@@ -60,11 +60,12 @@ describe('A2UINode', () => {
       dataModel: { attainment: { rows: [{ program: 'epson', attainment: 0.57948717948717 }] } },
     });
     expect(screen.getByText('epson')).toBeInTheDocument();
-    expect(screen.getByText(`${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(57.9)}%`)).toBeInTheDocument();
+    // The renderer pins 'en-US' (FEAT-623), so the expectation must too — `undefined` would follow the host locale.
+    expect(screen.getByText(`${new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(57.9)}%`)).toBeInTheDocument();
   });
 
   it('KPICard honours format and unit (FEAT-611)', () => {
-    const one = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+    const one = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
     const { unmount } = render(A2UINode, {
       descriptor: {
         component: 'KPICard',

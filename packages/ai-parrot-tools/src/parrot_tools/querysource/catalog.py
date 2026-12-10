@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
 from asyncdb import AsyncDB  # verified: parrot_tools/querytoolkit.py:18
 from asyncdb.exceptions import NoDataFound  # verified: real "no such row" signal from QueryModel.get/filter
+from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.confine import applies_filters
+from parrot.datacatalog.caller import current_caller
+from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
 
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.errors import (
@@ -23,6 +28,19 @@ from parrot_tools.querysource.models import SavedSlug
 
 logger = logging.getLogger(__name__)
 _PIPELINE_KEYS = ("queries", "files", "sources")  # multi/__init__.py:182-183
+
+
+@dataclass(frozen=True)
+class _AuthorizedSlug:
+    """Request-local output of one successful slug authorization."""
+
+    catalog_key: object
+    slug: str
+    source_tenant: str | None
+    forced_conditions: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+_authorized_slug: ContextVar[_AuthorizedSlug | None] = ContextVar("querysource_authorized_slug", default=None)
 
 
 def _not_found_exception_types() -> tuple[type[BaseException], ...]:
@@ -75,6 +93,8 @@ class SlugRecord:
     grouping: list[str] = field(default_factory=list)
     query_raw: str | None = None
     pipeline: dict[str, Any] | None = None
+    is_raw: bool = False
+    definition: Any = field(default=None, repr=False, compare=False)
 
     @property
     def is_multiquery(self) -> bool:
@@ -113,6 +133,8 @@ class SlugRecord:
             grouping=list(getattr(row, "grouping", None) or []),
             query_raw=raw,
             pipeline=pipeline,
+            is_raw=bool(getattr(row, "is_raw", False)),
+            definition=row,
         )
 
 
@@ -153,9 +175,23 @@ class TenantGuard:
 class SlugCatalog:
     """Reads/writes public.queries through QueryModel with a per-call connection (S1); no auth cache (S2)."""
 
-    def __init__(self, dsn: str, guard: TenantGuard) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        guard: TenantGuard,
+        *,
+        data_catalog: Any = None,
+        allow_uncataloged: bool = False,
+    ) -> None:
+        """Initialize storage and normalize the caller-neutral catalog configuration."""
+        if allow_uncataloged and not guard.programs:
+            raise ValueError("allow_uncataloged requires configured programs")
         self._dsn = dsn
         self.guard = guard
+        self._trusted_internal = data_catalog is TRUSTED_INTERNAL
+        self._data_catalog = None if self._trusted_internal else DataCatalog.from_config(data_catalog)
+        self._allow_uncataloged = allow_uncataloged
+        self._authorization_key = object()
         self._db: AsyncDB | None = None
 
     async def open(self) -> None:
@@ -200,41 +236,170 @@ class SlugCatalog:
         return _store_record(definition.runtime, store)
 
     async def get_allowed(self, slug: str, *, tenant: str | None = None) -> SlugRecord:
-        """get() then guard.assert_allowed() — unchanged rule, now tenant-aware."""
+        """Load a slug, apply the tenant guard, and authorize it against one catalog view."""
+        _authorized_slug.set(None)
+        if self._trusted_internal:
+            record = await self.get(slug, tenant=tenant)
+            self.guard.assert_allowed(record)
+            self._bind_authorized_slug(slug, tenant, ())
+            return record
+
+        caller, view = await self._resolve_view(tenant)
         record = await self.get(slug, tenant=tenant)
         self.guard.assert_allowed(record)
+        forced_conditions = self._record_authorization(record, tenant=tenant, caller=caller, view=view)
+        if forced_conditions is None:
+            raise CatalogAccessDenied("Query slug denied by data catalog")
+        self._bind_authorized_slug(slug, tenant, forced_conditions)
         return record
 
     async def list(
         self, *, search: str | None, program: str | None, limit: int, tenant: str | None = None
     ) -> list[SlugRecord]:
-        """tenant=None: existing QueryModel path over public.queries; tenant set: repo.list(store, params)."""
+        """List definitions and return only records authorized by one catalog view."""
+        _authorized_slug.set(None)
+        caller: Any = None
+        view: CatalogView | None = None
+        if not self._trusted_internal:
+            caller, view = await self._resolve_view(tenant)
+
         if tenant is not None:
-            return await self._list_tenant(search=search, program=program, limit=limit, tenant=tenant)
-        await self.open()
-        model = _qs.get_query_model()
-        async with await self._db.connection() as conn:
-            if program is not None:
-                if self.guard.restricted and program not in self.guard.programs:
-                    raise TenantDeniedError(
-                        f"program '{program}' is not in the allowed programs {list(self.guard.programs)}"
-                    )
-                programs: list[str] | None = [program]
-            elif self.guard.restricted:
-                programs = list(self.guard.programs)
-            else:
-                programs = None
-            rows: list[Any] = []
-            if programs is None:
-                rows = list(await model.all(_connection=conn))
-            else:
-                for prog in programs:
-                    rows.extend(await model.filter(program_slug=prog, _connection=conn))
-        records = [SlugRecord.from_row(r) for r in rows]
-        if search:
-            needle = search.lower()
-            records = [r for r in records if needle in r.slug.lower() or needle in (r.description or "").lower()]
-        return sorted(records, key=lambda r: r.slug)[:limit]
+            records = await self._list_tenant(search=search, program=program, limit=limit, tenant=tenant)
+        else:
+            await self.open()
+            model = _qs.get_query_model()
+            async with await self._db.connection() as conn:
+                if program is not None:
+                    if self.guard.restricted and program not in self.guard.programs:
+                        raise TenantDeniedError(
+                            f"program '{program}' is not in the allowed programs {list(self.guard.programs)}"
+                        )
+                    programs: list[str] | None = [program]
+                elif self.guard.restricted:
+                    programs = list(self.guard.programs)
+                else:
+                    programs = None
+                rows: list[Any] = []
+                if programs is None:
+                    rows = list(await model.all(_connection=conn))
+                else:
+                    for prog in programs:
+                        rows.extend(await model.filter(program_slug=prog, _connection=conn))
+            records = [SlugRecord.from_row(r) for r in rows]
+            if search:
+                needle = search.lower()
+                records = [
+                    record
+                    for record in records
+                    if needle in record.slug.lower() or needle in (record.description or "").lower()
+                ]
+            records = sorted(records, key=lambda record: record.slug)
+
+        if self._trusted_internal:
+            return records[:limit]
+        authorized = [
+            record
+            for record in records
+            if self._record_authorization(record, tenant=tenant, caller=caller, view=view) is not None
+        ]
+        return authorized[:limit]
+
+    async def _resolve_view(self, tenant: str | None) -> tuple[Any, CatalogView]:
+        """Resolve one caller view, rejecting model-selected tenant stores before I/O."""
+        if self._data_catalog is None:
+            raise CatalogAccessDenied("Query slug denied: no data catalog is configured")
+        caller = current_caller(self.guard.programs or ())
+        grant_tenant = self._data_catalog.grant.tenant if self._data_catalog.grant is not None else None
+        if tenant is not None and tenant not in caller.effective_tenants(grant_tenant):
+            raise CatalogAccessDenied("Query slug tenant denied by data catalog")
+        return caller, await self._data_catalog.resolve(caller)
+
+    def _record_authorization(
+        self,
+        record: SlugRecord,
+        *,
+        tenant: str | None,
+        caller: Any,
+        view: CatalogView | None,
+    ) -> tuple[tuple[str, tuple[str, ...]], ...] | None:
+        """Return forced conditions when one record is visible, or ``None`` when denied."""
+        if view is None:
+            return None
+        matches = view.slug(record.slug, source_tenant=tenant)
+        valid = [
+            resolved
+            for resolved in matches
+            if resolved.entry.tenant is None or resolved.entry.tenant == record.program_slug
+        ]
+        if valid:
+            forced: dict[str, set[str]] = {}
+            for resolved in valid:
+                entry = resolved.entry
+                if entry.tenant is None and entry.tenant_key is not None and resolved.tenant is not None:
+                    forced.setdefault(entry.tenant_key, set()).add(resolved.tenant)
+            # A template's tenant column also covers every other entry over the same stored slug.
+            tenants = {resolved.tenant for resolved in valid if resolved.tenant is not None}
+            for key in view.shared_slug_keys(record.slug, tenant):
+                if not tenants:
+                    return None
+                forced.setdefault(key, set()).update(tenants)
+            if forced and not record.is_multiquery and not applies_filters(record):
+                logger.warning("Query slug cannot apply its tenant filter: slug=%s", record.slug)
+                return None
+            return tuple((key, tuple(sorted(values))) for key, values in sorted(forced.items()))
+
+        if matches:
+            logger.warning("Catalog entry tenant does not match slug program: slug=%s", record.slug)
+            return None
+        if view.is_catalogued_slug(record.slug, source_tenant=tenant):
+            return None
+        if not self._allow_uncataloged or record.program_slug not in (self.guard.programs or ()):
+            return None
+        if not caller.anonymous and record.program_slug not in caller.effective_tenants():
+            return None
+        logger.warning(
+            "Allowing uncatalogued query slug during migration: slug=%s program=%s",
+            record.slug,
+            record.program_slug,
+        )
+        return ()
+
+    def _bind_authorized_slug(
+        self,
+        slug: str,
+        tenant: str | None,
+        forced_conditions: tuple[tuple[str, tuple[str, ...]], ...],
+    ) -> None:
+        """Bind only the immutable output needed by the immediately following execution."""
+        _authorized_slug.set(
+            _AuthorizedSlug(
+                catalog_key=self._authorization_key,
+                slug=slug,
+                source_tenant=tenant,
+                forced_conditions=forced_conditions,
+            )
+        )
+
+    def forced_tenant_conditions(self, slug: str, *, tenant: str | None) -> dict[str, Any]:
+        """Return forced template tenant conditions from the current authorized call.
+
+        Must follow a successful :meth:`get_allowed` for the same slug and tenant in the same task.
+
+        Raises:
+            CatalogAccessDenied: No matching authorization is bound (never under ``TRUSTED_INTERNAL``).
+        """
+        authorized = _authorized_slug.get()
+        if (
+            authorized is None
+            or authorized.catalog_key is not self._authorization_key
+            or authorized.slug != slug
+            or authorized.source_tenant != tenant
+        ):
+            if self._trusted_internal:
+                return {}
+            # Fail closed: an empty mapping here would silently drop a template's tenant filter.
+            raise CatalogAccessDenied("Query slug denied: no authorization is bound for this call")
+        return {key: list(values) for key, values in authorized.forced_conditions}
 
     async def _list_tenant(
         self, *, search: str | None, program: str | None, limit: int, tenant: str
@@ -259,7 +424,7 @@ class SlugCatalog:
         if search:
             needle = search.lower()
             records = [r for r in records if needle in r.slug.lower() or needle in (r.description or "").lower()]
-        return sorted(records, key=lambda r: r.slug)[:limit]
+        return sorted(records, key=lambda r: r.slug)
 
     async def list_programs(self) -> list[str]:
         """Distinct ``program_slug`` values across the catalog, sorted (FEAT-593).

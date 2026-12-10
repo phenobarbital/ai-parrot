@@ -122,9 +122,14 @@ def ensure(
          an error, never a silent reuse.
       2. Sync (skipped when ``sync`` is False) — ``git fetch origin
          <base_branch>``. No local branch is checked out; no local commit moves.
-      3. Refuse when a branch named ``plan.name`` exists but is checked out
-         nowhere — the operator decides (reuse it, or pick another slug).
-      4. Create — ``git worktree add -b <name> <path> <base_ref>``.
+      3. A branch named ``plan.name`` that exists but is checked out nowhere:
+         with no commits beyond ``<base_ref>`` it is a leftover (an interrupted
+         or failed creation) and is deleted, so Step 4 recreates it; with
+         commits of its own it is refused, and the error says how to re-attach
+         or drop it — the operator decides.
+      4. Create — ``git worktree add -b <name> <path> <base_ref>``. When that
+         fails or is interrupted before git registers the worktree, the branch
+         git already created is deleted again (issue:253bdf0b3c45).
       5. Verify — every ``require_paths`` entry must exist inside the worktree.
          A miss means the base does not carry the task artifacts yet: the new
          worktree and branch are discarded, and when the paths are only on an
@@ -165,10 +170,10 @@ def ensure(
     if sync:
         _git("fetch", "origin", plan.base_ref.split("/", 1)[1], cwd=repo_root)
 
-    # Step 3: Refuse a branch that exists but is checked out nowhere. Step 1
-    # already walked every active worktree, so none of them holds it.
+    # Step 3: A branch that exists but is checked out nowhere. Step 1 already
+    # walked every active worktree, so none of them holds it.
     if _branch_exists(plan.name, repo_root=repo_root):
-        raise EnsureWorktreeError(f"Branch {plan.name!r} already exists but is not checked out in any worktree.")
+        _discard_leftover_branch(plan, target_path, repo_root=repo_root)
 
     # Step 4: Create
     start_sha = _create_worktree(plan, target_path, repo_root=repo_root)
@@ -262,25 +267,87 @@ def _branch_exists(name: str, *, repo_root: Path) -> bool:
     return any(line.strip().replace("*", "").strip() == name for line in out.splitlines())
 
 
+def _discard_leftover_branch(plan: WorktreePlan, target_path: Path, *, repo_root: Path) -> None:
+    """Delete a checked-out-nowhere ``plan.name`` branch that holds no work, or refuse it.
+
+    ``git worktree add -b`` creates the branch before it checks the tree out, and
+    keeps it when the checkout then fails or is interrupted (a Ctrl-C on
+    ``parrot sdd launch worker``, an occupied target path): git drops the
+    worktree but not the branch. Such a branch has no commits beyond
+    ``<base_ref>``, so deleting it loses nothing and Step 4 recreates it from
+    the current base. The delete is a compare-and-swap on the tip just read.
+
+    Args:
+        plan: The naming/base-ref decision from ``plan_worktree``.
+        target_path: Where the worktree would be created, for the re-attach hint.
+        repo_root: Absolute path to the main clone.
+
+    Raises:
+        EnsureWorktreeError: When the branch has commits not on ``<base_ref>``.
+    """
+    ref = f"refs/heads/{plan.name}"
+    tip = _git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repo_root).strip()
+    ahead = int(_git("rev-list", "--count", f"{plan.base_ref}..{tip}", cwd=repo_root).strip())
+    if ahead:
+        raise EnsureWorktreeError(
+            f"Branch {plan.name!r} already exists but is not checked out in any worktree, and it has "
+            f"{ahead} commit(s) not on {plan.base_ref}. Re-attach it with "
+            f"`git worktree add {target_path} {plan.name}` and run this command again, or delete it with "
+            f"`git branch -D {plan.name}` if that work is not needed."
+        )
+    _git("update-ref", "-d", ref, tip, cwd=repo_root)
+    logger.warning(
+        "Deleted leftover branch %r (no commits beyond %s, checked out nowhere); recreating it.",
+        plan.name,
+        plan.base_ref,
+    )
+
+
 def _create_worktree(plan: WorktreePlan, target_path: Path, *, repo_root: Path) -> str:
-    """``git worktree add -b <name> <path> <base_ref>``, pruning on failure.
+    """``git worktree add -b <name> <path> <base_ref>``, undoing the branch on failure.
+
+    When the command fails or is interrupted (``KeyboardInterrupt`` included)
+    before git registered the worktree, git has still created the branch:
+    ``_undo_failed_add`` deletes it again so no retry finds a leftover. A
+    worktree git did register is left in place for Step 1 to reuse.
 
     Returns:
         The commit SHA the new branch was created at, so a later cleanup can
         delete the branch only while it still points there.
     """
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    base_sha = _git("rev-parse", "--verify", f"{plan.base_ref}^{{commit}}", cwd=repo_root).strip()
     try:
         _git("worktree", "add", "-b", plan.name, str(target_path), plan.base_ref, cwd=repo_root)
-    except EnsureWorktreeError:
-        # Drop the half-registered entry git may have left behind.
-        if target_path.exists():
-            try:
-                _git("worktree", "prune", cwd=repo_root)
-            except Exception:  # noqa: BLE001 — best effort, the original error is what matters
-                pass
+    except BaseException:
+        _undo_failed_add(plan, target_path, base_sha, repo_root=repo_root)
         raise
     return _git("rev-parse", "--verify", f"refs/heads/{plan.name}^{{commit}}", cwd=repo_root).strip()
+
+
+def _undo_failed_add(plan: WorktreePlan, target_path: Path, base_sha: str, *, repo_root: Path) -> None:
+    """Best-effort cleanup after a failed or interrupted ``git worktree add -b``.
+
+    Prunes the registration git may have half-written, then, unless git did
+    register a worktree at ``target_path``, deletes the branch with a
+    compare-and-swap on ``base_sha`` (the commit it was created at). The target
+    directory is never removed: it may predate this call (git refuses an
+    occupied path), and git removes a checkout it abandoned itself. Never raises.
+
+    Args:
+        plan: The naming/base-ref decision from ``plan_worktree``.
+        target_path: Where the worktree was being created.
+        base_sha: The commit ``<base_ref>`` resolved to before the add.
+        repo_root: Absolute path to the main clone.
+    """
+    try:
+        _git("worktree", "prune", cwd=repo_root)
+        if _worktree_branches(repo_root).get(target_path) == plan.name:
+            return
+        if _branch_exists(plan.name, repo_root=repo_root):
+            _git("update-ref", "-d", f"refs/heads/{plan.name}", base_sha, cwd=repo_root)
+    except Exception as cleanup_err:  # noqa: BLE001 — never mask the original failure
+        logger.warning("Failed to clean up branch %r after a failed worktree add: %s", plan.name, cleanup_err)
 
 
 def _unpushed_base_hint(plan: WorktreePlan, missing: Sequence[str], *, repo_root: Path) -> str:
@@ -380,6 +447,33 @@ def _discard_new_worktree(plan: WorktreePlan, target_path: Path, start_sha: str,
         logger.warning("Failed to clean up worktree/branch after verification failure: %s", cleanup_err)
 
 
+def _primary_checkout(cwd: Path) -> Path:
+    """Return the primary checkout that owns ``cwd``, so the result never depends on the caller's directory.
+
+    The worktree root is relative to the primary checkout. Resolving it from a linked worktree (or a
+    subdirectory) planned a nested target and refused the worktree that already existed, so an agent
+    started inside its feature worktree could not re-run the command it is told is idempotent.
+
+    Args:
+        cwd: Directory the command was invoked from.
+
+    Returns:
+        The primary checkout, or ``cwd`` unchanged outside a repository and for layouts whose common git
+        directory is not ``<checkout>/.git`` (a bare repository, a submodule).
+    """
+    probe = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    common_dir = Path(probe.stdout.strip()) if probe.returncode == 0 and probe.stdout.strip() else None
+    if common_dir is None or common_dir.name != ".git":
+        return cwd
+    return common_dir.parent
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Prints the worktree path to stdout; 0 on success.
 
@@ -423,7 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     try:
-        repo_root = Path.cwd()
+        repo_root = _primary_checkout(Path.cwd())
         cfg = load_sdd_config(repo_root)
         if args.brief_key:
             if args.feature_id or args.jira_key or args.type:

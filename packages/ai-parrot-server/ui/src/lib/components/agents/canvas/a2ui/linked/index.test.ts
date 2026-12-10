@@ -437,7 +437,7 @@ describe('python-transformed sources (FEAT-636)', () => {
 
 describe('host sources (FEAT-972)', () => {
   type Upd = { key: string; status: string; rows: Row[] | null };
-  const HOSTS = { default: { baseUrl: 'https://host.example/api', headers: () => ({ Authorization: 'Bearer t' }) } };
+  const HOSTS = { default: { baseUrl: 'https://host.example/api', headers: () => ({ Authorization: 'Bearer t' }), allowedPrefixes: ['/reports'] } };
 
   function host(overrides: Partial<HostDataSource> = {}): HostDataSource {
     return {
@@ -472,8 +472,8 @@ describe('host sources (FEAT-972)', () => {
       ['constructor', {}],
       ['__proto__', {}],
       ['missing', HOSTS],
-      ['default', { default: { baseUrl: 'http://not-local.example/api', headers: () => ({}) } }],
-      ['default', { default: { baseUrl: '/relative', headers: () => ({}) } }],
+      ['default', { default: { baseUrl: 'http://not-local.example/api', headers: () => ({}), allowedPrefixes: ['/reports'] } }],
+      ['default', { default: { baseUrl: '/relative', headers: () => ({}), allowedPrefixes: ['/reports'] } }],
     ] as Array<[string | undefined, never]>) {
       const { linkedLane, updates } = make({ b: host({ host: id } as Partial<HostDataSource>) }, hosts);
       linkedLane.start();
@@ -484,7 +484,7 @@ describe('host sources (FEAT-972)', () => {
     }
     // http on localhost is accepted
     fetchHostSourceMock.mockResolvedValue([]);
-    const { linkedLane } = make({ b: host() }, { default: { baseUrl: 'http://localhost:8080', headers: () => ({}) } } as never);
+    const { linkedLane } = make({ b: host() }, { default: { baseUrl: 'http://localhost:8080', headers: () => ({}), allowedPrefixes: ['/reports'] } } as never);
     linkedLane.start();
     await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
   });
@@ -540,8 +540,8 @@ describe('host sources (FEAT-972)', () => {
   it('host id selects the base URL', async () => {
     fetchHostSourceMock.mockResolvedValue([]);
     const hosts = {
-      default: { baseUrl: 'https://default.example', headers: () => ({}) },
-      reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}) },
+      default: { baseUrl: 'https://default.example', headers: () => ({}), allowedPrefixes: ['/reports'] },
+      reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}), allowedPrefixes: ['/reports'] },
     };
     const { linkedLane } = make(
       { x: host({ host: 'reportbuilder' } as Partial<HostDataSource>), y: host({ target: '/y/rows' }) },
@@ -551,6 +551,74 @@ describe('host sources (FEAT-972)', () => {
     await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(2));
     const byEndpoint = fetchHostSourceMock.mock.calls.map(([src, , o]) => [src.host ?? 'default', o.baseUrl]);
     expect(byEndpoint).toEqual(expect.arrayContaining([['reportbuilder', 'https://rb.example/api'], ['default', 'https://default.example']]));
+    linkedLane.stop();
+  });
+
+  it('host without a usable allow-list stays snapshot-only and is warned', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const allowedPrefixes of [undefined, '/reports', [], ['/'], ['reports']]) {
+      warn.mockClear();
+      const { linkedLane, updates } = make(
+        { b: host() },
+        { default: { baseUrl: 'https://host.example/api', headers: () => ({}), allowedPrefixes } } as never,
+      );
+      linkedLane.start();
+      await settle();
+      expect(statuses(updates, 'b')).toEqual(['snapshot']);
+      expect(fetchHostSourceMock).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("host 'default'");
+      linkedLane.stop();
+    }
+    warn.mockRestore();
+  });
+
+  it('endpoint outside the host allow-list reports error and keeps rows', async () => {
+    const actual = await vi.importActual<typeof import('./fetch')>('./fetch');
+    fetchHostSourceMock.mockImplementation(actual.fetchHostSource);
+    const net = vi.spyOn(globalThis, 'fetch');
+    const { linkedLane, updates } = make({ b: host({ endpoint: '/orders/1/cancel' } as Partial<HostDataSource>) });
+    linkedLane.start();
+    await vi.waitFor(() => expect(statuses(updates, 'b')).toContain('error'));
+    expect(updates.filter((u) => u.key === 'b').every((u) => u.rows === null)).toBe(true);
+    expect(net).not.toHaveBeenCalled();
+    linkedLane.stop();
+  });
+
+  it('a host config that is a class instance keeps its getter and prototype method', async () => {
+    class Host {
+      readonly allowedPrefixes = ['/reports'];
+      get baseUrl() {
+        return 'https://host.example/api';
+      }
+      headers() {
+        return { Authorization: 'Bearer c' };
+      }
+    }
+    fetchHostSourceMock.mockResolvedValue([]);
+    const { linkedLane } = make({ b: host() }, { default: new Host() } as never);
+    linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
+    const opts = fetchHostSourceMock.mock.calls[0][2];
+    expect(opts.baseUrl).toBe('https://host.example/api');
+    expect(opts.headers()).toEqual({ Authorization: 'Bearer c' });
+    linkedLane.stop();
+  });
+
+  it('the lane forwards a copy of the allow-list', async () => {
+    const list = ['/reports'];
+    fetchHostSourceMock.mockResolvedValue([]);
+    const { linkedLane } = make(
+      { b: host() },
+      { default: { baseUrl: 'https://host.example/api', headers: () => ({}), allowedPrefixes: list } } as never,
+    );
+    linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
+    const opts = fetchHostSourceMock.mock.calls[0][2];
+    expect(opts.allowedPrefixes).toEqual(['/reports']);
+    expect(opts.allowedPrefixes).not.toBe(list);
+    list.push('/orders');
+    expect(opts.allowedPrefixes).toEqual(['/reports']);
     linkedLane.stop();
   });
 
@@ -692,7 +760,7 @@ describe('shared fixture drives the lane (FEAT-972)', () => {
       baseUrl: '',
       headers: () => ({}),
       transformsBase: '',
-      hosts: { reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}) } },
+      hosts: { reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({}), allowedPrefixes: ['/reports'] } },
       onUpdate: (u) => updates.push({ key: u.key, status: u.status, rows: u.rows }),
     });
     linkedLane.start();

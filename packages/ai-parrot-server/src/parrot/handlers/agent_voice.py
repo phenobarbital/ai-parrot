@@ -29,6 +29,7 @@ the satellite distribution. TTS failures degrade gracefully to text-only.
 
 Added by FEAT-231 (AgentTalk Voice Support).
 """
+
 from __future__ import annotations
 
 import base64
@@ -45,6 +46,7 @@ from pydantic import BaseModel
 from datamodel.parsers.json import json_encoder  # noqa  pylint: disable=E0611
 
 from .agent import AgentTalk
+from parrot.handlers.caller_context import with_request_caller
 
 if TYPE_CHECKING:  # annotation only: the voice stack stays a lazy import at runtime
     from parrot.voice.transcriber.models import VoiceTranscriberConfig
@@ -290,10 +292,7 @@ class AgentVoiceTalk(AgentTalk):
                 # An explicit text 'query' wins; discard the audio note and
                 # clean up its tempfile so it is not left on disk or ingested
                 # as a RAG document by the inherited _handle_attachments path.
-                self.logger.info(
-                    "AgentVoiceTalk: explicit 'query' present; "
-                    "ignoring audio attachment."
-                )
+                self.logger.info("AgentVoiceTalk: explicit 'query' present; " "ignoring audio attachment.")
                 self._unlink_attachment(audio_info)
             # Remove the consumed/ignored audio entry from the attachment map.
             attachments[field].remove(audio_info)
@@ -337,9 +336,7 @@ class AgentVoiceTalk(AgentTalk):
         if isinstance(tenant_id, str) and tenant_id:
             self._avatar_tenant_id = tenant_id
 
-    def _find_audio_attachment(
-        self, attachments: Dict[str, Any]
-    ) -> Tuple[Optional[dict], Optional[str]]:
+    def _find_audio_attachment(self, attachments: Dict[str, Any]) -> Tuple[Optional[dict], Optional[str]]:
         """Locate the first audio attachment among the uploaded files.
 
         Args:
@@ -437,9 +434,7 @@ class AgentVoiceTalk(AgentTalk):
             ) from exc
         except (ValueError, FileNotFoundError) as exc:
             self.logger.warning("AgentVoiceTalk: transcription failed: %s", exc)
-            raise _json_error(
-                web.HTTPBadRequest, "Could not transcribe audio. Check server logs for details."
-            ) from exc
+            raise _json_error(web.HTTPBadRequest, "Could not transcribe audio. Check server logs for details.") from exc
         except RuntimeError as exc:
             self.logger.warning("AgentVoiceTalk: speech-to-text backend error: %s", exc)
             raise _json_error(
@@ -527,12 +522,11 @@ class AgentVoiceTalk(AgentTalk):
         if isinstance(path, Path) and path.exists():
             with contextlib.suppress(Exception):
                 path.unlink()
-                self.logger.debug(
-                    "AgentVoiceTalk: cleaned up audio tempfile %s", path
-                )
+                self.logger.debug("AgentVoiceTalk: cleaned up audio tempfile %s", path)
 
     # ── Outbound seam (TTS) ────────────────────────────────────────────
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """Run the inherited text dispatch, then attach synthesized audio.
 
@@ -560,6 +554,7 @@ class AgentVoiceTalk(AgentTalk):
         if self._avatar_mode:
             try:
                 from parrot.integrations.liveavatar.optin import is_avatar_enabled
+
                 if not is_avatar_enabled(
                     tenant_id=self._avatar_tenant_id,
                     agent_name=self.request.match_info.get("agent_id", ""),
@@ -614,16 +609,12 @@ class AgentVoiceTalk(AgentTalk):
         try:
             audio_b64, audio_format = await self._synthesize(text)
         except (ValueError, RuntimeError, ImportError) as exc:
-            self.logger.warning(
-                "AgentVoiceTalk: TTS unavailable, returning text-only (%s)", exc
-            )
+            self.logger.warning("AgentVoiceTalk: TTS unavailable, returning text-only (%s)", exc)
             return response
 
         payload["audio_base64"] = audio_b64
         payload["audio_format"] = audio_format
-        return web.json_response(
-            payload, dumps=json_encoder, content_type="application/json"
-        )
+        return web.json_response(payload, dumps=json_encoder, content_type="application/json")
 
     async def _synthesize(self, text: str) -> Tuple[str, str]:
         """Synthesize speech for ``text`` and return base64 audio + format.
@@ -646,9 +637,7 @@ class AgentVoiceTalk(AgentTalk):
         from parrot.voice.tts.synthesizer import VoiceSynthesizer
         from parrot.voice.tts.models import TTSConfig
 
-        synthesizer = VoiceSynthesizer(
-            TTSConfig(backend=self._tts_backend, mime_format=self._tts_format)
-        )
+        synthesizer = VoiceSynthesizer(TTSConfig(backend=self._tts_backend, mime_format=self._tts_format))
         try:
             result = await synthesizer.synthesize(text)
         finally:
@@ -700,6 +689,7 @@ class AgentTranscribeOnly(AgentVoiceTalk):
 
     _logger_name: str = "Parrot.AgentTranscribeOnly"
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """Handle POST: parse multipart, transcribe audio, return transcript."""
         try:

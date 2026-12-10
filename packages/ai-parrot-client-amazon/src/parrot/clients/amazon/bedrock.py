@@ -62,7 +62,17 @@ from ...models.responses import AIMessage, AIMessageFactory, InvokeResult
 from ...models.outputs import StructuredOutputConfig
 from ...tools.manager import ToolFormat
 
-# Model families that REJECT sampling parameters (2026 generation). Bedrock
+# Claude families requiring adaptive thinking also reject sampling parameters.
+ADAPTIVE_THINKING_MODEL_FAMILIES: tuple[str, ...] = (
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+)
+
+# Model families that REJECT sampling parameters. Bedrock
 # answers a request carrying ``temperature``/``topP``/``topK`` for one of these
 # with ``ValidationException: The model returned the following errors:
 # `temperature` is deprecated for this model``. Matched as substrings because
@@ -70,12 +80,9 @@ from ...tools.manager import ToolFormat
 # (e.g. ``us.anthropic.claude-opus-5``). Older families (Opus/Sonnet 4.6 and
 # down, Amazon Nova, third-party vendors) still accept sampling params.
 NO_SAMPLING_MODEL_FAMILIES: tuple[str, ...] = (
-    "claude-fable-5",
-    "claude-mythos-5",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
+    *ADAPTIVE_THINKING_MODEL_FAMILIES,
+    # Ergo Converse rejects temperature, but does not use Claude adaptive thinking.
+    "amazon.ergo-1.0",
 )
 
 
@@ -96,7 +103,7 @@ def rejects_sampling_params(model_id: str) -> bool:
 def _requires_adaptive_thinking(model_id: str) -> bool:
     """Return True when *model_id* requires the ``"adaptive"`` thinking shape.
 
-    FEAT-482 Module 3: the same 2026-generation model families that reject
+    FEAT-482 Module 3: the 2026-generation Claude families that reject
     legacy sampling parameters (see :func:`rejects_sampling_params`) also
     reject the legacy extended-thinking shape —
     ``additionalModelRequestFields.thinking = {"type": "enabled",
@@ -114,7 +121,7 @@ def _requires_adaptive_thinking(model_id: str) -> bool:
         ``True`` when the ``"adaptive"`` thinking shape must be used
         instead of ``budget_tokens`` for this model.
     """
-    return rejects_sampling_params(model_id)
+    return any(family in (model_id or "") for family in ADAPTIVE_THINKING_MODEL_FAMILIES)
 
 
 @dataclass

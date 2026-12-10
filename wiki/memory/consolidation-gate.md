@@ -17,12 +17,12 @@ flag (see [Dream Cycle](./dream-cycle.md)).
 
 ## Public API
 
-- [`run_gate`](ref:parrot.memory.gate.run_gate) — the six stages
-- [`connected_components`](ref:parrot.memory.gate.connected_components) — order independent clustering
-- [`GateConfig`](ref:parrot.memory.gate.GateConfig) — thresholds and their validator
-- [`GateReceipt`](ref:parrot.memory.gate.GateReceipt) — reason code and integer counts
-- [`GateResult`](ref:parrot.memory.gate.GateResult) — admitted clusters, attachments and receipts
-- [`UserConsolidator`](ref:parrot.memory.user.consolidation.UserConsolidator) — user plane adapter
+- [`run_gate`](ref:parrot.memory.gate) — the six stages
+- [`connected_components`](ref:parrot.memory.gate) — order independent clustering
+- [`GateConfig`](ref:parrot.memory.gate) — thresholds and their validator
+- [`GateReceipt`](ref:parrot.memory.gate) — reason code and integer counts
+- [`GateResult`](ref:parrot.memory.gate) — admitted clusters, attachments and receipts
+- [`UserConsolidator`](ref:parrot.memory.user.consolidation) — user plane adapter
 
 ## Configuration & Parameters
 

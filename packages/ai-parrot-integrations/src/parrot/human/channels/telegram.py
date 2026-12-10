@@ -31,11 +31,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 from navconfig.logging import logging
 
 from .base import HumanChannel, ESCALATE_OPTION_KEY
+from ..journal import HitlAuditUnavailable
 from ..models import (
     HumanInteraction,
     HumanResponse,
     InteractionType,
     ChoiceOption,
+    PromptState,
 )
 
 try:
@@ -53,6 +55,9 @@ try:
     HAS_AIOGRAM = True
 except ImportError:
     HAS_AIOGRAM = False
+
+
+_CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
 
 
 class TelegramHumanChannel(HumanChannel):
@@ -311,6 +316,10 @@ class TelegramHumanChannel(HumanChannel):
         if self._awaiting_text.get(chat_id) == interaction_id:
             del self._awaiting_text[chat_id]
             self._awaiting_delivery.pop(chat_id, None)
+
+        # Prune the in-memory delivery mapping for this recipient; durable
+        # provenance in Redis is left untouched.
+        self._delivery_ids.pop((interaction_id, recipient), None)
 
         return had_state
 
@@ -1020,15 +1029,71 @@ class TelegramHumanChannel(HumanChannel):
         return current is not None and current != delivery_id
 
     async def _receive_response(self, response: HumanResponse) -> bool:
-        """Await durable response receipt before mutating delivery state."""
+        """Report retryable audit failure without consuming input or masking the failure."""
         if self._response_callback is None:
             self.logger.error(
                 "No response handler registered for interaction %s",
                 response.interaction_id,
             )
             return False
-        await self._response_callback(response)
+        try:
+            await self._response_callback(response)
+        except HitlAuditUnavailable:
+            # The journal could not durably record the receipt: send best-effort
+            # retry feedback through the channel's existing messaging path using
+            # the authenticated response metadata, then propagate the original
+            # failure. A feedback failure must never mask the journal failure.
+            chat_id = (response.metadata or {}).get("chat_id")
+            if chat_id is not None:
+                try:
+                    await self.bot.send_message(
+                        chat_id=int(chat_id),
+                        text="⚠️ Response not recorded. Please try again.",
+                        parse_mode=self.parse_mode,
+                    )
+                except Exception:  # noqa: BLE001
+                    self.logger.exception(
+                        "Failed to send retry feedback for %s",
+                        response.interaction_id,
+                    )
+            raise
         return True
+
+    async def update_interaction(
+        self,
+        interaction_id: str,
+        recipient: str,
+        *,
+        delivery_id: Optional[str],
+        state: PromptState,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> bool:
+        """Prune matching terminal delivery memory without replacing Telegram cards.
+
+        Telegram card replacement is unchanged, so this always returns False.
+        Only terminal states prune the in-memory delivery mapping, and only
+        when the stored mapping still points at the same delivery attempt — a
+        superseded (newer) delivery mapping is never removed by a stale pass.
+        Durable provenance in Redis is left untouched.
+
+        Args:
+            interaction_id: Interaction the prompt belongs to.
+            recipient: Address the prompt was dispatched to.
+            delivery_id: The delivery attempt that produced the prompt, when known.
+            state: What the prompt must now show.
+            respondent: Display name (or id) of who decided, for terminal states.
+            decided_at: When the state was reached (UTC).
+
+        Returns:
+            ``False`` always: no Telegram card is edited here.
+        """
+        if state.is_terminal:
+            key = (interaction_id, recipient)
+            current = self._delivery_ids.get(key)
+            if current is not None and current == delivery_id:
+                self._delivery_ids.pop(key, None)
+        return False
 
     async def _handle_voice_reply(self, message: Message) -> None:
         """Handle voice/audio messages during HITL free-text interactions.
@@ -1116,6 +1181,9 @@ class TelegramHumanChannel(HumanChannel):
 
             await self._finalize_text_response(message, result.text.strip())
 
+        except HitlAuditUnavailable:
+            # Retry feedback already went out: not a transcription error.
+            raise
         except Exception as exc:
             self.logger.error(
                 "Error transcribing HITL voice reply (chat %d): %s",
@@ -1140,34 +1208,41 @@ class TelegramHumanChannel(HumanChannel):
         if self._transcriber is not None:
             await self._transcriber.close()
             self._transcriber = None
+        # Drop in-memory delivery mappings; durable provenance in Redis is
+        # left untouched.
+        self._delivery_ids.clear()
 
     # ─── User-initiated cancellation ──────────────────────────────────────
 
     async def _handle_cancel_command(self, message: "Message") -> None:
         """Cancel every pending interaction for this chat on /cancel."""
         chat_id = message.chat.id
-        pending = self._pending_by_chat.pop(chat_id, set())
-        # Also clear any awaiting-text marker so a post-cancel message
-        # falls through to the wrapper as a regular query.
-        self._awaiting_text.pop(chat_id, None)
+        pending = set(self._pending_by_chat.get(chat_id, set()))
 
         if not pending:
+            self._awaiting_text.pop(chat_id, None)
             return  # Filter should prevent this, but be defensive.
 
         cancelled = 0
         for interaction_id in pending:
-            await self.cancel_interaction(interaction_id, str(chat_id))
+            resolved = True
             if self._cancel_callback:
                 try:
-                    if await self._cancel_callback(
-                        interaction_id, "slash_cancel"
-                    ):
-                        cancelled += 1
+                    resolved = await self._cancel_callback(interaction_id, "slash_cancel")
+                except HitlAuditUnavailable:
+                    # Nothing was recorded: keep the prompt so /cancel can be retried.
+                    try:
+                        await message.reply(_CANCEL_RETRY_TEXT)
+                    except Exception:  # noqa: BLE001
+                        self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                    raise
                 except Exception:
-                    self.logger.exception(
-                        "cancel callback failed for %s", interaction_id
-                    )
-            else:
+                    self.logger.exception("cancel callback failed for %s", interaction_id)
+                    resolved = False
+            # Clears this interaction's card, awaiting-text marker and delivery.
+            await self.cancel_interaction(interaction_id, str(chat_id))
+            self._untrack_pending(chat_id, interaction_id)
+            if resolved:
                 cancelled += 1
 
         await message.reply(
@@ -1203,6 +1278,20 @@ class TelegramHumanChannel(HumanChannel):
     ) -> None:
         """Shared cancellation path used by per-interaction cancel tokens."""
         chat_id = callback_query.message.chat.id
+
+        # Resolve with the manager first: report "cancelled" only once it is recorded.
+        if self._cancel_callback:
+            try:
+                await self._cancel_callback(interaction_id, "button_cancel")
+            except HitlAuditUnavailable:
+                try:
+                    await callback_query.answer(_CANCEL_RETRY_TEXT, show_alert=True)
+                except Exception:  # noqa: BLE001
+                    self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                raise
+            except Exception:
+                self.logger.exception("cancel callback failed for %s", interaction_id)
+
         # Edit the original message to reflect the cancel
         try:
             await callback_query.message.edit_reply_markup(reply_markup=None)
@@ -1227,15 +1316,6 @@ class TelegramHumanChannel(HumanChannel):
             self._awaiting_delivery.pop(chat_id, None)
 
         self._untrack_pending(chat_id, interaction_id)
-
-        # Dispatch to manager to resolve the pending future as CANCELLED
-        if self._cancel_callback:
-            try:
-                await self._cancel_callback(interaction_id, "button_cancel")
-            except Exception:
-                self.logger.exception(
-                    "cancel callback failed for %s", interaction_id
-                )
 
     @staticmethod
     def _parse_form_response(text: str) -> Optional[Dict[str, str]]:

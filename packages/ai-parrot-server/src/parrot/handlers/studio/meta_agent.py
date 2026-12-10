@@ -37,6 +37,7 @@ from .byok import resolve_user_api_key
 from .key_source import KeySourceRefusal, choose_key_source, key_source_choice_enabled
 from .conversation import studio_conversation_kwargs
 from .models import StudioError
+from parrot.handlers.caller_context import with_request_caller
 
 SESSION_KEY = "_studio_assistant"
 #: Per-app cache of live AgentStudioAgent instances, keyed by the
@@ -162,7 +163,11 @@ class StudioAssistantHandler(StudioBaseView):
     def _partition_entry(self, session: Any, partition: Partition) -> dict | None:
         """``{"instance", "session_id"}`` of THIS partition, or ``None`` (another partition's entry is never read)."""
         entry = self._partition_entries(session).get(partition.key)
-        ok = isinstance(entry, dict) and isinstance(entry.get("instance"), str) and isinstance(entry.get("session_id"), str)
+        ok = (
+            isinstance(entry, dict)
+            and isinstance(entry.get("instance"), str)
+            and isinstance(entry.get("session_id"), str)
+        )
         return entry if ok else None
 
     async def _declarative_only(self) -> bool:
@@ -249,9 +254,10 @@ class StudioAssistantHandler(StudioBaseView):
             self.request.session = session
             # user_id is REQUIRED by the meta-agent's mutating tools: they stamp/enforce ownership from the context
             ctx = await self._session_context()
-            async with _leased(agent), agent.session(
-                request=self.request, app=self.request.app, user_id=user.user_id, **ctx
-            ) as bot:
+            async with (
+                _leased(agent),
+                agent.session(request=self.request, app=self.request.app, user_id=user.user_id, **ctx) as bot,
+            ):
                 # explicit identity: the memory key (chatbot, user, session) is partitioned by tenant and user
                 response = await bot.ask(question=question, user_id=user.user_id, session_id=conversation)
         except Exception as exc:  # pylint: disable=broad-except
@@ -263,12 +269,13 @@ class StudioAssistantHandler(StudioBaseView):
         content = str(response.content) if hasattr(response, "content") else str(response)
         return self.json_response({"response": content, "metadata": getattr(response, "metadata", None) or {}})
 
+    @with_request_caller
     async def post(self):
         # PBAC (adversarial-review fix: gate was defined but never called).
         if (denied := await self._pbac_gate("assistant", "astudio:assistant:ask")) is not None:
             return denied
         try:
-            partition = await self._identity()   # before ANY instance is touched
+            partition = await self._identity()  # before ANY instance is touched
         except StudioTenantRequired:
             return self._tenant_required()
         ask_request = await self._parse_ask()
@@ -281,12 +288,16 @@ class StudioAssistantHandler(StudioBaseView):
             stored = await resolve_user_api_key(self.request.app, user.user_id, provider)
             try:
                 source = choose_key_source(
-                    provider, has_byok=bool(stored), requested=ask_request.key_source,
-                    use_byok=ask_request.use_byok, ask_when_both=key_source_choice_enabled(self.request.app),
+                    provider,
+                    has_byok=bool(stored),
+                    requested=ask_request.key_source,
+                    use_byok=ask_request.use_byok,
+                    ask_when_both=key_source_choice_enabled(self.request.app),
                 )
             except KeySourceRefusal as refusal:
-                return self._error(refusal.message, status=refusal.status, code=refusal.code,
-                                   details=refusal.details or None)
+                return self._error(
+                    refusal.message, status=refusal.status, code=refusal.code, details=refusal.details or None
+                )
             api_key = stored if source == "byok" else None
         try:
             agent = await self._get_or_create_assistant(session, api_key=None, identity=partition)

@@ -130,9 +130,12 @@ DatasourceSpec = Annotated[
     Field(discriminator="kind"),
 ]
 
+# Imported after DatasourceSpec so parrot.datacatalog.models can define CatalogGrant first and import DatasourceSpec.
+from parrot.datacatalog.models import CatalogGrant  # noqa: E402
+
 
 class DatasetManagerConfig(BaseModel):
-    """Constructor flags + the agent-level datasource list (replayed in memory on build)."""
+    """Constructor flags, optional catalog grant, and datasource lists."""
 
     model_config = ConfigDict(extra="forbid")
     df_prefix: str = "df"
@@ -143,6 +146,8 @@ class DatasetManagerConfig(BaseModel):
     datasources: list[DatasourceSpec] = Field(default_factory=list)
     # FEAT-949: named dataset contexts; each is activated per user session, never replayed at build time.
     contexts: dict[str, list[DatasourceSpec]] = Field(default_factory=dict)
+    # FEAT-988: declarative catalog grant resolved per caller on the session-owned manager.
+    data_catalog: CatalogGrant | None = None
 
     @model_validator(mode="after")
     def _validate_unique_names(self) -> "DatasetManagerConfig":
@@ -152,6 +157,13 @@ class DatasetManagerConfig(BaseModel):
         duplicates = sorted(name for name, count in seen.items() if count > 1)
         if duplicates:
             raise ValueError(f"Duplicate datasource name(s): {', '.join(duplicates)}")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_catalog_without_contexts(self) -> "DatasetManagerConfig":
+        """Context profiles are not catalog-governed, so they cannot accompany a ``data_catalog``."""
+        if self.data_catalog is not None and self.contexts:
+            raise ValueError("contexts cannot be combined with data_catalog")
         return self
 
     @model_validator(mode="after")

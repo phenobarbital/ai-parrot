@@ -76,7 +76,7 @@ def _get_db() -> AsyncDB:
     Mirrors the module-private helper in
     :mod:`parrot.services.comm_center.dispatch` — each module that needs a
     connection constructs its own, per the repo's ``AsyncDB('pg', dsn=...)``
-    convention (see ``parrot.interfaces.hierarchy``).
+    convention (see ``parrot.auth.userinfo``).
     """
     return AsyncDB("pg", dsn=default_dsn)
 

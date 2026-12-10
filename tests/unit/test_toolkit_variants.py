@@ -1,7 +1,10 @@
 """Unit tests for BigQuery, InfluxDB, Elasticsearch, and DocumentDB toolkits."""
+
 import os, sys  # noqa: E401
+
 sys.path.insert(0, os.path.dirname(__file__))
 from conftest_db import setup_worktree_imports  # noqa: E402
+
 setup_worktree_imports()
 
 import pytest  # noqa: E402
@@ -10,10 +13,10 @@ from parrot.bots.database.toolkits.influx import InfluxDBToolkit  # noqa: E402
 from parrot.bots.database.toolkits.elastic import ElasticToolkit  # noqa: E402
 from parrot.bots.database.toolkits.documentdb import DocumentDBToolkit  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # BigQuery
 # ---------------------------------------------------------------------------
+
 
 class TestBigQueryToolkit:
     def test_explain_prefix(self):
@@ -43,6 +46,7 @@ class TestBigQueryToolkit:
 # ---------------------------------------------------------------------------
 # InfluxDB
 # ---------------------------------------------------------------------------
+
 
 class TestInfluxDBToolkit:
     def test_asyncdb_driver(self):
@@ -81,6 +85,7 @@ class TestInfluxDBToolkit:
 # Elasticsearch
 # ---------------------------------------------------------------------------
 
+
 class TestElasticToolkit:
     def test_asyncdb_driver(self):
         tk = ElasticToolkit(dsn="http://localhost:9200")
@@ -111,6 +116,7 @@ class TestElasticToolkit:
 # DocumentDB
 # ---------------------------------------------------------------------------
 
+
 class TestDocumentDBToolkit:
     def test_asyncdb_driver(self):
         tk = DocumentDBToolkit(dsn="mongodb://test")
@@ -135,3 +141,19 @@ class TestDocumentDBToolkit:
         result = await tk.generate_mql_query("find all users", collection="users")
         assert "users" in result
         assert "mydb" in result
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)

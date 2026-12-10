@@ -237,6 +237,52 @@ tts.onmessage = (ev) => {
 
 **Supersede rule:** One narration per connection. A new `speak` cancels the running one (emits `speech_cancelled`).
 
+#### Streamed narration (append mode, FEAT-997)
+
+One narration can be fed **incrementally** while the answer text is still being written, so the first sentence is
+spoken as soon as it is complete (time to first audio = tools + first sentence + its TTS, instead of the whole answer).
+The text keeps streaming from the agent's chat endpoint as usual; the client tees each text chunk to this socket.
+
+**Client frames** (all carry the narration's `request_id`):
+
+| Frame | Fields | Meaning |
+|---|---|---|
+| `speak` + `"stream": true` | `request_id` (**required**), optional `text` (first chunk, may be `""`), `tts_backend`, `voice`, `language`, `audio_format` | Opens a streamed narration; supersedes any narration in flight. Voice options are fixed here. |
+| `speak_append` | `request_id`, `text` (1..4000 chars, raw markdown delta) | Appends text to the open streamed narration. |
+| `speak_end` | `request_id` | No more text: the tail is narrated, then `speech_complete`. |
+| `cancel` | — | Stops the narration in flight, streamed or not (unchanged). |
+
+`stream: false` is accepted and behaves exactly like an absent key (the legacy single-text `speak`); any other
+non-boolean `stream` → `error BAD_REQUEST field=stream`.
+
+**Server frames are unchanged**: `speech_segment` (`index` is narration-wide, `0..n-1`, strictly in order),
+`speech_complete`, `speech_cancelled`, `error`. The only addition is the optional `speech_complete.truncated: true`,
+present only when text or segments over the limits below were dropped. No new frame type.
+
+**Segmentation is chunking-independent.** The same full text yields the same segments and indices whatever the chunking
+(`stream_speech_segments(full_text)` is the reference). A client that reconnects can open a new narration with all the
+text appended so far and drop the indices it already played. Only a forced cut (2000 buffered chars with no safe cut
+point) is exempt. Sentences shorter than 40 characters are joined with the next one; streamed mode never count-packs.
+
+**Limits** (per narration): `MAX_APPEND_CHARS` 4000 per `speak_append`; `MAX_STREAM_CHARS` 20000 total text;
+`MAX_STREAM_SEGMENTS` 120 (one TTS call each); look-ahead synthesis of 2 (`STREAM_SYNTH_LOOKAHEAD`: segments started
+but not yet sent, completed ones included); `STREAM_IDLE_TIMEOUT_S` 180 s without an accepted append ends the intake
+exactly like `speak_end`. Text/segments past a cap are dropped and reported as `truncated`.
+
+**Errors.** A bad `speak_append` (`text` missing or too long) → `error BAD_REQUEST field=text` and the narration
+continues. `speak_append`/`speak_end` for an unknown id or for a non-streamed narration → `error BAD_REQUEST
+field=request_id`; for a *recently closed* id (the last 16: completed, errored or cancelled — a client race after
+`cancel`) they are ignored silently. A stream that ends with nothing speakable → `BAD_REQUEST field=text`
+"Text contains no speakable content.". TTS failures keep the legacy **codes** with **fixed messages** (see Gotchas).
+
+**Cancellation** (`cancel`, a new `speak` of any mode, socket close) emits one `speech_cancelled`, starts no further TTS
+call and sends no later `speech_segment` for that id. A backend that computes in a worker thread (Supertonic) may
+finish the call already running; its result is discarded.
+
+**Client recipe:** on the first non-empty text chunk of a turn → `speak{stream:true, request_id, text: chunk}`; each
+later chunk → `speak_append`; when the text stream is done → `speak_end`; user Stop / new question / unmount →
+`cancel`. Open the stream on the first text chunk, not when the question is sent (tools before text then cost nothing).
+
 ### End-to-End Flow
 
 ```
@@ -260,6 +306,8 @@ tour step text → TTS (POST /api/v1/agents/speak/{agent} | WS /ws/speak/{agent}
 - **Session expiry closes the socket.** A navigator logout or session expiry triggers `4401` with reason `session_expired`. Handle this in `onclose` to re-authenticate.
 - **Host must exclude WS routes.** Without `/ws/transcribe/*` and `/ws/speak/*` in the auth middleware exclusion list, the handshake fails with `401`.
 - **Barge-in:** When the user starts speaking during narration, cancel the current narration (`cancel` on `/ws/speak`, pause local audio, or `avatar.interrupt` with avatar).
+- **Fixed `/ws/speak` error messages.** TTS failures on `/ws/speak` (legacy and streamed) send `TTS_UNAVAILABLE` "Narration is not available." or `TTS_FAILED` "Narration failed." — never the provider's text; `VoiceOptionError` keeps its own validated message, `field` and `valid`. The HTTP `POST /api/v1/agents/speak` still returns `str(exc)` for some errors (ledger `issue:45990f2314d7`).
+- **Streamed narration cost.** Look-ahead doubles peak concurrent TTS calls per narration (2); each narration is capped at 120 TTS calls, but there is no per-user quota across narrations.
 
 ## Related
 

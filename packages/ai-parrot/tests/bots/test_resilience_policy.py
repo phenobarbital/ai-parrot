@@ -4,11 +4,12 @@ import uuid
 from typing import Any, List, Optional
 
 import pytest
+from pydantic import ValidationError
 
 from parrot.bots.basic import BasicBot
 from parrot.clients.base import AbstractClient
 from parrot.clients.models import LLMConfig, LLMRetryPolicy, ResiliencePolicy
-from parrot.core.exceptions import BudgetExhausted
+from parrot.core.exceptions import BudgetError, BudgetExhausted, BudgetUnsupported
 from parrot.exceptions import PublicAgentError
 from parrot.memory import InMemoryConversation
 from parrot.models import AIMessage
@@ -93,9 +94,34 @@ def test_resilience_kwarg_overrides_class_attr():
     assert from_dict.resilience.timeout == 9 and from_dict.resilience.retry.max_attempts == 2
     model = ResiliencePolicy(timeout=3)
     assert BasicBot(name="a", llm=FakeClient(), resilience=model).resilience is model
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         BasicBot(name="a", llm=FakeClient(), resilience={"timeout": -1})
     assert BasicBot(name="a", llm=FakeClient()).resilience is None
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    ["fast", 3, [1], object(), {"timeout": -1}, {"bogus": 1}],
+    ids=["string", "integer", "list", "object", "invalid-field", "unknown-key"],
+)
+def test_invalid_resilience_value_rejected_at_construction(bad_value: Any) -> None:
+    """A non-None resilience value that is not a valid policy fails during construction."""
+    llm = FakeClient()
+    with pytest.raises(ValidationError):
+        BasicBot(name="a", llm=llm, resilience=bad_value)
+    assert llm.asks == []  # rejected before any client invocation
+
+
+def test_resilience_none_and_omission_semantics() -> None:
+    """Explicit None opts out; omission keeps the inherited class declaration untouched."""
+
+    class Declared(BasicBot):
+        resilience = ResiliencePolicy(timeout=1)
+
+    assert Declared(name="a", llm=FakeClient(), resilience=None).resilience is None
+    assert Declared.resilience.timeout == 1  # class default is not mutated
+    assert Declared(name="a", llm=FakeClient()).resilience.timeout == 1
+    assert BasicBot(name="a", llm=FakeClient(), resilience=None).resilience is None
 
 
 def test_policy_forwarded_to_client():
@@ -161,6 +187,44 @@ async def test_secondary_failure_raises_primary_error():
     with pytest.raises(RuntimeError, match="primary down") as info:
         await bot.execute_llm_call(primary, "ask", prompt="q")
     assert isinstance(info.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("error_type", [BudgetExhausted, BudgetUnsupported])
+async def test_secondary_budget_error_propagates(error_type: type[BudgetError]) -> None:
+    """Secondary budget failures reach callers without primary-error masking."""
+    error = error_type("secondary budget")
+    primary = FakeClient([RuntimeError("primary down")])
+    secondary = FakeClient([error])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    with pytest.raises(error_type) as caught:
+        await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert caught.value is error
+    assert len(primary.asks) == len(secondary.asks) == 1
+
+
+async def test_secondary_budget_error_on_context_entry_propagates() -> None:
+    """A BudgetError raised while entering the secondary context propagates unchanged."""
+
+    class EntryBudgetClient(FakeClient):
+        async def __aenter__(self) -> "EntryBudgetClient":
+            raise BudgetError("secondary entry budget")
+
+    error_client = EntryBudgetClient(["never reached"])
+    primary = FakeClient([RuntimeError("primary down")])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=error_client))
+    with pytest.raises(BudgetError, match="secondary entry budget"):
+        await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert error_client.asks == []  # failed before any secondary invocation
+
+
+async def test_secondary_cancellation_propagates() -> None:
+    """Secondary cancellation reaches the caller unchanged, with no extra provider attempts."""
+    primary = FakeClient([RuntimeError("primary down")])
+    secondary = FakeClient([asyncio.CancelledError()])
+    bot = await _bot(primary, resilience=ResiliencePolicy(secondary_llm=secondary))
+    with pytest.raises(asyncio.CancelledError):
+        await bot.execute_llm_call(primary, "ask", prompt="q")
+    assert len(primary.asks) == len(secondary.asks) == 1
 
 
 async def test_secondary_in_tool_clients_and_cleanup():

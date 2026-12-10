@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource.models import DashboardSource, DashboardWidget
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
@@ -40,7 +41,9 @@ def test_dashboard_source_defaults() -> None:
 
 
 async def test_build_linked_source_target_and_conditions(patched_qs) -> None:
-    toolkit = QuerysourceToolkit(dsn="postgres://fake", forced_conditions={"program": "epson"})
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake", forced_conditions={"program": "epson"}, data_catalog=TRUSTED_INTERNAL
+    )
     detail = await toolkit.describe_slug("epson_field_activity")
     widget = DashboardWidget(
         key="activity",

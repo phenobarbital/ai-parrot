@@ -8,6 +8,7 @@ import logging
 from enum import Enum
 import aiohttp
 import pandas as pd
+from .ambient_context import AMBIENT_PERMISSION_CONTEXT, ambient_permission_context
 from .abstract import (
     AbstractTool,
     ToolExecutionRoute,
@@ -1997,6 +1998,8 @@ class ToolManager(MCPToolManagerMixin):
         Returns:
             Exactly what :meth:`_execute_tool_impl` returns.
         """
+        if permission_context is AMBIENT_PERMISSION_CONTEXT:
+            permission_context = ambient_permission_context()
         observer = self._invocation_observer
         if observer is None:
             return await self._execute_tool_impl(

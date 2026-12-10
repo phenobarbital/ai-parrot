@@ -23,6 +23,7 @@ from parrot.knowledge.wiki.ledger.events import (
     IssueAcknowledgedPayload,
     IssueClaimedPayload,
     IssueClosedPayload,
+    IssueLinkedPayload,
     IssueOpenedPayload,
     IssueUnclaimedPayload,
     LedgerEvent,
@@ -171,6 +172,8 @@ class LedgerIndex:
             await self._apply_issue_superseded(event, conn)
         elif event.kind == "issue.unclaimed":
             await self._apply_issue_unclaimed(event, conn)
+        elif event.kind == "issue.linked":
+            await self._apply_issue_linked(event, conn)
         # task.*, spec.*, insight.* reduction is out of this task's scope
         # (Modules 7/8/12); unknown kinds are ignored rather than raising so
         # replay never breaks on a future event kind it doesn't own yet.
@@ -295,6 +298,30 @@ class LedgerIndex:
         state["claimed_by"] = None
         await self._write_issue(conn, event.subject, state, event.actor, event.ts)
         await self.store.add_edges_in(conn, [(event.subject, payload.unclaimed_by, "unclaimed-by", "asserted")])
+
+    async def _apply_issue_linked(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
+        """Store the external-tracker link on the issue state under ``external`` (FEAT-986).
+
+        Pure: no I/O besides the page write. The issue ``status`` never changes.
+        A missing page is a no-op; the first link in log order wins; a later event
+        with the same key only merges ``done`` and fills a null ``parent_key``.
+        """
+        payload = IssueLinkedPayload(**event.payload)
+        state = await self._read_issue(conn, event.subject)
+        if state is None:
+            return
+        current = state.get("external")
+        if not current:
+            state["external"] = payload.model_dump()
+        elif current.get("key") == payload.key:
+            merged = dict(current)
+            merged["done"] = bool(merged.get("done")) or payload.done
+            if merged.get("parent_key") is None and payload.parent_key is not None:
+                merged["parent_key"] = payload.parent_key
+            state["external"] = merged
+        else:
+            return  # R-d: a different key never replaces the first link
+        await self._write_issue(conn, event.subject, state, event.actor, event.ts)
 
     # ------------------------------------------------------------------
     # Cursor / replay

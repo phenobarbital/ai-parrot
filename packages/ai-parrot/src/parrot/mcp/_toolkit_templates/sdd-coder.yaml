@@ -6,6 +6,7 @@
     # dropped by the probe on the first `coder_plan` call and reported there:
     #   nova          -> BEDROCK_MANTLE_API_KEY / AWS_NOVA_API_KEY
     #   google-compat -> GEMINI_API_KEY / GOOGLE_API_KEY
+    #   google_coding -> the `agy` CLI's own login
     #   codex         -> the `codex` CLI's own login
     #   haiku         -> native Claude Code sub-agent, no credentials
     kwargs:
@@ -22,34 +23,35 @@
       #   with a WARNING.
       #   Adding `effort` to strong_models changes policy_sha256 once (cached evidence is recomputed).
       roster:
-        - {label: qwen,        kind: mcp,    backend: nova,          model: qwen.qwen3-coder-480b-a35b-instruct}
+        - {label: qwen,        kind: mcp,    backend: nova,          model: qwen.qwen3-coder-next}
         - {label: ergo,        kind: mcp,    backend: nova,          model: us.amazon.ergo-1.0}
+        - {label: minimax,     kind: mcp,    backend: nova,          model: minimax.minimax-m2.5}
         - {label: gemini,      kind: mcp,    backend: google-compat, model: gemini-3.6-flash}
         - {label: codex-spark, kind: mcp,    backend: codex,         model: gpt-5.3-codex-spark}
-        - {label: haiku,       kind: native, model: haiku}
-        # FEAT-561 strong seats for complex/unknown-classified tasks. A seat is
-        # eligible only because its exact (backend, model) is listed under
-        # complexity.strong_models below. `sonnet` / `opus` are the model IDs the
-        # Claude Code Agent tool accepts for native seats; canonical policy names
-        # are `sonnet-5` and `opus-4` respectively.
         - {label: gpt-5.6-terra, kind: mcp,  backend: codex,         model: gpt-5.6-terra}
+        - {label: haiku,       kind: native, model: haiku}
+        - {label: sonnet,       kind: native, model: sonnet}
+        # FEAT-987 strong seats serve complex/unknown tasks and nothing else because
+        # their exact (backend, model) is listed under complexity.strong_models.
+        # Every seat above is plain and serves only standard tasks. `opus` is the
+        # model ID the Claude Code Agent tool accepts; its canonical name is `opus-4`.
         # Multiple strong MCP seats are required, not optional: the retry ladder
         # (`SddCoderEngine._select_retry_seat`, `ChunkAssigner.retry_seat`) skips
         # `kind: native`, so with only one strong MCP seat a complex/unknown task
         # that fails attempt 1 has an empty retry set (issue:569e81756247).
         - {label: gpt-5.6-sol,  kind: mcp,   backend: codex,         model: gpt-5.6-sol}
+        - {label: kimi-k3,      kind: mcp,   backend: nova,          model: us.moonshotai.kimi-k3}
+        - {label: agy,          kind: mcp,   backend: google_coding, model: gemini-4-neon-high}
         - {label: opus,         kind: native, model: opus}
-        - {label: sonnet,       kind: native, model: sonnet}
-      # FEAT-561 — strong-model allowlist (sdd/specs/complex-sdd-tasks.spec.md §2).
-      # Sibling of `roster`, forwarded to ComplexityPolicy.strong_models. Complex and
-      # unknown tasks may only run on a roster seat whose exact (backend, model) is
-      # listed here; an EMPTY list blocks every such task with
-      # complex_model_unavailable. `canonical_model` is the policy name, `model` is
-      # the exact ID the backend is invoked with — this operator-maintained mapping
-      # is the only place a canonical name may be tied to a deployed ID.
+      # FEAT-987 — exclusive strong-seat list, forwarded to ComplexityPolicy.strong_models.
+      # A matching seat serves complex/unknown tasks and nothing else; every other seat
+      # serves only standard tasks. An EMPTY list blocks complex/unknown tasks with
+      # complex_model_unavailable; a roster with no plain seat blocks standard tasks
+      # with standard_seat_unavailable. `canonical_model` is the policy name and
+      # `model` is the exact ID the backend receives.
       complexity:
         strong_models:
-          - {canonical_model: gpt-5.6-terra, backend: codex, model: gpt-5.6-terra}
           - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+          - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+          - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
           - {canonical_model: opus-4, backend: native, model: opus}
-          - {canonical_model: sonnet-5, backend: native, model: sonnet}

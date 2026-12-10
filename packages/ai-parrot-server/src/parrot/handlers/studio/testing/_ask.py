@@ -10,14 +10,14 @@ from pydantic import ValidationError
 from ..key_source import KeySourceRefusal
 from ..storage.models import StudioAgentKey
 from ._models import TestAskRequest, client_session_id
+from parrot.handlers.caller_context import with_request_caller
 
 
 class _StudioTestingAskMixin:
     """Ask plumbing of ``StudioTestingHandler``."""
 
-    async def _ask_response(
-        self, bot, agent_name: str, ask_request: TestAskRequest, *, session_id: str, **ctx: Any
-    ):
+    @with_request_caller
+    async def _ask_response(self, bot, agent_name: str, ask_request: TestAskRequest, *, session_id: str, **ctx: Any):
         """Apply BYOK, run one ask on ``bot`` and shape the JSON response (shared by both backends).
 
         ``session_id`` (the caller's ``studio_test:`` sid) and the resolved caller id form the conversation key
@@ -28,8 +28,9 @@ class _StudioTestingAskMixin:
         try:
             byok_applied = await self._maybe_apply_byok(bot, ask_request)
         except KeySourceRefusal as refusal:  # PA-2: both keys and no key_source, or a source that does not exist
-            return self._error(refusal.message, status=refusal.status, code=refusal.code,
-                               details=refusal.details or None)
+            return self._error(
+                refusal.message, status=refusal.status, code=refusal.code, details=refusal.details or None
+            )
 
         try:
             self.request.session = await self._resolve_session()

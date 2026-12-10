@@ -602,7 +602,8 @@ Worktree: not created. /sdd-task produces versioned artifacts only — the
 
 Next:
   /sdd-start <task-id>        # creates the worktree, then begins the task
-  # or, unattended:  parrot sdd launch worker FEAT-<NNN> --tmux --detach
+  # or, unattended:  parrot sdd launch worker FEAT-<NNN> --host google --tmux --detach
+  # refused for network domain restrictions? run it without --host google (Claude worker, enforces them)
 ```
 
 ## Reference

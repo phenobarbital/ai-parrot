@@ -23,6 +23,15 @@ import pytest
 # reading stale content without ever failing loudly.
 _WORKTREE_ROOT = Path(__file__).resolve().parents[2]
 
+# FEAT-991: agy cannot enforce a network allowlist, so on that refusal it falls back to a Claude worker.
+_AGY_FIX_FALLBACK = (
+    "   **Network refusal (agy)**: If the launcher refuses with `network domain restrictions are not supported with "
+    "--host google`, no agy worker was started:\n"
+    "   run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the "
+    "configured\n   domains; report that a Claude worker is building, and treat a failure of that launch like any other "
+    "launch failure.\n   Never remove or override the configured domains to get an agy worker.\n"
+)
+
 
 def read_workflow_file(path: str) -> str:
     """Read a workflow file (path relative to the worktree root) and return its content."""
@@ -222,21 +231,30 @@ class TestFixTwins:
             content = read_workflow_file(path)
             if content.startswith("---\n"):
                 content = content.split("---\n", 2)[2].lstrip()
-            # Host adaptations are limited to the title, the skill invocation prefix and the shared-skill
-            # "Full procedure and host adaptations" header (FEAT-847) that links the host contracts.
-            body = content.split("\n", 1)[1].replace("$sdd-", "/sdd-").strip()
+            # Host adaptations are limited to the title, the skill invocation prefix, the shared-skill
+            # "Full procedure and host adaptations" header (FEAT-847) that links the host contracts, and the
+            # agy worker host (`--host google` on `parrot sdd launch worker`) and its network-refusal rule (FEAT-991).
+            body = (
+                content.split("\n", 1)[1]
+                .replace(_AGY_FIX_FALLBACK, "")
+                .replace("$sdd-", "/sdd-")
+                .replace(" --host google --tmux --detach", " --tmux --detach")
+                .strip()
+            )
             body = re.sub(r"## Full procedure and host adaptations\n.*?(?=\n## )", "", body, flags=re.DOTALL)
             body = re.sub(r"\n{3,}", "\n\n", body)
             bodies.append(body)
         assert bodies[0] == bodies[1] == bodies[2]
 
     def test_all_twins_delegate_to_a_detached_worker(self):
-        """FEAT-965: delegated groups launch a detached worker and hand the claim off."""
+        """FEAT-965: delegated groups launch a detached worker and hand the claim off (agy: --host google, FEAT-991)."""
         for path in self.ALL:
             content = read_workflow_file(path)
+            host = " --host google" if path == self.ANTIGRAVITY else ""
             for token in (
-                "parrot sdd launch worker <issue-short-id> --tmux --detach",
-                "parrot sdd launch worker FEAT-<NNN> --tmux --detach",
+                f"parrot sdd launch worker <issue-short-id>{host} --tmux --detach",
+                f"parrot sdd launch worker FEAT-<NNN>{host} --tmux --detach",
+                f"parrot sdd launch worker …{host} --tmux --detach",
                 "parrot sdd launch workers --json",
                 "not started (worker cap)",
                 "--inline",
@@ -248,6 +266,19 @@ class TestFixTwins:
             ):
                 assert token in content, f"{path}: {token}"
             assert 'planner_version == "1"' not in content, path
+            if host:
+                assert "launch worker <issue-short-id> --tmux" not in content, path
+                assert "launch worker FEAT-<NNN> --tmux" not in content, path
+                assert "launch worker … --tmux" not in content, path
+                assert content.count(_AGY_FIX_FALLBACK) == 1, path
+
+    def test_other_agy_launch_sites_target_google(self):
+        """agy /sdd-task and sdd-autopilot start agy workers too, and name the same fallback."""
+        for path in (".agent/workflows/sdd-task.md", ".agent/agents/sdd-autopilot/agent.md"):
+            content = read_workflow_file(path)
+            commands = re.findall(r"parrot sdd launch worker (?:FEAT-)?<[^>]+>[^\n`]*", content)
+            assert commands and all("--host google" in command for command in commands), (path, commands)
+            assert "network domain restrictions" in content, path
 
     def test_workflow_files_exist(self):
         for file_path in self.ALL:

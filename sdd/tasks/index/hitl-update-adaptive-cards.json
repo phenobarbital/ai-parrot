@@ -1,0 +1,168 @@
+{
+  "feature": "hitl-update-adaptive-cards",
+  "feature_id": "FEAT-993",
+  "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08",
+  "completed_at": "2026-12-08T20:05:08+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/human/test_prompt_updates.py",
+          "packages/ai-parrot/tests/test_human_manager.py",
+          "packages/ai-parrot/tests/human/test_tier_callbacks.py",
+          "packages/ai-parrot-integrations/tests/test_sent_activity_store.py",
+          "packages/ai-parrot-integrations/tests/test_hitl_cards.py",
+          "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+          "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:36477cf8152e62d41fbc3c337cb4653b78fb1a030e810f9484934306146699e6"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6252",
+      "slug": "hitl-prompt-state-contract",
+      "title": "Channel contract and prompt states",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent channel contract; owns models, base channel, lazy package exports and its new contract tests. No shared external resource.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T19:18:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6252-hitl-prompt-state-contract.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6253",
+      "slug": "hitl-manager-prompt-verdicts",
+      "title": "Manager response verdicts and prompt lifecycle updates",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6252"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes PromptState and HumanChannel.update_interaction from TASK-6252; owns manager.py and existing manager/tier-callback tests without overlapping another task's writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T19:42:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6253-hitl-manager-prompt-verdicts.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6254",
+      "slug": "hitl-sent-activity-deliveries",
+      "title": "Per-delivery sent-card records",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent extension of SentActivityStore plus the explicitly specified storage test file; consumes no new feature symbols and changes no shared service configuration.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T19:18:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6254-hitl-sent-activity-deliveries.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6255",
+      "slug": "hitl-resolved-card-texts",
+      "title": "Resolved Adaptive Cards and configurable English texts",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6252"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes PromptState from TASK-6252 in render_resolved; owns only hitl_cards.py and its existing renderer tests, independent of manager and storage changes.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T19:43:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6255-hitl-resolved-card-texts.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6256",
+      "slug": "hitl-teams-card-updates",
+      "title": "Teams card replacement and end-to-end verdict wiring",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6252",
+        "TASK-6253",
+        "TASK-6254",
+        "TASK-6255"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes HumanChannel.update_interaction/PromptState from TASK-6252, manager verdicts from TASK-6253 for the two-recipient integration tests, delivery-aware SentActivityStore from TASK-6254, and render_resolved/text from TASK-6255.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T19:57:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6256-hitl-teams-card-updates.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6257",
+      "slug": "hitl-teams-update-documentation",
+      "title": "Documentation — wiki/integrations/hitl-teams-channel.md",
+      "feature_id": "FEAT-993",
+      "feature": "hitl-update-adaptive-cards",
+      "spec": "sdd/specs/hitl-update-adaptive-cards.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6252",
+        "TASK-6253",
+        "TASK-6254",
+        "TASK-6255",
+        "TASK-6256"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents PromptState/update_interaction from TASK-6252, manager verdict/lifecycle semantics from TASK-6253, SentActivityStore keys from TASK-6254, renderer texts/states from TASK-6255, and TeamsHitlConfig/on_turn wiring from TASK-6256; runs after all documented owners.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T19:09:07+00:00",
+      "completed_at": "2026-12-08T20:05:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6257-hitl-teams-update-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

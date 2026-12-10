@@ -113,15 +113,24 @@ sequentially, outside any ledger transaction:
 3. **Link.** Right after the create (or the match), `push` records `issue.linked` through
    `LedgerService.link_issue`. The event carries the Task key, the Epic key and the group — never a URL or a
    credential.
-4. **Finish.** For a `finish` action, `push` comments the Task with the ledger `closed_reason` / `resolved_by`,
-   then tries each configured status in order with `JiraToolkit.jira_transition_to` until one succeeds. On
-   success it records a second `issue.linked` event with `done: true`, so later runs skip the issue.
+4. **Finish.** For a `finish` action, `push` tries each configured status in order with
+   `JiraToolkit.jira_transition_to` until one succeeds; a `ValueError` (no path to that status) or a client error
+   with HTTP 400 (e.g. the transition screen requires a field) moves on to the next status. Only once a status is
+   reached does it comment the Task with the ledger `closed_reason` / `resolved_by`. On success it records a second
+   `issue.linked` event with `done: true`, so later runs skip the issue. *Amended 2026-12-08 (`issue:6c33836fdab3`,
+   TASK-6245): the original order, comment then transition, re-posted the comment on every run that could not
+   reach a status, and a non-`ValueError` transition failure stopped the walk.*
 
 The link event is the primary mapping; the label search is the second guard for two machines pushing before the
 shared log is synced (U4, U5).
 
 Every Jira failure is reported per issue and never raised. The one exception is an authentication failure: it
 stops the run, and the remaining actions are reported as `skipped`.
+
+*Amended 2026-12-08 (review follow-ups):* the writer does not post a close comment the Task already carries
+(`issue:1b2bd45d3145`); the `/sdd-done` Jira call has a 300 s limit (`issue:9547ecaa0a80`); a brief's close, which
+happens outside `close_resolved_issues`, is followed by its own close-only push (`issue:ee9dd2728fbb`), so the
+non-goal about unchanged `/sdd-done` text no longer applies to the brief lane.
 
 `status` renders the same plan as counts per group. It makes no Jira call.
 
@@ -223,6 +232,7 @@ class PushReport(BaseModel):
     project: str
     dry_run: bool
     epics: dict[str, str] = {}    # group -> Epic key resolved or created in this run
+    epics_to_create: list[str] = []  # dry run: groups with no recorded Epic (amended 2026-12-08, issue:c1b0085619cb)
     outcomes: list[PushOutcome] = []
 ```
 
@@ -386,7 +396,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
                        labels: list[str], parent_key: str | None) -> str:
           """Create an issue and return its key."""
       async def finish(self, key: str, statuses: Sequence[str], comment: str) -> str | None:
-          """Comment, then try each status in order. Return the status reached, or None when none applied."""
+          """Try each status in order; comment once one is reached. Return that status, or None when none applied."""
 
   class SyncAction(BaseModel): ...   # fields in §2 Data Models
   class PushOutcome(BaseModel): ...
@@ -437,8 +447,8 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       #                                              fields="key", max_results=5)
       # create        -> toolkit.jira_create_issue(project=…, summary=…, issuetype=…, description=…,
       #                                              labels=…, parent=… | fields={parent_field: key})
-      # finish        -> toolkit.jira_add_comment(key, comment); then toolkit.jira_transition_to(key, status)
-      #                  per status, ValueError = try the next one
+      # finish        -> toolkit.jira_transition_to(key, status) per status, ValueError or HTTP 400 = try the
+      #                  next one; toolkit.jira_add_comment(key, comment) only after a status is reached
       # JiraAuthenticationError (parrot_tools.jiratoolkit) is re-raised as JiraSyncUnavailable.
 
   def build_writer(settings: JiraSyncSettings) -> JiraWriter:
@@ -628,10 +638,11 @@ def jira_settings():
       an already linked issue is ignored.
 - [ ] **AC6** — Before every create, Jira is searched for the stable label; one match is reused, and more than
       one is reported as an error without creating anything.
-- [ ] **AC7** — A push finishes the Task of every linked issue that is closed or superseded: it comments the
-      close reason and reaches one of the configured statuses; it then records `done: true` and later runs skip it.
+- [ ] **AC7** — A push finishes the Task of every linked issue that is closed or superseded: it reaches one of
+      the configured statuses and then comments the close reason; it then records `done: true` and later runs
+      skip it.
 - [ ] **AC8** — When no configured status can be reached, the issue is reported as `error` ("no matching
-      transition") and the run continues.
+      transition"), the Task is not commented, and the run continues.
 - [ ] **AC9** — `--dry-run` calls neither Jira nor the ledger writer and lists every action it would take.
 - [ ] **AC10** — `--feature`, `--issue` and `--close-only` limit the run as documented.
 - [ ] **AC11** — `wikitoolkit ledger jira status` reports linked, unlinked and pending-finish counts per group

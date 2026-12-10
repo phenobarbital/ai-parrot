@@ -25,9 +25,9 @@ Key features:
 - [`UserKnowledgeCandidate`](ref:parrot.memory.user.models) — Extracted knowledge candidate
 - [`UserKnowledgeCommand`](ref:parrot.memory.user.models) — Knowledge operation command
 - [`UserMemoryReceipt`](ref:parrot.memory.user.models) — Operation receipt
-- [`UserMemoryStore.resolve_pending`](ref:parrot.memory.user.store.UserMemoryStore) — Confirms or rejects a pending record
-- [`UserMemoryStore.transaction`](ref:parrot.memory.user.store.UserMemoryStore) — Immediate transaction shared with sibling stores; not re-entrant
-- [`UserMemoryToolkit`](ref:parrot.memory.user.tools.UserMemoryToolkit) — Request scoped agent tools (FEAT 942)
+- [`UserMemoryStore.resolve_pending`](ref:parrot.memory.user.store) — Confirms or rejects a pending record
+- [`UserMemoryStore.transaction`](ref:parrot.memory.user.store) — Immediate transaction shared with sibling stores; not re-entrant
+- [`UserMemoryToolkit`](ref:parrot.memory.user.tools) — Request scoped agent tools (FEAT 942)
 
 ### Models
 

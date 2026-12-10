@@ -35,6 +35,7 @@ except ImportError:
     requires_permission = None
     ResourceType = None
 from navigator.views import BaseView
+from parrot.handlers.caller_context import permission_context_for, with_request_caller
 from ..bots.abstract import AbstractBot
 from ..memory.hydration import HydrationUnavailableError, SessionDeletedError
 from ..memory.dream.models import brain_admin_grant
@@ -1462,7 +1463,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         try:
             dataset_manager = await handler.configure_dataset_manager(
-                request_session, agent, agent_name=agent.name, context=context
+                request_session, agent, agent_name=agent.name, context=context, request=self.request
             )
             # Before any change: a policy that cannot be evaluated must leave the session as it was.
             await self._filter_datasets_for_user(dataset_manager)
@@ -1604,7 +1605,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if not isinstance(agent, PandasAgent):
             return
         user_dataset_manager = await self.user_objects_handler.configure_dataset_manager(
-            request_session, agent, agent_name=agent.name, context=dataset_context
+            request_session,
+            agent,
+            agent_name=agent.name,
+            context=dataset_context,
+            request=getattr(self, "request", None),
         )
         if user_dataset_manager:
             # PBAC dataset filtering — remove denied datasets before agent receives them
@@ -2240,6 +2245,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             client_message_id=None,
         )
 
+    @with_request_caller
     async def post(self):
         """
         POST handler for agent interaction. PBAC-guarded via requires_permission.
@@ -2413,8 +2419,17 @@ class AgentTalk(SafeUploadMixin, BaseView):
         elif response.status >= 400:
             self.logger.error("Background agent request returned HTTP %s", response.status)
 
-    async def _run_agent_request(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+    async def _run_agent_request(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
+
+        ``runner`` replaces the chat body (``_post_with_agent``) with another operation on the leased
+        instance, under the same lock, tool binding and lease release.
 
         Leases the instance of ``(tenant, agent, user, session)`` from the ``BotManager``, runs the request
         against it under that instance's own lock and releases the lease in ``finally`` — so streaming,
@@ -2447,12 +2462,18 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
         target = entry.bot if entry is not None else agent
         try:
-            return await self._run_locked(target, **kwargs)
+            return await self._run_locked(target, runner=runner, **kwargs)
         finally:
             if entry is not None:
                 await self.request.app.get("bot_manager").release_scoped_bot(entry)
 
-    async def _run_locked(self, agent: AbstractBot, **kwargs: Any) -> web.Response:
+    async def _run_locked(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Serialize HTTP users of a bot instance and restore exact tool/client bindings."""
         lock = getattr(agent, "_http_request_lock", None)
         if lock is None:
@@ -2464,6 +2485,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # Every client that runs the agent's tools is bound, a model-switching secondary included.
             with local_attributes(*tool_manager_targets(agent)):
                 try:
+                    if runner is not None:
+                        return await runner(agent)
                     return await self._post_with_agent(agent, **kwargs)
                 except DatasetPolicyError as exc:
                     self.logger.error("Refusing request for agent '%s': %s", agent.name, exc)
@@ -2483,9 +2506,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         if manager is None:
             return None
         tenant = await resolve_request_tenant(self.request.app, self.request)
-        user_context = UserContext(
-            channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant
-        )
+        user_context = UserContext(channel="http", user_id=str(user_id or ""), session_id=user_session, tenant=tenant)
         return await manager.lease_scoped_bot(agent, user_context)
 
     async def _post_with_agent(
@@ -2506,6 +2527,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         session_id = user_session
         agent_name = agent.name
 
+        data.pop("permission_context", None)
         if data.pop("tenant", None) is not None:
             self.logger.warning("Ignoring client-supplied 'tenant' for agent %s (FEAT-707)", agent_name)
         if "persist_turn" in data:
@@ -2519,6 +2541,21 @@ class AgentTalk(SafeUploadMixin, BaseView):
         except ValueError as exc:
             return self.error(str(exc), status=400)
         tenant = await resolve_request_tenant(app, self.request)
+        # FEAT-1003: the server-resolved caller identity for every bot turn (never from the body,
+        # which had its `permission_context` dropped above). Mirrors with_request_caller.
+        try:
+            permission_context = await permission_context_for(
+                self.request, await get_scope_resolver(app).resolve(self.request)
+            )
+        except web.HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - identity failures must not widen access
+            self.logger.warning(
+                "Caller identity for agent %s could not be resolved; continuing as anonymous",
+                agent_name,
+                exc_info=True,
+            )
+            permission_context = None
 
         # Load user's tool_manager from session (configured via PATCH).
         # User-defined bots own their own ToolManager in the session cache
@@ -2740,6 +2777,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         avatar_bifurcate=avatar_bifurcate,
                         suggestions_trailer=suggestions_trailer,
                         sse=(stream_framing == "sse"),
+                        permission_context=permission_context,
                         tenant=tenant,
                         **data,
                     )
@@ -2749,6 +2787,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         question=query,
                         turn_id=followup_turn_id,
                         data=followup_data,
+                        permission_context=permission_context,
                         session_id=session_id,
                         user_id=user_id,
                         llm=llm,
@@ -2773,6 +2812,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         use_conversation_history=use_conversation_history,
                         output_mode=output_mode,
                         turn_id=client_message_id,
+                        permission_context=permission_context,
                         format_kwargs=format_kwargs,
                         llm=llm,
                         tenant=tenant,

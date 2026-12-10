@@ -1,0 +1,138 @@
+
+### Design in one page
+
+**Entry.** One row per dataset: `name`, `tenant` (nullable), `category`, `data_type`, `product`,
+`confidentiality` (`public < internal < confidential < restricted`), `payload` (a `DatasourceSpec`),
+`connection_env` (name of the environment variable that holds the DSN, never the DSN), `metadata` (JSONB
+snapshot) with `refreshed_at`, `is_active`, `version`. The four categorization fields are indexed scalar
+columns, because they are filtered in SQL.
+
+**Tenancy.** `tenant` NULL is a global template, run with the caller's tenant. A fixed `tenant` belongs to
+that tenant only. A tenant entry shadows a global entry of the same name, evaluated per tenant.
+
+**Effective access.** For every call:
+
+entries visible = agent grant (declarative filter, e.g. {"category": "finance"})
+                ∩ caller tenants (session programs; narrowed to one by an active tenant)
+                ∩ caller clearance (confidentiality level, resolved by PBAC on groups)
+
+**Active tenant.** A caller scope carries a tenant set and an optional active `tenant`. When the active
+tenant is set, only that tenant is served. It can only narrow: it must be one of the caller's tenants, or
+the call is denied. It is set by the server or the agent configuration, never by a tool argument the model
+writes. With no active tenant, a caller with several programs is offered a global template once per tenant
+(`epson.sales`, `hisense.sales`), so the tenant is part of the name the model sees.
+
+**Default deny, from code.** A toolkit under the hard cut denies when it has no catalog or no caller. The
+only exemption is a code-only constructor flag for trusted in-process consumers; stored configuration
+(Agent Studio specs, `.parrot/mcp-toolkits.yaml`) cannot set it.
+
+**Callers without a session.** An anonymous caller has the lowest clearance: `public` entries only. A
+global template then needs a tenant declared in the server configuration. `allow_uncataloged` is a
+migration flag — off by default, server configuration only, still limited by `programs`, every use logged;
+a catalogued, non-public slug is always denied, flag or not.
+
+### What's New
+
+- **`parrot/datacatalog/` (core)** — `CatalogEntry`, `CatalogStore` protocol, in-memory store,
+  `DataCatalog.resolve(caller, grant)`. Named `datacatalog` because `parrot.semantic.catalog` exists.
+  *If not built*: no curated list exists; every dataset stays hand-declared in code.
+- **`CallerScope`** — one neutral identity (user, tenant set, active tenant, groups, clearance) built from
+  a `PermissionContext`, a `RequestScope`, a `SystemAccount` or an anonymous caller.
+  *If not built*: three toolkits and the REST handler would each read identity differently, and
+  session-less callers would have no defined clearance.
+- **`PgDataCatalogStore`, `DataCatalogHandler`, `MigrationSet` (server)** — CRUD including DELETE, and
+  `POST …/{id}/refresh`. Writes accept an explicit tenant from an administrator or superuser.
+  *If not built*: administrators cannot manage entries without code or SQL.
+- **QuerySource gate** — the catalog decision inside `SlugCatalog.get_allowed` and `list`, with the caller
+  from a ContextVar. *If not built*: the toolkit keeps running any slug of its programs with no user check.
+- **SQL gate** — sqlglot table extraction in front of `execute_query` and `explain_query`, a filtered
+  `search_schema` / `describe_table`, and a per-request table set for the CRUD tools; the same gate on
+  `DatabaseQueryToolkit` / `DatabaseQueryTool`. *If not built*: the catalog is discovery only and the model
+  can still query any table of the allowed schemas.
+- **DatasetManager adapter** — resolve the entries for the caller and replay them into the session catalog.
+  *If not built*: DatasetManager agents still need datasets typed into their configuration.
+- **Metadata refresh** — a JSONB snapshot per entry, filled from what each kind already offers.
+  *If not built*: entries carry no schema for the agent; the request asks for a refresh endpoint.
+- **`allow_uncataloged` and anonymous `public` clearance.**
+  *If not built*: `parrot mcp-local querysource` stops working on the day of the hard cut.
+- **Prerequisite feature (separate spec): `RequestScope.tenants`** — an additive set, filled by one shared
+  resolver. *If not built*: a user with several programs gets no tenant and sees nothing.
+
+### What Changes
+
+- **`packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py`::`QuerysourceToolkit`** — accepts
+  `data_catalog`; stores the caller in `_pre_execute`; a model-supplied `tenant` is checked against the
+  caller, never trusted. *Evidence*: F006
+- **`packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py`::`TenantGuard`** — composed with the
+  catalog decision; `programs=None` no longer means unrestricted. *Evidence*: F018
+- **`packages/ai-parrot-tools/src/parrot_tools/querysource/config.py`::`QuerysourceToolkitConfig`** — new
+  fields `data_catalog`, `allow_uncataloged`. *Evidence*: F006
+- **`packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml`** — safe defaults; declares
+  `programs` and the migration flag. *Evidence*: F018
+- **`packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py`::`SQLToolkit.execute_query`** — table
+  gate before execution; the same for `explain_query`. *Evidence*: F004
+- **`packages/ai-parrot/src/parrot/bots/database/toolkits/postgres.py`::`PostgresToolkit._resolve_table`**
+  — reads the per-request allowed table set. *Evidence*: F004
+- **`packages/ai-parrot/src/parrot/tools/databasequery/tool.py`::`DatabaseQueryTool`** — the catalog check
+  joins its existing resolver → guard chain. *Evidence*: F015
+- **`packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py`::`DatasetManager.replay_datasources`** —
+  threads the tenant and resolves the connection reference before replay; with a catalog attached, a
+  missing context denies. *Evidence*: F007
+- **`packages/ai-parrot-server/src/parrot/handlers/user_objects.py`::`UserObjectsHandler._register_context_datasources`**
+  — builds the session catalog from resolved entries. *Evidence*: F007
+- **`packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py`::`MetricsToolkit._get_querysource`** —
+  passes the caller to the internal toolkit. *Evidence*: F010
+- **`packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py`::`PgGraphAdapter.__init__`**
+  and **`packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py`::`NavigatorToolkit`** — take the
+  code-only exemption. *Evidence*: F010
+- **`packages/ai-parrot-server/src/parrot/handlers/scope.py`::`SessionScopeResolver`** — (prerequisite
+  feature) fills `tenants`. *Evidence*: F019, F011
+
+### What's Untouched (Non-Goals)
+
+- `parrot/clients/base.py`.
+- navigator-auth itself: no new resource type, no engine change.
+- QuerySource's own PBAC layer and its tenant stores.
+- The schema plane as a discovery store; its `tables` list stays a discovery scope, not an allowlist.
+- The semantic layer's `GovernancePipeline`.
+- Deferred: InfluxDB, Elastic and DocumentDB toolkits as catalogued sources — they are denied under the
+  hard cut; a follow-up feature catalogues them (entry = measurement / index / collection).
+- Deferred: a shared connections table with its own CRUD — build it when environment variables stop
+  scaling (many tenants with their own databases).
+- Deferred: per-entry PBAC policies authored through REST — needs a database-backed policy store.
+- Deferred: column-level catalog rules — `DatasetPolicyGuard.filter_columns` exists; add when an entry
+  needs masked columns.
+- Deferred: push invalidation across workers — a short TTL plus a version check, until revocation latency
+  is measured as a problem.
+- Deferred: a frontend catalog UI.
+
+### Patterns to Follow
+
+- The FEAT-756 registry shape: protocol in core; Pg store, `BaseView` and `MigrationSet` in the server. *Evidence*: F008
+- A ContextVar-scoped caller (`_pctx_var`) and a per-request session catalog. *Evidence*: F007, F022
+- `PbacGate`: call the guard without ever reaching its fail-open branch. *Evidence*: F020
+- `DatabaseQueryTool._execute`: resolver → authorize → RLS for free SQL. *Evidence*: F015
+- `dsn_env`: store a reference to the secret, never the secret. *Evidence*: F021
+- A tenant is never taken from tool arguments the model writes (`MetricsToolkit`). *Evidence*: F010
+
+### Integration Risks
+
+- **A gate only in `_pre_execute` is bypassed by in-process callers**: gate at the data choke points and
+  test through `MetricsToolkit`. *Evidence*: F010, F006
+- **A per-user view leaks through shared toolkit state or the shared metadata cache**: request-scoped view
+  through a ContextVar; the cache never decides visibility. *Evidence*: F005, F022
+- **The hard cut breaks trusted infrastructure**: code-only exemption, not settable from stored
+  configuration. *Evidence*: F010, F021
+- **Raw SQL nodes, external sources and inline pipelines in `QuerysourceToolkit` reach data without a
+  slug**: denied under a catalog unless explicitly enabled; never for anonymous callers. *Evidence*: F006, F018
+- **Stale grants for the cache TTL after a revocation**: short TTL plus a `version` check. *Evidence*: F008
+- **Two tenant axes in QuerySource (store schema vs. program allowlist)**: the entry records the slug's
+  store separately from the catalog tenant, so a global template cannot resolve to a different slug per
+  caller. *Evidence*: F018
+- **Reversed decisions**: FEAT-228 fail-open on a missing context (F015), FEAT-558 U4 unrestricted
+  `programs` (F018), FEAT-535 single tenant for reads (F019). The spec must state each reversal and update
+  the documents that record the old rule. The prerequisite feature overlaps the FEAT-442 `TenantContext`
+  plan and must say whether it supersedes or feeds it. *Evidence*: F015, F018, F019
+
+---
+

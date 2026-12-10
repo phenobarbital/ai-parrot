@@ -111,9 +111,11 @@ class EpsonLinkedAgent(InfographicAuthoringMixin, Agent):
 
         # ToolManager.register_tools does not accept an AbstractToolkit instance ("Unsupported tool type",
         # tools/manager.py:985-1014) — register the toolkit's generated tools instead.
+        # Provision CatalogEntry rows and set connection_env to the name of the environment variable holding the DSN.
+        # The empty grant matches visible entries but remains default-deny until those entries are provisioned.
         return [
             *super().agent_tools(),
-            *QuerysourceToolkit().get_tools(),
+            *QuerysourceToolkit(data_catalog={}).get_tools(),
             build_epson_activity_dashboard,
             PublishSurfaceTool(bot=self),
         ]

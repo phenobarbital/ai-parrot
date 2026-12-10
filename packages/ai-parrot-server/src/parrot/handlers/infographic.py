@@ -25,6 +25,7 @@ from navigator_session import get_session
 from pydantic import ValidationError
 
 from .agent import AgentTalk
+from .scope import resolve_request_tenant
 from .infographic_render import (
     RenderBodyTooLargeError,
     RenderJob,
@@ -68,6 +69,9 @@ _GENERATE_RESERVED_KEYS = frozenset(
         "use_conversation_history",
         "agent_name",
         "scope",
+        "tenant",
+        "permission_context",
+        "persist_turn",
     }
 )
 
@@ -193,11 +197,20 @@ class InfographicTalk(AgentTalk):
         if not query or (isinstance(query, str) and not query.strip()):
             return self.error("Missing 'query' field in body.", status=400)
 
-        agent = await self._get_agent(data)
+        agent, is_user_bot = await self._resolve_bot(data)
         if isinstance(agent, web.Response):
             return agent
+        if agent is None:
+            return self.error(f"Agent '{self._get_agent_name(data) or '<unknown>'}' not found.", status=404)
 
         user_id, session_id = await self._get_user_session(data)
+
+        # Tenant comes only from the server; never from the client body (FEAT-707).
+        data.pop("permission_context", None)
+        data.pop("persist_turn", None)
+        if data.pop("tenant", None) is not None:
+            self.logger.warning("Ignoring client-supplied 'tenant' for infographic agent %s (FEAT-707)", agent_id)
+        tenant = await resolve_request_tenant(self.request.app, self.request)
 
         accept = self._negotiate_accept()
 
@@ -212,57 +225,67 @@ class InfographicTalk(AgentTalk):
         # fields (e.g. ``scope``) from leaking into generation calls.
         extra_kwargs = {k: v for k, v in data.items() if k not in _GENERATE_RESERVED_KEYS}
 
-        try:
-            ai_message = await agent.get_infographic(
-                question=query,
-                template=template,
-                theme=theme,
-                accept=accept,
-                session_id=session_id,
-                user_id=user_id,
-                use_vector_context=use_vector_context,
-                use_conversation_history=use_conversation_history,
-                ctx=None,
-                **extra_kwargs,
-            )
-        except KeyError as exc:
-            # Unknown template — registry raises KeyError
-            return self.error(str(exc), status=404)
-        except Exception as exc:
-            self.logger.exception("Infographic generation failed: %s", exc)
-            return self.error(f"Generation failed: {exc}", status=500)
+        generated: Dict[str, Any] = {}
 
-        # --- FEAT-103: Auto-save infographic artifact (fire-and-forget) ---
-        self._auto_save_infographic_artifact(
-            ai_message,
-            agent_id,
-            user_id,
-            session_id,
-            template,
-            theme,
+        async def _generate(target: Any) -> web.Response:
+            try:
+                ai_message = await target.get_infographic(
+                    question=query,
+                    template=template,
+                    theme=theme,
+                    accept=accept,
+                    session_id=session_id,
+                    user_id=user_id,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    ctx=None,
+                    tenant=tenant,
+                    **extra_kwargs,
+                )
+            except KeyError as exc:
+                # Unknown template — registry raises KeyError
+                return self.error(str(exc), status=404)
+            except Exception as exc:
+                self.logger.exception("Infographic generation failed: %s", exc)
+                return self.error(f"Generation failed: {exc}", status=500)
+
+            generated["message"] = ai_message
+
+            if accept == "text/html":
+                html = getattr(ai_message, "content", None) or getattr(ai_message, "output", None) or ""
+                if not isinstance(html, str):
+                    html = str(html)
+                # Explicit UTF-8 encoding — infographics routinely carry Unicode
+                # (em-dashes, CSS unit glyphs, non-Latin data labels).
+                return web.Response(
+                    body=html.encode("utf-8"),
+                    content_type="text/html",
+                    charset="utf-8",
+                )
+
+            # JSON path
+            structured = getattr(ai_message, "structured_output", None) or getattr(ai_message, "output", None)
+            if hasattr(structured, "model_dump"):
+                payload = structured.model_dump()
+            elif isinstance(structured, dict):
+                payload = structured
+            else:
+                payload = {"output": str(structured)}
+            return self.json_response({"infographic": payload})
+
+        response = await self._run_agent_request(
+            agent,
+            user_id=user_id,
+            user_session=session_id,
+            is_user_bot=is_user_bot,
+            runner=_generate,
         )
-
-        if accept == "text/html":
-            html = getattr(ai_message, "content", None) or getattr(ai_message, "output", None) or ""
-            if not isinstance(html, str):
-                html = str(html)
-            # Explicit UTF-8 encoding — infographics routinely carry Unicode
-            # (em-dashes, CSS unit glyphs, non-Latin data labels).
-            return web.Response(
-                body=html.encode("utf-8"),
-                content_type="text/html",
-                charset="utf-8",
+        # --- FEAT-103: Auto-save infographic artifact (fire-and-forget), only on success ---
+        if "message" in generated:
+            self._auto_save_infographic_artifact(
+                generated["message"], agent_id, user_id, session_id, template, theme
             )
-
-        # JSON path
-        structured = getattr(ai_message, "structured_output", None) or getattr(ai_message, "output", None)
-        if hasattr(structured, "model_dump"):
-            payload = structured.model_dump()
-        elif isinstance(structured, dict):
-            payload = structured
-        else:
-            payload = {"output": str(structured)}
-        return self.json_response({"infographic": payload})
+        return response
 
     def _auto_save_infographic_artifact(
         self,

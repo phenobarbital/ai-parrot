@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource.dialect import build_conditions
 from parrot_tools.querysource.errors import InvalidConditionsError
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
@@ -52,7 +53,7 @@ def fake_core_qs(patched_qs, monkeypatch):
 
 async def test_build_linked_surface_tool_order(fake_core_qs):
     """The tool builds a TOOL-origin envelope after exactly one execution."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_surface(
         "epson_field_activity", {"component": "Chart", "type": "bar", "x": "day", "y": ["visits"]}
     )
@@ -65,7 +66,9 @@ async def test_build_linked_surface_tool_order(fake_core_qs):
 
 async def test_forced_conditions_become_locked(fake_core_qs):
     """Forced QuerySource conditions remain locked in the descriptor."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake", forced_conditions={"program": "epson"})
+    toolkit = QuerysourceToolkit(
+        dsn="postgres://fake", forced_conditions={"program": "epson"}, data_catalog=TRUSTED_INTERNAL
+    )
     result = await toolkit.build_linked_surface(
         "epson_field_activity", {"component": "Chart", "type": "bar", "x": "day", "y": ["visits"]}
     )
@@ -78,7 +81,7 @@ async def test_forced_conditions_become_locked(fake_core_qs):
 
 async def test_variable_values_rejected(fake_core_qs):
     """Portable linked descriptors reject deployment-local @ variables."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(InvalidConditionsError):
         await toolkit.build_linked_surface(
             "epson_field_activity",
@@ -89,7 +92,7 @@ async def test_variable_values_rejected(fake_core_qs):
 
 async def test_default_is_definition_only_probe(fake_core_qs):
     """By default the slug is probed with querylimit=1 and the envelope carries no rows."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_surface(
         "epson_field_activity",
         {"component": "Chart", "type": "bar", "x": "day", "y": ["visits"]},
@@ -104,7 +107,7 @@ async def test_default_is_definition_only_probe(fake_core_qs):
 
 async def test_snapshot_true_fetches_full_and_embeds_rows(fake_core_qs):
     """snapshot=True keeps the legacy behaviour: full fetch (capped at 5000) and an embedded snapshot."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     result = await toolkit.build_linked_surface(
         "epson_field_activity",
         {"component": "Chart", "type": "bar", "x": "day", "y": ["visits"]},
@@ -120,7 +123,7 @@ async def test_snapshot_true_fetches_full_and_embeds_rows(fake_core_qs):
 
 async def test_axis_validation_unknown_column(fake_core_qs):
     """Builder validation reports requested axes absent from the fetched frame."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(ValueError, match="nope"):
         await toolkit.build_linked_surface(
             "epson_field_activity", {"component": "Chart", "type": "bar", "x": "nope", "y": ["visits"]}
@@ -129,7 +132,7 @@ async def test_axis_validation_unknown_column(fake_core_qs):
 
 async def test_tenant_multiquery_builds(fake_core_qs, monkeypatch):
     """Tenant-scoped MultiQuery descriptors dispatch through MultiQS."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     detail = await toolkit.describe_slug("pokemon_all_fso_odoo_new")
     monkeypatch.setattr(
         toolkit, "describe_slug", lambda *args, **kwargs: _return(detail.model_copy(update={"is_multiquery": True}))
@@ -180,7 +183,7 @@ def test_toolkit_build_conditions_matches_derive():
 
 async def test_manual_policy_warns_without_snapshot(fake_core_qs, caplog):
     """A manual-refresh surface without a snapshot renders empty in the admin lane, so the toolkit warns."""
-    toolkit = QuerysourceToolkit(dsn="postgres://fake")
+    toolkit = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     with caplog.at_level("WARNING"):
         await toolkit.build_linked_surface(
             "epson_field_activity",

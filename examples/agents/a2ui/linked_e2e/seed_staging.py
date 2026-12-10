@@ -138,7 +138,9 @@ async def describe_slugs(slugs: list[str], *, missing_ok: bool = False) -> dict[
     from parrot_tools.querysource.errors import SlugNotFoundError
     from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
-    tk = QuerysourceToolkit(include_sql=True)  # allow_write=False: describe is a catalog read
+    # Provision CatalogEntry rows and set connection_env to the name of the environment variable holding the DSN.
+    # The empty grant matches visible entries but remains default-deny until those entries are provisioned.
+    tk = QuerysourceToolkit(include_sql=True, data_catalog={})  # allow_write=False: describe is a catalog read
     out: dict[str, dict] = {}
     try:
         for slug in slugs:
@@ -183,7 +185,7 @@ async def preview_multiquery(conditions: dict[str, Any]) -> dict[str, Any]:
     assert_live_target()
     from parrot_tools.querysource.toolkit import QuerysourceToolkit
 
-    tk = QuerysourceToolkit(include_sql=True)
+    tk = QuerysourceToolkit(include_sql=True, data_catalog={})
     try:
         pipeline = build_pipeline()
         validation = await tk.validate_pipeline(pipeline)
@@ -210,7 +212,7 @@ async def seed_multiquery(*, overwrite: bool = True) -> dict:
 
     details = await describe_slugs([ACTIVITY_SLUG])
     program = details[ACTIVITY_SLUG]["program_slug"]  # save needs an explicit program (catalog.py:148-150)
-    tk = QuerysourceToolkit(programs=[program], allow_write=True)
+    tk = QuerysourceToolkit(programs=[program], allow_write=True, data_catalog={})
     try:
         saved = await tk.save_multiquery(
             MQ_SLUG, build_pipeline(), MQ_DESCRIPTION, program=program, overwrite=overwrite

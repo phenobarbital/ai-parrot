@@ -3,10 +3,9 @@
 The two may differ ONLY by their leading YAML frontmatter blocks — each side
 carries its own host-specific metadata (the command pins a `model:`, the twin
 carries a workflow `description:`) — and by exactly
-ONE documented per-command substitution line (each references
-`AGENTS.md`/`sdd/WORKFLOW.md` where the `.claude/commands/` original
-references `CLAUDE.md`). Rather than dropping whatever is on the tolerated
-line (which would hide unrelated drift appended to it), this test applies
+ONE documented per-command host substitution (sdd-task selects the Google
+worker and documents its network-policy fallback). Rather than dropping whatever
+is in the tolerated block (which would hide unrelated drift appended to it), this test applies
 the specific expected substitution to the original and asserts the result
 is byte-identical to the twin — any other difference, anywhere, still fails.
 Pattern: packages/ai-parrot/tests/flows/dev_loop/test_subagent_parity.py.
@@ -25,9 +24,15 @@ _TWINNED = ("sdd-brainstorm", "sdd-next", "sdd-proposal", "sdd-spec", "sdd-statu
 # appear exactly once in its respective file today; see TASK-3098's
 # Completion Note for how these were re-verified against a stale assumption.
 # A twinned command with no entry here must match its twin byte-for-byte
-# (modulo frontmatter). TASK-4089 removed every entry: the `CLAUDE.md` / `AGENTS.md` pointers were
-# replaced by the shared `sdd/WORKFLOW.md` pointer, so all six twins are byte-identical now.
-_SUBSTITUTIONS: dict[str, tuple[str, str]] = {}
+# (modulo frontmatter). TASK-4089 unified the workflow pointers; FEAT-991 adds
+# the Google launch hint and explicit fallback only to the Antigravity sdd-task twin.
+_SUBSTITUTIONS: dict[str, tuple[str, str]] = {
+    "sdd-task": (
+        "  # or, unattended:  parrot sdd launch worker FEAT-<NNN> --tmux --detach",
+        "  # or, unattended:  parrot sdd launch worker FEAT-<NNN> --host google --tmux --detach\n"
+        "  # refused for network domain restrictions? run it without --host google (Claude worker, enforces them)",
+    ),
+}
 
 
 def _strip_frontmatter(text: str) -> str:

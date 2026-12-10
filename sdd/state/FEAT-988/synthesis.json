@@ -1,0 +1,917 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-988",
+ "mode": "enrichment",
+ "summary_oneline": "A persisted data catalog becomes the only path to data for QuerysourceToolkit, the SQL database toolkits and DatasetManager, filtered by tenant, category and confidentiality.",
+ "localization": [
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/toolkit.py",
+   "symbol": "ToolkitTool._execute",
+   "lines": "144-207",
+   "role": "injects _permission_context into every toolkit _pre_execute (None included)",
+   "evidence": [
+    "F001"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/auth/permission.py",
+   "symbol": "UserSession",
+   "lines": "22-50",
+   "role": "identity carried to tools: one tenant_id; programs/groups only in metadata",
+   "evidence": [
+    "F001",
+    "F012"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/auth/system_account.py",
+   "symbol": "SystemAccount",
+   "lines": "38-87",
+   "role": "env-declared service principal for request-less callers",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/mcp/local_cli.py",
+   "symbol": "mcp_local",
+   "lines": "269-359",
+   "role": "builds a toolkit from .parrot/mcp-toolkits.yaml; binds a login principal or runs anonymous",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/auth/pbac.py",
+   "symbol": "setup_pbac",
+   "lines": "69-223",
+   "role": "loads YAML policies at startup, default effect DENY",
+   "evidence": [
+    "F003"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+   "symbol": "SQLToolkit.execute_query",
+   "lines": "297-341",
+   "role": "runs SQL after a statement-type check only; no table or schema gate",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+   "symbol": "SQLToolkit._check_query_safety",
+   "lines": "578-599",
+   "role": "sqlglot safety check — where a table gate would sit",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+   "symbol": "SQLToolkit.explain_query",
+   "lines": "384-400",
+   "role": "EXPLAIN ANALYZE executes the statement; needs the same gate",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/postgres.py",
+   "symbol": "PostgresToolkit._resolve_table",
+   "lines": "343-380",
+   "role": "per-table whitelist for the CRUD tools, only when `tables` is set",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/bots/database/agent.py",
+   "symbol": "DatabaseAgent.configure",
+   "lines": "340-382",
+   "role": "builds router and cache partitions once from shared toolkit state",
+   "evidence": [
+    "F005",
+    "F013"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py",
+   "symbol": "QuerysourceToolkit._pre_execute",
+   "lines": "860-863",
+   "role": "ignores the permission context",
+   "evidence": [
+    "F006"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py",
+   "symbol": "TenantGuard",
+   "lines": null,
+   "role": "static programs allowlist; None = unrestricted (FEAT-558 U4)",
+   "evidence": [
+    "F018",
+    "F006"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/config.py",
+   "symbol": "QuerysourceToolkitConfig",
+   "lines": "10-22",
+   "role": "persisted config, extra=forbid; needs the new fields",
+   "evidence": [
+    "F006"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml",
+   "symbol": "querysource",
+   "lines": null,
+   "role": "mcp-local default config: write and raw SQL on, programs unset",
+   "evidence": [
+    "F018"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+   "symbol": "DatasetManager.replay_datasources",
+   "lines": "2444-2493",
+   "role": "materializes DatasourceSpec descriptors; used by agent build and session contexts",
+   "evidence": [
+    "F007"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+   "symbol": "DatasetManager._pre_execute",
+   "lines": "3144-3204",
+   "role": "stores the per-call context in a ContextVar; guards skip when context is missing",
+   "evidence": [
+    "F007"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+   "symbol": "UserObjectsHandler._register_context_datasources",
+   "lines": "556-601",
+   "role": "builds a session catalog from a declared context (FEAT-949)",
+   "evidence": [
+    "F007",
+    "F022"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/sources/query_slug.py",
+   "symbol": "QuerySlugSource",
+   "lines": "84-130",
+   "role": "accepts tenant and principal; tenant is in the cache key",
+   "evidence": [
+    "F007",
+    "F023"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/sources/resolver.py",
+   "symbol": "resolve_physical_resources",
+   "lines": null,
+   "role": "fixed PBAC identity of a slug: source:read on query_slug:<tenant|public>:<slug>",
+   "evidence": [
+    "F017"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/databasequery/tool.py",
+   "symbol": "DatabaseQueryTool",
+   "lines": null,
+   "role": "existing free-SQL gate: resolver → authorize_source → RLS",
+   "evidence": [
+    "F015"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/metrics/store.py",
+   "symbol": "MetricStore",
+   "lines": "10-25",
+   "role": "store protocol to copy",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/metrics/registry.py",
+   "symbol": "MetricView",
+   "lines": "19-71",
+   "role": "global + tenant overlay, tenant shadows global",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/models/metric_definitions.py",
+   "symbol": "PgMetricDefinitionStore",
+   "lines": "143-165",
+   "role": "Postgres store: nullable tenant, visibility, JSONB payload, version",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/metric_definitions.py",
+   "symbol": "MetricDefinitionsHandler._write_gate",
+   "lines": "55-65",
+   "role": "REST write gate on RequestScope",
+   "evidence": [
+    "F008",
+    "F011"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/server/migrations/providers.py",
+   "symbol": "metric_definitions_set",
+   "lines": "26-33",
+   "role": "MigrationSet that declares table ownership",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+   "symbol": "SessionScopeResolver",
+   "lines": null,
+   "role": "one tenant, only when the session has exactly one program (FEAT-535)",
+   "evidence": [
+    "F019",
+    "F011"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/crew/_tenancy.py",
+   "symbol": "resolve_session_tenant",
+   "lines": null,
+   "role": "second tenant resolver with a different rule",
+   "evidence": [
+    "F019"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py",
+   "symbol": "MetricsToolkit._get_querysource",
+   "lines": "43-73",
+   "role": "calls an internal QuerysourceToolkit directly, bypassing _pre_execute",
+   "evidence": [
+    "F010"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py",
+   "symbol": "PgGraphAdapter.__init__",
+   "lines": "262-283",
+   "role": "private PostgresToolkit used as infrastructure",
+   "evidence": [
+    "F010"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-tools/src/parrot_tools/navigator/toolkit.py",
+   "symbol": "NavigatorToolkit",
+   "lines": "42",
+   "role": "subclass of PostgresToolkit",
+   "evidence": [
+    "F010"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/models.py",
+   "symbol": "SchemaSourceConfig",
+   "lines": null,
+   "role": "dsn_env: credentials by environment-variable name",
+   "evidence": [
+    "F021"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-server/src/parrot/handlers/credentials.py",
+   "symbol": "CredentialsHandler",
+   "lines": "51-60",
+   "role": "per-user session vault, not a shared connection registry",
+   "evidence": [
+    "F009"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-semantic/src/parrot/semantic/governance/pbac.py",
+   "symbol": "PbacGate",
+   "lines": "24-63",
+   "role": "caller of DataPlanePolicyGuard that never reaches its fail-open branch",
+   "evidence": [
+    "F020"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+   "symbol": "SemanticLayerToolkit",
+   "lines": "38-41",
+   "role": "executes compiled SQL through a database toolkit",
+   "evidence": [
+    "F020"
+   ]
+  }
+ ],
+ "constraints": [
+  {
+   "statement": "The permission context reaches `_pre_execute` only on the tool path; in-process callers (`MetricsToolkit._get_querysource`) skip it",
+   "evidence": [
+    "F001",
+    "F010"
+   ],
+   "implication": "the gate must sit where data is reached (`SlugCatalog.get_allowed`/`list`, the SQL gate) and read the caller from a ContextVar"
+  },
+  {
+   "statement": "Toolkit instances are shared across users; `DatabaseAgent.configure` computes router and cache once",
+   "evidence": [
+    "F005",
+    "F022"
+   ],
+   "implication": "a per-caller catalog view cannot be instance state; three closed ledger issues are this same bug class"
+  },
+  {
+   "statement": "navigator-auth denies by default; policies are YAML loaded at startup; its tenant is an integer (org_id, client_id) pair",
+   "evidence": [
+    "F003",
+    "F024",
+    "F016"
+   ],
+   "implication": "tenant/category filtering happens in the catalog before PBAC; clearance is a small fixed policy set, never one policy per entry"
+  },
+  {
+   "statement": "A slug already has one PBAC identity: `source:read` on `query_slug:<tenant|public>:<slug>`",
+   "evidence": [
+    "F017",
+    "F023"
+   ],
+   "implication": "a query_slug entry reuses that resource string; QuerySource's own PBAC is defence in depth only (no-op without a runtime)"
+  },
+  {
+   "statement": "`SQLToolkit.execute_query` and `explain_query` have no table gate; Influx/Elastic/DocumentDB toolkits do not speak SQL",
+   "evidence": [
+    "F004"
+   ],
+   "implication": "sqlglot table validation covers SQL toolkits only; non-SQL backends need a separate rule"
+  },
+  {
+   "statement": "No shared named-connection registry exists; `CredentialsHandler` is per user",
+   "evidence": [
+    "F009",
+    "F021"
+   ],
+   "implication": "decision 8 needs a target: `dsn_env`-style reference or a new registry"
+  },
+  {
+   "statement": "`RequestScope.tenant` is used as write target, read filter and partition key; the single-tenant rule is deliberate (FEAT-535)",
+   "evidence": [
+    "F011",
+    "F019"
+   ],
+   "implication": "add a `tenants` set beside `tenant`; do not change the type of `tenant`"
+  },
+  {
+   "statement": "No registry invalidates caches across gunicorn workers",
+   "evidence": [
+    "F008"
+   ],
+   "implication": "revocations (raising a level, deleting an entry) need a short TTL or a version check per call"
+  },
+  {
+   "statement": "`QuerysourceToolkitConfig` is `extra=forbid`; the mcp-local template ships with write and raw SQL enabled",
+   "evidence": [
+    "F006",
+    "F018"
+   ],
+   "implication": "new fields must be added to the model; the template defaults change with the hard cut"
+  },
+  {
+   "statement": "DatasetManager and `auth/permission.py` changed in the last week (FEAT-949, FEAT-975); nothing is in flight",
+   "evidence": [
+    "F012",
+    "F013",
+    "F014"
+   ],
+   "implication": "the spec must re-read both files; no branch collides"
+  }
+ ],
+ "investigation": null,
+ "enrichment": {
+  "new": [
+   {
+    "item": "`parrot/datacatalog/` (core): `CatalogEntry` model (payload = `DatasourceSpec` + tenant, category, data_type, product, confidentiality, metadata, refreshed_at), `CatalogStore` protocol, in-memory store, `DataCatalog.resolve(caller, grant)`",
+    "if_not_built": "there is no curated list; every dataset stays hand-declared in code (the request's core problem)",
+    "evidence": [
+     "F008",
+     "F007",
+     "F020"
+    ]
+   },
+   {
+    "item": "`CallerScope`: one neutral identity (user, tenant set, active tenant, groups, clearance) built from `PermissionContext`, `RequestScope`, `SystemAccount` or anonymous",
+    "if_not_built": "the three toolkits and the REST handler would each interpret identity differently; session-less callers have no defined clearance",
+    "evidence": [
+     "F001",
+     "F002",
+     "F011"
+    ]
+   },
+   {
+    "item": "`PgDataCatalogStore` + `DataCatalogHandler` (CRUD, DELETE, `POST …/refresh`) + `MigrationSet` in ai-parrot-server",
+    "if_not_built": "administrators cannot manage entries without code or SQL",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "item": "Catalog gate in `SlugCatalog.get_allowed`/`list` (QuerysourceToolkit), reading the caller from a ContextVar",
+    "if_not_built": "QuerysourceToolkit keeps running any slug of its programs with no user check",
+    "evidence": [
+     "F006",
+     "F010",
+     "F018"
+    ]
+   },
+   {
+    "item": "Catalog gate for SQL toolkits: sqlglot table extraction in front of `execute_query`/`explain_query`, filtered `search_schema`/`describe_table`, per-request table set for CRUD",
+    "if_not_built": "the catalog is discovery only; the model can still query any table of the allowed schemas",
+    "evidence": [
+     "F004",
+     "F015"
+    ]
+   },
+   {
+    "item": "DatasetManager adapter: resolve entries for the caller and replay them into the session catalog",
+    "if_not_built": "DatasetManager agents still need datasets typed into their configuration",
+    "evidence": [
+     "F007",
+     "F022"
+    ]
+   },
+   {
+    "item": "Metadata refresh per entry (JSONB snapshot + refreshed_at)",
+    "if_not_built": "entries carry no schema for the agent; the owner asked for a refresh endpoint",
+    "evidence": [
+     "F021",
+     "F007"
+    ]
+   },
+   {
+    "item": "`allow_uncataloged` migration flag and `public`-only clearance for anonymous callers",
+    "if_not_built": "`parrot mcp-local querysource` stops working on the day of the hard cut",
+    "evidence": [
+     "F002",
+     "F018"
+    ]
+   },
+   {
+    "item": "Prerequisite feature: `RequestScope.tenants` (additive set) and one shared tenant resolver",
+    "if_not_built": "a user with several programs gets no tenant and sees nothing",
+    "evidence": [
+     "F011",
+     "F019"
+    ]
+   }
+  ],
+  "modified": [
+   {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py",
+    "symbol": "QuerysourceToolkit",
+    "change": "accept `data_catalog`; stash caller in `_pre_execute`; stop honouring a model-supplied `tenant` unchecked",
+    "evidence": [
+     "F006"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py",
+    "symbol": "TenantGuard",
+    "change": "compose with the catalog decision; `programs=None` no longer means unrestricted",
+    "evidence": [
+     "F018"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/config.py",
+    "symbol": "QuerysourceToolkitConfig",
+    "change": "add `data_catalog`, `allow_uncataloged`",
+    "evidence": [
+     "F006"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/mcp/_toolkit_templates/querysource.yaml",
+    "symbol": "querysource",
+    "change": "safe defaults; declare programs and the migration flag",
+    "evidence": [
+     "F018"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py",
+    "symbol": "SQLToolkit.execute_query",
+    "change": "table gate before execution; same for `explain_query`",
+    "evidence": [
+     "F004"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/postgres.py",
+    "symbol": "PostgresToolkit._resolve_table",
+    "change": "read the per-request allowed table set",
+    "evidence": [
+     "F004"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+    "symbol": "DatasetManager.replay_datasources",
+    "change": "thread tenant and resolve the connection reference before replay",
+    "evidence": [
+     "F007"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+    "symbol": "UserObjectsHandler._register_context_datasources",
+    "change": "build the session catalog from resolved entries",
+    "evidence": [
+     "F007"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py",
+    "symbol": "MetricsToolkit._get_querysource",
+    "change": "pass the caller to the internal toolkit",
+    "evidence": [
+     "F010"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+    "symbol": "SessionScopeResolver",
+    "change": "(prerequisite feature) fill `tenants`",
+    "evidence": [
+     "F019",
+     "F011"
+    ]
+   }
+  ],
+  "untouched": [
+   "`parrot/clients/base.py`",
+   "navigator-auth itself (no new ResourceType, no engine change)",
+   "QuerySource's own PBAC layer and tenant stores",
+   "the schema plane as a discovery store (its `tables` list stays a discovery scope)",
+   "the semantic layer's `GovernancePipeline`",
+   "Deferred: per-entry PBAC policies authored through REST — navigator-auth loads YAML at startup; build only if a DB-backed policy store is adopted",
+   "Deferred: column-level catalog rules — `DatasetPolicyGuard.filter_columns` already exists; add when an entry needs masked columns",
+   "Deferred: cross-worker push invalidation — a short TTL plus version check is enough until revocation latency is measured as a problem",
+   "Deferred: frontend catalog UI"
+  ],
+  "patterns_to_follow": [
+   {
+    "pattern": "Registry shape of FEAT-756: protocol in core, Pg store + BaseView + MigrationSet in server",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "pattern": "ContextVar-scoped caller (`_pctx_var`) and per-request session catalog",
+    "evidence": [
+     "F007",
+     "F022"
+    ]
+   },
+   {
+    "pattern": "`PbacGate`: call the guard without ever reaching its fail-open branch",
+    "evidence": [
+     "F020"
+    ]
+   },
+   {
+    "pattern": "`DatabaseQueryTool._execute`: resolver → authorize → RLS for free SQL",
+    "evidence": [
+     "F015"
+    ]
+   },
+   {
+    "pattern": "`dsn_env`: store a reference to the secret, never the secret",
+    "evidence": [
+     "F021"
+    ]
+   },
+   {
+    "pattern": "Tenant never taken from model-supplied tool arguments (MetricsToolkit)",
+    "evidence": [
+     "F010"
+    ]
+   }
+  ],
+  "integration_risks": [
+   {
+    "risk": "A gate placed only in `_pre_execute` is bypassed by in-process callers",
+    "mitigation": "gate at the data choke points; test with `MetricsToolkit`",
+    "evidence": [
+     "F010",
+     "F006"
+    ]
+   },
+   {
+    "risk": "Per-user view leaks through shared toolkit state or the shared metadata cache",
+    "mitigation": "request-scoped view via ContextVar; cache never decides visibility",
+    "evidence": [
+     "F005",
+     "F022"
+    ]
+   },
+   {
+    "risk": "Hard cut breaks trusted infrastructure (schema plane `PgGraphAdapter`, live producer, `NavigatorToolkit`)",
+    "mitigation": "code-only exemption that stored configuration cannot set (owner decision U5)",
+    "evidence": [
+     "F010",
+     "F021"
+    ]
+   },
+   {
+    "risk": "Raw SQL nodes, external sources and inline pipelines in QuerysourceToolkit reach data without a slug",
+    "mitigation": "deny them under a catalog unless explicitly enabled; never for anonymous callers",
+    "evidence": [
+     "F006",
+     "F018"
+    ]
+   },
+   {
+    "risk": "Stale grants for up to the cache TTL after a revocation",
+    "mitigation": "short TTL + version column check",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "risk": "Global template for a multi-program caller has no single tenant to run with",
+    "mitigation": "owner decision U4",
+    "evidence": [
+     "F019",
+     "F011"
+    ]
+   },
+   {
+    "risk": "Two tenant axes in QuerySource (store schema vs program allowlist) make a global template resolve to different slugs",
+    "mitigation": "entry records the slug's store separately from the catalog tenant",
+    "evidence": [
+     "F018"
+    ]
+   }
+  ],
+  "scope_confidence": "medium"
+ },
+ "confidence_map": [
+  {
+   "id": "C1",
+   "statement": "The permission context already reaches every toolkit `_pre_execute`",
+   "evidence": [
+    "F001"
+   ],
+   "confidence": "high",
+   "reasoning": "read of ToolkitTool._execute"
+  },
+  {
+   "id": "C2",
+   "statement": "QuerysourceToolkit has one choke point for slug reads (`SlugCatalog.get_allowed`/`list`) and ignores the context today",
+   "evidence": [
+    "F006"
+   ],
+   "confidence": "high",
+   "reasoning": "grep of every guard call site"
+  },
+  {
+   "id": "C3",
+   "statement": "SQL toolkits have no table gate on `execute_query`/`explain_query`",
+   "evidence": [
+    "F004"
+   ],
+   "confidence": "high",
+   "reasoning": "direct read"
+  },
+  {
+   "id": "C4",
+   "statement": "`DatasourceSpec` + `replay_datasources` can materialize a catalog entry with no new registration code",
+   "evidence": [
+    "F007"
+   ],
+   "confidence": "high",
+   "reasoning": "read of the replay function and both callers"
+  },
+  {
+   "id": "C5",
+   "statement": "The metric registry is a copyable template needing four changes (explicit tenant on write, tenant set on read, DELETE/refresh, scalar category columns)",
+   "evidence": [
+    "F008"
+   ],
+   "confidence": "high",
+   "reasoning": "read of store, handler, DDL"
+  },
+  {
+   "id": "C6",
+   "statement": "navigator-auth denies by default; dataset visibility comes from a baseline allow policy",
+   "evidence": [
+    "F024",
+    "F016",
+    "F003"
+   ],
+   "confidence": "high",
+   "reasoning": "verified against the installed 0.29.0"
+  },
+  {
+   "id": "C7",
+   "statement": "Tenant and category must be filtered by the catalog, not by PBAC",
+   "evidence": [
+    "F024",
+    "F003"
+   ],
+   "confidence": "high",
+   "reasoning": "PBAC tenant is an integer pair; resources match by name"
+  },
+  {
+   "id": "C8",
+   "statement": "The hard cut in src touches MetricsToolkit, NavigatorToolkit, PgGraphAdapter, the schema live producer and DatabaseAgent",
+   "evidence": [
+    "F010",
+    "F021",
+    "F005"
+   ],
+   "confidence": "medium",
+   "reasoning": "construction sites grepped; NavigatorToolkit and the live producer not read in full"
+  },
+  {
+   "id": "C9",
+   "statement": "A logged-in mcp-local carries one tenant and roles, no programs or groups",
+   "evidence": [
+    "F002"
+   ],
+   "confidence": "medium",
+   "reasoning": "CLI principal builder checked by grep only"
+  },
+  {
+   "id": "C10",
+   "statement": "`RequestScope` can gain a `tenants` set without touching existing consumers",
+   "evidence": [
+    "F011",
+    "F019"
+   ],
+   "confidence": "medium",
+   "reasoning": "consumer list is count-level; one citation failed the probe (core uses MemoryRequestScope, a different type)"
+  },
+  {
+   "id": "C11",
+   "statement": "No shared named-connection registry exists",
+   "evidence": [
+    "F009"
+   ],
+   "confidence": "medium",
+   "reasoning": "two handlers read partially; a registry under another name is not ruled out"
+  },
+  {
+   "id": "C12",
+   "statement": "No in-flight branch, PR or spec collides",
+   "evidence": [
+    "F014",
+    "F012",
+    "F013"
+   ],
+   "confidence": "medium",
+   "reasoning": "spec bodies not searched"
+  },
+  {
+   "id": "C13",
+   "statement": "The semantic layer runs SQL through `DatabaseQueryToolkit`, a third free-SQL surface outside `bots/database`",
+   "evidence": [
+    "F020",
+    "F015"
+   ],
+   "confidence": "medium",
+   "reasoning": "seen by grep; its place in the hard cut is undecided"
+  },
+  {
+   "id": "C14",
+   "statement": "A short TTL is enough for revocation",
+   "evidence": [
+    "F008"
+   ],
+   "confidence": "low",
+   "reasoning": "no measurement; inferred from the absence of any invalidation mechanism"
+  }
+ ],
+ "unknowns": [
+  {
+   "id": "U1",
+   "question": "Does the hard cut also cover `DatabaseQueryToolkit` / `DatabaseQueryTool` (the `dq_*` tools the semantic layer executes through)?",
+   "blocks_claims": [
+    "C13",
+    "C8"
+   ],
+   "plausible_answers": [
+    "yes — same catalog gate in this feature",
+    "yes, but in a follow-up feature",
+    "no — it keeps its FEAT-228 guard"
+   ],
+   "ask_user": true,
+   "user_answer": "si"
+  },
+  {
+   "id": "U2",
+   "question": "Non-SQL database toolkits (InfluxDB, Elastic, DocumentDB): catalogued now or denied until a later feature?",
+   "blocks_claims": [
+    "C3"
+   ],
+   "plausible_answers": [
+    "denied under the hard cut until catalogued in a follow-up",
+    "catalogued now (entry = measurement / index / collection)",
+    "exempt for now"
+   ],
+   "ask_user": true,
+   "user_answer": "correcto, un follow-up feat los cubrirá"
+  },
+  {
+   "id": "U3",
+   "question": "What does an entry's connection reference point to?",
+   "blocks_claims": [
+    "C11"
+   ],
+   "plausible_answers": [
+    "an environment-variable name (the `dsn_env` convention)",
+    "the driver's default connection from navconfig",
+    "a new shared connections table with its own CRUD"
+   ],
+   "ask_user": true,
+   "user_answer": "si, por ahora una variable de entorno"
+  },
+  {
+   "id": "U4",
+   "question": "A caller with several programs runs a global template: which tenant is used?",
+   "blocks_claims": [
+    "C10"
+   ],
+   "plausible_answers": [
+    "the request must name an active tenant; ambiguous = denied",
+    "the entry is offered once per tenant (`epson.sales`, `hisense.sales`)",
+    "the first program"
+   ],
+   "ask_user": true,
+   "user_answer": "acepto la recomendación (un entry por tenant), aunque podríamos tener un atributo \"tenant\" que de no ser nulo, debería entregar solo ese tenant"
+  },
+  {
+   "id": "U5",
+   "question": "Trusted in-process consumers (schema plane adapters, `NavigatorToolkit`): how are they exempted, and does `DatasetManager` also deny without a context once it has a catalog?",
+   "blocks_claims": [
+    "C8"
+   ],
+   "plausible_answers": [
+    "code-only exemption flag; DatasetManager denies when a catalog is attached",
+    "no exemption — they get catalog entries too",
+    "exemption; DatasetManager keeps fail-open"
+   ],
+   "ask_user": true,
+   "user_answer": "la denegación debe ser por defecto, desde código"
+  }
+ ],
+ "recommended_next_command": {
+  "command": "sdd-spec",
+  "rationale": "Localization is high-confidence and the design was already explored with the owner; what remains are five owner decisions (U1–U5), not alternative architectures."
+ },
+ "overall_confidence": "medium",
+ "meta": {
+  "findings_used": [
+   "F001",
+   "F002",
+   "F003",
+   "F004",
+   "F005",
+   "F006",
+   "F007",
+   "F008",
+   "F009",
+   "F010",
+   "F011",
+   "F012",
+   "F013",
+   "F014",
+   "F015",
+   "F016",
+   "F017",
+   "F018",
+   "F019",
+   "F020",
+   "F021",
+   "F022",
+   "F023",
+   "F024"
+  ],
+  "findings_unused": [],
+  "notes": "Reversed prior decisions: FEAT-228 fail-open on missing context (F015), FEAT-558 U4 unrestricted programs (F018), FEAT-535 single-tenant scope for reads (F019). Overlap: FEAT-442 TenantContext (F019). Follow-ups for the spec: DatasetPolicyGuard resource-name prefixing; DatabaseAgent.create_system_prompt table leakage; NavigatorToolkit body."
+ }
+}

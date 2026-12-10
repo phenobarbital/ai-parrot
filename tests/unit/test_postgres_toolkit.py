@@ -9,6 +9,7 @@ Updated in FEAT-118:
 Uses conftest_db.py to load the worktree's source so changes under
 packages/ai-parrot/src/ are visible rather than the installed package.
 """
+
 from __future__ import annotations
 
 import os
@@ -17,6 +18,7 @@ import sys
 # Load worktree source first (must precede any parrot imports)
 sys.path.insert(0, os.path.dirname(__file__))
 from conftest_db import setup_worktree_imports  # noqa: E402
+
 setup_worktree_imports()
 
 import pytest  # noqa: E402
@@ -27,10 +29,10 @@ from pydantic import ValidationError  # noqa: E402
 from parrot.bots.database.toolkits.postgres import PostgresToolkit  # noqa: E402
 from parrot.bots.database.models import TableMetadata  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def make_toolkit(read_only: bool = True, tables=None) -> PostgresToolkit:
     """Construct a PostgresToolkit without triggering real DB connections."""
@@ -50,9 +52,9 @@ def fake_meta() -> TableMetadata:
         table_type="BASE TABLE",
         full_name='"test"."t"',
         columns=[
-            {"name": "id",   "type": "integer", "nullable": False, "default": None},
+            {"name": "id", "type": "integer", "nullable": False, "default": None},
             {"name": "name", "type": "varchar", "nullable": False, "default": None},
-            {"name": "data", "type": "jsonb",   "nullable": True,  "default": "'{}'"},
+            {"name": "data", "type": "jsonb", "nullable": True, "default": "'{}'"},
         ],
         primary_keys=["id"],
     )
@@ -61,6 +63,7 @@ def fake_meta() -> TableMetadata:
 # ---------------------------------------------------------------------------
 # Dialect hooks (pre-existing tests preserved, updated for FEAT-118)
 # ---------------------------------------------------------------------------
+
 
 class TestPostgresToolkit:
     def test_explain_prefix(self):
@@ -101,9 +104,7 @@ class TestPostgresToolkit:
     def test_no_build_sqlalchemy_dsn(self):
         """_build_sqlalchemy_dsn was deleted in FEAT-118."""
         tk = PostgresToolkit(dsn="postgresql://test")
-        assert not hasattr(tk, "_build_sqlalchemy_dsn"), (
-            "_build_sqlalchemy_dsn should be removed in FEAT-118"
-        )
+        assert not hasattr(tk, "_build_sqlalchemy_dsn"), "_build_sqlalchemy_dsn should be removed in FEAT-118"
 
     def test_tool_methods_inherited(self):
         tk = PostgresToolkit(dsn="postgresql://test")
@@ -120,6 +121,7 @@ class TestPostgresToolkit:
 # read_only gating (TASK-743)
 # ---------------------------------------------------------------------------
 
+
 class TestReadOnlyGating:
     def test_read_only_hides_write_tools(self):
         tk = make_toolkit(read_only=True)
@@ -132,8 +134,11 @@ class TestReadOnlyGating:
         tk = make_toolkit(read_only=False)
         names = {t.name for t in tk.get_tools()}
         for tool_name in (
-            "db_insert_row", "db_upsert_row", "db_update_row",
-            "db_delete_row", "db_select_rows",
+            "db_insert_row",
+            "db_upsert_row",
+            "db_update_row",
+            "db_delete_row",
+            "db_select_rows",
         ):
             assert tool_name in names, f"{tool_name!r} should be exposed when read_only=False"
 
@@ -150,14 +155,15 @@ class TestReadOnlyGating:
         assert hasattr(tk, "_prepared_cache") and isinstance(tk._prepared_cache, dict)
         assert hasattr(tk, "_json_cols_cache") and isinstance(tk._json_cols_cache, dict)
         # _in_transaction flag was removed in FEAT-118 (TASK-929)
-        assert not hasattr(tk, "_in_transaction"), (
-            "_in_transaction was removed in FEAT-118; asyncpg handles nesting natively"
-        )
+        assert not hasattr(
+            tk, "_in_transaction"
+        ), "_in_transaction was removed in FEAT-118; asyncpg handles nesting natively"
 
 
 # ---------------------------------------------------------------------------
 # Whitelist rejection
 # ---------------------------------------------------------------------------
+
 
 class TestWhitelistRejection:
     @pytest.mark.asyncio
@@ -193,6 +199,7 @@ class TestWhitelistRejection:
 # Input validation (pydantic)
 # ---------------------------------------------------------------------------
 
+
 class TestInputValidation:
     @pytest.mark.asyncio
     async def test_insert_row_rejects_unknown_field(self, fake_meta):
@@ -213,6 +220,7 @@ class TestInputValidation:
 # ---------------------------------------------------------------------------
 # Template caching
 # ---------------------------------------------------------------------------
+
 
 class TestTemplateCaching:
     @pytest.mark.asyncio
@@ -238,6 +246,7 @@ class TestTemplateCaching:
 # upsert_row
 # ---------------------------------------------------------------------------
 
+
 class TestUpsertRow:
     @pytest.mark.asyncio
     async def test_upsert_defaults_conflict_cols_to_pk(self, fake_meta):
@@ -254,6 +263,7 @@ class TestUpsertRow:
         with patch.object(tk, "_resolve_table", return_value=("test", "t", fake_meta)):
             with patch.object(tk, "_acquire_asyncdb_connection", side_effect=fake_acquire):
                 from parrot.bots.database.toolkits import _crud as crud_module
+
                 with patch.object(crud_module, "_build_upsert_sql", wraps=crud_module._build_upsert_sql) as spy:
                     await tk.upsert_row("test.t", {"id": 1, "name": "X"}, returning=["id"])
                     assert spy.called
@@ -266,7 +276,9 @@ class TestUpsertRow:
     async def test_upsert_no_pk_raises_value_error(self):
         """If table has no PKs and conflict_cols=None, raise ValueError."""
         meta_no_pk = TableMetadata(
-            schema="test", tablename="t", table_type="BASE TABLE",
+            schema="test",
+            tablename="t",
+            table_type="BASE TABLE",
             full_name='"test"."t"',
             columns=[{"name": "name", "type": "varchar", "nullable": False, "default": None}],
             primary_keys=[],
@@ -292,9 +304,7 @@ class TestUpsertRow:
 
         with patch.object(tk, "_resolve_table", return_value=("test", "t", fake_meta)):
             with patch.object(tk, "_acquire_asyncdb_connection", side_effect=fake_acquire):
-                with patch.object(
-                    crud_module, "_build_upsert_sql", wraps=crud_module._build_upsert_sql
-                ) as spy:
+                with patch.object(crud_module, "_build_upsert_sql", wraps=crud_module._build_upsert_sql) as spy:
                     # First call — populates the cache; builder called once.
                     await tk.upsert_row("test.t", {"id": 1, "name": "Alice"}, returning=["id"])
                     assert spy.call_count == 1, "Builder not called on first (miss)"
@@ -303,17 +313,16 @@ class TestUpsertRow:
 
                     # Second call — cache hit; builder must NOT be called again.
                     await tk.upsert_row("test.t", {"id": 2, "name": "Bob"}, returning=["id"])
-                    assert spy.call_count == 1, (
-                        "Builder called twice — cache was not used on second call"
-                    )
-                    assert len(tk._prepared_cache) == cache_size_after_first, (
-                        "Cache grew on the second call — new entry should not have been added"
-                    )
+                    assert spy.call_count == 1, "Builder called twice — cache was not used on second call"
+                    assert (
+                        len(tk._prepared_cache) == cache_size_after_first
+                    ), "Cache grew on the second call — new entry should not have been added"
 
 
 # ---------------------------------------------------------------------------
 # update_row / delete_row: PK-in-WHERE enforcement
 # ---------------------------------------------------------------------------
+
 
 class TestPkInWhereEnforcement:
     @pytest.mark.asyncio
@@ -331,6 +340,7 @@ class TestPkInWhereEnforcement:
         with patch.object(tk, "_resolve_table", return_value=("test", "t", fake_meta)):
             with patch.object(tk, "_acquire_asyncdb_connection", side_effect=fake_acquire):
                 from parrot.security import QueryValidator
+
                 with patch.object(QueryValidator, "validate_sql_ast", return_value={"is_safe": True}) as mock_val:
                     await tk.update_row(
                         "test.t",
@@ -349,8 +359,10 @@ class TestPkInWhereEnforcement:
         tk = make_toolkit(read_only=False)
         with patch.object(tk, "_resolve_table", return_value=("test", "t", fake_meta)):
             from parrot.security import QueryValidator
+
             with patch.object(
-                QueryValidator, "validate_sql_ast",
+                QueryValidator,
+                "validate_sql_ast",
                 return_value={"is_safe": False, "message": "No PK in WHERE"},
             ):
                 with pytest.raises(RuntimeError, match="No PK in WHERE"):
@@ -361,6 +373,7 @@ class TestPkInWhereEnforcement:
 # transaction() — FEAT-118 rewrite (asyncpg native)
 # ---------------------------------------------------------------------------
 
+
 class TestTransaction:
     @pytest.mark.asyncio
     async def test_transaction_yields_raw_conn(self):
@@ -368,14 +381,24 @@ class TestTransaction:
         tk = make_toolkit(read_only=False)
 
         class FakeTx:
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): pass
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
 
         class FakeRaw:
-            def transaction(self): return FakeTx()
-            async def fetch(self, sql, *a): return []
-            async def execute(self, sql, *a): return "ok"
-            async def fetchrow(self, sql, *a): return None
+            def transaction(self):
+                return FakeTx()
+
+            async def fetch(self, sql, *a):
+                return []
+
+            async def execute(self, sql, *a):
+                return "ok"
+
+            async def fetchrow(self, sql, *a):
+                return None
 
         @asynccontextmanager
         async def fake_acquire():
@@ -398,11 +421,15 @@ class TestTransaction:
         tk = make_toolkit(read_only=False)
 
         class FakeTx:
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): pass
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
 
         class FakeRaw:
-            def transaction(self): return FakeTx()
+            def transaction(self):
+                return FakeTx()
 
         @asynccontextmanager
         async def fake_acquire():
@@ -419,11 +446,15 @@ class TestTransaction:
         tk = make_toolkit(read_only=False)
 
         class FakeTx:
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): pass
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
 
         class FakeRaw:
-            def transaction(self): return FakeTx()
+            def transaction(self):
+                return FakeTx()
 
         @asynccontextmanager
         async def fake_acquire():
@@ -442,6 +473,7 @@ class TestTransaction:
 # reload_metadata()
 # ---------------------------------------------------------------------------
 
+
 class TestReloadMetadata:
     @pytest.mark.asyncio
     async def test_reload_clears_prepared_cache(self, fake_meta):
@@ -454,6 +486,7 @@ class TestReloadMetadata:
         tk.cache_partition = None
 
         from parrot.bots.database.toolkits import _crud as crud_module
+
         crud_module._build_pydantic_model.cache_clear()
 
         await tk.reload_metadata("test", "t")
@@ -469,6 +502,7 @@ class TestReloadMetadata:
         tk.cache_partition = None
 
         from parrot.bots.database.toolkits import _crud as crud_module
+
         with patch.object(crud_module._build_pydantic_model, "cache_clear") as mock_clear:
             await tk.reload_metadata("test", "t")
             mock_clear.assert_called_once()
@@ -490,3 +524,19 @@ class TestReloadMetadata:
         assert "t" not in schema_meta_stub.tables
         assert "other_table" in schema_meta_stub.tables
         assert "test.t" not in cache_stub.hot_cache
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)

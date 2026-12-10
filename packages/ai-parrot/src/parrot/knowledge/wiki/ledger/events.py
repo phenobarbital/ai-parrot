@@ -72,6 +72,20 @@ class IssueClosedPayload(BaseModel):
     resolved_by: str | None = None  # e.g. task:TASK-3205
 
 
+class IssueLinkedPayload(BaseModel):
+    """Link a ledger issue to its external tracker ticket (FEAT-986).
+
+    Carries ticket keys only. Never put a URL, a host or a credential here: the event
+    is committed to the shared log.
+    """
+
+    system: Literal["jira"] = "jira"
+    key: str = Field(description="External ticket key, e.g. NAV-1234")
+    parent_key: str | None = Field(default=None, description="Parent (Epic) key")
+    group: str = Field(description="Feature group: FEAT-<NNN> or 'unassigned'")
+    done: bool = Field(default=False, description="True once the ticket was finished in the tracker")
+
+
 class InsightRecordedPayload(BaseModel):
     fact: str
     title: str

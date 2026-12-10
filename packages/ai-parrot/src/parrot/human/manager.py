@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Literal, Optional, Set, Tuple
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from weakref import WeakValueDictionary
 
 from navconfig.logging import logging
 
@@ -36,6 +37,7 @@ from .models import (
     InteractionResult,
     InteractionStatus,
     InteractionType,
+    PromptState,
     Severity,
     TimeoutAction,
 )
@@ -109,6 +111,8 @@ class HumanInteractionManager:
         self._policy_callbacks: Dict[str, TierCallback] = {}
         self._policy_actions: Dict[str, NotifyAction] = {}
         self._callback_tasks: Set[asyncio.Task] = set()
+        # Weakly held per-interaction locks serializing best-effort prompt updates.
+        self._prompt_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------
     # Public registration API
@@ -426,8 +430,122 @@ class HumanInteractionManager:
             ``True`` only when this caller owns the terminal outcome.
         """
         self._detach_current_timer(result.interaction_id)
+        # Build the canonical prompt context before the terminal claim so the
+        # committed snapshot is identical to the winner's channel updates.
+        state = self._prompt_state_for(interaction, result)
+        respondent: Optional[str] = None
+        decided_at: Optional[datetime] = None
+        if state in (PromptState.APPROVED, PromptState.REJECTED, PromptState.COMPLETED):
+            if interaction.consensus_mode == ConsensusMode.FIRST_RESPONSE and result.responses:
+                accepted = result.responses[0]
+                respondent = accepted.metadata.get("respondent_name") or accepted.respondent
+                decided_at = accepted.timestamp
+            else:
+                decided_at = events[-1].occurred_at if events else None
+        prompt_context: Dict[str, Any] = {
+            "state": state.value,
+            "respondent": respondent,
+            "decided_at": decided_at.isoformat() if decided_at is not None else None,
+        }
+        result.action_metadata = {**result.action_metadata, "_prompt": prompt_context}
         journal = await self.get_event_journal()
-        return await journal.commit_terminal(interaction=interaction, result=result, events=events)
+        won = await journal.commit_terminal(interaction=interaction, result=result, events=events)
+        if won:
+            self._spawn(
+                self._update_prompts(
+                    result.interaction_id,
+                    state,
+                    respondent=respondent,
+                    decided_at=decided_at,
+                )
+            )
+        return won
+
+    @staticmethod
+    def _prompt_state_for(interaction: HumanInteraction, result: InteractionResult) -> PromptState:
+        """Map a terminal result to its cosmetic prompt state."""
+        if result.timed_out:
+            # A timed-out default still returns its COMPLETED business result,
+            # but the prompt must show expiry (FEAT-993 AC5).
+            return PromptState.EXPIRED
+        if result.status == InteractionStatus.COMPLETED:
+            if interaction.interaction_type == InteractionType.APPROVAL:
+                if result.consolidated_value is True:
+                    return PromptState.APPROVED
+                if result.consolidated_value is False:
+                    return PromptState.REJECTED
+            return PromptState.COMPLETED
+        if result.status == InteractionStatus.CANCELLED:
+            return PromptState.CANCELLED
+        return PromptState.EXPIRED
+
+    async def _update_prompts(
+        self,
+        interaction_id: str,
+        state: PromptState,
+        *,
+        tier_level: Optional[int] = None,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> None:
+        """Update journaled deliveries best-effort, optionally limited to one tier.
+
+        Passes for one interaction are serialized through a weakly held lock;
+        a nonterminal pass that finds a terminal result already persisted
+        yields to the terminal pass instead of overwriting it.
+        """
+        lock = self._prompt_locks.get(interaction_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._prompt_locks[interaction_id] = lock
+        # Hold a strong local reference through every await so the weakly held
+        # entry cannot vanish mid-pass.
+        async with lock:
+            if not state.is_terminal:
+                try:
+                    if await self.get_result(interaction_id) is not None:
+                        # A terminal result already exists: this stale
+                        # nonterminal pass must not overwrite the terminal card.
+                        return
+                except Exception:
+                    self.logger.exception(
+                        "Failed to recheck terminal state for interaction %s",
+                        interaction_id,
+                    )
+                    return
+            try:
+                records = await self._delivery_records(interaction_id)
+            except Exception:
+                self.logger.exception("Failed to load prompt deliveries for interaction %s", interaction_id)
+                return
+
+            for record in records:
+                if tier_level is not None and record.get("tier_level") != tier_level:
+                    continue
+                channel_name = record.get("channel")
+                channel = self.channels.get(channel_name)
+                if channel is None:
+                    self.logger.warning(
+                        "Cannot update prompt for interaction %s: channel %r is not registered",
+                        interaction_id,
+                        channel_name,
+                    )
+                    continue
+                try:
+                    await channel.update_interaction(
+                        interaction_id,
+                        record["recipient"],
+                        delivery_id=record.get("attempt"),
+                        state=state,
+                        respondent=respondent,
+                        decided_at=decided_at,
+                    )
+                except Exception:
+                    self.logger.exception(
+                        "Failed to update prompt for interaction %s via channel %r",
+                        interaction_id,
+                        channel_name,
+                    )
 
     @staticmethod
     def _response_event_id(response: HumanResponse, event_name: str) -> str:
@@ -1321,27 +1439,42 @@ class HumanInteractionManager:
         self._timeout_tasks[interaction.interaction_id] = timeout_task
 
         # 6. Dispatch to channel (may resolve the future synchronously
-        #    for CLI-style channels)
+        #    for CLI-style channels), then wait for resolution. Shielding the
+        #    future keeps caller cancellation from turning the local waiter
+        #    into a cancelled future before ``cancel_pending`` can resolve it.
         try:
             await self._dispatch_to_channel(interaction, channel)
-        except Exception:
-            timeout_task.cancel()
-            self._pending_futures.pop(interaction.interaction_id, None)
-            self._timeout_tasks.pop(interaction.interaction_id, None)
-            raise
-
-        # 7. Wait for resolution
-        try:
-            result: InteractionResult = await future
-            timeout_task.cancel()
+            result: InteractionResult = await asyncio.shield(future)
             return result
-        except asyncio.CancelledError:
-            timeout_task.cancel()
-            return InteractionResult(
-                interaction_id=interaction.interaction_id,
-                status=InteractionStatus.CANCELLED,
-            )
+        except asyncio.CancelledError as cancellation:
+            if future.cancelled():
+                # ``close()`` dropped the local waiter: nobody cancelled the
+                # request, so it stays pending for suspend/resume.
+                return InteractionResult(
+                    interaction_id=interaction.interaction_id,
+                    status=InteractionStatus.CANCELLED,
+                )
+            if not future.done():
+                # Legacy escalation takes the waiter out of the map; put it
+                # back so the cancellation resolves it instead of rehydrating.
+                self._pending_futures[interaction.interaction_id] = future
+            # A second cancel must not abort the durable commit halfway.
+            commit = asyncio.ensure_future(self.cancel_pending(interaction.interaction_id, reason="caller_cancelled"))
+            while not commit.done():
+                try:
+                    await asyncio.shield(commit)
+                except asyncio.CancelledError:
+                    continue
+            commit.result()
+            stored = await self.get_result(interaction.interaction_id)
+            if stored is None:
+                raise RuntimeError(
+                    f"Caller cancellation completed without a stored result for {interaction.interaction_id}"
+                ) from cancellation
+            return stored
         finally:
+            if not timeout_task.done():
+                timeout_task.cancel()
             self._pending_futures.pop(interaction.interaction_id, None)
             self._timeout_tasks.pop(interaction.interaction_id, None)
 
@@ -1683,8 +1816,13 @@ class HumanInteractionManager:
     # Response ingestion (called by channels)
     # ------------------------------------------------------------------
 
-    async def receive_response(self, response: HumanResponse) -> None:
-        """Record an authenticated submission before classification and consensus."""
+    async def receive_response(self, response: HumanResponse) -> Optional[PromptState]:
+        """Record an authenticated submission and return its prompt verdict.
+
+        Returns:
+            None for ignored submissions; ESCALATED for accepted escalation signals;
+            RECORDED for committed partial consensus; the terminal state for a winner.
+        """
         interaction = await self._load_interaction(response.interaction_id)
         if interaction is None:
             self.logger.debug(
@@ -1764,7 +1902,7 @@ class HumanInteractionManager:
                 actor_id=response.respondent,
                 response=response,
             )
-            return
+            return PromptState.ESCALATED
 
         # Validate response type is compatible
         if not self._validate_response(interaction, response):
@@ -1806,7 +1944,7 @@ class HumanInteractionManager:
                 actor_id=response.respondent,
                 response=response,
             )
-            return
+            return PromptState.ESCALATED
 
         for attempt in range(3):
             if attempt:
@@ -1889,7 +2027,7 @@ class HumanInteractionManager:
                     )
                 except HitlTransitionConflict:
                     continue
-                return
+                return PromptState.RECORDED
 
             result = InteractionResult(
                 interaction_id=interaction.interaction_id,
@@ -1969,6 +2107,7 @@ class HumanInteractionManager:
                     interaction=interaction,
                 )
             self._spawn(self._notify_originator(interaction, self._build_user_decision_message(interaction, approved)))
+        return self._prompt_state_for(interaction, result)
 
     # ------------------------------------------------------------------
     # User-initiated cancellation
@@ -2411,6 +2550,13 @@ class HumanInteractionManager:
                 )
                 return
             interaction = after
+            self._spawn(
+                self._update_prompts(
+                    interaction.interaction_id,
+                    PromptState.ESCALATED,
+                    tier_level=source_level,
+                )
+            )
             await self._emit(
                 "hitl.tier.advanced",
                 HitlTierAdvancedEvent(
@@ -2506,6 +2652,13 @@ class HumanInteractionManager:
             )
             return
         interaction = after
+        self._spawn(
+            self._update_prompts(
+                interaction.interaction_id,
+                PromptState.ESCALATED,
+                tier_level=source_level,
+            )
+        )
 
         timeout_task = self._timeout_tasks.pop(interaction.interaction_id, None)
         if timeout_task and not timeout_task.done() and timeout_task is not asyncio.current_task():
@@ -3035,6 +3188,10 @@ class HumanInteractionManager:
 
         escalated = HumanInteraction(
             interaction_id=str(uuid4()),
+            correlation_id=interaction.correlation_id,
+            source_message_id=interaction.source_message_id,
+            source_message_received_at=interaction.source_message_received_at,
+            session_id=interaction.session_id,
             question=interaction.question,
             context=(
                 f"{interaction.context or ''}\n\n"

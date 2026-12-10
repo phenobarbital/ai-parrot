@@ -11,6 +11,7 @@ Tests the full toolkit lifecycle with mocked database sources:
 
 Part of FEAT-136 — database-toolkit-parity, TASK-936.
 """
+
 from __future__ import annotations
 
 import os
@@ -28,7 +29,6 @@ from parrot.tools.databasequery.base import (
     ValidationResult,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -37,12 +37,14 @@ from parrot.tools.databasequery.base import (
 @pytest.fixture
 def toolkit(tmp_path: Path):
     from parrot.tools.databasequery import DatabaseQueryToolkit
+
     return DatabaseQueryToolkit(output_dir=str(tmp_path))
 
 
 @pytest.fixture
 def toolkit_no_output():
     from parrot.tools.databasequery import DatabaseQueryToolkit
+
     return DatabaseQueryToolkit()
 
 
@@ -56,30 +58,42 @@ def _make_mock_source(
     """Build a mock source with sensible defaults."""
     mock = MagicMock()
     mock.resolve_credentials = AsyncMock(return_value={"host": "localhost"})
-    mock.get_metadata = AsyncMock(return_value=meta or MetadataResult(
-        driver="pg",
-        tables=[TableMeta(name="users", columns=[
-            ColumnMeta(name="id", data_type="integer"),
-            ColumnMeta(name="name", data_type="varchar"),
-        ])]
-    ))
-    mock.query = AsyncMock(return_value=query_result or QueryResult(
-        driver="pg",
-        rows=[{"id": 1, "name": "alice"}, {"id": 2, "name": "bob"}],
-        row_count=2,
-        columns=["id", "name"],
-        execution_time_ms=5.0,
-    ))
-    mock.query_row = AsyncMock(return_value=row_result or RowResult(
-        driver="pg",
-        row={"id": 1, "name": "alice"},
-        found=True,
-        execution_time_ms=2.0,
-    ))
+    mock.get_metadata = AsyncMock(
+        return_value=meta
+        or MetadataResult(
+            driver="pg",
+            tables=[
+                TableMeta(
+                    name="users",
+                    columns=[
+                        ColumnMeta(name="id", data_type="integer"),
+                        ColumnMeta(name="name", data_type="varchar"),
+                    ],
+                )
+            ],
+        )
+    )
+    mock.query = AsyncMock(
+        return_value=query_result
+        or QueryResult(
+            driver="pg",
+            rows=[{"id": 1, "name": "alice"}, {"id": 2, "name": "bob"}],
+            row_count=2,
+            columns=["id", "name"],
+            execution_time_ms=5.0,
+        )
+    )
+    mock.query_row = AsyncMock(
+        return_value=row_result
+        or RowResult(
+            driver="pg",
+            row={"id": 1, "name": "alice"},
+            found=True,
+            execution_time_ms=2.0,
+        )
+    )
     mock.test_connection = AsyncMock(return_value=test_conn)
-    mock.validate_query = AsyncMock(return_value=validate_result or ValidationResult(
-        valid=True, dialect="sql"
-    ))
+    mock.validate_query = AsyncMock(return_value=validate_result or ValidationResult(valid=True, dialect="sql"))
     return mock
 
 
@@ -93,31 +107,35 @@ class TestExports:
 
     def test_add_row_limit_exported(self) -> None:
         from parrot.tools.databasequery import add_row_limit
+
         assert callable(add_row_limit)
 
     def test_add_row_limit_works(self) -> None:
         from parrot.tools.databasequery import add_row_limit
+
         result = add_row_limit("SELECT * FROM t", 100, "pg")
         assert "LIMIT" in result.upper()
 
     def test_database_query_toolkit_importable(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryToolkit
+
         tk = DatabaseQueryToolkit()
         assert tk is not None
 
     def test_database_query_tool_importable(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         assert tool.name == "database_query"
 
     def test_abstract_database_source_importable(self) -> None:
         from parrot.tools.databasequery import AbstractDatabaseSource
+
         assert AbstractDatabaseSource is not None
 
     def test_result_types_importable(self) -> None:
-        from parrot.tools.databasequery import (
-            MetadataResult, QueryResult, RowResult, ValidationResult
-        )
+        from parrot.tools.databasequery import MetadataResult, QueryResult, RowResult, ValidationResult
+
         assert MetadataResult and QueryResult and RowResult and ValidationResult
 
 
@@ -171,6 +189,7 @@ class TestToolkitIntegration:
     async def test_validate_query_no_credentials_param(self, toolkit) -> None:
         """validate_query must not accept credentials."""
         import inspect
+
         sig = inspect.signature(toolkit.validate_query)
         assert "credentials" not in sig.parameters
 
@@ -178,16 +197,14 @@ class TestToolkitIntegration:
 
     @pytest.mark.asyncio
     async def test_get_table_metadata_delegates_correctly(self, toolkit) -> None:
-        meta = MetadataResult(driver="pg", tables=[
-            TableMeta(name="orders", columns=[ColumnMeta(name="id", data_type="int")])
-        ])
+        meta = MetadataResult(
+            driver="pg", tables=[TableMeta(name="orders", columns=[ColumnMeta(name="id", data_type="int")])]
+        )
         mock_source = _make_mock_source(meta=meta)
         with patch.object(toolkit, "get_source", return_value=mock_source):
             result = await toolkit.get_table_metadata("pg", "orders")
 
-        mock_source.get_metadata.assert_awaited_once_with(
-            {"host": "localhost"}, tables=["orders"]
-        )
+        mock_source.get_metadata.assert_awaited_once_with({"host": "localhost"}, tables=["orders"])
         assert isinstance(result, MetadataResult)
         assert result.tables[0].name == "orders"
 
@@ -235,9 +252,7 @@ class TestToolkitIntegration:
     async def test_execute_returns_query_result(self, toolkit) -> None:
         mock_source = _make_mock_source()
         with patch.object(toolkit, "get_source", return_value=mock_source):
-            result = await toolkit.execute_database_query(
-                "pg", "SELECT id, name FROM users"
-            )
+            result = await toolkit.execute_database_query("pg", "SELECT id, name FROM users")
         assert isinstance(result, QueryResult)
         assert result.row_count == 2
 
@@ -287,9 +302,7 @@ class TestToolkitIntegration:
             assert len(meta.tables) > 0
 
             # Step 2: execute query
-            query_result = await toolkit.execute_database_query(
-                "pg", "SELECT id, name FROM users", max_rows=100
-            )
+            query_result = await toolkit.execute_database_query("pg", "SELECT id, name FROM users", max_rows=100)
             assert isinstance(query_result, QueryResult)
             assert query_result.row_count > 0
 
@@ -306,10 +319,7 @@ class TestToolkitIntegration:
 
     @pytest.mark.asyncio
     async def test_post_execute_serializes_query_result(self, toolkit) -> None:
-        qr = QueryResult(
-            driver="pg", rows=[{"id": 1}], row_count=1,
-            columns=["id"], execution_time_ms=1.0
-        )
+        qr = QueryResult(driver="pg", rows=[{"id": 1}], row_count=1, columns=["id"], execution_time_ms=1.0)
         result = await toolkit._post_execute("execute_database_query", qr)
         assert isinstance(result, dict)
         assert result["driver"] == "pg"
@@ -331,29 +341,34 @@ class TestDatabaseQueryToolBackwardCompat:
 
     def test_can_instantiate(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         assert tool.name == "database_query"
 
     def test_has_execute_method(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         assert hasattr(tool, "_execute")
         assert callable(tool._execute)
 
     def test_validate_safety_blocks_ddl(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         result = tool._validate_query_safety("DROP TABLE t", "pg")
         assert result["is_safe"] is False
 
     def test_validate_safety_passes_select(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         result = tool._validate_query_safety("SELECT 1", "pg")
         assert result["is_safe"] is True
 
     def test_get_default_credentials_returns_tuple(self) -> None:
         from parrot.tools.databasequery import DatabaseQueryTool
+
         tool = DatabaseQueryTool()
         with patch("parrot.interfaces.database.get_default_credentials", return_value={"host": "localhost"}):
             creds, dsn = tool._get_default_credentials("pg")
@@ -370,7 +385,25 @@ class TestDatabaseQueryToolBackwardCompat:
 
     def test_no_local_query_validator(self) -> None:
         import parrot.tools.databasequery.tool as mod
+
         # QueryValidator attribute must come from parrot.security
         if hasattr(mod, "QueryValidator"):
             from parrot.security import QueryValidator
+
             assert mod.QueryValidator is QueryValidator
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+
+    original = DatabaseQueryToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseQueryToolkit, "__init__", init)

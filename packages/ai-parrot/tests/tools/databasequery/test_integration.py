@@ -9,8 +9,10 @@ No real database connections are required.
 
 Part of FEAT-105 — databasetoolkit-clash / TASK-738.
 """
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.tools.databasequery import DatabaseQueryToolkit
 from parrot.tools.databasequery.base import (
     ColumnMeta,
@@ -25,7 +27,7 @@ from parrot.tools.databasequery.base import (
 @pytest.fixture
 def toolkit():
     """Fresh DatabaseQueryToolkit instance."""
-    return DatabaseQueryToolkit()
+    return DatabaseQueryToolkit(data_catalog=TRUSTED_INTERNAL)
 
 
 @pytest.fixture
@@ -75,41 +77,33 @@ class TestThreeStepFlow:
 
     @pytest.mark.asyncio
     async def test_validate_valid_sql(self, toolkit):
-        """Step 2: validate_database_query with valid SQL returns valid=True."""
+        """Step 2: validate_query with valid SQL returns valid=True."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgres")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgres"))
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
-                driver="pg", query="SELECT id, name FROM users WHERE id = 1"
-            )
-        assert result["valid"] is True
+            result = await toolkit.validate_query(driver="pg", query="SELECT id, name FROM users WHERE id = 1")
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_validate_invalid_sql_ddl(self, toolkit):
-        """Step 2: validate_database_query with DDL returns valid=False (DDL guard)."""
-        result = await toolkit.validate_database_query(
-            driver="pg", query="DROP TABLE users"
-        )
-        assert result["valid"] is False
-        assert result.get("error") is not None
+        """Step 2: validate_query with DDL returns valid=False (DDL guard)."""
+        result = await toolkit.validate_query(driver="pg", query="DROP TABLE users")
+        assert result.valid is False
+        assert result.error is not None
 
     @pytest.mark.asyncio
     async def test_validate_invalid_syntax(self, toolkit):
-        """Step 2: validate_database_query with bad syntax returns valid=False."""
+        """Step 2: validate_query with bad syntax returns valid=False."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
             mock_source.validate_query = AsyncMock(
                 return_value=ValidationResult(valid=False, error="Parse error", dialect="postgres")
             )
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
-                driver="pg", query="SELECT WHERE"
-            )
-        assert result["valid"] is False
-        assert result["error"] is not None
+            result = await toolkit.validate_query(driver="pg", query="SELECT WHERE")
+        assert result.valid is False
+        assert result.error is not None
 
     @pytest.mark.asyncio
     async def test_metadata_delegates_to_source(self, toolkit, mock_pg_metadata):
@@ -124,9 +118,9 @@ class TestThreeStepFlow:
                 credentials={"dsn": "postgresql://localhost/db"},
             )
 
-        assert result["driver"] == "pg"
-        assert len(result["tables"]) == 1
-        assert result["tables"][0]["name"] == "users"
+        assert result.driver == "pg"
+        assert len(result.tables) == 1
+        assert result.tables[0].name == "users"
         mock_source.get_metadata.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -142,8 +136,8 @@ class TestThreeStepFlow:
                 query="SELECT * FROM users",
             )
 
-        assert result["row_count"] == 1
-        assert result["rows"][0]["name"] == "Alice"
+        assert result.row_count == 1
+        assert result.rows[0]["name"] == "Alice"
         mock_source.query.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -159,8 +153,9 @@ class TestThreeStepFlow:
                 query="SELECT * FROM users WHERE id = 1",
             )
 
-        assert result["found"] is True
-        assert result["row"]["name"] == "Alice"
+        assert result.found is True
+        assert result.row is not None
+        assert result.row["name"] == "Alice"
         mock_source.query_row.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -177,65 +172,57 @@ class TestThreeStepFlow:
                 query="SELECT * FROM users WHERE id = 999",
             )
 
-        assert result["found"] is False
-        assert result["row"] is None
+        assert result.found is False
+        assert result.row is None
 
     @pytest.mark.asyncio
     async def test_mongo_validate_passes(self, toolkit):
-        """MongoDB validate_database_query passes for valid MQL filter."""
+        """MongoDB validate_query passes for valid MQL filter."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="mql")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="mql"))
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="mongo",
                 query='{"status": "active", "age": {"$gt": 18}}',
             )
-        assert result["valid"] is True
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_influx_validate_passes(self, toolkit):
-        """InfluxDB validate_database_query passes for valid Flux query."""
+        """InfluxDB validate_query passes for valid Flux query."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="flux")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="flux"))
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="influx",
                 query='from(bucket: "metrics") |> range(start: -1h)',
             )
-        assert result["valid"] is True
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_elastic_validate_passes(self, toolkit):
-        """Elasticsearch validate_database_query passes for valid JSON DSL."""
+        """Elasticsearch validate_query passes for valid JSON DSL."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="json")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="json"))
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="elastic",
                 query='{"query": {"term": {"status": "published"}}}',
             )
-        assert result["valid"] is True
+        assert result.valid is True
 
     @pytest.mark.asyncio
     async def test_alias_works(self, toolkit):
         """Driver aliases ('postgresql') resolve correctly."""
         with patch.object(toolkit, "get_source") as mock_get_source:
             mock_source = AsyncMock()
-            mock_source.validate_query = AsyncMock(
-                return_value=ValidationResult(valid=True, dialect="postgres")
-            )
+            mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="postgres"))
             mock_get_source.return_value = mock_source
-            result = await toolkit.validate_database_query(
+            result = await toolkit.validate_query(
                 driver="postgresql",
                 query="SELECT 1",
             )
-        assert result["valid"] is True
+        assert result.valid is True

@@ -66,8 +66,9 @@ export async function fetchSource(
 ): Promise<Row[]> {
   const cap = opts.maxFetchRows ?? DEFAULT_MAX_FETCH_ROWS;
   // deriveConditions never emits `limit` (conditions.py:17-37 parity); the lane re-applies request.limit as
-  // querylimit, bounded by the cap (S8/AC17) — the same rule as executor._conditions_for.
-  const body: Record<string, unknown> = { ...conditions, querylimit: Math.min(src.request.limit ?? cap, cap) };
+  // querylimit, bounded by the cap (S8/AC17). Missing, null, and zero select the cap, matching
+  // executor._conditions_for.
+  const body: Record<string, unknown> = { ...conditions, querylimit: Math.min(src.request.limit || cap, cap) };
   if (body.refresh !== true) delete body.refresh;
   let payload: unknown;
   try {
@@ -125,11 +126,19 @@ export class HostEndpointRejected extends Error {
 }
 
 /**
- * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
- * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
- * allow-list, the URL is built with the URL parser, and its origin and exact pathname must equal base + endpoint.
- * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
+ * True when `value` is a usable host allow-list (FEAT-1004): a non-empty array whose every entry passes
+ * `isSafeHostEndpoint`. Anything else — undefined, a string, `[]`, `['/']`, `['reports']`, `['/a/../b']` — is false,
+ * so a host without a usable list is never fetched (fail-closed).
  */
+export function isHostAllowList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => isSafeHostEndpoint(entry));
+}
+
+/** True when `endpoint` equals one of `prefixes` or continues it at a segment boundary (`prefix + '/'`). */
+function endpointAllowed(endpoint: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => endpoint === prefix || endpoint.startsWith(`${prefix}/`));
+}
+
 /** A HeadersInit as a plain record: a `Headers` instance or a pairs array would otherwise spread as `{}`
  * (the request would silently go out unauthenticated). Plain objects keep their key casing. */
 function headerRecord(init: HeadersInit): Record<string, string> {
@@ -144,12 +153,23 @@ function headerRecord(init: HeadersInit): Record<string, string> {
   return init as Record<string, string>;
 }
 
+/**
+ * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
+ * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
+ * allow-list, the host's `allowedPrefixes` must be usable and admit it (FEAT-1004), the URL is built with the
+ * URL parser, and its origin and exact pathname must equal base + endpoint.
+ * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
+ * At most `DEFAULT_MAX_FETCH_ROWS` rows are returned (the first ones), with a warning beyond that.
+ */
 export async function fetchHostSource(
   src: HostDataSource,
   params: Record<string, unknown>,
-  opts: { baseUrl: string; headers: () => HeadersInit; refresh?: boolean },
+  opts: { baseUrl: string; headers: () => HeadersInit; allowedPrefixes: readonly string[]; refresh?: boolean },
 ): Promise<Row[]> {
   if (!isSafeHostEndpoint(src.endpoint)) throw new HostEndpointRejected(src.endpoint);
+  if (!isHostAllowList(opts.allowedPrefixes) || !endpointAllowed(src.endpoint, opts.allowedPrefixes)) {
+    throw new HostEndpointRejected(src.endpoint);
+  }
   let base: URL;
   let url: URL;
   const expected = (basePath: string) => basePath.replace(/\/$/, '') + src.endpoint;
@@ -169,10 +189,19 @@ export async function fetchHostSource(
     headers: { 'Content-Type': 'application/json', ...headerRecord(headers) },
     body: JSON.stringify(opts.refresh ? { params, refresh: true } : { params }),
   });
+  // Defence in depth (FEAT-972 §2 step 3, kept by FEAT-1004): `redirect: 'error'` already refuses a redirect, but a
+  // platform, polyfill or test double that does not honour it must still never have another origin's body read.
   if (res.url && new URL(res.url).origin !== base.origin) throw new HostEndpointRejected(src.endpoint);
   if (res.status === 404) throw new SourceUnavailable(src.name);
   if (res.status === 204) return [];
   if (!res.ok) throw new Error(`host source '${src.name}' request failed (${res.status})`);
   const body = (await res.json()) as { rows?: unknown };
-  return Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
+  const rows = Array.isArray(body?.rows) ? (body.rows as Row[]) : [];
+  if (rows.length > DEFAULT_MAX_FETCH_ROWS) {
+    console.warn(
+      `a2ui linked lane: host source '${src.name}' returned ${rows.length} rows; capped at ${DEFAULT_MAX_FETCH_ROWS}`,
+    );
+    return rows.slice(0, DEFAULT_MAX_FETCH_ROWS);
+  }
+  return rows;
 }

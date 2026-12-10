@@ -21,11 +21,11 @@ session `DatasetManager`, so query slugs added under one context do not leak int
 
 ## Public API
 
-- [`DatasetManagerConfig`](ref:parrot.tools.dataset_manager.config.DatasetManagerConfig) — the `contexts` field, next to `datasources`
-- [`UserObjectsHandler`](ref:parrot.handlers.user_objects.UserObjectsHandler) — builds and stores the per-context session `DatasetManager`
-- [`UnknownDatasetContextError`](ref:parrot.handlers.user_objects.UnknownDatasetContextError) — raised when the agent declares no such context (HTTP 404)
-- [`DatasetContextRequest`](ref:parrot.models.datasets.DatasetContextRequest) — validated body of the `PATCH` dataset-context branch
-- [`ExtraQuerySlug`](ref:parrot.models.datasets.ExtraQuerySlug) — one client-supplied query slug added to the active catalog
+- [`DatasetManagerConfig`](ref:parrot.tools.dataset_manager.config) — the `contexts` field, next to `datasources`
+- [`UserObjectsHandler`](ref:parrot.handlers.user_objects) — builds and stores the per-context session `DatasetManager`
+- [`UnknownDatasetContextError`](ref:parrot.handlers.user_objects) — raised when the agent declares no such context (HTTP 404)
+- [`DatasetContextRequest`](ref:parrot.models.datasets) — validated body of the `PATCH` dataset-context branch
+- [`ExtraQuerySlug`](ref:parrot.models.datasets) — one client-supplied query slug added to the active catalog
 
 ## Configuration & Parameters
 
@@ -236,6 +236,33 @@ curl "http://<host>/api/v1/agents/datasets/sales_agent?dataset_context=verizon"
 
 With `?dataset_context=` the endpoint lists and mutates that context's catalog. Without the parameter it
 uses the active context of the session, if there is one, and otherwise the default catalog.
+
+## Data catalog authorization
+
+`DatasetManagerConfig.data_catalog` is a declarative
+[`CatalogGrant`](ref:parrot.datacatalog.models). When it is configured, the session-owned
+[`DatasetManager`](ref:parrot.tools.dataset_manager.tool) builds its datasets by resolving the
+current caller's catalog view and replaying those descriptors. The normal `datasources` and context profile
+lists do not grant a path around that catalog view.
+
+```yaml
+dataset_manager:
+  data_catalog:
+    categories: [finance]
+    products: [dashboard]
+```
+
+Add the active catalog rows first, then configure this grant. The catalog supplies `connection_env` at
+runtime and never persists the DSN inside a descriptor. A fixed tenant entry shadows a global entry of the
+same name; a caller with several FEAT-989 tenants receives tenant-prefixed names for tenant-bound entries.
+
+This reverses the FEAT-535 assumption that a session has one readable tenant: catalog reads use the caller's
+entire tenant set, while writes still require one tenant. FEAT-989 `RequestScope.tenants` is therefore a
+prerequisite for server and session hydration. A request without a resolvable caller is public-only
+(FEAT-228). A revoked entry stays in an existing session until that session ends. Declared `contexts` are
+not loaded while `data_catalog` is configured. See
+[Data Catalog](data-catalog.md) for the REST workflow, clearance policy, hard-cut migration, and
+`TRUSTED_INTERNAL` restriction.
 
 ## Gotchas
 

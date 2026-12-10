@@ -320,6 +320,7 @@ def experience_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
         return ()
     return (experience_dir,)
 
+
 def load_extra_write_paths(primary: Path) -> tuple[Path, ...]:
     """Read and validate ``[tool.parrot.sdd].sandbox_extra_write_paths`` from the primary checkout.
 
@@ -379,6 +380,7 @@ def load_extra_write_paths(primary: Path) -> tuple[Path, ...]:
         if path not in found:
             found.append(path)
     return tuple(found)
+
 
 def sandbox_extra_write_dirs(root: Path, git_dir: Path | None) -> tuple[Path, ...]:
     """Return the operator-declared extra writable directories for a linked worktree.
@@ -1216,13 +1218,16 @@ def hook_response(payload: dict[str, Any], *, backend: str = "bubblewrap") -> di
         if backend not in BACKENDS:
             raise ValueError(f"Unknown SDD sandbox backend {backend!r}; refusing to run")
         native = _load_native_sandbox() if backend == "claude-native" else None
-        if payload["tool_name"] == "Bash":
+        if payload["tool_name"] in {"Bash", "Monitor"}:
             command = tool_input["command"]
             if not isinstance(command, str) or not command:
                 raise ValueError("Bash command must be a non-empty string")
             if backend == "claude-native" and _is_handwritten_bwrap(command):
                 raise ValueError(NATIVE_BWRAP_DENIAL)
-            if not _is_own_wrapper(command, cwd, tool_input, native, backend):
+            # Preserve the exact executable excluded by the launcher. In particular, never turn
+            # its background invocation into `env bash -c ...`, which would lose the exception.
+            review = native.validate_review_command(command) if native else False
+            if not review and not _is_own_wrapper(command, cwd, tool_input, native, backend):
                 # Preserve timeout/background/description without granting approval
                 # or overriding decisions from other hooks.
                 wrapped = (

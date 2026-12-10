@@ -376,7 +376,11 @@ describe('host sources (FEAT-972)', () => {
     '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json',
   );
   const HOSTS = {
-    reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({ Authorization: 'Bearer h' }) },
+    reportbuilder: {
+      baseUrl: 'https://rb.example/api',
+      headers: () => ({ Authorization: 'Bearer h' }),
+      allowedPrefixes: ['/reports'],
+    },
   };
 
   /** The shared fixture with three tables, one per source, so every key's rows are visible text. */
@@ -396,7 +400,7 @@ describe('host sources (FEAT-972)', () => {
     return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/refresh')) return refresh ? refresh() : new Response('{}');
-      if (url.startsWith('https://rb.example/api/')) {
+      if (url.startsWith('https://rb.example/api/') || url.startsWith('https://rb2.example/api/')) {
         return new Response(JSON.stringify({ rows: [{ region: 'LIVE-EU', amount: 3 }] }));
       }
       return new Response(JSON.stringify([{ program: 'live-prog', day: 'd', visits: 1 }]));
@@ -430,6 +434,75 @@ describe('host sources (FEAT-972)', () => {
     render(A2UISurface, { envelope: envelopeWithSource({ transform: { python: { name: 'x' } } }) });
     await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
     expect(screen.getByTestId('notice-snapshot-sales').textContent).toContain('save the surface');
+  });
+
+  it('hosts supplied after mount recreate the lane', async () => {
+    const spy = hostFetch();
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope() });
+    await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
+    expect(callsTo(spy, 'rb.example')).toHaveLength(0);
+    // Pass ONLY hosts: a new envelope would recreate the lane through `sources` and hide a regression.
+    await rerender({ hosts: HOSTS });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    expect(callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data')).toHaveLength(1);
+  });
+
+  it('replacing hosts points the lane at the new host', async () => {
+    const spy = hostFetch();
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+    const oldHostCalls = callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data').length;
+
+    await rerender({
+      hosts: {
+        reportbuilder: {
+          baseUrl: 'https://rb2.example/api',
+          headers: () => ({}),
+          allowedPrefixes: ['/reports'],
+        },
+      },
+    });
+
+    await waitFor(() =>
+      expect(callsTo(spy, 'https://rb2.example/api/reports/42/sources/sales/data')).toHaveLength(1),
+    );
+    expect(callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data')).toHaveLength(oldHostCalls);
+  });
+
+  it('a late response from the replaced host never overwrites the new rows', async () => {
+    let releaseOld: (res: Response) => void = () => {};
+    const oldResponse = new Promise<Response>((done) => (releaseOld = done));
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('https://rb.example/api/')) return oldResponse;
+      if (url.startsWith('https://rb2.example/api/')) {
+        return new Response(JSON.stringify({ rows: [{ region: 'NEW-HOST', amount: 1 }] }));
+      }
+      return new Response(JSON.stringify([{ program: 'live-prog', day: 'd', visits: 1 }]));
+    });
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(callsTo(spy, 'https://rb.example/api/')).toHaveLength(1));
+
+    await rerender({ hosts: { reportbuilder: { ...HOSTS.reportbuilder, baseUrl: 'https://rb2.example/api' } } });
+    await waitFor(() => expect(screen.getAllByText('NEW-HOST').length).toBeGreaterThan(0));
+
+    releaseOld(new Response(JSON.stringify({ rows: [{ region: 'OLD-HOST', amount: 9 }] })));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryAllByText('OLD-HOST')).toHaveLength(0);
+    expect(screen.getAllByText('NEW-HOST').length).toBeGreaterThan(0);
+  });
+
+  it('removing a host puts its sources back on the saved snapshot', async () => {
+    hostFetch();
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(screen.getAllByText('LIVE-EU').length).toBeGreaterThan(0));
+
+    await rerender({ hosts: {} });
+
+    await waitFor(() => expect(screen.getByTestId('notice-snapshot-sales')).toBeInTheDocument());
+    expect(screen.queryAllByText('LIVE-EU')).toHaveLength(0);
+    // Only host-fed keys are reset: the query-slug source keeps its live rows.
+    await waitFor(() => expect(screen.getAllByText('live-prog').length).toBeGreaterThan(0));
   });
 
   it('server refresh keeps live host rows', async () => {

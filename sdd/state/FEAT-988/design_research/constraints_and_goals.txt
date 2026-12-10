@@ -1,0 +1,29 @@
+
+- **The gate cannot live only in `_pre_execute`.** The context reaches that hook on the tool path, but
+  in-process callers (`MetricsToolkit._get_querysource`) call toolkit methods directly and skip it.
+  *Implication*: the gate sits where data is reached (`SlugCatalog.get_allowed` / `list`, the SQL gate) and
+  reads the caller from a ContextVar. *Evidence*: F001, F010
+- **Toolkit instances are shared across users.** `DatabaseAgent.configure` computes its router and cache
+  once. *Implication*: a per-caller catalog view cannot be instance state, and the shared metadata cache
+  must never decide visibility. Three closed ledger issues are this same class of bug. *Evidence*: F005, F022
+- **navigator-auth denies by default, loads YAML policies at startup, and its tenant is an integer
+  `(org_id, client_id)` pair.** *Implication*: tenant and category are filtered by the catalog before PBAC;
+  clearance is a small fixed policy set, never one policy per entry. Dataset visibility "by default" today
+  comes from a baseline `allow dataset:*` policy, which the catalog must not rely on. *Evidence*: F003, F024, F016
+- **A slug already has one PBAC identity**: `source:read` on `query_slug:<tenant|public>:<slug>`.
+  *Implication*: a `query_slug` entry reuses that resource string. QuerySource's own PBAC is defence in
+  depth only, because it is a no-op in a process with no PBAC runtime. *Evidence*: F017, F023
+- **`SQLToolkit.execute_query` and `explain_query` have no table gate, and the InfluxDB, Elastic and
+  DocumentDB toolkits do not speak SQL.** *Implication*: sqlglot table validation covers the SQL toolkits
+  only. *Evidence*: F004
+- **No shared named-connection registry exists.** *Implication*: an entry references its connection by
+  environment-variable name, the `dsn_env` convention. *Evidence*: F009, F021
+- **`RequestScope.tenant` is a write target, a read filter and a partition key, and the single-tenant rule
+  is deliberate (FEAT-535).** *Implication*: add a `tenants` set beside `tenant`; do not change the type of
+  `tenant`. *Evidence*: F011, F019
+- **No registry invalidates caches across gunicorn workers.** *Implication*: revocations need a short TTL
+  or a version check per call. *Evidence*: F008
+- **`QuerysourceToolkitConfig` is `extra="forbid"`, and the mcp-local template ships with write and raw SQL
+  enabled.** *Implication*: new fields are added to the model, and the template defaults change with the
+  hard cut. *Evidence*: F006, F018
+

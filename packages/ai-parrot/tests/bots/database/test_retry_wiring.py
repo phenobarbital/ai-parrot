@@ -1,4 +1,5 @@
 """Unit tests for toolkit-level retry wiring and agent re-ask loop (FEAT-164)."""
+
 from __future__ import annotations
 
 import logging
@@ -9,10 +10,10 @@ import pytest
 from parrot.bots.database.retries import QueryRetryConfig, RetryContext, SQLRetryHandler
 from parrot.bots.database.toolkits.sql import SQLToolkit
 
-
 # ---------------------------------------------------------------------------
 # Fixture: bare SQLToolkit instance that bypasses DB connection setup
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def fake_postgres_toolkit() -> SQLToolkit:
@@ -42,6 +43,7 @@ def fake_postgres_toolkit() -> SQLToolkit:
 # Tests
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_sqltoolkit_retry_loop_invokes_handler_on_retryable_error(
     fake_postgres_toolkit: SQLToolkit,
@@ -52,9 +54,7 @@ async def test_sqltoolkit_retry_loop_invokes_handler_on_retryable_error(
     fake_postgres_toolkit._run_query = AsyncMock(  # type: ignore[method-assign]
         side_effect=Exception("column does not exist")
     )
-    with patch.object(
-        SQLRetryHandler, "retry_query", new=AsyncMock(return_value=None)
-    ) as mocked:
+    with patch.object(SQLRetryHandler, "retry_query", new=AsyncMock(return_value=None)) as mocked:
         result = await fake_postgres_toolkit.execute_query("SELECT x FROM t")
         assert mocked.await_count >= 1
     assert isinstance(result, RetryContext)
@@ -68,8 +68,24 @@ async def test_sqltoolkit_retry_loop_skips_non_retryable_error(
 ) -> None:
     """A non-retryable error propagates immediately without calling retry_query."""
     fake_postgres_toolkit.retry_config = QueryRetryConfig(max_retries=2)
-    fake_postgres_toolkit._run_query = AsyncMock(  # type: ignore[method-assign]
-        side_effect=ValueError("not retryable")
-    )
+    fake_postgres_toolkit._run_query = AsyncMock(side_effect=ValueError("not retryable"))  # type: ignore[method-assign]
     with pytest.raises(ValueError, match="not retryable"):
         await fake_postgres_toolkit.execute_query("SELECT 1")
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)
+    # Some tests build the toolkit with __new__ and skip __init__.
+    monkeypatch.setattr(DatabaseToolkit, "data_catalog", TRUSTED_INTERNAL, raising=False)

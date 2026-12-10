@@ -24,6 +24,7 @@ from navconfig.logging import logging
 
 # FEAT-153: PBAC agent-access enforcement
 from ..auth.agent_guard import enforce_agent_access, AgentAccessDenied  # noqa: F401
+from ..auth.session_profile import UserdataConfig
 
 # FEAT-598: default data-plane guard wiring (TASK-3805)
 from ..auth.pbac import setup_dataplane_guard
@@ -54,6 +55,7 @@ from ..handlers.datasets import DatasetManagerHandler
 from ..handlers.infographic_recipes import RecipeHandler
 from ..handlers.ui_surfaces import UISurfacesHandler
 from ..handlers.metric_definitions import MetricDefinitionsHandler
+from parrot.handlers.datacatalog import DataCatalogHandler, register_catalog_clearance
 from ..handlers.database import (
     DatabaseDriversHandler,
     DatabaseFormatsHandler,
@@ -810,6 +812,10 @@ class BotManager:
         if not prompt_config:
             return
         builder = getattr(bot, "_prompt_builder", None)
+        # FEAT-999: userdata is independent of layer mutations — normalize it
+        # even when there are no remove/add/customize entries.
+        if "userdata" in prompt_config:
+            bot.userdata_config = UserdataConfig.coerce(prompt_config["userdata"])
         has_prompt_mutations = any(prompt_config.get(key) for key in ("remove", "add", "customize"))
         if builder is None and has_prompt_mutations:
             from ..bots.prompts.presets import get_preset
@@ -2783,6 +2789,11 @@ class BotManager:
         router.add_view("/api/v1/metrics", MetricDefinitionsHandler)
         router.add_view("/api/v1/metrics/schema", MetricDefinitionsHandler)
         router.add_view("/api/v1/metrics/{metric_id}", MetricDefinitionsHandler)
+        # FEAT-988: data catalog administration and refresh routes — /refresh before /{entry_id}.
+        router.add_view("/api/v1/datacatalog", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}/refresh", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}", DataCatalogHandler)
+        self.app.on_startup.append(register_catalog_clearance)
         # Agent knowledge index (PageIndex / GraphIndex) management.
         # Literal action sub-route ({action}: search|ask) MUST be registered
         # before the bare {agent_id} route so aiohttp resolves /search and /ask

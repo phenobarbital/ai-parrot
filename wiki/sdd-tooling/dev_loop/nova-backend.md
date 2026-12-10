@@ -54,6 +54,7 @@ limited to models Bedrock serves over an OpenAI-compatible route:
 | Claude Haiku 4.5 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | selectable for the mechanical seat; requires the per-account Anthropic use-case form |
 | Claude Fable 5 | `us.anthropic.claude-fable-5` | available via `translate()` (`global.` with `BEDROCK_REGION_PREFIX=global`); not a default for any seat |
 | Amazon Ergo 1.0 | `us.amazon.ergo-1.0` | bedrock-runtime route only (not on mantle); no temperature; >= 32,768 output tokens; the `ergo` plain dev seat (FEAT-964) |
+| Kimi K3 | `us.moonshotai.kimi-k3` | bedrock-runtime route only (mantle answers 404); no in-region access, so the `us.` profile is required (the bare id answers 400); the `kimi-k3` strong dev seat |
 
 None of `minimax.minimax-m2.5` / `moonshotai.kimi-k2.5` / `zai.glm-5` have
 a geo or global inference profile — they are never region-prefixed,
@@ -102,8 +103,9 @@ stays on `bedrock-mantle`. Both routes use the `AWS_NOVA_API_KEY` bearer token.
 route always takes its region from `DEV_LOOP_NOVA_MANTLE_REGION`; there is no
 separate runtime setting.
 
-Amazon Ergo 1.0 is the only model on the runtime route today. Two rules apply
-to it: `temperature` is never sent (`FIXED_TEMPERATURE_MODELS`; the service
+Two models are on the runtime route: Amazon Ergo 1.0 and Kimi K3
+(`us.moonshotai.kimi-k3`). Kimi K3 needs no special arguments. Two rules apply
+to Ergo: `temperature` is never sent (`FIXED_TEMPERATURE_MODELS`; the service
 answers HTTP 400 otherwise), and `max_tokens` is raised to at least 32,768
 (`MODEL_MIN_OUTPUT_TOKENS`) because its reasoning is billed as output. AWS advises
 at least 8,192, but in the FEAT-964 comparison 8,192 ran out on Ergo's first edit
@@ -118,7 +120,7 @@ no tool call. With 32,768 it passed 109/109 with clean lint, and the blind judge
 ranked it second of four. That is one task and one repetition: enough to qualify a
 plain seat, not to make it a strong one. Operators with an existing
 `.parrot/mcp-toolkits.yaml` add the seat line by hand. See the
-[comparison report](../../../benchmarks/coder_seat_compare/results/report.md).
+[comparison report](https://github.com/phenobarbital/ai-parrot/blob/2d4e890f3bb0f1f27c1c22a15852485024e8f2d3/benchmarks/coder_seat_compare/results/report.md).
 Its token and cost figures for the `agy` arm are double the real ones (a parsing
 bug, since fixed): the run used 40,018 input and 9,409 output tokens, about $0.13.
 The Converse path (public id `ergo-1.0`) was not verified live: the test account

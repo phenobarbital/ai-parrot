@@ -1,0 +1,475 @@
+{
+ "schema_version": "1.0",
+ "mode_hint": "enrichment",
+ "rationale": "Feature-shaped: a new persisted registry plus a mandatory authorization path for three existing toolkits. Owner decisions are fixed in source.md; research verifies seams, templates and blast radius.",
+ "queries": [
+  {
+   "id": "Q001",
+   "intent": "How AbstractToolkit hands _permission_context to _pre_execute/_post_execute hooks.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/tools/toolkit.py",
+    "lines": "140-210"
+   }
+  },
+  {
+   "id": "Q002",
+   "intent": "PermissionContext / UserSession fields: does it carry programs, groups, tenant?",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/auth/permission.py"
+   }
+  },
+  {
+   "id": "Q003",
+   "intent": "Request-less / system identity: what system_account offers to callers without a session.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/auth/system_account.py"
+   }
+  },
+  {
+   "id": "Q004",
+   "intent": "setup_pbac wiring of DatasetPolicyGuard / DataPlanePolicyGuard and policy directories.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/auth/pbac.py"
+   }
+  },
+  {
+   "id": "Q005",
+   "intent": "SQLToolkit search_schema / execute_query / validate_query: where a catalog gate and SQL table validation would sit.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py"
+   }
+  },
+  {
+   "id": "Q006",
+   "intent": "PostgresToolkit and _crud write paths that bypass execute_query.",
+   "type": "grep",
+   "priority": 1,
+   "params": {
+    "pattern": "async def (execute_query|search_schema|insert|update|delete|upsert|select)\\b",
+    "path": "packages/ai-parrot/src/parrot/bots/database/toolkits"
+   }
+  },
+  {
+   "id": "Q007",
+   "intent": "DatabaseAgent: how toolkits are constructed/configured and whether a per-request context exists.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/bots/database/agent.py",
+    "lines": "150-330"
+   }
+  },
+  {
+   "id": "Q008",
+   "intent": "QuerysourceToolkit: every place the tenant guard is consulted (list/describe/execute/multiquery/linked).",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "get_allowed|assert_allowed|_policy_check|_assert_pipeline_slugs_allowed|guard\\.",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/toolkit.py"
+   }
+  },
+  {
+   "id": "Q009",
+   "intent": "QuerysourceToolkitConfig: the persisted configuration surface a data_catalog field would join.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/config.py"
+   }
+  },
+  {
+   "id": "Q010",
+   "intent": "DatasetManager: policy_guard / dataplane guard / _make_source / tool filtering entry points.",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "policy_guard|dataplane_guard|def _make_source|def get_tools_filtered|def _pre_execute|_policy_hidden",
+    "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py"
+   }
+  },
+  {
+   "id": "Q011",
+   "intent": "Where DatasourceSpec descriptors are replayed into a DatasetManager (agent build and session contexts).",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "DatasourceSpec|def register_datasources|def _replay|contexts\\[",
+    "path": "packages",
+    "glob": "*.py"
+   }
+  },
+  {
+   "id": "Q012",
+   "intent": "QuerySlugSource: tenant, principal and definition parameters.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/sources/query_slug.py",
+    "lines": "40-140"
+   }
+  },
+  {
+   "id": "Q013",
+   "intent": "Metric store protocol + in-memory store: the template for a catalog store.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/metrics/store.py"
+   }
+  },
+  {
+   "id": "Q014",
+   "intent": "MetricView tenant overlay / shadow rule.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/metrics/registry.py"
+   }
+  },
+  {
+   "id": "Q015",
+   "intent": "MetricDefinitionsHandler: REST conventions, scope gates, Pg store and DDL.",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/metric_definitions.py"
+   }
+  },
+  {
+   "id": "Q016",
+   "intent": "Migration provider registration for a new navigator.* table.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/server/migrations/providers.py"
+   }
+  },
+  {
+   "id": "Q017",
+   "intent": "Named connections / credentials: can an entry reference a connection by name?",
+   "type": "read",
+   "priority": 0,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/connections.py"
+   }
+  },
+  {
+   "id": "Q018",
+   "intent": "Credential handler and vault storage for datasource secrets.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/credentials.py",
+    "lines": "1-160"
+   }
+  },
+  {
+   "id": "Q019",
+   "intent": "Hard-cut blast radius: construction sites of the affected toolkits in src.",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "QuerysourceToolkit\\(|PostgresToolkit\\(|SQLToolkit\\(|BigQueryToolkit\\(|class \\w+\\((PostgresToolkit|SQLToolkit|DatabaseToolkit)",
+    "path": "packages",
+    "glob": "*.py"
+   }
+  },
+  {
+   "id": "Q020",
+   "intent": "mcp-local: how a toolkit is built from TOOL_REGISTRY and configured without a session.",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "mcp-local|mcp_local|TOOL_REGISTRY\\[",
+    "path": "packages",
+    "glob": "*.py"
+   }
+  },
+  {
+   "id": "Q021",
+   "intent": "Cross-worker invalidation precedent (redis pub/sub, eventbus) for a cached registry.",
+   "type": "grep",
+   "priority": 1,
+   "params": {
+    "pattern": "pubsub|publish\\(|invalidate_cache|navigator_eventbus",
+    "path": "packages/ai-parrot-server/src/parrot/",
+    "glob": "*.py"
+   }
+  },
+  {
+   "id": "Q022",
+   "intent": "Dataset PBAC call sites in the chat handler (session catalog filtering).",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/user_objects.py",
+    "lines": "1-140"
+   }
+  },
+  {
+   "id": "Q023",
+   "intent": "build_eval_context: what identity attributes reach the policy evaluator.",
+   "type": "read",
+   "priority": 1,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/auth/eval_context.py"
+   }
+  },
+  {
+   "id": "Q024",
+   "intent": "RequestScope.tenant consumers — size of the multi-tenant RequestScope change.",
+   "type": "grep",
+   "priority": 0,
+   "params": {
+    "pattern": "scope\\.tenant|RequestScope\\(|scope_grants\\(",
+    "path": "packages",
+    "glob": "*.py"
+   }
+  },
+  {
+   "id": "Q025",
+   "intent": "DatasetManager recent activity (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/tools/dataset_manager",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q026",
+   "intent": "QuerysourceToolkit recent activity (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot-tools/src/parrot_tools/querysource",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q027",
+   "intent": "DatabaseAgent/toolkits recent activity (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/bots/database",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q028",
+   "intent": "auth guards recent activity (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/auth",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q029",
+   "intent": "RequestScope seam recent activity (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot-server/src/parrot/handlers/scope.py",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q030",
+   "intent": "metric registry history (template) (collisions, in-flight refactors).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": "packages/ai-parrot/src/parrot/metrics",
+    "since": "45.days.ago",
+    "max_results": 20
+   }
+  },
+  {
+   "id": "Q031",
+   "intent": "Unmerged feature branches touching these areas (origin feat-* not in dev).",
+   "type": "git_log",
+   "priority": 2,
+   "params": {
+    "path": ".",
+    "since": "30.days.ago",
+    "max_results": 20,
+    "refs": "origin/feat-*"
+   }
+  },
+  {
+   "id": "Q032",
+   "intent": "FEAT-228 data-plane authorization spec.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "data-plane authorization FEAT-228 driver table source read sensitive drivers",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q033",
+   "intent": "Dataset PBAC spec and its default-allow rule.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "pbac datasetmanager policy dataset:read column read spec",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q034",
+   "intent": "FEAT-598 slug authorization and issue 176ec55ba7c3.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "FEAT-598 querysource tenant slug authorization adapter fail-closed",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q035",
+   "intent": "QuerysourceToolkit design decisions (U4 unrestricted).",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "querysource toolkit refactor proposal tenant guard programs",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q036",
+   "intent": "Why RequestScope has one tenant; multi-program decisions.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "agentstudio tenant visibility multi-program session tenant single program",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q037",
+   "intent": "Other multi-tenant work that the RequestScope change touches.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "saas multi tenant flows proposal tenant resolution",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q038",
+   "intent": "Overlap with FEAT-704 governance.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "semantic layer governance pipeline PBAC result handle",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q039",
+   "intent": "Schema plane as metadata source for table entries.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "schema plane table metadata origin CachePartition warm",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q040",
+   "intent": "Known open issues on the affected files.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "open ledger issues dataset manager querysource database toolkit authorization",
+    "namespace": "local"
+   }
+  },
+  {
+   "id": "Q041",
+   "intent": "QuerySource-side PBAC: enforcement core and slug policies.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "PBAC enforcement slug execute policy evaluation request-optional",
+    "namespace": "querysource"
+   }
+  },
+  {
+   "id": "Q042",
+   "intent": "navigator-auth: evaluator default effect when no policy matches; policy sources (YAML/DB).",
+   "type": "wiki_query",
+   "priority": 0,
+   "params": {
+    "question": "PolicyEvaluator default effect no matching policy load policies storage",
+    "namespace": "navigator-auth"
+   }
+  },
+  {
+   "id": "Q043",
+   "intent": "navigator-auth: ResourceType DATASOURCE / SLUG semantics and tenant (org_id/client_id) scoping.",
+   "type": "wiki_query",
+   "priority": 1,
+   "params": {
+    "question": "ResourceType DATASOURCE SLUG RAW_QUERY tenant org_id client_id policy scope",
+    "namespace": "navigator-auth"
+   }
+  }
+ ],
+ "expected_findings": [
+  "PermissionContext reach into toolkit hooks",
+  "SQL validation seam in SQLToolkit",
+  "QuerySource guard call sites",
+  "DatasourceSpec replay path",
+  "Registry template (metrics): store, handler, DDL, migration",
+  "Named-connection support",
+  "Session-less identity",
+  "Hard-cut blast radius",
+  "RequestScope multi-tenant change size",
+  "navigator-auth default effect and resource naming",
+  "Collisions with in-flight work"
+ ],
+ "meta": {
+  "source_signals": {
+   "named_entities": [
+    "DatasetManager",
+    "QuerysourceToolkit",
+    "DatabaseToolkit",
+    "PBAC",
+    "RequestScope"
+   ],
+   "verbs": [
+    "crear",
+    "filtrar",
+    "gestionar"
+   ],
+   "polarity": "positive"
+  },
+  "estimated_budget_use": {
+   "wiki_queries": 12,
+   "files_read": 24,
+   "grep_calls": 8,
+   "git_calls": 7
+  }
+ }
+}

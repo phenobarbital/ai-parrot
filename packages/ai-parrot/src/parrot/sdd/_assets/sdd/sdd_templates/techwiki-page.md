@@ -12,8 +12,9 @@ summary: <One-line summary>
 ## Public API
 
 > Links to generated reference pages for the key classes and functions.
+> Use `ref:<defining_module>` as the target; keep class and function names in the link label only.
 
-- [`ClassName`](ref:parrot.module.ClassName) — <one-line purpose>
+- [`ClassName`](ref:parrot.module) — <one-line purpose>
 
 ## Configuration & Parameters
 
@@ -34,5 +35,6 @@ summary: <One-line summary>
 ## Related
 
 > Links to related wiki pages and external references.
+> For repository files outside the wiki bundle, use a commit-pinned GitHub URL instead of a relative path.
 
 - [Related Page](../section/related-page.md) — <how it relates>

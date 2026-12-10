@@ -45,6 +45,7 @@ from typing import Any
 
 from aiohttp import web
 from navconfig.logging import logging
+from parrot.handlers.caller_context import with_request_caller
 from parrot.a2a.models import A2UI_MEDIA_TYPE
 from navigator_auth.decorators import is_authenticated, user_session
 from parrot.auth.permission import build_principal_context
@@ -150,6 +151,7 @@ class A2UIHandler(AgentTalk):
         executor = ToolManagerExecutor(agent.tool_manager)
         return A2UIRuntime(executor=executor, surfaces=store, pending=store), store
 
+    @with_request_caller
     async def post(self) -> web.Response:
         """POST /api/v1/agents/{agent_id}/a2ui — dispatch one or more R->A envelopes."""
         raw_body = await self.request.text()

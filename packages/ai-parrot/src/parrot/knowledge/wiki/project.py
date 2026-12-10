@@ -1503,19 +1503,39 @@ def merge_namespaces(
     return merged
 
 
-def resolve_entry_base(origin: str, root: Path) -> Path:
+def resolve_entry_base(origin: str, root: Path, target: str | None = None) -> Path:
     """Directory a namespace entry's relative paths resolve against.
+
+    A repo entry normally resolves against ``root``. Parrot's local state (``.parrot/``) lives only in
+    the primary checkout, so when ``root`` is a linked worktree and a relative ``target`` is missing
+    under it but present under the primary checkout, the primary checkout is the base. That lets a
+    committed ``.parrot/wiki.json`` carry a machine-independent entry such as
+    ``{"store": ".parrot/experience"}``.
 
     Args:
         origin: ``"repo"`` or ``"global"`` (as returned by
             :func:`merge_namespaces`).
         root: The repository root, used for ``"repo"`` entries.
+        target: The entry's path/store/vault value, when the caller has one.
 
     Returns:
-        The repo root for repo entries, :func:`parrot_home` for global
-        ones.
+        The repo root (or the primary checkout, see above) for repo entries, :func:`parrot_home` for
+        global ones.
     """
-    return root if origin == "repo" else parrot_home()
+    if origin != "repo":
+        return parrot_home()
+    if not target:
+        return root
+    try:
+        relative = Path(target).expanduser()
+        if relative.is_absolute() or (root / relative).exists() or not is_linked_worktree(root / ".git"):
+            return root
+        shared_root = find_shared_root(root)
+        if shared_root is not None and shared_root != root and (shared_root / relative).exists():
+            return shared_root
+    except (OSError, RuntimeError):
+        return root
+    return root
 
 
 def resolve_git_common_dir(git_dir: Path) -> Path:

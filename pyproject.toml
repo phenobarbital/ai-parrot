@@ -304,6 +304,8 @@ sandbox = "required"
 # sdd-worker native sandbox: GitHub only through `gh` (api.github.com), never git/SSH to github.com.
 # Read from the PRIMARY checkout only. See wiki/sdd-tooling/dev_loop/claude-native-sandbox.md.
 sandbox_allowed_domains = ["api.github.com"]
+# Only the protected, read-only Codex review wrapper runs outside the worker sandbox.
+sandbox_codex_review = true
 gh_token = true
 # Extra writable directories for the sandbox (native allowWrite + legacy bind). navconfig's rotating file
 # handler logs to /tmp/navigator/log (etc/navigator.ini); without this the `parrot` CLI fails in a worker.

@@ -90,7 +90,6 @@ def test_c11a_kinds_skip_placeholders_and_prose(line: str, kind: str) -> None:
         ("<wt>/artifacts/reviews/r.txt", "worktree-artifact"),
         ("Default target: Project `NAV`, Component `Nav-AI`", "jira-org-default"),
         ("acceptance criteria live in customfield_10021", "jira-org-default"),
-        ("reap it with `/remove-worktree` for the branch", "unshipped-command"),
         ("- `/pr-review` to auto-detect the Jira key", "unshipped-command"),
         ("| `/sdd-insight` | `sdd-insight` |", "unshipped-command"),
         ("| Jira | Jira key | Fetch with `jiratoolkit` |", "nonexistent-cli"),
@@ -118,6 +117,7 @@ def test_scan_text_c29_kinds(line: str, kind: str) -> None:
         ("GET `/health` and `/docs`, files in `/usr/local` and `/etc`", "unshipped-command"),
         ("run `/memory`, `/cost`, `/context`, `/plan`, `/loop` or `/second-opinion`", "unshipped-command"),
         ("the service listens on port 10022", "jira-org-default"),
+        ("reap it with `/remove-worktree` for the branch", "unshipped-command"),
     ],
 )
 def test_c29_kinds_skip_valid_forms(line: str, kind: str) -> None:

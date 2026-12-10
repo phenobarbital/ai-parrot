@@ -1,0 +1,118 @@
+{
+  "feature": "sdd-test-installer-fixes",
+  "feature_id": "FEAT-992",
+  "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08T15:55:42+00:00",
+  "completed_at": "2026-12-08T16:21:32+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "tests/sdd_scripts/test_sdd_installer_ci_job.py",
+          "tests/sdd_scripts/test_command_contracts.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/sdd/test_optional_command_refs.py",
+          "packages/ai-parrot/tests/sdd/test_audit.py",
+          "packages/ai-parrot/tests/sdd/test_agy_agents.py",
+          "packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5719d3d264cc864a3f71f52f562225f4a324908f0b490b13336c053e94b54e1a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6248",
+      "slug": "optional-pr-review-and-shipped-remove-worktree",
+      "title": "Optional /pr-review in shipped assets; audit treats /remove-worktree as shipped",
+      "feature_id": "FEAT-992",
+      "feature": "sdd-test-installer-fixes",
+      "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency; applied from a host session (.claude/agents is on the native worker's denyWrite list). Owns both autopilot and sdd-tojira twins, their four _assets copies, sdd/audit.py, test_audit.py and the new test_optional_command_refs.py, disjoint from every other task's files.",
+      "assigned_to": "agent:sdd-fix:895676cf",
+      "started_at": "2026-12-08T15:56:43+00:00",
+      "completed_at": "2026-12-08T15:58:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6248-optional-pr-review-and-shipped-remove-worktree.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6249",
+      "slug": "installer-test-experts-verbs",
+      "title": "test_sdd_flow_in_foreign_repo resolves parrot sdd experts verbs",
+      "feature_id": "FEAT-992",
+      "feature": "sdd-test-installer-fixes",
+      "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns packages/ai-parrot/tests/sdd/test_installer.py alone and reads experts_cli.py source without editing it.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T16:10:54+00:00",
+      "completed_at": "2026-12-08T16:18:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6249-installer-test-experts-verbs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6250",
+      "slug": "packaged-twin-divergence-check",
+      "title": "check_asset_sync --check compares PACKAGED_ONLY twins",
+      "feature_id": "FEAT-992",
+      "feature": "sdd-test-installer-fixes",
+      "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns scripts/sdd/check_asset_sync.py and tests/sdd_scripts/test_check_asset_sync.py; TASK-6248 only runs the script's unchanged --write path.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T16:10:54+00:00",
+      "completed_at": "2026-12-08T16:18:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6250-packaged-twin-divergence-check.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6251",
+      "slug": "sdd-installer-ci-job",
+      "title": "PR CI job runs the SDD installer contract tests",
+      "feature_id": "FEAT-992",
+      "feature": "sdd-test-installer-fixes",
+      "spec": "sdd/specs/sdd-test-installer-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6249"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6249: the new ci.yml job runs packages/ai-parrot/tests/sdd/test_installer.py, which stays red until TASK-6249 fixes test_sdd_flow_in_foreign_repo.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T16:10:54+00:00",
+      "completed_at": "2026-12-08T16:21:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6251-sdd-installer-ci-job.md",
+      "verification": "verified"
+    }
+  ]
+}

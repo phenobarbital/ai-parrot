@@ -79,6 +79,8 @@ class QuerySlugSource(DataSource):
             for in-process slug PBAC enforcement. Never part of ``cache_key``.
         definition: Optional pre-resolved QuerySource ``LoadedDefinition``,
             forwarded to QS/MultiQS.
+        require_filterable: When True, refuse to run a definition that would ignore
+            ``permanent_filter`` (raw or non-SQL), so a tenant filter is never dropped.
     """
 
     def __init__(
@@ -92,6 +94,7 @@ class QuerySlugSource(DataSource):
         multi_output: Optional[str] = None,
         principal: Optional["QSPrincipal"] = None,
         definition: Optional["LoadedDefinition"] = None,
+        require_filterable: bool = False,
     ) -> None:
         self.slug = slug
         self.prefetch_schema_enabled = prefetch_schema_enabled
@@ -101,12 +104,36 @@ class QuerySlugSource(DataSource):
         self.multi_output = multi_output
         self._principal = principal
         self._definition = definition
+        self.require_filterable = require_filterable
         self.logger = logging.getLogger(__name__)
 
     def _qs_kwargs(self) -> Dict[str, Any]:
         """Keyword-only QS/MultiQS kwargs (tenant/principal/definition); ``None`` values are omitted."""
         kwargs = {"tenant": self.tenant, "principal": self._principal, "definition": self._definition}
         return {k: v for k, v in kwargs.items() if v is not None}
+
+    async def _load_runtime_definition(self) -> Any:
+        """Read the stored definition of this slug from its tenant store."""
+        from querysource.tenants import QueryIdentity
+
+        qs_cls = _get_qs()
+        repo = await qs_cls(slug=self.slug, conditions={}, **self._qs_kwargs()).get_definition_repository()
+        store = repo.registry.resolve(self.tenant)
+        loaded = await repo.get(QueryIdentity(store=store, slug=self.slug))
+        return loaded.runtime
+
+    async def _assert_filterable(self, conditions: Dict[str, Any]) -> None:
+        """Fail closed when the permanent filter would not restrict what ``conditions`` run."""
+        if not self.require_filterable:
+            return
+        from parrot.datacatalog.confine import assert_filters_applied
+        from parrot.datacatalog.models import CatalogAccessDenied
+
+        try:
+            definition = await self._load_runtime_definition()
+        except Exception:  # noqa: BLE001 - an unreadable definition cannot be shown to filter
+            raise CatalogAccessDenied("Query slug denied by data catalog: its definition is unreadable") from None
+        await assert_filters_applied(definition, conditions, self._permanent_filter)
 
     @property
     def has_builtin_cache(self) -> bool:
@@ -154,6 +181,12 @@ class QuerySlugSource(DataSource):
         if self.is_multiquery:
             return {}  # schema comes from the real fetch; a MultiQuery probe is too costly
 
+        from parrot.datacatalog.models import CatalogAccessDenied
+
+        try:
+            await self._assert_filterable({"querylimit": 1, **self._permanent_filter})
+        except CatalogAccessDenied:
+            return {}  # a required placeholder may be missing here; fetch() checks the real request
         try:
             qs_cls = _get_qs()
             if qs_cls is None:
@@ -177,6 +210,9 @@ class QuerySlugSource(DataSource):
             self.logger.debug("prefetch_schema failed for slug '%s': %s", self.slug, e)
             return {}
 
+    #: Set for datasets registered from the data catalog (FEAT-988).
+    catalog_confined: bool = False
+
     async def fetch(self, **params) -> pd.DataFrame:
         """Execute the QuerySource (or MultiQS) and return a DataFrame.
 
@@ -198,6 +234,11 @@ class QuerySlugSource(DataSource):
             RuntimeError: If QS/MultiQS fails or returns no DataFrame.
         """
         force_refresh = params.pop("force_refresh", False)
+        if self.catalog_confined:
+            from parrot.datacatalog.confine import check_model_conditions
+
+            check_model_conditions(params, self._permanent_filter)
+        await self._assert_filterable({**params, **self._permanent_filter})
         if force_refresh:
             params["refresh"] = True
         # Merge: permanent filter overwrites runtime params

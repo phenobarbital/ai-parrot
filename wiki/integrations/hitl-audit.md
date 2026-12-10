@@ -42,11 +42,11 @@ their previous payloads and stay best-effort; they are not audit evidence.
 
 ## Public API
 
-- [HitlLifecycleEvent](ref:parrot.human.events.HitlLifecycleEvent): frozen version-1 evidence; `HitlEventName` lists the 25 topics.
-- [HitlEventJournal](ref:parrot.human.journal.HitlEventJournal): `HitlEventJournal(redis, *, stream="parrot:hitl:events")`, with `append()`, `commit_progress()` and `commit_terminal()`. Errors: `HitlAuditUnavailable`, `HitlTransitionConflict`, and `ValueError` for a reused ID with different content.
-- [PostgresHitlAuditSubscriber](ref:parrot.human.audit.PostgresHitlAuditSubscriber): `PostgresHitlAuditSubscriber(dsn)`, with `initialize()`, `start(redis, *, stream=...)`, `history(*, interaction_id, after_sequence=0, limit=100)` and `close()`.
-- [hitl_message_scope](ref:parrot.human.ingress.hitl_message_scope): async context manager for original-message identity; also `HitlMessageContext` and `current_hitl_message()`.
-- [HumanInteractionManager](ref:parrot.human.manager.HumanInteractionManager): accepts `event_journal=`; `get_event_journal()` returns the journal; `advance_chain(interaction_id, cause="timeout", *, actor_id=None, response=None)`.
+- [HitlLifecycleEvent](ref:parrot.human.events): frozen version-1 evidence; `HitlEventName` lists the 25 topics.
+- [HitlEventJournal](ref:parrot.human.journal): `HitlEventJournal(redis, *, stream="parrot:hitl:events")`, with `append()`, `commit_progress()` and `commit_terminal()`. Errors: `HitlAuditUnavailable`, `HitlTransitionConflict`, and `ValueError` for a reused ID with different content.
+- [PostgresHitlAuditSubscriber](ref:parrot.human.audit): `PostgresHitlAuditSubscriber(dsn)`, with `initialize()`, `start(redis, *, stream=...)`, `history(*, interaction_id, after_sequence=0, limit=100)` and `close()`.
+- [hitl_message_scope](ref:parrot.human.ingress): async context manager for original-message identity; also `HitlMessageContext` and `current_hitl_message()`.
+- [HumanInteractionManager](ref:parrot.human.manager): accepts `event_journal=`; `get_event_journal()` returns the journal; `advance_chain(interaction_id, cause="timeout", *, actor_id=None, response=None)`.
 
 All of these, plus `setup_hitl_policy`, are lazy exports of `parrot.human`. Importing
 them opens no connection and starts no task. `BaseBot.bind_hitl_journal(journal)` binds
@@ -422,6 +422,7 @@ requires `interaction_id`. The "model requires" column is what validation enforc
 | `hitl.response.approved` | accepted individual APPROVAL answer `True` | `value=True` |
 | `hitl.response.rejected` | accepted individual APPROVAL answer `False` | `value=False` |
 | `hitl.response.escalated` | Escalate sentinel or detected escalation intent | `value` |
+| `hitl.response.commented` | a comment attached to an already-recorded decision (FEAT-996 amendment); `details.comment`, `causation_id` = the decision receipt | |
 | `hitl.tier.advanced` | committed cursor change; `details.skipped` marks a skipped tier | `from_level`, `to_level`, `cause` |
 | `hitl.tier.timed_out` | timer fired on a policy tier | `tier_level`, `tier_name` |
 | `hitl.tier.action_before` | committed before a NOTIFY/TICKET action; `details.action_kind`, `details.recipients` | `tier_level`, `tier_name` |
@@ -573,9 +574,11 @@ Sample snapshot of that approval (abridged):
 - **Schema failures differ by layer.** A payload that fails `HitlLifecycleEvent`
   validation, or disagrees with its envelope, raises and stays pending forever
   (`max_deliveries=None`). An envelope the transport cannot decode, including an
-  unsupported envelope `schema_version`, is logged and **acknowledged**: it is skipped by
-  that group although it remains in the stream. Alert on those logs, upgrade consumers
-  before producers, and replay after fixing. Restrict stream writers to the application.
+  unsupported envelope `schema_version`, also **stays pending** in the `hitl-audit`
+  group: it is logged, never acknowledged or dedup-marked, and reclaimed again until a
+  consumer can decode it. This applies to the audit subscriber only, not to your own
+  consumer groups. Nothing moves it to a dead-letter queue: upgrade the consumer, or
+  have an operator inspect it and `XACK` it. Restrict stream writers to the application.
 - The transport's dedup keys live 24 h. Replaying within that time needs a new dedup
   prefix.
 
@@ -604,7 +607,26 @@ Sample snapshot of that approval (abridged):
   the context. A different value for the first three, or for `session_id` when the scope has
   one, raises `ValueError`. A tool or nested agent keeps its own `source_agent`.
 - The legacy non-policy `TimeoutAction.ESCALATE` path creates a child interaction with a
-  new ID; outside a scope it also gets its own correlation ID.
+  new ID and its own deliveries. It copies the parent's `correlation_id`,
+  `source_message_id`, `source_message_received_at` and `session_id`.
+
+### Caller cancellation
+
+- Cancelling a task blocked in `request_human_input` records
+  `hitl.interaction.cancelled` with `cause="caller_cancelled"` before the call returns
+  `CANCELLED`. If another terminal result won first, the caller gets that result. If the
+  journal write fails, the error propagates.
+- `HumanInteractionManager.close()` is not a cancellation: blocked callers get
+  `CANCELLED`, nothing is recorded and the interaction stays pending.
+
+### Channel behaviour when a receipt cannot be recorded
+
+- Teams and Telegram ask the person to retry, keep tokens, cards and pending state, and
+  re-raise `HitlAuditUnavailable`. The Teams text is the `reply_retry` key; the Telegram
+  text is fixed. A Telegram Cancel button or `/cancel` that cannot be recorded behaves
+  the same way: nothing is shown as cancelled.
+- Telegram drops its in-memory delivery mapping on a terminal update, on cancellation and
+  on `close()`. The durable delivery keys in Redis are kept.
 
 ### Current limitations of the implementation
 

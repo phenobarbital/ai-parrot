@@ -1,0 +1,79 @@
+{
+  "employees": [
+    {
+      "employee_id": "E001",
+      "name": "Ana Demo",
+      "department": "Finance"
+    },
+    {
+      "employee_id": "E002",
+      "name": "Bruno Demo",
+      "department": "People"
+    },
+    {
+      "employee_id": "E003",
+      "name": "Carla Demo",
+      "department": "Operations"
+    }
+  ],
+  "contracts": [
+    {
+      "record_id": "C001",
+      "employee_id": "E001",
+      "start_date": "2025-01-01",
+      "end_date": "2026-12-31",
+      "kind": "demo"
+    },
+    {
+      "record_id": "C002",
+      "employee_id": "E002",
+      "start_date": "2026-01-01",
+      "end_date": "2026-12-31",
+      "kind": "demo"
+    }
+  ],
+  "time_entries": [
+    {
+      "record_id": "T001",
+      "employee_id": "E001",
+      "date": "2026-01-15",
+      "hours": "8.00"
+    },
+    {
+      "record_id": "T002",
+      "employee_id": "E002",
+      "date": "2026-01-31",
+      "hours": "7.50"
+    }
+  ],
+  "leave_balances": [
+    {
+      "record_id": "L001",
+      "employee_id": "E001",
+      "date": "2026-01-31",
+      "days": "12.00"
+    },
+    {
+      "record_id": "L002",
+      "employee_id": "E002",
+      "date": "2026-01-31",
+      "days": "8.00"
+    }
+  ],
+  "absences": [
+    {
+      "record_id": "A001",
+      "employee_id": "E001",
+      "start_date": "2026-01-20",
+      "end_date": "2026-01-21",
+      "kind": "leave"
+    },
+    {
+      "record_id": "A002",
+      "employee_id": "E002",
+      "start_date": "2026-02-01",
+      "end_date": "2026-02-01",
+      "kind": "leave"
+    }
+  ]
+}

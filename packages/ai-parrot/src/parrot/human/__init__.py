@@ -25,11 +25,14 @@ _LAZY_EXPORTS: dict[str, str] = {
     "WaitStrategy": ".models",
     "InteractionType": ".models",
     "InteractionStatus": ".models",
+    "PromptState": ".models",
     "TimeoutAction": ".models",
     "ConsensusMode": ".models",
     "ChoiceOption": ".models",
     "HumanInteraction": ".models",
     "HumanResponse": ".models",
+    "HitlCommentRequired": ".models",
+    "comment_requirement": ".models",
     "InteractionResult": ".models",
     "Severity": ".models",
     "BusinessHours": ".models",
@@ -44,6 +47,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "EscalationPolicy": ".models",
     "EscalationActionType": ".models",
     "HitlTierEvent": ".events",
+    "ResponseComment": ".events",
     "TierCallback": ".events",
     "HumanDecisionNode": ".node",
     "TelegramHumanChannel": ".channels.telegram",
@@ -81,6 +85,7 @@ if TYPE_CHECKING:
         WaitStrategy,
         InteractionType,
         InteractionStatus,
+        PromptState,
         TimeoutAction,
         ConsensusMode,
         ChoiceOption,
@@ -98,6 +103,8 @@ if TYPE_CHECKING:
     from .bootstrap import setup_hitl_policy
     from .models import EscalationActionType, EscalationPolicy, EscalationTier
     from .events import HitlTierEvent, TierCallback
+    from .events import ResponseComment
+    from .models import HitlCommentRequired, comment_requirement
     from .node import HumanDecisionNode
     from .channels.telegram import TelegramHumanChannel
     from parrot.human.channels.teams import TeamsHumanChannel  # FEAT-205 — lazy export
@@ -130,6 +137,7 @@ __all__ = [
     "WaitStrategy",
     "InteractionType",
     "InteractionStatus",
+    "PromptState",
     "TimeoutAction",
     "ConsensusMode",
     "ChoiceOption",
@@ -158,6 +166,9 @@ __all__ = [
     "EscalationPolicy",
     "EscalationActionType",
     "HitlTierEvent",
+    "ResponseComment",
+    "HitlCommentRequired",
+    "comment_requirement",
     "TierCallback",
     "HitlLifecycleEvent",
     "HitlEventName",

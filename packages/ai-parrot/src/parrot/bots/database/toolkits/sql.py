@@ -16,6 +16,9 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import sqlglot
+from sqlglot import exp
+
 from ..cache import CachePartition
 from ..models import (
     Completeness,
@@ -24,6 +27,8 @@ from ..models import (
 )
 from ..retries import QueryRetryConfig, RetryContext, SQLRetryHandler
 from .base import DatabaseToolkit
+from parrot.utils.sql_cte import is_cte_reference
+from parrot.datacatalog.models import CatalogAccessDenied
 from parrot.tools.sql_dialects import _SQLGLOT_DIALECT_MAP  # noqa: F401 — re-exported for legacy importers
 
 # Matches leading SQL/PL-pgSQL comments and whitespace so we can identify the
@@ -41,6 +46,9 @@ _CTE_DML_RE = re.compile(
     r"\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke)\b",
     re.IGNORECASE,
 )
+
+# Widest search used to find catalog-visible tables behind hidden ones.
+_SEARCH_FETCH_CEILING = 5000
 
 
 class SQLToolkit(DatabaseToolkit):
@@ -91,6 +99,88 @@ class SQLToolkit(DatabaseToolkit):
         self._inflight_lock: asyncio.Lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
+    # Data catalog SQL & discovery helpers
+    # ------------------------------------------------------------------
+
+    def _catalog_dialect(self) -> str:
+        """Return the sqlglot dialect for this toolkit's ``database_type``."""
+        db_type = (getattr(self, "database_type", None) or "").strip().lower()
+        dialect = _SQLGLOT_DIALECT_MAP.get(db_type)
+        if dialect is not None:
+            return dialect
+        if db_type == "pg":
+            return "postgres"
+        if db_type == "bq":
+            return "bigquery"
+        raise CatalogAccessDenied(f"SQL denied by data catalog: unsupported SQL dialect for {db_type!r}")
+
+    def _qualify_unqualified_tables(self, sql: str, dialect: str) -> str:
+        """Qualify unqualified physical tables with ``self.primary_schema`` without touching CTEs."""
+        primary_schema = getattr(self, "primary_schema", None)
+        if not primary_schema:
+            return sql
+        statement = sql.strip()
+        if statement.endswith(";"):
+            statement = statement[:-1].rstrip()
+        if not statement or ";" in statement:
+            return sql
+        try:
+            statements = [stmt for stmt in sqlglot.parse(statement, dialect=dialect) if stmt is not None]
+        except Exception:  # noqa: BLE001 - authorize_sql reports canonical parse denial
+            return sql
+        if len(statements) != 1:
+            return sql
+        tree = statements[0]
+        changed = False
+        for table in tree.find_all(exp.Table):
+            if not isinstance(table.this, exp.Identifier):
+                continue
+            if table.db or table.catalog:
+                continue
+            if is_cte_reference(table, dialect):
+                continue
+            table.set("db", exp.to_identifier(primary_schema))
+            changed = True
+        return tree.sql(dialect=dialect) if changed else sql
+
+    async def _allowed_catalog_tables(self) -> Optional[set[str]]:
+        """Return visible ``schema.table`` keys for this connection, or ``None`` when trusted.
+
+        Keys are lower case and callers compare real object names exactly: a quoted mixed-case
+        relation such as ``public."Orders"`` is a different table and is never matched.
+        """
+        view = await self._catalog_view()
+        if view is None:
+            return None
+        return set(
+            view.tables(
+                driver=self._get_asyncdb_driver(),
+                connection_env=getattr(self, "catalog_connection", None),
+            ).keys()
+        )
+
+    async def _gate_sql(self, sql: str) -> str:
+        """Authorize physical tables using this toolkit's driver, schema, dialect and connection.
+
+        Returns ``sql`` unchanged when trusted. Otherwise qualifies unqualified
+        physical tables with ``primary_schema`` and delegates to
+        ``view.authorize_sql(...)`` with this toolkit's driver, dialect, and
+        ``catalog_connection``.
+        """
+        view = await self._catalog_view()
+        if view is None:
+            return sql
+        driver = self._get_asyncdb_driver()
+        dialect = self._catalog_dialect()
+        qualified_sql = self._qualify_unqualified_tables(sql, dialect)
+        return view.authorize_sql(
+            qualified_sql,
+            driver=driver,
+            dialect=dialect,
+            connection_env=getattr(self, "catalog_connection", None),
+        )
+
+    # ------------------------------------------------------------------
     # LLM-callable tool methods
     # ------------------------------------------------------------------
 
@@ -104,8 +194,10 @@ class SQLToolkit(DatabaseToolkit):
 
         Searches identifiers (table/column/comment names), not data values.
         Merges cache and live DB results, deduplicates by (schema, tablename)
-        preferring the higher-completeness entry on collision, and returns
-        results sorted by relevance score descending.
+        preferring the higher-completeness entry on collision, filters results
+        against the caller's data catalog view after lookup without storing
+        caller-specific metadata, and returns results sorted by relevance score
+        descending.
 
         Args:
             search_term: Keyword or pattern to match.
@@ -113,8 +205,16 @@ class SQLToolkit(DatabaseToolkit):
             limit: Maximum results.
 
         Returns:
-            Matching ``TableMetadata`` list, sorted by relevance descending.
+            Matching ``TableMetadata`` list within the caller's catalog view,
+            sorted by relevance descending.
+
+        Raises:
+            CatalogAccessDenied: If no data catalog is configured.
         """
+        allowed_tables = await self._allowed_catalog_tables()
+        if allowed_tables is not None and not allowed_tables:
+            return []
+
         # Auto-detect "schema table" pattern when schema_name is not explicit.
         # If the first word of search_term matches a known allowed schema,
         # scope the search to that schema and use the remainder as the term.
@@ -133,23 +233,35 @@ class SQLToolkit(DatabaseToolkit):
 
         target_schemas = [schema_name] if schema_name else self.allowed_schemas
 
-        cache_hits: List[TableMetadata] = []
-        if self.cache_partition is not None:
-            cache_hits = await self.cache_partition.search(
-                target_schemas,
-                search_term,
-                completeness_min=Completeness.NAME_ONLY,
-                limit=limit,
-            )
+        # Under a catalog the search limit applies before the visibility filter, so widen the
+        # search until enough visible tables are found or the sources have no more to give.
+        fetch_limit = limit
+        while True:
+            cache_hits: List[TableMetadata] = []
+            if self.cache_partition is not None:
+                cache_hits = await self.cache_partition.search(
+                    target_schemas,
+                    search_term,
+                    completeness_min=Completeness.NAME_ONLY,
+                    limit=fetch_limit,
+                )
 
-        db_hits = await self._search_in_database(search_term, schema_name, limit)
+            db_hits = await self._search_in_database(search_term, schema_name, fetch_limit)
 
-        # Merge, preferring higher completeness on (schema, tablename) collision
-        merged: Dict[Tuple[str, str], TableMetadata] = {}
-        for m in (*cache_hits, *db_hits):
-            key = (m.schema, m.tablename)
-            if key not in merged or m.completeness > merged[key].completeness:
-                merged[key] = m
+            # Merge, preferring higher completeness on (schema, tablename) collision
+            merged: Dict[Tuple[str, str], TableMetadata] = {}
+            for m in (*cache_hits, *db_hits):
+                key = (m.schema, m.tablename)
+                if key not in merged or m.completeness > merged[key].completeness:
+                    merged[key] = m
+
+            if allowed_tables is None:
+                break
+            merged = {key: meta for key, meta in merged.items() if f"{meta.schema}.{meta.tablename}" in allowed_tables}
+            exhausted = len(cache_hits) < fetch_limit and len(db_hits) < fetch_limit
+            if len(merged) >= limit or exhausted or fetch_limit >= _SEARCH_FETCH_CEILING:
+                break
+            fetch_limit = min(max(fetch_limit, 1) * 10, _SEARCH_FETCH_CEILING)
 
         if not merged:
             return []
@@ -174,11 +286,12 @@ class SQLToolkit(DatabaseToolkit):
         schema: str,
         table: str,
     ) -> Optional[TableMetadata]:
-        """Return full-completeness metadata for *schema.table*.
+        """Return full-completeness metadata for *schema.table* if visible in the catalog.
 
-        Checks the cache first. If the cached entry does not satisfy
-        ``Completeness.FULL``, introspects the table via the DB and stores
-        the result in the cache.
+        Checks the caller's data catalog view before exposing metadata; tables
+        outside the view return ``None`` without leaking cached entries or
+        introspecting the database. For visible tables, checks the shared
+        caller-independent cache first and falls back to DB introspection.
 
         Args:
             schema: Schema name.
@@ -186,8 +299,18 @@ class SQLToolkit(DatabaseToolkit):
 
         Returns:
             ``TableMetadata`` with ``completeness == FULL``, or ``None``
-            if the table does not exist.
+            if the table does not exist or is outside the caller's catalog view.
+
+        Raises:
+            CatalogAccessDenied: If no data catalog is configured.
         """
+        allowed_tables = await self._allowed_catalog_tables()
+        if allowed_tables is not None:
+            norm_schema = schema.strip().strip('"')
+            norm_table = table.strip().strip('"')
+            if f"{norm_schema}.{norm_table}" not in allowed_tables:
+                return None
+
         if self.cache_partition is not None:
             cached = await self.cache_partition.get(
                 schema,
@@ -195,11 +318,15 @@ class SQLToolkit(DatabaseToolkit):
                 required=Completeness.FULL,
             )
             if cached is not None:
+                if allowed_tables is not None and f"{cached.schema}.{cached.tablename}" not in allowed_tables:
+                    return None
                 return cached
 
         meta = await self._introspect_table_full(schema, table)
         if meta is not None and self.cache_partition is not None:
             await self.cache_partition.store_table_metadata(meta)
+        if meta is not None and allowed_tables is not None and f"{meta.schema}.{meta.tablename}" not in allowed_tables:
+            return None
         return meta
 
     async def generate_query(
@@ -210,10 +337,12 @@ class SQLToolkit(DatabaseToolkit):
     ) -> str:
         """Prepare a SQL skeleton and schema context for SQL generation.
 
-        Ensures every referenced table has FULL completeness metadata before
-        building the context so the LLM never sees ``columns: []`` stubs.
-        Accepts entries as ``"schema.table"`` or bare ``"table"`` names;
-        bare names are resolved across ``allowed_schemas``.
+        Ensures every referenced table is within the caller's data catalog view
+        and has FULL completeness metadata before building the context so the
+        LLM never sees ``columns: []`` stubs or hidden tables. Accepts entries
+        as ``"schema.table"`` or bare ``"table"`` names; bare names are
+        resolved across ``allowed_schemas``. Foreign-key join paths are also
+        filtered to visible catalog tables.
 
         Args:
             natural_language: User's question in plain English.
@@ -224,7 +353,11 @@ class SQLToolkit(DatabaseToolkit):
 
         Returns:
             Skeleton SQL string plus per-table YAML metadata context.
+
+        Raises:
+            CatalogAccessDenied: If no data catalog is configured.
         """
+        allowed_tables = await self._allowed_catalog_tables()
         resolved: List[TableMetadata] = []
 
         if target_tables:
@@ -246,6 +379,9 @@ class SQLToolkit(DatabaseToolkit):
                 full = await self.describe_table(meta.schema, meta.tablename)
                 if full is not None:
                     resolved.append(full)
+
+        if allowed_tables is not None:
+            resolved = [meta for meta in resolved if f"{meta.schema}.{meta.tablename}" in allowed_tables]
 
         if not resolved:
             return (
@@ -281,6 +417,8 @@ class SQLToolkit(DatabaseToolkit):
                     ref_column = fk.get("ref_column")
                     if not (column and ref_schema and ref_table and ref_column):
                         continue
+                    if allowed_tables is not None and f"{ref_schema}.{ref_table}" not in allowed_tables:
+                        continue
                     join_path_lines.append(
                         f"JOIN PATHS: {meta.schema}.{meta.tablename}.{column} -> "
                         f"{ref_schema}.{ref_table}.{ref_column}"
@@ -302,10 +440,12 @@ class SQLToolkit(DatabaseToolkit):
     ) -> Union[QueryExecutionResponse, RetryContext]:
         """Execute a SQL query and return results or a retry context.
 
-        Applies the configured safety policy first.  When ``retry_config`` is
-        set and the query fails with a retryable error, returns a
-        ``RetryContext`` instead of ``QueryExecutionResponse`` so that
-        ``DatabaseAgent.ask()`` can re-ask the LLM with error context.
+        Authorizes referenced physical tables against the data catalog first
+        (returning ``QueryExecutionResponse(success=False)`` on denial), then
+        applies the configured safety policy. When ``retry_config`` is set and
+        the query fails with a retryable error, returns a ``RetryContext``
+        instead of ``QueryExecutionResponse`` so that ``DatabaseAgent.ask()``
+        can re-ask the LLM with error context.
 
         Non-retryable exceptions are re-raised when ``retry_config`` is set,
         and wrapped in ``QueryExecutionResponse(success=False)`` otherwise
@@ -317,13 +457,25 @@ class SQLToolkit(DatabaseToolkit):
             timeout: Query timeout in seconds.
 
         Returns:
-            ``QueryExecutionResponse`` on success or when retrying is not
-            configured; ``RetryContext`` when a retryable error occurs and
-            ``retry_config`` is set.
+            ``QueryExecutionResponse`` on success, catalog/safety denial, or
+            when retrying is not configured; ``RetryContext`` when a retryable
+            error occurs and ``retry_config`` is set.
 
         Raises:
             Exception: For non-retryable errors when ``retry_config`` is set.
         """
+        try:
+            query = await self._gate_sql(query)
+        except CatalogAccessDenied as exc:
+            self.logger.warning("Query rejected by data catalog: %s", exc)
+            return QueryExecutionResponse(
+                success=False,
+                row_count=0,
+                execution_time_ms=0.0,
+                schema_used=self.primary_schema,
+                error_message=str(exc),
+            )
+
         safety_error = self._check_query_safety(query)
         if safety_error is not None:
             self.logger.warning("Query rejected by safety policy: %s", safety_error)
@@ -384,19 +536,26 @@ class SQLToolkit(DatabaseToolkit):
     async def explain_query(self, query: str) -> str:
         """Run EXPLAIN ANALYZE on the given query and return the execution plan.
 
-        Always safe to call: for read-only queries (SELECT, WITH, …) the tool
-        runs ``EXPLAIN ANALYZE`` and returns the full execution plan including
-        actual rows and timing.  For non-read-only statements the tool
-        automatically downgrades to ``EXPLAIN`` (planner-only, no execution)
-        so data is never mutated.  Callers do not need to check read-only
-        status before invoking this tool.
+        Authorizes referenced physical tables against the data catalog first
+        (returning ``"EXPLAIN failed: ..."`` on denial). For authorized
+        read-only queries (SELECT, WITH, …) the tool runs ``EXPLAIN ANALYZE``
+        and returns the full execution plan including actual rows and timing.
+        For non-read-only statements (when trusted) the tool automatically
+        downgrades to ``EXPLAIN`` (planner-only, no execution) so data is never
+        mutated.
 
         Args:
             query: SQL query to explain.
 
         Returns:
-            Execution plan text.
+            Execution plan text, or an ``"EXPLAIN failed: ..."`` error string.
         """
+        try:
+            query = await self._gate_sql(query)
+        except CatalogAccessDenied as exc:
+            self.logger.warning("EXPLAIN rejected by data catalog: %s", exc)
+            return f"EXPLAIN failed: {exc}"
+
         if self._is_read_only_query(query):
             prefix = self._get_explain_prefix()
         else:
@@ -518,22 +677,36 @@ class SQLToolkit(DatabaseToolkit):
         return list(dict.fromkeys(variants))
 
     async def validate_query(self, sql: str) -> Dict[str, Any]:
-        """Validate SQL syntax and referenced objects.
+        """Validate SQL syntax, catalog authorization, and referenced objects.
+
+        Authorizes physical tables against the data catalog first (returning
+        ``valid=False`` with the denial message and empty ``referenced_tables``
+        without probing the cache on denial), then verifies referenced tables
+        against the metadata cache when configured.
 
         Args:
             sql: SQL query to validate.
 
         Returns:
-            Dict with ``valid``, ``errors``, and ``referenced_tables`` keys.
+            Dict with ``valid``, ``errors``, ``referenced_tables``, and ``sql`` keys.
         """
-        import re
+        try:
+            authorized_sql = await self._gate_sql(sql)
+        except CatalogAccessDenied as exc:
+            self.logger.warning("Query validation rejected by data catalog: %s", exc)
+            return {
+                "valid": False,
+                "errors": [str(exc)],
+                "referenced_tables": [],
+                "sql": sql,
+            }
 
         errors: list[str] = []
         referenced: list[str] = []
 
         # Extract table references from FROM / JOIN clauses
         from_pattern = r'(?:FROM|JOIN)\s+(?:"?(\w+)"?\.)?"?(\w+)"?'
-        matches = re.findall(from_pattern, sql, re.IGNORECASE)
+        matches = re.findall(from_pattern, authorized_sql, re.IGNORECASE)
         for schema_part, table_part in matches:
             schema = schema_part or self.primary_schema
             referenced.append(f"{schema}.{table_part}")
@@ -551,7 +724,7 @@ class SQLToolkit(DatabaseToolkit):
             "valid": len(errors) == 0,
             "errors": errors,
             "referenced_tables": referenced,
-            "sql": sql,
+            "sql": authorized_sql,
         }
 
     async def _repair_from_error(self, query: str, err: Exception) -> None:

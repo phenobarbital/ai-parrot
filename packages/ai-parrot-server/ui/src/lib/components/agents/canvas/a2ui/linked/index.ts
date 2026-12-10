@@ -16,7 +16,7 @@
  */
 import { deriveConditions } from './conditions';
 import { applyTransform, TransformError } from './dsl';
-import { fetchHostSource, fetchSource, fetchSourceData, SourceUnavailable } from './fetch';
+import { fetchHostSource, fetchSource, fetchSourceData, isHostAllowList, SourceUnavailable } from './fetch';
 import { RefreshScheduler } from './scheduler';
 import { loadRef } from './ref';
 import { isDerived, isHostEndpoint, isQuerySlug } from './types';
@@ -48,8 +48,12 @@ export interface SourceUpdate {
   snapshotAt: string | null;
 }
 
-/** Where one host serves its sources from (FEAT-972): an absolute base URL and the credentials to attach. */
-export type HostConfig = { baseUrl: string; headers: () => HeadersInit };
+/** Where one host serves its sources from (FEAT-972) and which endpoint paths it may be asked for (FEAT-1004).
+ *  `allowedPrefixes` is a fail-closed allow-list: a non-empty array whose every entry passes `isSafeHostEndpoint`.
+ *  An endpoint is admitted when it equals an entry or starts with `entry + '/'`. A host whose list is missing,
+ *  empty or malformed is treated as not configured: its sources stay on their snapshot. Host endpoints must be
+ *  read-only and POST-safe — every viewer POSTs to them on open and on each refresh. */
+export type HostConfig = { baseUrl: string; headers: () => HeadersInit; allowedPrefixes: readonly string[] };
 
 export interface LinkedLaneOptions {
   baseUrl: string;
@@ -59,7 +63,8 @@ export interface LinkedLaneOptions {
   /** FEAT-636: where python-transformed sources fetch from. Absent/no surfaceId ⇒ those sources stay snapshot-only. */
   surface?: { baseUrl: string; surfaceId?: string; shareToken?: string; headers: () => HeadersInit };
   /** FEAT-972: where host-served sources fetch from, by host id. Own keys only; a baseUrl that is not
-   *  absolute https (or http on localhost) is dropped. A source whose id is not here stays snapshot-only. */
+   *  absolute https (or http on localhost) and a host without a usable `allowedPrefixes` (FEAT-1004) are
+   *  dropped. A source whose id is not here stays snapshot-only. */
   hosts?: Record<string, HostConfig>;
 }
 
@@ -181,7 +186,8 @@ export function staticSourceKeys(sources: LinkedSources): Set<string> {
   return closeOverDependents(seed, sources, deps);
 }
 
-/** Keep only usable host configs: own keys, an absolute https base URL (http only on localhost), a headers function. */
+/** Keep only usable host configs: own keys, an absolute https base URL (http only on localhost), a headers function,
+ *  and a usable `allowedPrefixes` (FEAT-1004, warned when missing). A kept host holds a frozen copy of its list. */
 function normalizeHosts(hosts: Record<string, HostConfig> | undefined): Map<string, HostConfig> {
   const out = new Map<string, HostConfig>();
   if (!hosts || typeof hosts !== 'object') return out;
@@ -191,7 +197,14 @@ function normalizeHosts(hosts: Record<string, HostConfig> | undefined): Map<stri
     try {
       const url = new URL(cfg.baseUrl);
       const ok = url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost');
-      if (ok) out.set(id, cfg);
+      if (!ok) continue;
+      if (!isHostAllowList(cfg.allowedPrefixes)) {
+        console.warn(`a2ui linked lane: host '${id}' has no usable allowedPrefixes; its sources stay on their snapshot`);
+        continue;
+      }
+      // Field by field: a spread would drop a class instance's getters and prototype methods.
+      const allowedPrefixes = Object.freeze([...cfg.allowedPrefixes]);
+      out.set(id, { baseUrl: cfg.baseUrl, headers: cfg.headers, allowedPrefixes });
     } catch {
       /* not an absolute URL: dropped */
     }
@@ -362,6 +375,7 @@ export function createLinkedLane(sources: LinkedSources, opts: LinkedLaneOptions
         const rawRows = await fetchHostSource(src, { ...(overrides[key] ?? {}) }, {
           baseUrl: host.baseUrl,
           headers: host.headers,
+          allowedPrefixes: host.allowedPrefixes,
           refresh: forceRefresh || undefined,
         });
         rows = rawRows;

@@ -61,6 +61,7 @@ from parrot.core.events.lifecycle.events import (
 # current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
 from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
 from parrot.observability.cost import last_call_cost as _last_call_cost
+from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
 from parrot.observability.context import (
     current_agent_name,
     current_memory_key_id,
@@ -1539,6 +1540,7 @@ class BaseBot(AbstractBot):
                 return surface_id
         return None
 
+    @scoped_permission_context
     async def ask(
         self,
         question: str,
@@ -1756,6 +1758,28 @@ class BaseBot(AbstractBot):
                 )
             prompt_for_llm = _input_outcome.content
 
+            # FEAT-1003: pre-LLM intent routing, after the INPUT guardrail (a blocked input never
+            # routes) and with the caller identity bound (restored by @scoped_permission_context).
+            bind_ambient_permission_context(permission_context)
+            _intent_routed = await self._resolve_routed_context(_skill_question)
+            if _intent_routed is not None and _intent_routed.direct_reply is not None:
+                # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
+                # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
+                _hitl_reply = self._build_direct_skill_response(
+                    question=question,
+                    content=_intent_routed.direct_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
+                _hitl_reply.provider = "intent-router"
+                _hitl_reply.metadata = {}
+                if _intent_routed.decision is not None:
+                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                if _intent_routed.trace is not None:
+                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                return _hitl_reply
+
             # FEAT-176: publish the trace context resolved above and emit
             # BeforeInvokeEvent.
             self._current_trace_context = _trace_ctx
@@ -1825,17 +1849,21 @@ class BaseBot(AbstractBot):
 
             # Get vector context (method handles use_vectors check internally)
             phase_started = time.perf_counter()
-            vector_context, vector_meta = await self._build_vector_context(
-                question,
-                use_vectors=use_vector_context,
-                search_type=search_type,
-                search_kwargs=search_kwargs,
-                ensemble_config=ensemble_config,
-                metric_type=metric_type,
-                limit=limit,
-                score_threshold=score_threshold,
-                return_sources=return_sources,
-            )
+            if _intent_routed is not None and _intent_routed.context:
+                # FEAT-1003: routed context replaces retrieval, as conversation() does with injected_context.
+                vector_context, vector_meta = _intent_routed.context, {}
+            else:
+                vector_context, vector_meta = await self._build_vector_context(
+                    question,
+                    use_vectors=use_vector_context,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    ensemble_config=ensemble_config,
+                    metric_type=metric_type,
+                    limit=limit,
+                    score_threshold=score_threshold,
+                    return_sources=return_sources,
+                )
             if vector_meta:
                 vector_metadata["vector"] = vector_meta
             self.logger.debug(
@@ -1935,6 +1963,7 @@ class BaseBot(AbstractBot):
                 metadata=vector_metadata,
                 user_context=user_context,
                 memory_context=memory_context or None,
+                permission_context=permission_context,
                 user_id=user_id,
                 session_id=session_id,
                 tools_enabled=use_tools,
@@ -1978,8 +2007,7 @@ class BaseBot(AbstractBot):
                 # credential resolvers (e.g. Jira OAuth2 3LO) can look up
                 # the right token. Attached as an instance attribute so it
                 # survives across tool-loop iterations inside the client.
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-469 (spec §3 Module 8): surface the A2UI SurfaceState
                 # to any tool invoked during this call's tool loop. Cannot
@@ -2101,6 +2129,15 @@ class BaseBot(AbstractBot):
 
                 response.session_id = session_id
                 response.turn_id = turn_id
+
+                # FEAT-1003: expose the routing outcome, as conversation() does.
+                if _intent_routed is not None:
+                    if response.metadata is None:
+                        response.metadata = {}
+                    if _intent_routed.decision is not None:
+                        response.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                    if _intent_routed.trace is not None:
+                        response.metadata["routing_trace"] = _intent_routed.trace.model_dump()
 
                 # Extract data from last tool execution if response.data is None
                 # and tools were executed
@@ -2474,6 +2511,7 @@ class BaseBot(AbstractBot):
         """
         return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
 
+    @scoped_permission_context
     async def ask_stream(
         self,
         question: str,
@@ -2650,6 +2688,27 @@ class BaseBot(AbstractBot):
                 return
             prompt_for_llm = _input_outcome.content
 
+            # FEAT-1003: same routing step as ask().
+            bind_ambient_permission_context(permission_context)
+            _intent_routed = await self._resolve_routed_context(_skill_question)
+            if _intent_routed is not None and _intent_routed.direct_reply is not None:
+                yield _intent_routed.direct_reply
+                _hitl_reply = self._build_direct_skill_response(
+                    question=question,
+                    content=_intent_routed.direct_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=_turn_id,
+                )
+                _hitl_reply.provider = "intent-router"
+                _hitl_reply.metadata = {}
+                if _intent_routed.decision is not None:
+                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                if _intent_routed.trace is not None:
+                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                yield _hitl_reply
+                return
+
             # FEAT-176: emit BeforeInvokeEvent (FEAT-971: after the INPUT guardrail, as `ask` does, so a
             # blocked request emits no invoke event).
             await self.events.emit(
@@ -2704,17 +2763,21 @@ class BaseBot(AbstractBot):
             vector_metadata = {"activated_kbs": []}
 
             # Get vector context (method handles use_vectors check internally)
-            vector_context, vector_meta = await self._build_vector_context(
-                question,
-                use_vectors=use_vector_context,
-                search_type=search_type,
-                search_kwargs=search_kwargs,
-                ensemble_config=ensemble_config,
-                metric_type=metric_type,
-                limit=limit,
-                score_threshold=score_threshold,
-                return_sources=return_sources,
-            )
+            if _intent_routed is not None and _intent_routed.context:
+                # FEAT-1003: routed context replaces retrieval, as conversation() does with injected_context.
+                vector_context, vector_meta = _intent_routed.context, {}
+            else:
+                vector_context, vector_meta = await self._build_vector_context(
+                    question,
+                    use_vectors=use_vector_context,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    ensemble_config=ensemble_config,
+                    metric_type=metric_type,
+                    limit=limit,
+                    score_threshold=score_threshold,
+                    return_sources=return_sources,
+                )
             if vector_meta:
                 vector_metadata["vector"] = vector_meta
 
@@ -2766,6 +2829,7 @@ class BaseBot(AbstractBot):
                 metadata=vector_metadata,
                 user_context=user_context,
                 memory_context=_routed_skill_context or None,
+                permission_context=permission_context,
                 tools_enabled=use_tools,
                 **kwargs,
             )
@@ -2792,8 +2856,7 @@ class BaseBot(AbstractBot):
                 # look up the right token — mirrors the propagation in
                 # ask() (client._permission_context, consumed by
                 # tool_manager.execute_tool's permission_context= kwarg).
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-550: bind the whole-question token budget scope before LLM
                 # kwargs are assembled (spec §2.1). Child (inherited) scopes re-raise
@@ -2857,9 +2920,13 @@ class BaseBot(AbstractBot):
                     async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None:
                         """Persist the (possibly partial) streamed turn exactly once (FEAT-524 single writer)."""
                         nonlocal _stream_saved
-                        if _stream_saved or not persist_turn or not (
-                            (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
-                            and full_response
+                        if (
+                            _stream_saved
+                            or not persist_turn
+                            or not (
+                                (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
+                                and full_response
+                            )
                         ):
                             return
                         _stream_saved = True
@@ -3049,6 +3116,15 @@ class BaseBot(AbstractBot):
 
                     # FEAT-971: the final message carries the bot's turn id, whatever id the client produced.
                     ai_message.turn_id = _turn_id
+
+                    # FEAT-1003: expose the routing outcome on the final AIMessage.
+                    if _intent_routed is not None:
+                        if ai_message.metadata is None:
+                            ai_message.metadata = {}
+                        if _intent_routed.decision is not None:
+                            ai_message.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                        if _intent_routed.trace is not None:
+                            ai_message.metadata["routing_trace"] = _intent_routed.trace.model_dump()
                     if _budget_scope is not None and not ai_message.metadata.get("token_budget"):
                         # Same fix as the ask() site above (code-reviewer finding, FEAT-550 wrap-up).
                         ai_message.metadata["token_budget"] = (await _budget_scope.ledger.report()).model_dump()

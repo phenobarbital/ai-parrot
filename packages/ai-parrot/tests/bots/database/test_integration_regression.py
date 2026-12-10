@@ -4,6 +4,7 @@ Covers the two production bugs:
  1. pokemon.stores disappearing from search results when stored as NAME_ONLY stub.
  2. networkninja JOIN generating empty columns because stubs were not promoted to FULL.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -18,10 +19,10 @@ from parrot.bots.database.models import Completeness, TableMetadata
 from parrot.bots.database.toolkits.postgres import PostgresToolkit
 from parrot.bots.database.toolkits.sql import SQLToolkit
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _col(name: str, type_: str = "text") -> dict:
     return {"name": name, "type": type_, "nullable": True}
@@ -73,6 +74,7 @@ def _make_toolkit(
 # Completeness gating
 # ---------------------------------------------------------------------------
 
+
 class TestCompletenessGating:
     def test_name_only_does_not_satisfy_full(self, stub_metadata):
         assert not stub_metadata.satisfies(Completeness.FULL)
@@ -96,6 +98,7 @@ class TestCompletenessGating:
 # ---------------------------------------------------------------------------
 # YAML context regression
 # ---------------------------------------------------------------------------
+
 
 class TestYamlContextRegression:
     def test_name_only_stub_emits_warning(self, stub_metadata):
@@ -122,6 +125,7 @@ class TestYamlContextRegression:
 # search_schema regression (Bug 1: NAME_ONLY stubs vanishing)
 # ---------------------------------------------------------------------------
 
+
 class TestSearchSchemaRegressionUnit:
     """NAME_ONLY stubs from cache must NOT be discarded by search_schema."""
 
@@ -136,9 +140,7 @@ class TestSearchSchemaRegressionUnit:
         tk._search_in_database = AsyncMock(return_value=[])
 
         results = await tk.search_schema("store")
-        assert any(
-            r.schema == "pokemon" and r.tablename == "stores" for r in results
-        )
+        assert any(r.schema == "pokemon" and r.tablename == "stores" for r in results)
 
     async def test_db_results_merged_with_cache_results(self):
         cache_meta = _stub("pokemon", "stores")
@@ -183,6 +185,7 @@ class TestSearchSchemaRegressionUnit:
 # ---------------------------------------------------------------------------
 # describe_table regression
 # ---------------------------------------------------------------------------
+
 
 class TestDescribeTableRegressionUnit:
     """describe_table must promote NAME_ONLY stubs to FULL (never return empty columns)."""
@@ -241,6 +244,7 @@ class TestDescribeTableRegressionUnit:
 # generate_query regression (Bug 2: JOIN with empty columns)
 # ---------------------------------------------------------------------------
 
+
 class TestGenerateQueryRegressionUnit:
     """generate_query must never produce empty column lists (the JOIN bug)."""
 
@@ -255,7 +259,8 @@ class TestGenerateQueryRegressionUnit:
 
     async def test_generate_query_does_not_emit_asterisk_when_columns_known(self):
         full = _meta(
-            "pokemon", "stores",
+            "pokemon",
+            "stores",
             cols=[_col("store_id"), _col("store_name"), _col("state_code")],
         )
         tk = _make_toolkit()
@@ -268,7 +273,8 @@ class TestGenerateQueryRegressionUnit:
     async def test_generate_query_join_calls_describe_for_both_tables(self):
         forms = _meta("networkninja", "forms", cols=[_col("form_id"), _col("org_id")])
         orgs = _meta(
-            "networkninja", "organizations",
+            "networkninja",
+            "organizations",
             cols=[_col("org_id"), _col("organization")],
         )
         call_log: List[tuple] = []
@@ -304,6 +310,7 @@ class TestGenerateQueryRegressionUnit:
 # Metadata source regression
 # ---------------------------------------------------------------------------
 
+
 class TestMetadataSourceRegression:
     def test_postgres_toolkit_source_is_pg_catalog(self):
         assert PostgresToolkit._metadata_source == "pg_catalog"
@@ -315,6 +322,7 @@ class TestMetadataSourceRegression:
 # ---------------------------------------------------------------------------
 # CachePartition in-memory regression (no Redis)
 # ---------------------------------------------------------------------------
+
 
 class TestCachePartitionUnit:
     async def test_store_and_retrieve_full_metadata(self, full_metadata):
@@ -347,6 +355,7 @@ class TestCachePartitionUnit:
 # Frontend pre-warm completeness tagging (skip if module not available)
 # ---------------------------------------------------------------------------
 
+
 def test_frontend_pre_warm_completeness_tagging():
     """Verify the Completeness enum values match the navigator-plugins contract."""
     try:
@@ -363,10 +372,9 @@ def test_frontend_pre_warm_completeness_tagging():
 # Integration tests (require PARROT_TEST_PG_DSN + live PostgreSQL)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.integration
-async def test_pokemon_stores_alaska_regression(
-    seeded_pg, pg_toolkit, test_cache_partition
-):
+async def test_pokemon_stores_alaska_regression(seeded_pg, pg_toolkit, test_cache_partition):
     """End-to-end: NAME_ONLY stub → search_schema → describe_table → generate_query."""
     pg_toolkit.cache_partition = test_cache_partition
 
@@ -390,16 +398,15 @@ async def test_pokemon_stores_alaska_regression(
     assert {c["name"] for c in described.columns} >= {"store_id", "store_name", "state_code"}
 
     out = await pg_toolkit.generate_query(
-        "stores in alaska", target_tables=["pokemon.stores"],
+        "stores in alaska",
+        target_tables=["pokemon.stores"],
     )
     assert "state_code" in out
     assert "SELECT" in out
 
 
 @pytest.mark.integration
-async def test_networkninja_join_regression(
-    seeded_pg, pg_toolkit, test_cache_partition
-):
+async def test_networkninja_join_regression(seeded_pg, pg_toolkit, test_cache_partition):
     """End-to-end: JOIN query resolves columns for both tables via describe_table."""
     pg_toolkit.cache_partition = test_cache_partition
 
@@ -424,9 +431,7 @@ async def test_networkninja_join_regression(
 
 
 @pytest.mark.integration
-async def test_no_columns_yaml_does_not_silently_succeed(
-    seeded_pg, pg_toolkit, test_cache_partition
-):
+async def test_no_columns_yaml_does_not_silently_succeed(seeded_pg, pg_toolkit, test_cache_partition):
     """NAME_ONLY stub's to_yaml_context always emits _warning in the full toolkit flow."""
     pg_toolkit.cache_partition = test_cache_partition
 
@@ -440,27 +445,40 @@ async def test_no_columns_yaml_does_not_silently_succeed(
     )
     await test_cache_partition.store_table_metadata(stub)
 
-    cached = await test_cache_partition.get(
-        "pokemon", "stores", required=Completeness.NAME_ONLY
-    )
+    cached = await test_cache_partition.get("pokemon", "stores", required=Completeness.NAME_ONLY)
     assert cached is not None
     ctx = cached.to_yaml_context()
     assert "_warning" in ctx
 
 
 @pytest.mark.integration
-async def test_pg_catalog_full_introspection_matches_information_schema(
-    seeded_pg, pg_toolkit
-):
+async def test_pg_catalog_full_introspection_matches_information_schema(seeded_pg, pg_toolkit):
     """pg_catalog columns query returns the same column names as information_schema."""
     sql, params = pg_toolkit._get_columns_query("pokemon", "stores")
     async with pg_toolkit._pool.acquire() as conn:
         new_rows = await conn.fetch(sql, *params)
     async with pg_toolkit._pool.acquire() as conn:
         old_rows = await conn.fetch(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_schema=$1 AND table_name=$2",
+            "SELECT column_name FROM information_schema.columns " "WHERE table_schema=$1 AND table_name=$2",
             "pokemon",
             "stores",
         )
     assert {r["column_name"] for r in new_rows} == {r["column_name"] for r in old_rows}
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.bots.database.toolkits.base import DatabaseToolkit
+
+    original = DatabaseToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseToolkit, "__init__", init)
+    # Some tests build the toolkit with __new__ and skip __init__.
+    monkeypatch.setattr(DatabaseToolkit, "data_catalog", TRUSTED_INTERNAL, raising=False)
