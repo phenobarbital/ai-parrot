@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1006",
       "feature": "tools-employee-toolkit-tech-debt",
       "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -66,8 +66,9 @@
       "parallelism_notes": "Shares employee_toolkit.py and test_employee_toolkit.py with TASK-6314 (same files, serialized after it); adds _traversal_result below TASK-6314's _filter_and_cap.",
       "assigned_to": null,
       "started_at": "2026-12-10T00:04:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6315-employee-empty-traversal-message.md"
+      "completed_at": "2026-12-10T00:13:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6315-employee-empty-traversal-message.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6316",

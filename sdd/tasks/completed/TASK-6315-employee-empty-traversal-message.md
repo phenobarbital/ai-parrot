@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1006 — EmployeeToolkit traversal visibility — one lookup per call, explicit empty results
 **Spec**: `sdd/specs/tools-employee-toolkit-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6314
@@ -246,10 +246,15 @@ were hidden or none existed.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6315
+- Feature: tools-employee-toolkit-tech-debt
+- Implementation SHA: 2faf7c09090c4652d7858b096beb9d579ea31a9f
+- Closed at (UTC): 2026-12-10T00:13:57+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 158.1s · Tokens: 700559 in / 5442 out |
