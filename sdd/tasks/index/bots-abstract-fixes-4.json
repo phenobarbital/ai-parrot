@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T23:44:28.038782+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-10T00:32:04+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "Documents AbstractBot.session() behaviour wired in TASK-6312 (bots/abstract.py) and the helpers TASK-6311 creates; docs task is last in the graph.",
       "assigned_to": null,
       "started_at": "2026-12-09T23:52:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6313-session-pdp-docs.md"
+      "completed_at": "2026-12-10T00:32:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6313-session-pdp-docs.md",
+      "verification": "verified"
     }
   ]
 }

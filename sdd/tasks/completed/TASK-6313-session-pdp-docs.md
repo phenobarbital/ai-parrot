@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6312
@@ -259,10 +259,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6313
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: dfa4b22ccf869929410bb3c96f19ea3d816519f7
+- Closed at (UTC): 2026-12-10T00:32:04+00:00
+- Fix commits: dfa4b22ccf869929410bb3c96f19ea3d816519f7
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_correction | Removed duplicated bullets, restored the AgentTalk hook heading, fixed a table cell. Feedback coder-feedback:107c81d29a9959a87ff7d7ba. |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 85.8s · Tokens: 1310407 in / 4610 out |
+| verification | 5 docs tests passed; techwiki check ok; merge-tier validation green |
