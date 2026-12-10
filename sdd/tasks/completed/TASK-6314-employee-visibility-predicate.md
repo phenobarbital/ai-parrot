@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1006 — EmployeeToolkit traversal visibility — one lookup per call, explicit empty results
 **Spec**: `sdd/specs/tools-employee-toolkit-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -345,10 +345,15 @@ iterate every employee of `_org_records()` as a traversal root, not a hand-picke
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6314
+- Feature: tools-employee-toolkit-tech-debt
+- Implementation SHA: f685fdd671839adc908f15fab8f016c6fc34ab38
+- Closed at (UTC): 2026-12-10T00:09:01+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 135.3s · Tokens: 569414 in / 6118 out |
