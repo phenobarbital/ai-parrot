@@ -24,6 +24,7 @@ docs:
 **Date**: 2026-12-10
 **Author**: Jesus Lara / Claude
 **Status**: draft
+**Specification revision**: 0.7 — code-review corrections and reuse contracts
 **Target version**: siguiente entrega de desarrollo; sin compromiso de versión
 
 ---
@@ -90,6 +91,10 @@ Construir un segundo agente ontológico hoy significa copiar ese código.
   federado sobre los mismos contratos.
 - Cambiar el pipeline no gobernado de `OntologyRAGMixin.ontology_process`.
 - Herramientas de escritura: toda herramienta guardada es de solo lectura.
+- Impersonación en core: los aliases de identidad quedan exclusivamente en el ejemplo y solo
+  en modo demo. El resolver de core nunca sustituye tenant, usuario ni roles de la sesión.
+- Ejecutores remotos para herramientas guardadas: las guardas y los recursos pertenecen al
+  proceso y al turno; un executor que evite la guarda local se rechaza.
 - Deferred: un indicador en `OntologyRAGMixin` para que la sesión gane a `user_context` en su
   pipeline — `OntologyAgent` ya ignora `user_context`; lo justificaría un agente que use el
   pipeline del mixin con identidad gobernada.
@@ -105,7 +110,7 @@ Construir un segundo agente ontológico hoy significa copiar ese código.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29 evaluation_digest=sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:4d5ea0990be87793688a5be5b8c8f26901cfaddac4682e5e0bde3c0dd7bfb2ff evaluation_digest=sha256:acbebe11a1914c8f6679b052c76667093245ad0e35a68fb1f68d55190690caad rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -119,13 +124,17 @@ El YAML de la ontología gana dos secciones:
   cada una con sus guardas.
 
 El YAML es la única fuente del contrato. El nodo Policy del grafo guarda solo estado de instancia:
-identidad, revisión, `enabled`, autorización, alcance (`scope`) y `max_rows`.
+identidad, revisión, `enabled`, autorización, referencias de conocimiento, alcance (`scope`) y
+`max_rows`. La skill se obtiene exclusivamente de `OperationDef.skill`, nunca de `skill_names`
+en el grafo. `governance.group_entity` identifica opcionalmente los documentos de títulos.
 
 Ciclo de un turno:
 
 1. `ask`, `conversation`, `ask_stream` o `invoke` abren un ámbito de turno
    (`OntologyTurnToolsMixin`). `BaseBot.invoke` no pasa por el router ni enlaza la identidad
-   del llamante, así que `OntologyAgent.invoke` hace ambas cosas antes de delegar.
+   del llamante: el mixin es el único propietario de `invoke` y llama al hook protegido
+   `OntologyAgent._invoke_in_turn` dentro del ámbito. El hook enlaza la identidad, resuelve el
+   contexto y delega a `super()._invoke_in_turn`, que llega a `BaseBot.invoke` sin abrir otro ámbito.
 2. El router llama a `OntologyAgent.ontology_process`. `principal_from_ambient()` proyecta la
    sesión autenticada y `PrincipalResolver` la cruza con la entidad principal del grafo. Sin
    identidad válida o con otro tenant: envelope `denied`.
@@ -140,7 +149,9 @@ Ciclo de un turno:
 7. Al salir del ámbito, el bundle se libera, también si el turno falla o se cancela.
 
 Ningún fallo del camino gobernado degrada a vector o PageIndex: termina en un envelope `denied` o
-`tool_failed`.
+`tool_failed`. `OntologyAgent._run_graph_pageindex` formatea ese envelope directamente y nunca
+delega al fallback del router base. La clasificación interna usa `_invoke_router_llm`, no el
+`invoke` público, y llama al cliente por `execute_llm_call` con herramientas e historial vacíos.
 
 Reparto de confianza:
 
@@ -161,7 +172,11 @@ Reparto de confianza:
 | con nombre | `guards: [<nombre>]` | la función registrada por el agente para ese nombre |
 
 Cuando varias operaciones autorizadas conceden la misma herramienta, su guarda usa la unión de los
-`scope` y el mayor `max_rows`.
+`scope` y el mayor `max_rows`. Antes, el merger comprueba que todos los grants del mismo
+`(toolkit, method)` tienen exactamente el mismo `allowed_from`, `principal_argument`,
+`max_rows_argument` y lista ordenada de `guards`. Mezclar un grant guardado con otro sin guarda
+también es incompatible. Se valida toda la ontología fusionada, no solo las policies del turno;
+las diferencias fallan en `configure()` y nunca se resuelven por orden de iteración.
 
 ### Component Diagram
 
@@ -169,7 +184,7 @@ Cuando varias operaciones autorizadas conceden la misma herramienta, su guarda u
 ask / conversation / ask_stream / invoke
         │  OntologyTurnToolsMixin: abre el ámbito de turno
         ▼
-IntentRouterMixin._run_graph_pageindex
+OntologyAgent._run_graph_pageindex (sin fallback)
         ▼
 OntologyAgent.ontology_process
         ├─→ principal_from_ambient ─→ PrincipalResolver ──→ GraphDocumentStore.query_documents
@@ -192,14 +207,15 @@ salida del ámbito ──→ OntologyToolBundle.cleanup()
 | `OntologyDefinition` / `MergedOntology` | modifies | campos `operations` y `governance`, vacíos por defecto |
 | `OntologyMerger` | modifies | fusiona `operations` y `governance` en sus tres puntos de entrada |
 | `OntologyRAGMixin` | extends | `OntologyAgent` sobreescribe `ontology_process`; el mixin no cambia |
-| `IntentRouterMixin` | extends | `OntologyAgent` sobreescribe `_discover_strategies`, `_fast_path`, `_build_fallback_prompt` |
+| `IntentRouterMixin` | modifies / extends | M7 añade `_invoke_router_llm`; el agente sobreescribe ese hook, `_run_graph_pageindex`, `_discover_strategies`, `_fast_path` y `_build_fallback_prompt` |
 | `AbstractBot.execute_llm_call` | extends | el mixin de turno fija `tools` y `use_tools` |
 | `BaseBot._prepare_stream_request` | extends | el mixin de turno devuelve `RequestToolPreparation(request_tools=…)` |
 | `BasicAgent._get_default_tools` | extends | no se cargan herramientas por defecto en el `tool_manager` global |
-| `AbstractTool` | extends | `PolicyGuardedTool` envuelve una herramienta de un toolkit |
+| `AbstractTool` / `ToolkitTool` | extends / uses | preserva los gates, metadatos de permisos y credenciales, schema y hooks del toolkit; rechaza herramientas de escritura |
+| `ToolManager.cleanup_toolkits` | uses | libera los `ToolkitTool` originales en managers locales, incluyendo `_close`; los wrappers no son los propietarios de recursos |
 | `AbstractBot._describe_caller` | extends | añade el registro de la entidad principal |
 | `IdentityMixin` | extends | rol, objetivo y capacidades salen de ficheros `identity/` |
-| `SkillFileToolkit` | uses | carga las skills de las policies autorizadas |
+| `SkillFileToolkit` | uses | carga las skills declaradas en las operaciones YAML autorizadas |
 | `CompanyOntologyAgent` (ejemplo) | migrates | pasa a heredar de `OntologyAgent` |
 
 ### Data Models
@@ -222,12 +238,13 @@ class OperationDef(BaseModel):
 class PrincipalDef(BaseModel):
     entity: str
     user_field: str = "user_id"
-    roles_field: str | None = None            # solo lo usa principal_aliases
     display_fields: list[str] = []
 
 class GovernanceDef(BaseModel):
     policy_entity: str
     knowledge_entity: str
+    group_entity: str | None = None           # entidad de títulos; sin inferencia por nombre
+    group_title_field: str = "title"
     principal: PrincipalDef | None = None
     groups: dict[str, str] = {}               # grupo -> descripción
 
@@ -237,7 +254,6 @@ class GraphPolicy(BaseModel):                 # documento del nodo Policy
     revision: int
     enabled: bool
     knowledge_ids: list[str]
-    skill_names: list[str]
     authorization: AuthorizationSpec
     scope: dict[str, list[str]] = {}
     max_rows: int
@@ -260,10 +276,13 @@ Ejemplo de YAML resultante (fragmento):
 governance:
   policy_entity: Policy
   knowledge_entity: Knowledge
-  principal: {entity: Employee, user_field: user_id, roles_field: roles, display_fields: [name, department]}
+  group_entity: Chapter
+  group_title_field: title
+  principal: {entity: Employee, user_field: user_id, display_fields: [name, department]}
   groups:
     finance: Read-only finance summaries and budget comparisons by period and currency.
     labor: Self-service or HR-authorized fictional labor records.
+    operations: Read-only Jira issue searches within authorized projects.
 operations:
   finance_monthly_summary:
     group: finance
@@ -307,18 +326,18 @@ class CompanyOntologyAgent(OntologyAgent):
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Operation schema | R7 | `AuthorizationSpec` — verified: `packages/ai-parrot/src/parrot/knowledge/ontology/schema.py:212`; `OntologyMerger._merge_search_views` as merge model — `merger.py:403`. Does NOT Exist `OperationDef` (query: `git grep -n "class OperationDef" origin/dev -- packages agents`) | G1, AC1, AC2 | 4 models, 2 fields ×2, 1 merge method | ~120 |
+| M1: Operation schema | R7 | `AuthorizationSpec` — verified: `packages/ai-parrot/src/parrot/knowledge/ontology/schema.py:212`; `OntologyMerger._merge_search_views` as merge model — `merger.py:403`. Does NOT Exist `OperationDef` (query: `git grep -n "class OperationDef" origin/dev -- packages agents`) | G1, AC1, AC2, AC40, AC41 | 4 models, 2 fields ×2, 1 merge method | ~150 |
 | M2: Principal | R3 | moves `_get_permission_context` and `_caller_identity` — verified: `agents/ontology_agent.py:337`, `:308`; `ambient_permission_context` — `packages/ai-parrot/src/parrot/tools/ambient_context.py:32`; `GraphDocumentStore.query_documents` — `contracts.py:81`. Does NOT Exist `PrincipalResolver` (query: `git grep -n "class PrincipalResolver" origin/dev -- packages agents`) | G4, AC3, AC4 | 1 model, 1 function, 1 class | ~110 |
-| M3: Policy catalog | R3 | moves `_authorized_policies` and `_load_ontology_plane_nodes` — verified: `agents/ontology_agent.py:575`, `:528`; `GraphDocumentStore.get_all_nodes` — `contracts.py:57`. Does NOT Exist `PolicyCatalog` (query: `git grep -n "class PolicyCatalog" origin/dev -- packages agents`) | G2, G6, AC5, AC6 | 2 models, 1 class, 1 exception | ~130 |
-| M4: Guarded tools | R3 | moves `PolicyGuardedTool` and `OntologyToolBundle` — verified: `agents/ontology_agent_support/tools.py:71`, `:116`; `AbstractTool` — `packages/ai-parrot/src/parrot/tools/abstract.py:423`; `AbstractToolkit.get_tools` — `packages/ai-parrot/src/parrot/tools/toolkit.py:544`. The builder replaces the per-chapter branches of `build_ontology_tools` (`tools.py:248`) with one loop over declared grants | G1, G2, AC7–AC12 | 2 moved classes, 1 builder class, 3 guard builders, 2 type aliases, 1 exception | ~260 |
-| M5: Turn scope | R3 | moves `_OntologyTurnState`, `_OntologyTurnScope` and five overrides — verified: `agents/ontology_agent.py:66`, `:72`, `:209`, `:214`, `:219`, `:225`, `:235`; `RequestToolPreparation` — `packages/ai-parrot/src/parrot/bots/base.py:116`; `execute_llm_call` — `packages/ai-parrot/src/parrot/bots/abstract.py:1650` | G3, AC13–AC15 | 1 mixin, 2 moved helpers | ~115 |
-| M6: Governed context | R3 | moves the context assembly of `ontology_process` — verified: `agents/ontology_agent.py:446-526`; `EnrichedContext` / `ContextEnvelope` — `schema.py:586`, `:629` | G2, AC16 | 1 function | ~100 |
-| M7: OntologyAgent | R7 | `IntentRouterMixin` hooks — `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py:514`, `:568`, `:1258`; `BasicAgent` — `packages/ai-parrot/src/parrot/bots/agent.py:63`; `IdentityMixin` — `packages/ai-parrot/src/parrot/bots/mixins/identity.py:40`; `TenantOntologyManager` — `tenant.py:29`; `create_ontology_graph_store` — `contracts.py:187`; `assets_dir` / `skills_dir` — `packages/ai-parrot/src/parrot/bots/abstract.py:1602`, `:1618`. Does NOT Exist `OntologyAgent` (query: `git grep -n -E "class OntologyAgent\b" origin/dev -- packages agents`) | G2, G4, AC17–AC21 | 1 class | ~270 |
-| M8: Example migration | R2 | M1–M7 and M10 of this spec | G5, AC22–AC25 | YAML sections, agent subclass, toolkit factories and two named guards kept from the example | net −1,950 |
+| M3: Policy catalog | R3 | moves `_authorized_policies` and `_load_ontology_plane_nodes` — verified: `agents/ontology_agent.py:575`, `:528`; `GraphDocumentStore.get_all_nodes` — `contracts.py:57`. Does NOT Exist `PolicyCatalog` (query: `git grep -n "class PolicyCatalog" origin/dev -- packages agents`) | G2, G6, AC5, AC6, AC39, AC41, AC42 | 1 model, 1 class, 1 exception | ~150 |
+| M4: Guarded tools | R3 | adapts `PolicyGuardedTool` and `OntologyToolBundle` — verified: `agents/ontology_agent_support/tools.py:71`, `:116`; `AbstractTool` — `packages/ai-parrot/src/parrot/tools/abstract.py:423`; `AbstractToolkit.get_tools` — `packages/ai-parrot/src/parrot/tools/toolkit.py:544`. `ToolManager.cleanup_toolkits` — `packages/ai-parrot/src/parrot/tools/manager.py:3184` owns resource cleanup; `ToolkitTool` metadata — `toolkit.py:734`. The builder replaces the per-chapter branches of `build_ontology_tools` (`tools.py:248`) with one loop over declared grants | G1, G2, AC7–AC13, AC37, AC40 | 2 adapted classes, 1 builder class, 3 guard builders, 2 type aliases, 1 exception | ~330 |
+| M5: Turn scope | R3 | moves `_OntologyTurnState`, `_OntologyTurnScope` and five overrides — verified: `agents/ontology_agent.py:66`, `:72`, `:209`, `:214`, `:219`, `:225`, `:235`; `RequestToolPreparation` — `packages/ai-parrot/src/parrot/bots/base.py:116`; `execute_llm_call` — `packages/ai-parrot/src/parrot/bots/abstract.py:1650` | G3, AC13–AC15, AC33, AC34, AC36 | 1 mixin with protected invoke hook, 2 adapted helpers | ~145 |
+| M6: Governed context | R3 | moves the context assembly of `ontology_process` — verified: `agents/ontology_agent.py:446-526`; `EnrichedContext` / `ContextEnvelope` — `schema.py:586`, `:629` | G2, AC16, AC39, AC41 | 1 function | ~100 |
+| M7: OntologyAgent | R7 | `IntentRouterMixin` hooks — `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py:514`, `:568`, `:1258`; `BasicAgent` — `packages/ai-parrot/src/parrot/bots/agent.py:63`; `IdentityMixin` — `packages/ai-parrot/src/parrot/bots/mixins/identity.py:40`; `TenantOntologyManager` — `tenant.py:29`; `create_ontology_graph_store` — `contracts.py:187`; `assets_dir` / `skills_dir` — `packages/ai-parrot/src/parrot/bots/abstract.py:1602`, `:1618`. Does NOT Exist `OntologyAgent` (query: `git grep -n -E "class OntologyAgent\b" origin/dev -- packages agents`) | G2, G4, AC17–AC21, AC31, AC33–AC36, AC38, AC39, AC43, AC44 | 1 class, 1 protected router hook | ~330 |
+| M8: Example migration | R2 | M1–M7 and M10 of this spec | G5, AC4, AC22–AC25, AC43 | YAML sections, agent subclass, toolkit factories and two named guards kept from the example | net −1,850 |
 | M9: Documentation | R7 | `wiki/bots/agents/ontology-agent.md` (existing page) | AC26 | 1 new page, 1 updated page | docs |
-| M10: Graph seed loader | R7 | `GraphDocumentStore.initialize_tenant` / `ensure_collection` / `upsert_nodes` / `create_edges` / `get_document` / `upsert_document` — verified: `contracts.py:35`, `:39`, `:43`, `:53`, `:65`, `:69`. Does NOT Exist `GraphSeedLoader` (query: `git grep -n -E "class GraphSeedLoader\|def load_graph_seed" origin/dev -- packages agents`) | G7, AC27–AC30 | 1 exception, 1 class | ~160 |
+| M10: Graph seed loader | R7 | `GraphDocumentStore.initialize_tenant` / `ensure_collection` / `upsert_nodes` / `create_edges` / `get_document` / `upsert_document` / `get_all_edges` — verified: `contracts.py:35`, `:39`, `:43`, `:53`, `:65`, `:69`, `:92`. Does NOT Exist `GraphSeedLoader` (query: `git grep -n -E "class GraphSeedLoader\|def load_graph_seed" origin/dev -- packages agents`) | G7, AC27–AC30 | 1 exception, 1 class | ~220 |
 
-Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · moved 5 · new 4 · deferred 4 · est. new LOC ~1,265 (core), example net −1,950
+Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · moved 5 · new 4 · deferred 4 · est. core implementation LOC ~1,535 (including adapted code), example net −1,850
 
 #### Delegation-eligible modules
 
@@ -328,7 +347,7 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | M2 | yes | projection rules in the skeleton docstrings | — |
 | M3 | yes | filter rules in the skeleton docstrings | — |
 | M4 | no | — | guard composition across several granting policies is security-relevant |
-| M5 | yes | moved code; hook behaviour in the skeleton | — |
+| M5 | yes | one-scope invoke hook, explicit cancellation completion and ambient marker contracts | — |
 | M6 | yes | payload shape in the skeleton | — |
 | M7 | no | — | MRO and lifecycle interplay with `IdentityMixin` / `IntentRouterMixin` / `BasicAgent` |
 | M8 | no | — | behaviour-preserving migration needs judgement on each ported test |
@@ -357,7 +376,9 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       """Which entity represents the authenticated caller and how to find it."""
 
   class GovernanceDef(BaseModel):
-      """Which entities hold policies and knowledge, and the operation groups."""
+      """Entities for policies, knowledge and optional group titles, plus operation groups.
+      group_entity=None means titles fall back to the YAML group id. When set, its entity's
+      key_field stores that id and group_title_field names the declared title property."""
 
   class OntologyDefinition(BaseModel):  # verified: schema.py:421
       operations: dict[str, OperationDef] = Field(default_factory=dict)
@@ -377,9 +398,12 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       # governance= (last non-None governance wins) to MergedOntology
       #   — verified: merger.py:84, :136, :252
       # _validate_integrity (verified: merger.py:419) additionally raises OntologyIntegrityError
-      # when governance is set and: policy_entity, knowledge_entity or principal.entity is not
+      # when governance is set and: policy_entity, knowledge_entity, group_entity (if set), or principal.entity is not
       # a declared entity; an operation's group is missing from governance.groups; or when
       # operations is non-empty and governance is None.
+      # Also reject an undeclared group_title_field / missing group entity key_field, and
+      # incompatible grants for the same (toolkit, method) across the merged operations (§2).
+      # Check the final merged ontology, so an overlay replacing a grant cannot bypass this.
   ```
 
 ### Module 2: Principal
@@ -407,19 +431,20 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           self,
           documents: GraphDocumentStore,       # verified: contracts.py:31
           tenant_ctx: TenantContext,           # verified: schema.py:531
-          aliases: Mapping[str, str] | None = None,
       ) -> None:
-          """aliases maps a host user id to a principal entity key or user_field value."""
+          """No aliases or impersonation configuration; uses the authenticated projection."""
 
       async def resolve(self, projection: Mapping[str, Any]) -> Principal | None:
-          """Return the principal, or None for an empty projection.
+          """Return the principal, or None for an empty projection or mismatched tenant.
 
-          With governance.principal set, reads the entity with query_documents(collection,
+          Validate the projection tenant against tenant_ctx before any graph read. Preserve
+          its user_id, tenant_id and roles unchanged. With governance.principal set, read
+          the entity with query_documents(collection,
           filters={user_field: user_id}, limit=2) (verified: contracts.py:81); exactly one
-          match fills entity_key and record (display_fields only), otherwise both stay None.
-          An alias applies only when channel == 'http': the principal then takes the aliased
-          entity's user_field value, its roles_field roles and the agent tenant, and a warning
-          is logged. Raises ValueError at first use when an alias names no entity.
+          match fills entity_key from the entity's key_field and record (display_fields only),
+          otherwise both stay None. Graph roles never replace session roles. Read errors
+          propagate to OntologyAgent's terminal failure boundary. Presentation is separate:
+          AbstractBot._describe_caller coerces roles to strings and must not validate auth.
           """
   ```
 
@@ -435,8 +460,13 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 
   class GraphPolicy(BaseModel):
       """Persisted policy document. extra='forbid'; identifiers must be non-blank;
-      revision >= 1; 1 <= max_rows <= 1000. Unknown graph fields (_key, _id, …) are dropped
-      before validation, as the example does with _POLICY_FIELDS."""
+      revision >= 1; 1 <= max_rows <= 1000. Strip only backend-owned underscore metadata
+      (_key, _id, _rev, _active, etc.) before validation, not arbitrary business fields.
+      skill_names is obsolete and rejected. Reuse AuthorizationSpec, with an additional
+      validator allowing only has_role, always and target_is_self; reject same_department
+      and target_in_management_chain instead of silently ignoring them. The existing
+      AuthorizationChecker requires resolved targets / OntologyTraversalStore and is not
+      a catalog-eligibility evaluator. Do not copy its traversal engine into this module."""
 
   class PolicyCatalog:
       def __init__(self, documents: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
@@ -460,8 +490,11 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           id, title, body, source. A referenced id with no document is omitted."""
 
       async def groups(self) -> dict[str, dict[str, Any]]:
-          """Group documents keyed by _key when the ontology declares an entity whose
-          collection holds them; {} otherwise. Used only for display titles."""
+          """With governance.group_entity set, read exactly its declared collection via
+          get_all_nodes and key rows by its key_field, restricted to governance.groups ids.
+          Otherwise return {} without a read. No collection-name heuristics. The context
+          reads group_title_field; a missing/blank title or absent row falls back to the
+          YAML group id. Titles never affect authorization."""
   ```
 
 ### Module 4: Guarded tools
@@ -470,8 +503,8 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 - **Depends on**: M1, M2, M3
 - **Interface Skeleton**:
   ```python
-  # guarded_tools.py  (new; PolicyGuardedTool and OntologyToolBundle moved from
-  #                    agents/ontology_agent_support/tools.py:71 and :116, behaviour unchanged)
+  # guarded_tools.py  (new; adapts agents/ontology_agent_support/tools.py:71 and :116
+  #                    to preserve framework gates and use the full toolkit lifecycle)
   Guard = Callable[[dict[str, Any]], None]
   """Raises PermissionError to deny a call, ValueError for a malformed argument."""
 
@@ -482,30 +515,63 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   class ToolBuildRequest:
       principal: Principal
       policies: Mapping[str, GraphPolicy]      # authorized policies that grant this toolkit
-      local_managers: list[ToolManager]        # a factory appends managers it creates
+      local_managers: list[ToolManager]        # register resource ownership before an await can fail
 
-  ToolkitFactory = Callable[[ToolBuildRequest], Awaitable[Any]]
-  """Returns a toolkit exposing get_tools()."""
+  ToolkitFactory = Callable[[ToolBuildRequest], Awaitable[AbstractToolkit]]
+  """Returns a request-owned AbstractToolkit, never a pooled/shared toolkit. A factory
+  registers its resource-owning manager in local_managers before fallible setup awaits;
+  it cleans partial acquisitions that cannot yet be registered. No manual lifecycle clone."""
 
   GuardFactory = Callable[[ToolGrant, Sequence[GraphPolicy], Principal], Guard]
   """Builds a named guard for one tool from the policies that grant it."""
 
   class PolicyGuardedTool(AbstractTool):   # AbstractTool verified: tools/abstract.py:423
-      """Wraps one toolkit tool; keeps its name, schema and metadata; runs guards before
-      delegating; appends 'Ontology policy: <note>' to the description. access = 'read'."""
+      """Wraps a local read-only ToolkitTool; appends 'Ontology policy: <note>'.
+
+      Retain name, args_schema, input_schema when present, return_direct, bound_method,
+      _method_name, _from_prefixed_toolkit, _required_permissions, credential_provider and
+      an independent copy of routing_meta (including confirmation flags). Keep bound_method
+      so the existing server-parameter / tenant-scope gates still find the toolkit owner.
+      Reject known write access from inner.access, routing_meta['access'] or effective_access
+      of the owning toolkit; never relabel a write operation as read. For legacy built-ins
+      without access metadata, the registered factory is the reviewed read-only allowlist.
+
+      Use inherited AbstractTool.execute once for permission checks, credential brokerage,
+      schema validation, events and result normalization. _execute runs ontology guards,
+      forwards task-local _current_pctx to inner, awaits inner._execute (retaining toolkit
+      pre/post hooks and lazy open), and resets the inner context in finally. Do not call
+      inner.execute a second time or duplicate the framework gate implementations.
+      Preserve the effective tool-output guard configuration. Factory-created inner tools
+      with a remote execution route are rejected; the wrapper must also reject a route
+      applied later by a dispatching manager, before a remote executor can bypass guards.
+      """
 
       def __init__(self, inner: AbstractTool, guards: Sequence[Guard] = (), *, policy_note: str | None = None) -> None: ...
+
+      def _execution_route(self) -> Any:
+          """Delegate to super; raise ValueError for any non-None route. Guarded execution
+          is local-only; this hook already runs before execution in AbstractTool.execute."""
 
   @dataclass
   class OntologyToolBundle:
       tools: list[AbstractTool]
-      toolkits: list[Any]
+      toolkits: list[AbstractToolkit]
       local_managers: list[ToolManager]
       source_status: dict[str, str]            # group -> 'available' | 'overview_only' | 'unavailable: <reason>'
       authorized_tool_names: list[str]
 
       async def cleanup(self) -> None:
-          """Release managers and toolkits; shielded; never raises."""
+          """Idempotently await cleanup_toolkits() on each distinct owning local manager.
+          Managers own the original ToolkitTools, not PolicyGuardedTool wrappers; each
+          toolkit belongs to exactly one manager. Reuse its _close/_opened reset and
+          cleanup handling (manager.py:3184), with no separate cleanup()/close() loop.
+          Keep a strong reference to one cleanup task. Shield it; if the caller is cancelled
+          while awaiting, keep awaiting that same task (also across repeated cancellation)
+          until release attempts finish, then re-raise CancelledError. Ordinary cleanup
+          errors are logged and isolated; all managers are attempted. Cleanup does not
+          suppress cancellation or replace an existing turn exception with a cleanup error.
+          Clear resource references after cleanup finishes. Concurrent cleanup callers join
+          the same task; managers and toolkits are never closed twice."""
 
   class OntologyToolBuilder:
       def __init__(
@@ -517,7 +583,8 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           guard_factories: Mapping[str, GuardFactory] | None = None,
       ) -> None:
           """Raises ValueError when a declared ToolGrant names a toolkit with no factory or
-          a guard with no factory."""
+          a guard with no factory, or shared grants have incompatible guard declarations
+          (§2), including when constructed directly without the merger."""
 
       async def build(
           self, policies: Mapping[str, GraphPolicy], principal: Principal, *, materialize: bool = True
@@ -529,11 +596,18 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           '<toolkit>.<method>' and every group with a grant is 'available'.
 
           Otherwise each needed toolkit is built once through its factory with only the
-          policies that grant it. SourceUnavailable marks the groups of those operations
+          policies that grant it. Retain its original ToolkitTools in a local ToolManager
+          for lifecycle ownership before publishing wrappers. If the factory already
+          registered that owner, reuse it; never register a toolkit in two owners. Only
+          wrappers enter bundle.tools and the LLM request, never the originals or owners.
+          SourceUnavailable marks the groups of those operations
           'unavailable: <reason>'; any other exception marks them
           'unavailable: source is currently unavailable.' and is logged by type name only.
           A method the toolkit does not expose (matched on the tool's _method_name, else its
-          name — verified: tools/toolkit.py:636) is skipped.
+          name — verified: tools/toolkit.py:636) is a configuration error, not a silent skip.
+          A declared write tool, remote route, or duplicate exposed tool name is also an
+          error. Clean all partially built resources before propagating an error or cancellation;
+          the agent converts ordinary build errors into a terminal tool_failed envelope.
 
           Guards of one tool, in order: allowed_from (value in the union of
           policy.scope[key] over granting policies); principal_argument (value ==
@@ -542,6 +616,8 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           max_rows); then each named guard. The policy note states the allowed values, the
           self-service rule and the row cap. A group whose authorized operations grant no
           tool is 'overview_only'.
+          Guard factories receive the single compatible grant declaration and only policies
+          granting that exact (toolkit, method), not every policy sharing its toolkit/group.
           """
   ```
 
@@ -555,10 +631,15 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   @dataclass
   class OntologyTurnState:
       bundle: OntologyToolBundle | None = None
+      principal: Principal | None = None
+      use_tools: bool = True
 
   class OntologyTurnScope:
       """Explicit async context manager (__aenter__ / __aexit__): installs a fresh state in
-      the ContextVar; on exit resets it and always awaits bundle.cleanup()."""
+      the ContextVar; on exit resets it and always awaits bundle.cleanup(). Ordinary cleanup
+      errors never mask the turn error; cancellation propagates only after release completes.
+      Fresh scopes still isolate genuine nested public turns; do not make all scopes reentrant
+      merely to work around invoke's MRO. One public invoke opens exactly one scope."""
 
   class OntologyTurnToolsMixin:
       """Place before the bot class in the MRO. One ContextVar per instance."""
@@ -571,16 +652,28 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       async def ask(self, *args: Any, **kwargs: Any) -> Any:                    # verified: bots/base.py:1544
       async def conversation(self, *args: Any, **kwargs: Any) -> Any:           # verified: bots/base.py:456
       async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:  # verified: bots/base.py:2515
-      async def invoke(self, *args: Any, **kwargs: Any) -> Any:                 # verified: bots/base.py:1005
-          """Each runs super() inside _ontology_turn_scope(). ask_stream is an async
-          generator: the scope stays open until the stream is exhausted or closed. The
-          invoke wrapper only opens the scope: BaseBot.invoke never calls the router, so a
-          class that wants tools there binds the bundle itself (OntologyAgent.invoke, M7)."""
+          """Run super() inside _ontology_turn_scope(). ask_stream keeps the scope open
+          until exhaustion or close and explicitly closes the delegated generator in finally."""
+
+      @scoped_permission_context
+      async def invoke(self, *args: Any, **kwargs: Any) -> Any:
+          """The sole public invoke override: open a fresh scope, capture caller use_tools
+          on its state (BaseBot.invoke does not forward that flag to execute_llm_call), then
+          await self._invoke_in_turn(*args, **kwargs). Restore identity after cleanup."""
+
+      async def _invoke_in_turn(self, *args: Any, **kwargs: Any) -> Any:
+          """Protected extension point; default is await super().invoke(*args, **kwargs).
+          M7 overrides this hook, calls super()._invoke_in_turn after routing, and never
+          overrides public invoke. That cooperative call skips this mixin's public wrapper
+          and reaches BaseBot.invoke with the original scope and bundle still active."""
 
       async def execute_llm_call(self, client: Any, method: str = "ask", **llm_kwargs: Any) -> Any:
           """verified: bots/abstract.py:1650. Inside a turn: tools = bundle tools,
-          use_tools = enable_tools and the caller's use_tools and bool(tools); with no tools,
-          tools = [] and use_tools = False. Outside a turn: unchanged."""
+          use_tools = enable_tools and state.use_tools and the caller's use_tools and bool(tools);
+          with no tools, tools = [] and use_tools = False. Set client._permission_context to
+          bind_ambient_permission_context(None), the existing ambient marker protocol used
+          by BaseBot.ask at :2010; never store the caller object on a shared client. This
+          supplies the missing invoke client binding. Outside a turn: unchanged."""
 
       async def _prepare_stream_request(self, question, *, llm, rendered_history, output_mode,
                                         use_tools, structured_output, ctx=None) -> RequestToolPreparation:
@@ -620,6 +713,10 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       sorted: group, title, description (governance.groups), source_status, knowledge,
       skills, operations — each operation with policy_id, operation_id, revision,
       description (OperationDef), scope, max_rows and allowed_tools ('<toolkit>.<method>').
+      Skill names are the distinct non-None OperationDef.skill values of authorized
+      operations; GraphPolicy supplies no skill list. Group titles come from the explicit
+      governance.group_entity mapping; a missing title uses the group id. extra must not
+      overwrite caller, today or authorized_groups (raise ValueError for reserved keys).
       tool_hint names bundle.authorized_tool_names, or states that no business tool is
       available. metadata: tenant, groups, policy_ids, revisions, operations, skills,
       authorized_tools, source_status.
@@ -627,7 +724,7 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   ```
 
 ### Module 7: OntologyAgent
-- **Path**: `packages/ai-parrot/src/parrot/bots/ontology.py`
+- **Path**: `packages/ai-parrot/src/parrot/bots/ontology.py`, `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py`
 - **Responsibility**: the agent class that wires M1–M6 and M10 into the router and the bot lifecycle.
 - **Depends on**: M1–M6, M10
 - **Interface Skeleton**:
@@ -650,12 +747,13 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           graph_options: Mapping[str, Any] | None = None,
           toolkit_factories: Mapping[str, ToolkitFactory] | None = None,
           guard_factories: Mapping[str, GuardFactory] | None = None,
-          principal_aliases: Mapping[str, str] | None = None,
           **kwargs: Any,
       ) -> None:
           """use_tools defaults to True and drives enable_tools / auto_tool_detection.
           Sets _tenant_id (read by the router — verified: intent_router.py:899). Role, goal
-          and capabilities follow IdentityMixin's order; none is set here."""
+          and capabilities follow IdentityMixin's order; none is set here. Preserve the
+          inherited prompt stack: no default rag preset, no duplicate capabilities layer.
+          Core accepts no principal_aliases option (reject that key in kwargs explicitly)."""
 
       async def configure(self, app: web.Application | None = None) -> None:
           """Idempotent. After super().configure() calls _configure_identity() (verified:
@@ -665,23 +763,34 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           skill raises ValueError), builds resolver / catalog / tool builder, registers one
           CapabilityEntry per governance group and calls configure_router (verified:
           intent_router.py:169). Raises ValueError when the merged ontology has no governance
-          or no operations. Logs one warning per (operation, toolkit, method) whose ToolGrant
+          or no operations. Validate each OperationDef.skill against the loaded registry;
+          an absent or rejected named skill is a configuration error. Reuse one internal
+          SkillFileToolkit and load only authorized operations' skills per turn; do not
+          register its discovery/write tools as global business tools.
+          Logs one warning per (operation, toolkit, method) whose ToolGrant
           declares no guard of any kind and no named guard; the grant stays valid."""
 
-      @scoped_permission_context   # verified: tools/ambient_context.py, used at bots/base.py:1543
-      async def invoke(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
-          """Governed invoke. BaseBot.invoke (verified: bots/base.py:1005) takes no
-          permission_context, is not decorated with scoped_permission_context and never calls
-          _resolve_routed_context (verified: only bots/base.py:1764 and :2693 do). This
-          override therefore, inside one turn scope: binds the caller with
-          bind_ambient_permission_context(permission_context) (as ask does — bots/base.py:1763);
-          awaits _resolve_routed_context(question) (verified: intent_router.py:415); returns
+      async def _invoke_in_turn(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
+          """Governed hook inside the scope already opened by M5; no second scope and no
+          public invoke override. Bind the caller with bind_ambient_permission_context(
+          permission_context) (as ask does — bots/base.py:1763); None preserves an enclosing
+          identity under the existing protocol. The decorator on M5 restores it on exit.
+          Await _resolve_routed_context(question) (verified: intent_router.py:415); return
           the direct reply through _build_direct_skill_response (verified: bots/base.py:1347)
-          when there is one; otherwise calls super().invoke(question, vector_context=<routed
-          context>, **kwargs) — invoke forwards **kwargs to create_system_prompt (verified:
+          when there is one; otherwise calls super()._invoke_in_turn(question,
+          vector_context=<routed context>, **kwargs) — BaseBot.invoke forwards kwargs to create_system_prompt (verified:
           bots/base.py:1157; vector_context parameter — bots/abstract.py:5033). A caller-supplied
           vector_context is discarded. Without a bound identity the envelope is `denied` and
-          the call runs with no tools."""
+          the call runs with no tools. Unconfigured routing returns a terminal unavailable
+          context, never an unrouted prompt. BaseBot retains history, input/output guardrails
+          and finalization; do not duplicate that turn implementation."""
+
+      async def _invoke_router_llm(self, prompt: str) -> Any:
+          """Classification-only callback. Enter get_client(), then execute_llm_call(client,
+          'ask', prompt=prompt, history=[], tools=[], use_tools=False). Do not invoke the
+          public agent, run ontology_process, load/persist conversation history, or bind a
+          second turn scope. Reuse the parent router's prompt, timeout, isolated_skill_scope
+          and _parse_invoke_response; this hook only changes how the classification is called."""
 
       async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
           """Runs GraphSeedLoader (M10) on seed_file when set; StaleSeedError propagates."""
@@ -692,8 +801,15 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       def _get_permission_context(self) -> dict[str, Any]:
           """principal_from_ambient() without the login mapping."""
 
+      async def _resolve_principal(self, projection: Mapping[str, Any]) -> Principal | None:
+          """Delegate to PrincipalResolver.resolve. Called only after the agent validates
+          the authenticated projection and tenant. Core never rewrites identity/roles;
+          the example may override this hook for explicitly enabled demo impersonation."""
+
       def _describe_caller(self) -> dict[str, Any]:   # verified: bots/abstract.py:5208
-          """super() plus the principal entity record when one is bound."""
+          """super() plus the principal entity record from the current turn state when
+          bound. Keep authenticated user/tenant/roles from super; a demo assumed principal
+          is separately labeled. This is presentation only, never authorization input."""
 
       @staticmethod
       def _is_ontology_enabled() -> bool:   # overrides mixin.py:747
@@ -708,18 +824,41 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       async def _build_fallback_prompt(self, prompt, trace) -> str:   # verified: intent_router.py:1258
           """Fixed 'information unavailable; no operation was executed' text when governed_only."""
 
+      async def _run_graph_pageindex(self, prompt: str, candidates: list[RouterCandidate]) -> str:
+          """Call ontology_process once and reuse _format_envelope_context /
+          _format_non_ok_envelope for rendering. Catch ordinary exceptions across projection,
+          principal resolution, catalog, skills, building and rendering; log type only and
+          return a fixed terminal tool_failed context. Empty/disabled/not_configured results
+          are terminal unavailable results too. Never call super()._run_graph_pageindex,
+          direct graph.query or PageIndex. CancelledError propagates after scope cleanup.
+          This boundary applies even when governed_only=False selects the graph strategy;
+          terminal results must be nonempty so the router cannot cascade after a denial."""
+
       async def ontology_process(
           self, query: str, user_context: dict[str, Any], tenant_id: str, domain: str | None = None
       ) -> ContextEnvelope:   # overrides mixin.py:168
           """Steps 2–5 of §2 Overview. query, user_context and domain are ignored. Denies
-          when no principal is bound, when tenant_id or the principal tenant differ from the
-          agent tenant, or when no policy is authorized. A catalog or graph read failure
-          returns state='tool_failed' with a fixed message. Tools are materialized only
+          when no authenticated projection is bound, when tenant_id or the original session
+          tenant differ from the agent tenant (before resolving aliases or reading graphs),
+          or when no policy is authorized. Validate the resolved principal tenant again;
+          store principal in the current turn state for presentation. Catch ordinary errors
+          from every stage, including resolver/skills/named guards and context construction,
+          and return state='tool_failed' with a fixed message. Clear and release any bundle
+          on denied/failed outcomes so tools cannot survive a previous successful route.
+          Tools are materialized only
           inside an active turn scope with enable_tools; otherwise the bundle is built with
           materialize=False. Never returns a vector-sourced context."""
 
       async def shutdown(self, **kwargs: Any) -> None:
           """Clean the skill toolkit, deactivate routing, delegate to super()."""
+
+  # bots/mixins/intent_router.py  (small modification owned by M7)
+  class IntentRouterMixin:
+      async def _invoke_router_llm(self, prompt: str) -> Any:
+          """New protected hook: default delegates to the existing self.invoke(prompt),
+          returning None if invoke is absent. _llm_route uses this hook instead of capturing
+          self.invoke; all prompt building, timeout, error handling and parsing stay in place.
+          Non-ontology agents retain current behavior; OntologyAgent overrides only the call."""
   ```
 
 ### Module 8: Example migration
@@ -734,8 +873,29 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   @register_agent(name="ontology-agent")
   class CompanyOntologyAgent(OntologyAgent):
       """Keeps: env-driven CompanyAgentConfig; seed_file; a seed_graph override that recreates
-      a stale demo database and retries; demo principal_aliases from COMPANY_DEMO_PRINCIPALS;
-      context_extra() returning {'mode': …}; toolkit and guard factories from tools.py."""
+      a stale demo database and retries; context_extra() returning {'mode': …}; toolkit and
+      guard factories from tools.py. COMPANY_DEMO_PRINCIPALS stays example-only and is still
+      rejected by CompanyAgentConfig outside mode='demo' (models.py:58)."""
+
+      async def _resolve_principal(self, projection: Mapping[str, Any]) -> Principal | None:
+          """Use super for normal requests. Only mode='demo' + channel='http' + configured
+          demo_principals may use _resolve_demo_principal. The core caller already checked
+          the original session tenant; repeat that check in the helper for direct calls.
+          No alias may change tenants. Log a warning for demo impersonation, retain original
+          login for attribution, and label the assumed identity separately in caller output."""
+
+  # agents/ontology_agent_support/bootstrap.py (keeps domain-only demo identity handling)
+  async def _resolve_demo_principal(
+      config: CompanyAgentConfig, resolver: PrincipalResolver,
+      documents: GraphDocumentStore, tenant_ctx: TenantContext,
+      projection: Mapping[str, Any],
+  ) -> Principal | None:
+      """Validate demo mode, HTTP channel and original tenant; resolve the mapped Employee
+      by key or user_id against the graph, rejecting missing/ambiguous matches. Only this
+      example helper may assume the employee's user_id/roles; never change tenant_id.
+      Delegate normal entity binding to resolver.resolve with the derived demo projection.
+      No seed-file identity lookup, no core aliases/roles_field. Non-demo requests use the
+      original projection. Invalid aliases fail terminally before tools are built."""
 
   # agents/ontology_agent_support/tools.py  (rewritten; PolicyGuardedTool, OntologyToolBundle
   #                                          and build_ontology_tools are removed)
@@ -751,8 +911,10 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
   ```
   - YAML: add `governance` and `operations`; remove the nine `traversal_patterns` and their
     `__company_op_*__` triggers.
-  - Seed: policies drop `steps`, `chapter`, `dataset_names` and `projects` in favour of `scope`
-    (`datasets`, `projects`); seed `revision` is bumped.
+  - Seed: policies drop `steps`, `chapter`, `dataset_names`, `projects` and `skill_names`; scopes
+    become `scope.datasets` / `scope.projects`, and `OperationDef.skill` is the sole skill
+    selector. Remove obsolete policy-to-skill edges as runtime selectors; unrelated Skill
+    documents may remain as knowledge. Seed `revision` is bumped.
   - Deleted: `agents/ontology_agent_support/policy.py` (the unused `CompanyPolicyExecutor`);
     `CompanyArguments`, `CompanySelection`, `CompanyPolicy` and `CompanyExecution` in `models.py`;
     `packages/ai-parrot/tests/bots/test_ontology_company_policy.py`, whose 11 tests exercise only
@@ -761,6 +923,13 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
     `_validate_policy_authorization` and `_seed_company_graph`; it keeps the finance fixture
     validation, `configure_finance_datasets` and the SQLite stale-database removal, and passes its
     finance/skill digest to the loader as `extra_checksum`.
+  - YAML: `governance.group_entity: Chapter`, `group_title_field: title`; core never hardcodes
+    `chapters`. Identical shared grants are explicit across operations and checked by M1.
+  - Preserve the inherited tools-bearing prompt stack and identity hot reload. Do not select
+    `rag`, duplicate prompt layers, or move company descriptions into core.
+  - Intended safety corrections to demo parity: reject cross-tenant aliases, preserve inner
+    tool gates, and finish resource cleanup before cancellation returns. Keep the existing
+    demo-mode rejection test and add the tenant-mismatch regression.
   - `examples/ontology_agent/run_test_script.py` stops importing `CompanySelection`.
 
 ### Module 9: Documentation
@@ -798,15 +967,36 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
             relation's from/to entity;
           - when governance is set, each document of the policy entity validates as
             GraphPolicy, its operation_id is a declared operation and unique in the seed,
-            and every scope key an operation's allowed_from names is present in its policy.
+            and every scope key an operation's allowed_from names is present in its policy;
+          - reject conflicting edge payloads for the same (collection, _from, _to), because
+            Arango deduplicates by endpoints while SQLite also considers kind. Normalize
+            exact duplicate edges once. Reject seed business data in reserved bootstrap_state.
 
           Protocol: checksum = sha256 over canonical seed JSON, the merged ontology (without
           layers and merge_timestamp) and extra_checksum. A state document in collection
-          `bootstrap_state`, key `seed`, holds {revision, checksum, ready}. Same revision and
+          `bootstrap_state`, key `seed`, holds {revision, checksum, ready}.
+          After complete validation, initialize_tenant and ensure_collection(bootstrap_state)
+          provide the existing backends' prerequisites for get_document. These idempotent
+          storage-provisioning calls may run on repeated/stale loads; no seed document or
+          edge is mutated until the marker has been checked. Same revision and
           checksum with ready=True → return False. Different revision or checksum →
-          StaleSeedError, nothing written. Otherwise write ready=False, ensure every entity
-          and relation collection, upsert nodes by key_field, create edges, then write
-          ready=True last.
+          StaleSeedError, no seed/state document or edge changed. Otherwise write ready=False
+          and read it back; if not confirmed, abort. Ensure entity/relation collections,
+          upsert nodes by key_field, and create edges.
+
+          Awaiting writes is insufficient: Arango upsert_nodes and create_edges can return
+          after partial failure (graph_store.py:564-584, :648-667). Before publication, read
+          back each expected node via get_document and edges via get_all_edges, matching
+          endpoint identity and every seed-supplied payload field (ignore only additional
+          backend metadata). Existing edges count as success, so created-count equality is
+          not a valid replay check. Missing or divergent persisted data raises ValueError;
+          keep ready=False and permit retry of the same checksum. Then write ready=True as
+          the last write and read back its revision/checksum/ready to confirm publication.
+          Any read/verification failure aborts; never infer readiness from a return count.
+          All checks use GraphDocumentStore only. No transaction or multi-writer atomicity
+          is claimed: the host serializes loads for a tenant, and the example retains its
+          existing cross-process demo seed lock. Runtime edits after publication are allowed;
+          a matching ready marker does not overwrite subsequently edited policies.
           """
   ```
 
@@ -824,47 +1014,72 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | `test_ontology_without_operations_loads_unchanged` | M1 | existing YAML files parse as before |
 | `test_principal_from_ambient_rejects_malformed` | M2 | blank user, non-str tenant, bad roles → `{}` |
 | `test_principal_resolver_binds_unique_entity` | M2 | one match fills `entity_key` and `record`; zero or two leave them `None` |
-| `test_principal_alias_only_on_http` | M2 | alias applied on `http`, ignored on other channels |
+| `test_principal_preserves_session_identity` | M2 | graph roles never replace session roles; no core aliases |
+| `test_principal_tenant_mismatch_before_graph_read` | M2 | no resolver query for a mismatched original tenant |
 | `test_catalog_filters_disabled_and_unauthorized` | M3 | disabled, not default-deny, undeclared and role-less policies excluded |
 | `test_catalog_target_is_self_needs_entity` | M3 | listed with a bound entity, excluded without |
 | `test_catalog_duplicate_operation_raises` | M3 | `PolicyGraphError` |
+| `test_policy_rejects_unsupported_authorization_rules` | M3 | reject same_department and target_in_management_chain; preserve OR semantics for supported rules |
+| `test_policy_rejects_obsolete_skill_names` | M3 | backend metadata stripped; business fields are not silently discarded |
+| `test_catalog_groups_use_declared_entity` | M3 | renamed collection/key/title fields; no entity means no read; absent title falls back to group id |
 | `test_guarded_tool_keeps_name_and_schema` | M4 | name, schema, policy note in description |
+| `test_guarded_tool_preserves_execution_gates` | M4 | actual execute/ToolManager path retains required permissions, credential provider, confirmation metadata, server-managed parameters and output guards |
+| `test_guarded_tool_rejects_write_and_remote_execution` | M4 | known write access rejected; factory and later manager remote routes cannot bypass guards |
 | `test_guard_allowed_from_denies_outside_scope` | M4 | `PermissionError`; inner tool not called |
 | `test_guard_principal_argument_self_only` | M4 | own key allowed; another key denied; role-authorized caller allowed |
 | `test_guard_max_rows` | M4 | above the cap, bool and non-int denied; absent allowed |
 | `test_shared_tool_unions_scope_and_takes_largest_cap` | M4 | one tool granted by two policies |
+| `test_merge_rejects_incompatible_shared_grants` | M1 | each guard-field mismatch, guarded/unguarded pair, and overlay conflict; reject before any factory runs |
+| `test_builder_rejects_incompatible_shared_grants` | M4 | direct builder construction enforces the same contract; unrelated policies do not contribute scope |
 | `test_named_guard_runs_after_declared_guards` | M4 | order; unknown name rejected at construction |
 | `test_builder_materialize_false_calls_no_factory` | M4 | names as `Toolkit.method` |
 | `test_builder_source_unavailable_and_factory_error` | M4 | both statuses; no exception text in the generic one |
 | `test_builder_only_builds_granted_toolkits` | M4 | an unauthorized operation's toolkit factory is never called |
-| `test_bundle_cleanup_survives_errors_and_cancel` | M4 | every toolkit released; no raise |
+| `test_bundle_cleanup_survives_errors_and_cancel` | M4 | every owner attempted; ordinary errors isolated; cancellation re-raised only after cleanup finishes |
+| `test_bundle_cleanup_uses_original_toolkit_tools` | M4 | auto_open toolkit with inherited no-op cleanup still has _close called and _opened reset; one owner per toolkit |
+| `test_bundle_cleanup_repeated_cancellation_and_idempotence` | M4 | cancel during cleanup twice; one cleanup task completes, no double close on concurrent/repeated cleanup |
+| `test_builder_cleans_partial_resources` | M4 | factory/guard/missing-method/name-collision failure and cancellation release resources before propagating |
 | `test_turn_scope_releases_on_success_error_cancel` | M5 | cleanup awaited in each case |
 | `test_turn_scopes_isolated_between_concurrent_asks` | M5 | two tasks, two bundles |
 | `test_execute_llm_call_passes_only_bundle_tools` | M5 | tools set inside a turn; disabled with none; untouched outside |
 | `test_stream_request_uses_request_tools_overlay` | M5 | `RequestToolPreparation.request_tools` |
 | `test_ask_stream_scope_open_until_exhausted` | M5 | bundle alive during iteration, released after |
 | `test_invoke_runs_inside_turn_scope` | M5 | scope open during `super().invoke`, released after, also on error |
+| `test_invoke_hook_uses_one_scope` | M5/M7 | bundle and state identity are unchanged from _invoke_in_turn through the BaseBot LLM call; genuine nested turns remain isolated |
+| `test_invoke_disabled_tools_and_ambient_client_marker` | M5/M7 | use_tools=False survives BaseBot; shared client receives marker, concurrent callers keep distinct identities |
 | `test_governed_context_shape` | M6 | caller row, group rows, tool hint, metadata |
+| `test_governed_context_skills_from_operations` | M6 | only authorized YAML operation skills loaded/rendered; reserved extra keys rejected |
 | `test_agent_denies_without_principal_or_tenant` | M7 | both denials |
 | `test_agent_governed_only_routing` | M7 | single strategy, fixed fallback text |
+| `test_agent_graph_failures_never_retrieve_elsewhere` | M7 | resolver, skill, guard factory and rendering exceptions; malformed/empty/unconfigured envelopes; PageIndex/direct graph spies never called, no cascade, no surviving bundle |
+| `test_agent_mixed_routing_classifies_without_recursive_invoke` | M7 | governed_only=False with no fast match: one classification call, empty tools/history, no public invoke recursion or classification persistence |
+| `test_router_llm_hook_preserves_default_behavior` | M7 | non-ontology default calls invoke once; absent invoke, timeouts and parsing behavior unchanged |
 | `test_agent_configure_requires_governance` | M7 | `ValueError` |
+| `test_agent_configure_rejects_unknown_operation_skill` | M7 | missing/rejected YAML skill is an error; no duplicate graph selector |
 | `test_agent_no_tools_outside_turn` | M7 | `ontology_process` called directly materializes nothing |
 | `test_agent_invoke_routes_and_grants_tools` | M7 | `invoke` with a permission context: routed context in the system prompt, only bundle tools reach the client |
 | `test_agent_invoke_without_identity_denied` | M7 | `invoke` with no permission context: `denied` envelope, no tools |
 | `test_agent_invoke_restores_ambient_identity` | M7 | ambient permission context after `invoke` equals the one before |
 | `test_agent_warns_on_unguarded_grant` | M7 | one warning per unguarded grant; `configure` succeeds; guarded grants log nothing |
 | `test_agent_identity_from_files` | M7 | role/goal/capabilities read from `identity_dir` |
+| `test_agent_identity_prompt_stack_and_reload` | M7/M8 | tools and capabilities layers retained, no automatic rag/knowledge_scope; explicit kwargs and file hot reload still work |
+| `test_agent_rejects_core_alias_configuration` | M7 | principal_aliases cannot disappear into **kwargs |
+| `test_demo_alias_requires_demo_http_and_same_tenant` | M8 | preserves CompanyAgentConfig demo gate, resolves graph entity, rejects mismatched tenant before lookup; original login retained |
+| `test_demo_alias_missing_or_ambiguous_is_terminal` | M8 | no tool or retrieval fallback; assumed identity labeled separately |
 | `test_agent_always_ontology_enabled` | M7 | enabled with the global flag off |
 | `test_seed_rejects_unknown_collection_and_dangling_edge` | M10 | one case per validation rule; store receives no write |
 | `test_seed_rejects_policy_missing_scope_key` | M10 | governance cross-check |
 | `test_seed_is_idempotent` | M10 | second `load` returns False and writes nothing |
 | `test_seed_stale_revision_or_checksum_raises` | M10 | `StaleSeedError` for each; `extra_checksum` change counts |
 | `test_seed_interrupted_run_resumes` | M10 | `ready=False` marker with same checksum seeds again |
+| `test_seed_verifies_persisted_nodes_and_edges` | M10 | contract fake silently drops/changes writes like partial Arango failures; no ready=True, repeat succeeds only after verified persistence |
+| `test_seed_confirms_markers_and_accepts_existing_edges` | M10 | failed ready=False/True marker writes detected; zero newly-created edges is valid on replay when expected edges exist |
+| `test_seed_rejects_conflicting_endpoint_payloads` | M10 | portable identity across backends; fail before provisioning or writes |
 
 ### Integration Tests
 | Test | Description |
 |---|---|
-| `packages/ai-parrot/tests/bots/test_ontology_company_agent.py` (12 ported) | the example's behaviours on the new base, SQLite store, fake client |
+| `packages/ai-parrot/tests/bots/test_ontology_company_agent.py` | port applicable behaviours to the new base, SQLite store and fake client; replace deleted selector-only assertions with guard/validation regressions |
 | `test_ontology_agent_end_to_end_sqlite` | minimal two-operation ontology: denied without identity; role-gated tool present only with the role; self-service guard denies another employee; tools released after the turn |
 
 ### Validation Contract
@@ -879,6 +1094,8 @@ tests:
 - packages/ai-parrot/tests/bots/test_ontology_turn_tools.py
 - packages/ai-parrot/tests/bots/test_ontology_agent.py
 - packages/ai-parrot/tests/bots/test_ontology_company_agent.py
+- packages/ai-parrot/tests/bots/test_intent_router_ask_routing.py
+- packages/ai-parrot/tests/bots/test_intent_router.py
 - packages/ai-parrot/tests/knowledge/test_ontology_mixin.py
 - packages/ai-parrot/tests/knowledge/test_ontology_merger.py
 - packages/ai-parrot/tests/knowledge/test_ontology_schema.py
@@ -909,7 +1126,7 @@ def recording_toolkit():
 - [ ] AC1: an ontology YAML with `governance` and `operations` parses into `MergedOntology`; one without them parses exactly as before.
 - [ ] AC2: the merger rejects a dangling group or entity reference, and operations without governance.
 - [ ] AC3: `principal_from_ambient()` returns `{}` for every malformed session shape listed in M2.
-- [ ] AC4: a principal alias takes effect only on the `http` channel and logs a warning.
+- [ ] AC4: core principal resolution preserves authenticated user/tenant/roles and checks tenant before graph lookup; only the demo example may assume a configured HTTP identity, after the original tenant matches, with a warning and original-login attribution.
 - [ ] AC5: `PolicyCatalog.authorized` never returns a disabled, non-default-deny, undeclared or duplicated operation.
 - [ ] AC6: a `target_is_self` rule authorizes only a principal bound to its graph entity.
 - [ ] AC7: a tool reaches the LLM only when an authorized policy grants it.
@@ -918,36 +1135,46 @@ def recording_toolkit():
 - [ ] AC10: a `ToolGrant` naming an unregistered toolkit or guard fails at `configure()`, not at call time.
 - [ ] AC11: a toolkit factory is called only for toolkits an authorized policy grants, at most once per turn.
 - [ ] AC12: a `source_status` reason never contains provider or driver exception text unless a factory raised `SourceUnavailable`.
-- [ ] AC13: the turn's tools are released on success, failure, timeout and cancellation.
+- [ ] AC13: the turn's resources are released through owning ToolManagers on success, failure, timeout and cancellation, including lazy _close; cancellation propagates only after all release attempts finish, even if it arrives during cleanup.
 - [ ] AC14: two concurrent turns on one agent instance never see each other's tools.
 - [ ] AC15: inside a turn the LLM client receives exactly the bundle's tools; with none, tools are disabled; the global `tool_manager` holds no business tool.
 - [ ] AC16: the governed context lists, per authorized group, its knowledge, skills, operations and source status, and names the turn's tools in `tool_hint`.
 - [ ] AC17: `OntologyAgent` denies when no principal is bound or tenants differ.
-- [ ] AC18: no `OntologyAgent` outcome carries a vector-sourced context.
+- [ ] AC18: no governed ontology outcome carries a vector-sourced context; the graph strategy never falls back to vector/PageIndex. With governed_only=False, other strategies may be selected initially, but never as recovery from a governed denial/failure.
 - [ ] AC19: with `governed_only`, the router offers only `GRAPH_PAGEINDEX` and the fallback prompt is the fixed text.
 - [ ] AC20: `ontology_process` called outside a turn scope instantiates no toolkit.
 - [ ] AC21: no module created by this spec under `parrot/knowledge/ontology/` or `parrot/bots/` imports `sqlite_store` or `graph_store`.
-- [ ] AC22: the 12 behaviours covered by `test_ontology_company_agent.py` pass on the migrated example.
+- [ ] AC22: port the applicable company-agent behaviours, preserving identity rendering/reload, guarded-tool and lifecycle assertions; replace obsolete selector/executor-only assertions with equivalent guard/validation coverage. The intentional demo tenant restriction is covered explicitly.
 - [ ] AC23: `agents/ontology_agent.py` has at most 110 lines; `agents/ontology_agent_support/policy.py` does not exist; the strings `__company_op_`, `CompanyPolicyExecutor` and `CompanySelection` appear nowhere in the repository outside `sdd/`.
 - [ ] AC24: which tools each operation grants appears in exactly one file (`company.ontology.yaml`).
 - [ ] AC25: the migrated example sets no `role`, `goal`, `capabilities`, group description or operation description in Python.
 - [ ] AC26: documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
 - [ ] AC27: `GraphSeedLoader.load` writes nothing when any validation rule in M10 fails.
 - [ ] AC28: loading the same seed twice leaves the graph unchanged and returns `False` the second time.
-- [ ] AC29: a changed revision, seed, ontology or `extra_checksum` raises `StaleSeedError` without writing.
-- [ ] AC30: the `ready=True` marker is the last write of a successful load.
+- [ ] AC29: a changed revision, seed, ontology or `extra_checksum` raises `StaleSeedError` without mutating seed/state documents or edges; idempotent storage provisioning is permitted only after complete validation as required by the existing store APIs.
+- [ ] AC30: ready=True is published only after verifying all expected persisted nodes and edges, is the last write, and is read back to confirm revision/checksum/readiness; silent partial writes never count as a successful load.
 - [ ] AC31: `OntologyAgent` grants tools with the global ontology flag off.
 - [ ] AC32: `ruff check` passes on every touched file.
 - [ ] AC33: `OntologyAgent.invoke` with an authorized caller hands the LLM client exactly the tools of that turn and releases them on return or error.
 - [ ] AC34: `OntologyAgent.invoke` with no bound identity runs with no tools and leaves the ambient permission context as it found it.
 - [ ] AC35: a `ToolGrant` with no guard is accepted and logs one warning at `configure()` naming the operation, toolkit and method.
+- [ ] AC36: one public invoke has one M5-owned scope; its routed bundle survives delegation to BaseBot, and internal router classification never calls the public invoke or receives tools/history.
+- [ ] AC37: guarded wrappers retain the original framework permission, credential, confirmation, tenant/server-parameter and output-guard contracts; known write tools and remote execution routes are rejected before execution.
+- [ ] AC38: every governed failure, including principal resolution, skills, building and rendering, is terminal even with PageIndex/direct graph services attached; no failed route retains a previous bundle.
+- [ ] AC39: OperationDef.skill is the sole skill selector, unknown skills fail configure, and obsolete GraphPolicy.skill_names is rejected rather than ignored.
+- [ ] AC40: all grants sharing (toolkit, method) have identical guard declarations in the merged ontology; incompatible declarations fail before materialization, including overlay and guarded/unguarded conflicts.
+- [ ] AC41: group titles use the optional declared group_entity/key_field/group_title_field contract only; missing titles fall back to the YAML group id and cannot influence authorization.
+- [ ] AC42: unsupported authorization rule kinds fail GraphPolicy validation; supported rules retain OR semantics without importing a traversal backend.
+- [ ] AC43: default prompt construction preserves tools and adds capabilities through IdentityMixin; explicit identity kwargs and file hot reload keep their current behavior.
+- [ ] AC44: non-ontology router callers retain invoke-based classification, timeout and parsing behavior after introducing the protected classification hook.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
 
 ---
 
 ## 6. Codebase Contract
 
-Verified against `origin/dev` at `cd3245831c`. Paths below are relative to
+Original anchors verified against `origin/dev` at `cd3245831c`; review additions checked against
+checkout `502d7e6136`. Paths below are relative to
 `packages/ai-parrot/src/parrot/` unless they start with `agents/`, `examples/`, `packages/` or `wiki/`.
 
 ### Verified Imports
@@ -976,7 +1203,10 @@ from parrot.registry.capabilities.registry import CapabilityRegistry     # used 
 from parrot.skills.file_registry import SkillFileRegistry                # used by agents/ontology_agent.py:37
 from parrot.skills.tools import SkillFileToolkit                         # skills/tools.py:381
 from parrot.tools.abstract import AbstractTool                           # tools/abstract.py:423
-from parrot.tools.ambient_context import ambient_permission_context      # tools/ambient_context.py:32
+from parrot.tools.toolkit import AbstractToolkit, ToolkitTool, effective_access  # tools/toolkit.py:232, :39, :221
+from parrot.tools.ambient_context import (                                # tools/ambient_context.py:22, :32, :37
+    bind_ambient_permission_context, ambient_permission_context, scoped_permission_context,
+)
 from parrot.tools.manager import ToolManager                             # tools/manager.py:303
 ```
 
@@ -1021,6 +1251,10 @@ class IntentRouterMixin:                                                  # :133
     #   user_context=self._get_permission_context(), tenant_id=getattr(self, "_tenant_id", "default"))
     def _format_envelope_context(self, envelope) -> str                   # :968 — renders ctx.tool_hint (:998)
     async def _build_fallback_prompt(...)                                 # :1258
+    async def _llm_route(...)                                             # :609 — calls self.invoke at :630/:661; M7 replaces only the callback with a protected hook
+    def _format_non_ok_envelope(envelope) -> str                           # :1007 (staticmethod), reuse terminal rendering
+    # _run_graph_pageindex catches ontology exceptions at :940 and tries graph/PageIndex.
+    # M7 overrides that boundary; changing only _build_fallback_prompt is insufficient.
 
 # knowledge/ontology/mixin.py
 class OntologyRAGMixin:                                                   # :83
@@ -1057,6 +1291,7 @@ class GraphDocumentStore(ABC):                                            # :31
     async def upsert_document(self, ctx: TenantContext, collection: str, doc: dict[str, Any]) -> None  # :69
     async def query_documents(self, ctx, collection: str, filters: dict[str, Any] | None = None,
                               sort_desc: str | None = None, limit: int | None = None) -> list[dict[str, Any]]  # :81
+    async def get_all_edges(self, ctx: TenantContext, collection: str) -> list[dict[str, Any]]  # :92 — verify seed persistence
 def create_ontology_graph_store(backend: str, **options: Any) -> GraphDocumentStore  # :187
 
 # knowledge/ontology/merger.py
@@ -1082,10 +1317,17 @@ class AbstractTool(EventEmitterMixin, ABC):                               # :423
 # tools/toolkit.py
 class AbstractToolkit(...):                                               # :232
     def get_tools(...)                                                    # :544 — each tool carries _method_name (:636)
+    async def cleanup(self) -> None                                       # :427 — optional no-op, does not call _close
+    async def _close(self) -> None                                        # :451 — lazy resource release
+class ToolkitTool(AbstractTool):                                          # :39 — executes toolkit pre/post hooks and lazy open
+def effective_access(cls: type, method_name: str) -> str | None            # :221 — known read/write metadata
+# _create_tool_from_method copies permissions/credential/confirmation/access at :734-759.
 
 # tools/manager.py
 class ToolManager(MCPToolManagerMixin):                                   # :303
     async def cleanup_toolkits(self) -> None                              # :3184
+    # Finds parents through actual ToolkitTool instances (:3213), calls _close and forces
+    # _opened=False (:3230-3240); PolicyGuardedTool is not a ToolkitTool.
 
 # skills/tools.py
 class SkillFileToolkit(AbstractToolkit):                                  # :381
@@ -1118,12 +1360,16 @@ async def configure_finance_datasets(...)                                 # :720
 ### Integration Points
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `OntologyAgent.ontology_process` | `IntentRouterMixin._run_graph_pageindex` | called with `tenant_id=self._tenant_id` | `bots/mixins/intent_router.py:861` |
+| `OntologyAgent.ontology_process` | `OntologyAgent._run_graph_pageindex` | terminal override, reuses parent envelope formatters; no retrieval fallback | base behavior at `bots/mixins/intent_router.py:861`, `:940` |
+| `OntologyAgent._invoke_in_turn` | `OntologyTurnToolsMixin.invoke` | protected hook runs inside the sole invoke scope, then delegates through the hook to BaseBot | `bots/base.py:1005`; new hook in M5 |
+| `OntologyAgent._invoke_router_llm` | `IntentRouterMixin._llm_route` | protected classification callback, tools/history empty | current invoke call at `bots/mixins/intent_router.py:630`, `:661`; new hook in M7 |
 | `OntologyTurnToolsMixin.execute_llm_call` | `AbstractBot.execute_llm_call` | `tools` / `use_tools` keyword arguments | `bots/abstract.py:1650` |
 | `OntologyTurnToolsMixin._prepare_stream_request` | `ask_stream` | `RequestToolPreparation.request_tools` overlay | `bots/base.py:2496`, `:2877` |
 | `PolicyCatalog.authorized` | `GraphDocumentStore.get_all_nodes` | method call | `knowledge/ontology/contracts.py:57` |
 | `PrincipalResolver.resolve` | `GraphDocumentStore.query_documents` | method call | `knowledge/ontology/contracts.py:81` |
 | `OntologyToolBuilder.build` | toolkits | `get_tools()`, matched on `_method_name` | `tools/toolkit.py:544`, `:636` |
+| `OntologyToolBundle.cleanup` | `ToolManager.cleanup_toolkits` | original ToolkitTools in distinct owning managers | `tools/manager.py:3184`, `:3213` |
+| `GraphSeedLoader.load` | `GraphDocumentStore.get_document` / `get_all_edges` | persistence verification before ready marker | `knowledge/ontology/contracts.py:65`, `:92` |
 | governed context `tool_hint` | prompt | rendered by `_format_envelope_context` | `bots/mixins/intent_router.py:998` |
 
 ### Does NOT Exist (Anti-Hallucination)
@@ -1138,11 +1384,15 @@ async def configure_finance_datasets(...)                                 # :720
 - ~~a drop-tenant method on `GraphDocumentStore`~~ — the example deletes the SQLite file itself (`bootstrap.py:612`)
 - ~~`OntologyTraversalStore` use by any module of this spec~~ — the catalog reads documents only
 - ~~a call to `_resolve_routed_context` or a `permission_context` parameter in `BaseBot.invoke`~~ — the router is reached only from `ask` (`bots/base.py:1764`) and `ask_stream` (`:2693`)
-- The `rag` preset's handling of the capabilities layer is (unverified — check before M7 sets a prompt preset)
+- ~~`OntologyTurnToolsMixin._invoke_in_turn`~~ / ~~`IntentRouterMixin._invoke_router_llm`~~ — new protected seams in M5/M7; no existing implementation at review time.
+- Prompt contract verified: `PromptBuilder.rag()` (`bots/prompts/builder.py:151-165`) removes
+  `tools` and adds knowledge grounding; `_configure_identity()` (`bots/mixins/identity.py:151-189`)
+  adds capabilities using the existing builder configuration. Preserve the inherited stack;
+  `test_ontology_company_agent.py:153-156` requires tools and excludes knowledge_scope.
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `cd3245831c`
+Verified against: `cd3245831c`; new router/lifecycle anchors checked at `502d7e6136`
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -1158,6 +1408,7 @@ Verified against: `cd3245831c`
 | `packages/ai-parrot/src/parrot/knowledge/ontology/seed.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/bots/mixins/ontology_tools.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/bots/ontology.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py` | MODIFY (M7) | `        invoke = getattr(self, "invoke", None)` | `intent_router.py:630` | 1 |
 | `agents/ontology_agent.py` | MODIFY | `class CompanyOntologyAgent(IdentityMixin, IntentRouterMixin, OntologyRAGMixin, BasicAgent):` | `ontology_agent.py:99` | 1 |
 | `agents/ontology_agent/company.ontology.yaml` | MODIFY | `traversal_patterns:` | `company.ontology.yaml:48` | 1 |
 | `agents/ontology_agent/company.seed.json` | MODIFY | `  "policies": [` | `company.seed.json:35` | 1 |
@@ -1174,6 +1425,7 @@ Verified against: `cd3245831c`
 | `packages/ai-parrot/tests/knowledge/ontology/test_graph_seed.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/bots/test_ontology_turn_tools.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/bots/test_ontology_agent.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/bots/test_intent_router_ask_routing.py` | MODIFY (M7) | existing router regression suite; add protected-callback compatibility coverage | verified existing file at `502d7e6136` | — |
 | `packages/ai-parrot/tests/bots/test_ontology_company_agent.py` | MODIFY | `import importlib.util` | `test_ontology_company_agent.py:6` | 1 |
 | `packages/ai-parrot/tests/bots/test_ontology_company_policy.py` | DELETE | — | — | — |
 | `wiki/knowledge/ontology-governed-operations.md` | CREATE | — | — | — |
@@ -1184,23 +1436,53 @@ Verified against: `cd3245831c`
 ## 7. Implementation Notes & Constraints
 
 ### Patterns to Follow
-- Behaviour is moved, not redesigned. M2, M3, M5 and M6 take each rule from the example code they replace; M4 keeps `PolicyGuardedTool` and `OntologyToolBundle` as they are. Where the example has a company-specific literal (chapter names, `hr_reader`, toolkit names), the moved rule reads the declared value instead.
+- Extract the example's proven behavior, with the explicit review corrections in M2–M8 and
+  M10. Do not copy PolicyGuardedTool's incomplete metadata transfer or OntologyToolBundle's
+  cleanup loop unchanged. Domain literals become declarations; domain impersonation stays
+  in the example. There is no second permission engine, prompt assembler or toolkit lifecycle.
+- Reuse AuthorizationSpec and its has_role validation, adding only the catalog's supported-rule
+  restriction. AuthorizationChecker evaluates already resolved targets and traversal rules;
+  it cannot decide whether a self-service tool may be offered before its arguments exist.
+- Reuse AbstractBot._describe_caller for presentation only. Its role string coercion is not
+  suitable for principal validation; principal_from_ambient retains strict session checks.
+- Reuse IntentRouterMixin prompt building/parsing through the small classification callback;
+  keep its default behavior for existing agents. The ontology graph branch has its own terminal
+  boundary because the base branch deliberately supports unscoped retrieval fallback.
+- Reuse ToolManager.cleanup_toolkits with original ToolkitTool instances; wrapping tools must
+  not erase resource ownership or permission/credential/confirmation metadata.
 - Cooperative `__init__(**kwargs)` across the mixins and `BasicAgent`, as `CompanyOntologyAgent.__init__` does today.
 - Explicit `__aenter__` / `__aexit__` for the turn scope, not `@asynccontextmanager` (the example replaced one with the other in `1809203688`).
 - Pydantic v2 models with `extra="forbid"` for everything parsed from YAML or the graph.
 - `self.logger` / module `logging.getLogger(__name__)`; a failed toolkit is logged by exception type name, never with its message.
 
 ### Known Risks / Gotchas
-- **The guard is the enforcement point.** The LLM chooses tools and arguments freely among those granted. Nothing but the guard stops a call outside the policy scope, so a tool with no guard is limited only by which operations grant it. M4 tests each guard kind against a call the model could plausibly make.
+- **Two enforcement layers remain.** Ontology guards limit the policy scope; the existing
+  framework gates still enforce host permissions, credentials, tenant scope and confirmation.
+  An unguarded grant remains valid with a configure warning, but cannot bypass those gates or
+  convert a write tool into a read tool. Test through execute/ToolManager as well as _execute.
 - **Self-service needs the graph entity.** `principal_argument` compares with `principal.entity_key`; a principal with no bound entity is not authorized by `target_is_self` at all (M3), so the tool is not granted.
-- **Shared tools widen.** A tool granted by two operations gets the union of their scopes. An operator who needs a narrower scope for one of them must grant a different method.
+- **Shared tools widen only after compatibility validation.** Identical guard declarations
+  use the union of granting policies' scopes and greatest row cap. Different argument maps,
+  named guards/order, self-service arguments or guarded/unguarded pairs fail configuration.
+  An operator needing distinct constraints must grant a different method.
 - **Async generator scope.** `ask_stream` holds the scope open while the consumer iterates. A consumer that abandons the stream without closing it delays cleanup until the generator is collected; tests close the stream explicitly.
 - **ContextVar and tasks.** The state is set in the task that runs `ask`; tool calls run in the same context. A tool that spawns its own task still sees the state (context is copied), but must not replace the bundle.
-- **MRO.** `OntologyTurnToolsMixin` must come first so its `ask` / `execute_llm_call` wrap every other mixin's. `ModelSwitchingMixin` also overrides `execute_llm_call`; combining both is untested here.
+- **MRO.** OntologyTurnToolsMixin precedes the bot base. Public invoke belongs only to it;
+  OntologyAgent customizes _invoke_in_turn, so super never enters a second empty scope.
+  Internal classification calls _invoke_router_llm, never public invoke. ModelSwitchingMixin
+  also overrides execute_llm_call; combining both remains outside this feature's coverage.
+- **Cancellation.** asyncio.shield alone keeps a cleanup task alive but does not await its
+  completion after caller cancellation. Retain and join the task, then propagate cancellation.
+- **Demo identity.** Only CompanyAgentConfig's demo mode permits HTTP aliases. Validate the
+  original session tenant before alias resolution; graph roles cannot override core identity.
+- **Backend partial success.** Arango writes may return partial results without raising;
+  verify expected persisted payloads before ready=True. SQLite-only tests are insufficient;
+  a contract fake must exercise silent partial node, edge and marker writes.
 - **Seed revision.** Changing the persisted policy shape invalidates existing demo databases; the example's `seed_graph` override recreates them in demo mode, connected mode needs the bumped revision.
 - **Ported tests reach into internals.** `test_ontology_company_agent.py` loads `agents/ontology_agent.py` by path and calls private methods. Port each test to the public surface keeping its assertion; do not delete a behaviour because its entry point moved.
 - **Live quality.** Deterministic tests use a fake client and will not see a tool-choice regression; run `examples/ontology_agent/run_test_script.py` against a live model before closing M8.
-- **Identity and the `rag` preset.** See the unverified entry in §6.
+- **Identity and prompts.** IdentityMixin adds capabilities and supports hot reload without
+  a new preset. The rag preset removes tools; preserve the current tools-bearing stack.
 - **`OntologyCache`.** The governed path neither reads nor writes it: a cached context would outlive the turn's tools and the authorization check.
 
 ### External Dependencies
@@ -1223,7 +1505,7 @@ schema_version: 1
 document_id: declarative-ontology-agent
 entries:
   - id: operation-contract-in-yaml
-    statement: The tools a governed ontology operation grants, and their guards, are declared only in the ontology YAML; the graph Policy node carries instance state only.
+    statement: The tools a governed ontology operation grants, their compatible guards and its skill are declared only in the ontology YAML; the graph Policy node carries instance state and knowledge references only.
     relation: constrains
     about: [bots]
     targets: ["file:packages/ai-parrot/src/parrot/knowledge/ontology/schema.py"]
@@ -1234,23 +1516,23 @@ entries:
       - "Keep tool lists in the graph Policy node"
       - "Keep one Python branch per group in each agent"
   - id: governed-identity-from-session
-    statement: A governed ontology agent takes identity, tenant and roles only from the authenticated session; caller-supplied context never overrides them.
+    statement: Core governed ontology agents preserve authenticated session identity, tenant and roles; graph lookup only binds the entity. Explicit demo-only HTTP impersonation remains in the company example and cannot change the authenticated tenant.
     relation: requires
     about: [bots, auth]
     targets: ["sym:packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py#OntologyRAGMixin"]
     contradicts: []
     supersedes: []
-    rationale: "ontology_process receives a user_context a call site can fill; a governed agent must not let it impersonate."
+    rationale: "user_context must not impersonate. The example's existing CompanyAgentConfig demo gate must survive extraction, and original tenant validation must precede any demo alias."
     rejected_alternatives:
       - "Flip the merge order for every OntologyRAGMixin agent"
   - id: governed-tools-per-turn
-    statement: An ontology agent gives the model, for one turn, only the tools its authorized policies grant, each behind a guard that enforces the policy scope on every call, and releases them when the turn ends.
+    statement: An ontology agent gives the model only authorized request-local tools, preserves framework execution gates, enforces declared policy guards, and completes resource release before propagating turn cancellation. Public invoke has one scope; internal classification never re-enters it.
     relation: constrains
     about: [bots, tools]
     targets: ["sym:packages/ai-parrot/src/parrot/bots/base.py#RequestToolPreparation"]
     contradicts: []
     supersedes: []
-    rationale: "The example moved to this model on 2026-12-10; the model chooses tools with ordinary function calling and the policy is enforced where the call happens."
+    rationale: "Reuse ordinary function calling, AbstractTool gates and ToolManager lifecycle; copying the example unchanged loses metadata, misses lazy close and hides invoke bundles behind nested scopes."
     rejected_alternatives:
       - "A typed operation selector followed by a deterministic step executor"
       - "Register every business tool in the global tool manager and filter by prompt"
@@ -1258,7 +1540,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29 evaluation_digest=sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:4d5ea0990be87793688a5be5b8c8f26901cfaddac4682e5e0bde3c0dd7bfb2ff evaluation_digest=sha256:acbebe11a1914c8f6679b052c76667093245ad0e35a68fb1f68d55190690caad rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1305,7 +1587,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa",
+  "evaluation_digest": "sha256:acbebe11a1914c8f6679b052c76667093245ad0e35a68fb1f68d55190690caad",
   "exit_code": 0,
   "findings": [
     {
@@ -1326,7 +1608,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29",
+  "input_digest": "sha256:4d5ea0990be87793688a5be5b8c8f26901cfaddac4682e5e0bde3c0dd7bfb2ff",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1355,9 +1637,15 @@ Coverage:
 - [x] Q2: Contract out of the graph Policy node — *Resolved by Jesus Lara, 2026-12-10*: confirmed. The YAML is the single source.
 - [x] Q3: Global ontology flag — *Resolved by Jesus Lara, 2026-12-10*: an `OntologyAgent` is ontology-enabled by being one.
 - [x] Q4: Execution model — *Resolved by Jesus Lara, 2026-12-10*: guarded tools per turn, as the example on `dev` does since `1809203688`. The typed selector and the step executor of versions 0.1–0.4 are dropped.
-- [x] Q5: `invoke()` — *Resolved by Jesus Lara, 2026-12-10*: wrapped too. M5 opens the scope; `OntologyAgent.invoke` (M7) binds the caller and runs the router, because `BaseBot.invoke` does neither.
+- [x] Q5: `invoke()` — *Resolved by Jesus Lara, 2026-12-10; implementation corrected by code review*: M5 alone owns public invoke; M7 binds identity and routes through `_invoke_in_turn` inside that scope, then delegates through the hook to BaseBot. Internal classification uses `_invoke_router_llm`, avoiding the self.invoke recursion at intent_router.py:630/:661.
 - [x] Q6: FEAT-1008 built on `PolicyCatalog.resolve`, a traversal pattern per policy and `OperationDef.plane`, none of which exist in this version. — *Resolved 2026-12-10*: FEAT-1008 was revised to version 0.3 in the same commit; it now only adds an optional `pages` keyword to `PolicyCatalog`.
 - [x] Q7: Unguarded grants — *Resolved by Jesus Lara, 2026-12-10*: allowed, with a warning at `configure()`.
+- [x] Q8: Capabilities and the rag preset — *Resolved from code*: IdentityMixin._configure_identity adds CAPABILITIES_LAYER; PromptBuilder.rag removes tools. Preserve the existing prompt stack and identity hot reload; no new preset (identity.py:151-189, builder.py:151-165, company-agent tests :153-156).
+- [x] Q9: Shared tools with different guards — *Resolved by accepted review recommendations*: reject incompatible guard declarations across the final merged ontology. Union scopes/largest cap applies only to identical declarations; no first/last-grant precedence.
+- [x] Q10: Which entity supplies group titles — *Resolved by accepted review recommendations*: optional governance.group_entity plus group_title_field; use the entity key_field as the group id. No inferred chapters collection; missing titles fall back to the YAML group id.
+- [x] Q11: Reuse AuthorizationChecker directly — *Resolved from code*: no; it requires resolved targets and OntologyTraversalStore (authorization.py:82-96). Reuse AuthorizationSpec with a supported-rule validator; catalog eligibility precedes argument-level self-service enforcement.
+- [x] Q12: Is awaiting seed writes proof of readiness — *Resolved from code*: no; Arango swallows individual failures (graph_store.py:564-584, :648-667). Verify persisted nodes/edges and read back markers using GraphDocumentStore.
+- [x] Q13: Can core keep the example's identity aliases — *Resolved from code and accepted review*: no; CompanyAgentConfig enforces demo-only use (models.py:58-63). Keep that adapter in M8 and validate the original tenant first; core does no impersonation.
 
 ---
 
@@ -1365,10 +1653,26 @@ Coverage:
 
 > Model: `gpt-5.6-luna` · Status: skipped (no accepted exploration document; version 0.5 rewrites the spec on the example's current model, from the code on `dev`)
 
+Revision 0.7 also incorporates the user's accepted code review against `502d7e6136`. This is
+code-backed review evidence, not an external model exploration run. Existing identity tests
+passed (2); isolated probes reproduced nested invoke scope loss, missing lazy _close and
+early cancellation return from shielded cleanup. Evidence: `artifacts/logs/declarative_ontology_review_identity.log`
+and `artifacts/logs/declarative_ontology_review_probes.log` (local review artifacts).
+
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
+| 1 | One invoke scope and nonrecursive classification | accepted | BaseBot lacks routing; router calls self.invoke | M5, M7, AC36, AC44 |
+| 2 | Preserve existing tool gates and reject writes/remote routes | accepted | example wrapper drops framework metadata | M4, AC37 |
+| 3 | Reuse ToolManager lifecycle; await cancellation cleanup | accepted | copied bundle misses _close and shield alone returns early | M4, M5, AC13 |
+| 4 | Governed failures must be terminal | accepted | base graph strategy catches errors and falls back | M7, AC38 |
+| 5 | Demo-only identity aliases and original tenant validation | accepted | existing CompanyAgentConfig gate is domain-specific | M2, M8, AC4 |
+| 6 | Verify persisted seed before readiness | accepted | Arango permits silent partial writes | M10, AC30 |
+| 7 | YAML-only skill selection | accepted | graph skill_names duplicates OperationDef.skill | M3, M6–M8, AC39 |
+| 8 | Preserve identity/prompt reuse | accepted | IdentityMixin adds capabilities; rag removes tools | M7, M8, AC43 |
+| 9 | Explicit compatible grants and group title entity | accepted | original interfaces leave composition/discovery ambiguous | M1, M3, M4, AC40, AC41 |
+| 10 | Reuse authorization schema, reject unsupported catalog rules | accepted | traversal checker is not catalog eligibility | M3, AC42 |
 
-Summary: **0** confirmed · **0** rejected · **0** escalated.
+Summary: **10** accepted code-review recommendations · **0** rejected · **0** unresolved.
 
 ---
 
@@ -1376,8 +1680,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/knowledge/ontology-governed-operations.md` — create: `governance` and `operations` YAML reference, trust split, turn cycle, the four guard kinds, toolkit and guard factories.
-  - `wiki/bots/agents/ontology-agent.md` — update: building an agent on `OntologyAgent`; the company example after migration.
+  - `wiki/knowledge/ontology-governed-operations.md` — create: YAML reference (including group entity/title mapping and YAML-only skills), trust split, compatible shared grants, guard kinds, factory ownership, framework gates, terminal errors and verified seed publication.
+  - `wiki/bots/agents/ontology-agent.md` — update: building an agent, one-scope invoke and classification hooks, identity/prompt reuse, demo-only aliases with tenant restrictions, and cancellation cleanup.
 - **API modules**:
   - `parrot.bots.ontology`
   - `parrot.bots.mixins.ontology_tools`
@@ -1403,7 +1707,8 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
   - M8 → M7
   - M9 → M7, M8
   - M4 and M10 have no edge between them and run concurrently; M5 and M6 run concurrently after M4.
-- **Shared files**: none across modules (`schema.py` + `merger.py` belong to M1).
+- **Shared files**: none across modules (`schema.py` + `merger.py` belong to M1;
+  `bots/mixins/intent_router.py` and its callback regression test belong exclusively to M7).
 - **Exclusive resources**: none (no lockfile, migration or native build).
 - **Cross-feature dependencies**: FEAT-1008 (`ontology-knowledge-planes`, version 0.3) is implemented after this feature. FEAT-998 is already merged.
 
@@ -1417,5 +1722,6 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-10 | Jesus Lara / Claude | Add M10 graph seed loader (was deferred) |
 | 0.3 | 2026-12-10 | Jesus Lara / Claude | Resolve Q1–Q4; agent identity through IdentityMixin; always-enabled class |
 | 0.4 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 from the FEAT-1008 design |
-| 0.6 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 and Q7: `invoke()` wrapped and routed by `OntologyAgent`; unguarded grants allowed with a warning |
 | 0.5 | 2026-12-10 | Jesus Lara / Claude | Rewritten on the guarded-tools-per-turn model of the example (`1809203688`): operations declare tool grants and guards; new turn-scope mixin, guarded-tool builder and governed context; typed selector, step executor, `run_operation`, `trust_session_identity` and `OperationDef.plane` removed |
+| 0.6 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 and Q7: `invoke()` wrapped and routed by `OntologyAgent`; unguarded grants allowed with a warning |
+| 0.7 | 2026-12-10 | Jesus Lara / Codex | Apply accepted code review: one-scope invoke and classification hook; preserve tool gates; reuse full toolkit cleanup; terminal graph failures; demo-only aliases with tenant checks; verified seed publication; YAML-only skills; compatible shared grants and explicit group titles; preserve identity/prompt behavior; align tests, acceptance criteria and module ownership |

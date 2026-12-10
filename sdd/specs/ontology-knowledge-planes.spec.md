@@ -10,6 +10,7 @@ docs:
   api_modules:
     - parrot.knowledge.ontology.federated_store
     - parrot.knowledge.ontology.pages
+    - parrot.knowledge.ontology.contracts
 ---
 
 # Feature Specification: Planos de conocimiento para agentes ontológicos
@@ -18,6 +19,7 @@ docs:
 **Date**: 2026-12-10
 **Author**: Jesus Lara / Claude
 **Status**: draft
+**Specification revision**: 0.4 — review fixes and reuse contracts
 **Target version**: siguiente entrega de desarrollo; sin compromiso de versión
 
 ---
@@ -91,13 +93,13 @@ conocimiento como documentos (`get_all_nodes`) y concede herramientas guardadas 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:fb941b17c608d44dd138a83e099935432042b361e3ac30dc94b8e51200e77433 evaluation_digest=sha256:eb936a11c85ef2e93a864d07d100775a96c6006959bd332c37c351f90eb65ba1 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204 evaluation_digest=sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
 
-El YAML de la ontología gana una sección `planes`. Hay dos clases de plano:
+El YAML de la ontología gana una sección `planes`. Hay tres clases de plano:
 
 - **`graph`**: un store ontológico (un backend registrado; `sqlite` por defecto) que contiene
   documentos y aristas. Varios planos `graph` forman capas: `precedence` decide quién tapa a quién.
@@ -114,16 +116,18 @@ anterior. Así una capa de cliente no reapunta el plano base a otro store.
 **Capas por dueño.** La identidad de un nodo es su `_id` (`<collection>/<key>`) en todos los
 planos. El mismo `_id` en dos planos es el mismo nodo y gana el de mayor precedencia, entero (no
 se mezclan campos). Una arista de un plano puede apuntar a un `_id` que vive en otro; se guarda
-tal cual y se resuelve por el store federado. Las colecciones de aristas se unen.
+tal cual y se resuelve por el store federado. Las colecciones de aristas se unen. La federación
+valida los extremos externos y usa una capacidad optativa del escritor (M2); no copia nodos al
+plano escribible ni elimina la validación local del backend.
 
 **Reglas de lectura del store federado:**
 
 | Operación | Regla |
 |---|---|
 | `get_document`, `get_document_by_id` | planos dueños de la colección, de mayor a menor precedencia; primer acierto |
-| `get_all_nodes`, `query_documents`, `find_by_field`, `search_by_name` | consulta concurrente a los dueños; fusión por `_id` (gana la mayor precedencia); orden y `limit` aplicados tras la fusión |
+| `get_all_nodes`, `query_documents`, `find_by_field`, `search_by_name` | selección compartida de documentos ganadores por `_id`, sin filtros ni límites por plano; después coincidencias sobre esos ganadores, orden global y `limit` final (algoritmo M2) |
 | `get_all_edges`, `edges_incident` | unión, sin duplicados por (`_from`, `_to`, `kind`) |
-| `is_reachable` | un solo dueño de la colección de aristas: se delega; varios: recorrido en anchura sobre `edges_incident`, que devuelve aristas entrantes y salientes |
+| `is_reachable` | recorrido en anchura sobre `edges_incident` y resolución de nodos activos por `get_document_by_id`; también con un solo dueño de aristas, porque sus extremos pueden vivir en otro plano |
 | `execute_pattern` | `pattern.plane` fijado: solo ese plano; si no: de mayor a menor precedencia, gana el primer resultado no vacío (no se mezclan filas) |
 | `execute_query` | misma regla que `execute_pattern` |
 | escrituras | al único plano `writable`; sin él, `PlaneReadOnlyError` |
@@ -140,9 +144,14 @@ que esa plantilla da para el tenant del plano. Los stores no cambian.
 | backend de servidor | (base de datos derivada del tenant del plano, grafo del `tenant_id` del plano) |
 
 **Disponibilidad.** Un plano `required` (por defecto) que falla lanza `PlaneUnavailableError`. Uno
-opcional se omite y queda anotado. Excepción: las colecciones estrictas — la de policies — tratan
-todo plano dueño como obligatorio. Si el plano de un tenant que endurece o desactiva una policy
-base está caído, usar la policy base sería abrir el acceso.
+opcional se omite y queda anotado. Excepción: las colecciones estrictas — policies y la entidad
+principal configurada en `governance.principal` — tratan todo plano dueño como obligatorio. Se
+derivan de las entidades del YAML, no de nombres de colección fijos. Si el plano de un tenant
+que endurece una policy o cambia el vínculo de identidad del principal está caído, usar el registro
+base sería abrir el acceso. Conforme a FEAT-1007 v0.7, los roles siguen viniendo de la sesión
+autenticada; este spec no restaura aliases ni roles del grafo en el core. Una lectura estricta
+comprueba todos sus dueños antes de devolver
+un resultado; un acierto temprano no puede ocultar un fallo de otro dueño.
 
 **Policies por tenant.** Un plano de tenant puede tapar una policy base reutilizando su
 `policy_id`; es el comportamiento buscado.
@@ -152,6 +161,11 @@ base está caído, usar la policy base sería abrir el acceso.
 propiedad y sin `body` recibe `title`, `body` y `source` del plano al leerse, en los dos puntos
 donde el conocimiento sale hacia el modelo: el contexto del pipeline no gobernado y el
 conocimiento de una policy. Un documento sin propiedad `plane_ref` declarada no se toca.
+
+La hidratación tiene un único resultado explícito (`HydrationResult`): filas y estado degradado.
+El pipeline no gobernado puede mostrar filas sin hidratar, pero no las cachea. El catálogo
+gobernado rechaza cualquier resultado degradado antes de reducir campos y antes de materializar
+herramientas, aunque el plano de páginas sea opcional.
 
 Es una convención distinta de `Document.pageindex_tree_id` (FEAT-159), que nombra el árbol de
 PageIndex sobre el que una herramienta busca. Una entidad puede llevar las dos; la hidratación no
@@ -173,7 +187,7 @@ company.ontology.yaml ──┐ (capas base → dominio → cliente)
         kind: graph          kind: wiki | schema
                  ▼                ▼
    FederatedGraphStore    PlanePageResolver ──→ open_namespace_store ──→ BaseWikiStore.get_page
-                 │                │        └────→ SchemaPlaneService.from_dir ──→ lookup
+                 │                │        └────→ SchemaPlaneService.from_dir ──→ store.get_page
      │   │   │  (precedence)        ▲
      ▼   ▼   ▼                      │ hydrate(rows)
   store store store          ┌──────┴────────────────────┐
@@ -196,8 +210,10 @@ company.ontology.yaml ──┐ (capas base → dominio → cliente)
 | `resolve_setting` | uses | resuelve `options_env` |
 | `create_ontology_graph_store` | modifies | rama `"federated"` con import diferido, como `sqlite` y `arangodb` |
 | `GraphDocumentStore`, `OntologyTraversalStore` | implements | firmas sin cambios |
+| `ExternalEndpointEdgeStore` | adds | capacidad optativa separada para escribir aristas cuyos extremos externos ya validó la federación |
+| `SQLiteOntologyGraphStore.create_edges` | refactors | un escritor transaccional privado compartido por la API existente y la nueva capacidad; validación local por defecto intacta |
 | `open_namespace_store` | uses | abre cada plano wiki en solo lectura |
-| `OntologyRAGMixin._build_and_dispatch` | modifies | hidrata `graph_result` cuando hay resolver; no escribe en caché una lectura degradada |
+| `OntologyRAGMixin._build_and_dispatch` | modifies | consume `HydrationResult`; conserva también el fallo de hidratación capturado; no escribe en caché una lectura degradada |
 | `PolicyCatalog` (FEAT-1007) | modifies | `pages` opcional; el conocimiento se hidrata al leerse |
 | `OntologyAgent` (FEAT-1007) | modifies | construye store federado y resolver cuando hay `planes` |
 
@@ -255,9 +271,11 @@ planes:
 ### New Public Interfaces
 
 ```python
-store = create_ontology_graph_store("federated", planes=merged.planes, strict_collections={"policies"},
+store = create_ontology_graph_store("federated", planes=merged.planes, strict_collections=strict_collections,
                                     database_template=None)   # plantilla del manager, si el backend la usa
 rows = await store.get_all_nodes(ctx, "policies")        # capas fusionadas
+# strict_collections se deriva de governance.policy_entity y, cuando existe,
+# governance.principal.entity mediante merged.entities[entity_name].collection.
 ```
 
 ---
@@ -268,22 +286,22 @@ rows = await store.get_all_nodes(ctx, "policies")        # capas fusionadas
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: Plane schema | R6 | `OntologyMerger._merge_search_views` as merge model — verified: `packages/ai-parrot/src/parrot/knowledge/ontology/merger.py:403`; `TraversalPattern` — `schema.py:261`; `PropertyDef.type` — `schema.py:30`; `OntologyIntegrityError` — `exceptions.py:18`; the `*_env` naming of `WikiNamespaceConfig.credentials_env` — `packages/ai-parrot/src/parrot/knowledge/wiki/project.py:188`. Does NOT Exist `PlaneDef` (query: `git grep -n -E "class PlaneDef\|planes: dict" origin/dev -- packages/ai-parrot/src/parrot/knowledge/ontology`) | G1, G3, G8, AC1–AC3 | 1 model, 2 fields, 1 pattern field, 1 property type, 1 merge method | ~100 |
-| M2: Federated graph store | R7 | `GraphDocumentStore`, `OntologyTraversalStore` — verified: `contracts.py:31`, `:111`; `create_ontology_graph_store` — `contracts.py:187`; `resolve_setting` — `packages/ai-parrot/src/parrot/knowledge/wiki/project.py:883`; `make_stub_tenant_context` for fixtures; fan-out and per-task skip recording modelled on `FederatedWikiStore` — `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:632` (methods of that class, not importable). Does NOT Exist a composite store over the graph contracts (query: `git grep -n -E "class (Federated\|Layered\|Composite\|Routing)[A-Za-z]*Store" origin/dev -- packages` → only `FederatedWikiStore`) | G2, G5, G6, G7, AC4–AC12 | 2 exceptions, 1 model, 1 class, 1 registry branch | ~320 |
-| M3: Catalog knowledge | R6 | `PolicyCatalog.knowledge` (FEAT-1007 M3); `PlanePageResolver.hydrate` from M4 | G4, AC13, AC16 | 1 keyword, 1 changed method | ~20 |
-| M4: Plane references | R6 | `open_namespace_store` (opening, stale-schema probe) — verified: `packages/ai-parrot/src/parrot/knowledge/wiki/federation.py:368`; `split_namespaced_id` — `packages/ai-parrot/src/parrot/knowledge/wiki/context.py:55`; `WikiNamespaceConfig` — `packages/ai-parrot/src/parrot/knowledge/wiki/project.py:188`; `BaseWikiStore.get_page` — `packages/ai-parrot/src/parrot/knowledge/wiki/store.py:940`; `SchemaPlaneService.from_dir`, `.lookup` — `packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py:72`, `:247`. The procedure plane needs no reader of its own: its store is a `SQLiteWikiStore` over `wiki.db` — `packages/ai-parrot/src/parrot/knowledge/wiki/procedure/plane.py:141`. Does NOT Exist a page reader under `knowledge/ontology/` (query: `git grep -n -E "get_page\|BaseWikiStore" origin/dev -- packages/ai-parrot/src/parrot/knowledge/ontology` → empty) | G4, G5, AC14–AC17, AC22 | 1 class, 2 call sites | ~120 |
-| M5: Agent wiring | R6 | `OntologyAgent.configure` / `shutdown` (FEAT-1007 M7); `OntologyCache.set` call site — `mixin.py:655` | G1, G7, AC18, AC19, AC23 | 1 branch in `configure`, 1 line in `shutdown`, 1 guard | ~55 |
+| M1: Plane schema | R6 | Existing field merge helpers (`merger.py:278-416`), consolidated accumulation/finalization (`:67-99`, `:114-146`, `:204-268`); `TraversalPattern` (`schema.py:261`), `PropertyDef.type` (`:30`), existing integrity exceptions. `PlaneDef` is new. | G1, G3, G8, AC1–AC3, AC29 | 1 model, schema fields, 1 plane merge rule; shared private orchestration replaces repetition | ~100 |
+| M2: Federated graph store | R7 | `GraphDocumentStore`, `OntologyTraversalStore`, backend factory (`contracts.py:31`, `:111`, `:187`); backend predicates (`sqlite_store.py:807`, `:1168`, `:1215`); existing edge transaction (`:863-940`); `resolve_setting` (`wiki/project.py:883`); task-local fan-out precedent (`wiki/federation.py:625-629`, `:785`). No existing graph composite or external-endpoint capability. | G2, G5–G7, AC4–AC12, AC25–AC26 | 2 exceptions, 1 model, 1 adapter, 1 opt-in ABC, 1 registry branch; reuse one SQLite edge writer | ~450 |
+| M3: Catalog knowledge | R6 | `PolicyCatalog.knowledge` / `PolicyGraphError` (FEAT-1007 M3); `PlanePageResolver.hydrate` from M4 | G4, G5, AC13, AC16 | 1 keyword, 1 changed method with explicit degradation check | ~25 |
+| M4: Plane references | R6 | `open_namespace_store` (`wiki/federation.py:368`), `split_namespaced_id` (`wiki/context.py:55`), `WikiNamespaceConfig` (`wiki/project.py:188`), `BaseWikiStore.get_page` (`wiki/store.py:940`); `SchemaPlaneService.from_dir` / `.store` / `.lookup` (`wiki/schema/service.py:72`, `:85`, `:247`); existing rendered schema pages (`schema/render.py:142-160`). Procedures already use `SQLiteWikiStore` (`procedure/plane.py:141`). No existing ontology page hydrator. | G4, G5, AC14–AC17, AC22, AC28 | 1 resolver, 1 result model, shared page projection, 2 consumers; no new renderer | ~130 |
+| M5: Agent wiring | R6 | `OntologyAgent.configure` / `shutdown` and principal entity configuration (FEAT-1007 M7/M2); `OntologyCache.set` call site (`mixin.py:655`) | G1, G5, G7, AC18–AC19, AC23, AC27 | 1 configure branch deriving strict collections, resolver shutdown, 1 cache eligibility decision | ~65 |
 | M6: Documentation | R6 | `OntologyCache.subscribe_invalidation` — `cache.py:177`; publishers of `ontology:invalidate:<tenant>` — `concept_catalog/worker.py:277`, `schema_overlay/worker.py:124` | AC20 | 1 page | docs |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 2 · deferred 5 · est. new LOC ~615
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 4 · new 2 · deferred 5 · est. new LOC ~770 (excluding tests/docs; estimates, not a cap that permits omitted behavior).
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1 | yes | model in §2; validation list in the skeleton | — |
+| M1 | yes | model/validation and shared orchestration invariants in the skeleton | — |
 | M2 | no | — | merge, limit and failure semantics across heterogeneous backends need judgement per method |
-| M3 | yes | one keyword, one call | — |
+| M3 | yes | one keyword, one batch hydration, fail-closed outcome check | — |
 | M4 | yes | reference syntax, hydration fields and failure rules in the skeleton | — |
 | M5 | yes | branch conditions in the skeleton | — |
 | M6 | yes | page in §10 | — |
@@ -324,7 +342,14 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """A later layer adds planes. Redeclaring a name from an earlier layer raises
           OntologyMergeError (verified: exceptions.py:8)."""
       # All three entry points — merge(), merge_definitions(), merge_with_overlay() — call
-      #   _merge_planes and pass planes= to MergedOntology (verified: merger.py:89, :141, :257).
+      #   one private layer-application/finalization path, which calls _merge_planes and
+      #   constructs MergedOntology once. Replace the repeated accumulation/construction
+      #   blocks (verified: merger.py:67-99, :114-146, :204-268); do not add a fourth merge loop.
+      #   Keep public signatures, source-path/name provenance, ordering, last-name rules,
+      #   merge timestamp and final integrity validation unchanged. The PG overlay guard
+      #   still runs BEFORE applying each overlay and protects first-YAML framework keys;
+      #   normal YAML layers and merge_definitions do not acquire that extra restriction.
+      #   An empty overlay list remains equivalent to merge(yaml_paths), apart from timestamp.
       #   Both TenantOntologyManager.resolve and resolve_with_overlay therefore carry planes;
       #   the Postgres overlays declare none.
       # _merge_patterns (verified: merger.py:380) also carries `plane` when the later layer sets it.
@@ -337,7 +362,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 2: Federated graph store
-- **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/federated_store.py`, `contracts.py`
+- **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/federated_store.py`, `contracts.py`, `sqlite_store.py`
 - **Responsibility**: serve the two store contracts over layered graph planes.
 - **Depends on**: M1
 - **Interface Skeleton**:
@@ -351,6 +376,25 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   class PlaneSkip(BaseModel):
       """An optional plane omitted from the last read, and why. Fields: §2 Data Models."""
+
+  # contracts.py (new opt-in capability; neither existing ABC changes)
+  class ExternalEndpointEdgeStore(ABC):
+      @abstractmethod
+      async def create_edges_with_external_endpoints(
+          self,
+          ctx: TenantContext,
+          edge_collection: str,
+          edges: list[dict[str, Any]],
+          *,
+          external_endpoint_ids: frozenset[str],
+      ) -> int:
+          """Atomically create edges, accepting the explicitly verified external endpoints.
+
+          The caller has resolved these ids through the federation. Every endpoint not in
+          this set must pass the backend's ordinary local-existence check. No placeholder
+          vertices are inserted. Collection, shape, duplicate and rollback rules remain
+          those of create_edges. This is a trusted writer capability, not a YAML bypass.
+          """
 
   class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
       # GraphDocumentStore verified: contracts.py:31 · OntologyTraversalStore: contracts.py:111
@@ -396,16 +440,72 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       # Reads: an exception from a plane raises PlaneUnavailableError (chained) when the plane
       # is required or the collection is in strict_collections; otherwise it is recorded as a
       # PlaneSkip and logged at warning level with the plane's owner. Skips are held in a
-      # ContextVar, so they are local to the running task.
+      # ContextVar, so they are local to the running task. A top-level read resets its notes;
+      # nested reads (including BFS) accumulate into that read, never erase earlier skips.
+      # Gather outcomes are collected in the calling task before notes are published.
+      # A strict collection read checks ALL owning planes, including point reads and reads
+      # used to bind a principal; first-hit short-circuiting applies only to non-strict reads.
       # edges_incident and get_all_edges compare edges on the fields the shared backend
       # returns; with one dialect no id translation is needed.
       # execute_pattern treats every graph plane as an owner unless pattern.plane is set.
       # Writes go to the writable plane; a collection outside its `collections` raises
       # PlaneReadOnlyError.
 
+  # sqlite_store.py (modifies; verified: create_edges at :863, endpoint checks :907-915)
+  # SQLiteOntologyGraphStore also implements ExternalEndpointEdgeStore. Both entry points
+  # call ONE private transactional writer. Ordinary create_edges passes an empty external
+  # id set, preserving its existing endpoint checks, atomicity, counts and deduplication.
+  # The capability bypasses only a failed local-existence check for an explicitly supplied
+  # id. No second insertion loop, local schema change or placeholder document is introduced.
+
   # contracts.py  (modifies create_ontology_graph_store — verified: contracts.py:187)
   #   if backend == "federated": lazy import, return FederatedGraphStore(**options)
   ```
+
+**One document-selection path.** Private helpers in `federated_store.py` own plane selection,
+tenant mapping, availability handling and winner selection. They are shared by all four list
+methods and point reads; no generic federation framework or inheritance from `FederatedWikiStore`.
+
+1. Read each owning plane's complete active collection through `get_all_nodes`, without filters
+   or per-plane limits. Build one `_id -> (plane, document)` winner map in precedence order.
+2. `get_all_nodes` returns these winners ordered by `_id`. For filtered methods, reuse each
+   backend's existing predicate implementation: `query_documents(..., limit=None)`, or
+   `find_by_field` / `search_by_name` with `limit=max(1, active_row_count_for_that_plane)`.
+   This count is the complete collection size from step 1, **not** the caller's requested limit.
+   This avoids a new Python implementation of SQL equality, null, JSON or name-match semantics.
+3. Keep a candidate only if its `_id` is owned by that candidate's plane in the winner map.
+   A lower-plane match never resurfaces when its replacement fails the predicate. Apply the
+   method's global order, then the caller's limit exactly once. `query_documents` / `find_by_field`
+   use `_id` order by default; `sort_desc` orders descending with `_id` as tie-breaker;
+   `search_by_name` orders by field length then `_id`. Retain the single-store handling of
+   missing/null sort values and invalid arguments, verified by parity tests.
+
+A plane failing in either pass is handled once by the availability helper. For an optional
+plane, discard both its documents and candidates and recompute winners from successful planes;
+never combine a failed plane's first-pass rows with another plane's second-pass matches.
+
+These are ordinary reads, not a distributed snapshot; concurrently republished planes have the
+same consistency limitation as other multi-call graph operations. The two-pass baseline favors
+existing backend predicate behavior over a second query engine. Optimize only with evidence and
+the same winner/filter/order/limit contract. For example, shared `employees/1:user_id=alice` and
+tenant `employees/1:user_id=bob` must never return the shared document for `alice`. With scores
+shared `A=100,B=90,C=80`, tenant `A=0,D=-1`, descending `limit=2` returns `B,C`, not `B,A`.
+
+**External endpoint writes and traversal.** `create_edges` first validates the complete batch's
+endpoint ids through the layered active-document view. An absent endpoint aborts before any
+write. Determine which verified endpoints are absent from the writable plane (a collection it
+does not own is non-local); these alone form `external_endpoint_ids`. With none, delegate the
+ordinary `create_edges`. Otherwise require `isinstance(writer, ExternalEndpointEdgeStore)` and
+call the capability once for the whole batch. An unsupported writer raises `NotImplementedError`
+before mutation; unavailable endpoint owners follow the usual required/strict availability rule.
+Local collection/storage errors are not mistaken for an externally owned endpoint.
+
+`is_reachable` uses one BFS over `edges_incident` plus `get_document_by_id` for active endpoints,
+even when one plane owns all edges. It validates direction/depth, supports inbound/outbound/any,
+bounds hops by `max_depth`, and tracks visited ids to terminate cycles. An absent/inactive node
+cannot bridge a path. This avoids delegating a foreign endpoint to SQLite's local-node CTE
+(`sqlite_store.py:1102-1105`). Endpoint verification and insertion are not a cross-plane
+transaction; a later deleted endpoint is treated as absent during traversal.
 
 ### Module 3: Catalog knowledge
 - **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/policy.py` (created by FEAT-1007)
@@ -416,21 +516,31 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   # policy.py  (modifies; FEAT-1007)
   class PolicyCatalog:
       def __init__(self, documents, tenant_ctx, *, pages: PlanePageResolver | None = None) -> None: ...
-      # knowledge(): each referenced knowledge document is hydrated before it is reduced to
-      # id/title/body/source; PlaneUnavailableError becomes PolicyGraphError, which
-      # OntologyAgent.ontology_process turns into state='tool_failed'.
+      # knowledge(): hydrate referenced documents as one batch before reducing to
+      # id/title/body/source. PlaneUnavailableError becomes PolicyGraphError. A returned
+      # HydrationResult with degraded=True or any page_unavailable row also raises
+      # PolicyGraphError, even for an optional page plane. Never discard degradation during
+      # projection. OntologyAgent.ontology_process turns the error into state='tool_failed'
+      # before any tool is materialized. With pages=None, retain FEAT-1007 behavior.
       # authorized() and groups() need no change: they read get_all_nodes through whatever
       # store the agent holds, so a federated store gives them layered policies, and the
-      # strict policy collection makes that read fail closed.
+      # strict policy collection makes that read fail closed. PrincipalResolver keeps its
+      # existing query_documents calls: M5 also makes its configured collection strict.
   ```
 
 ### Module 4: Plane references
 - **Path**: `packages/ai-parrot/src/parrot/knowledge/ontology/pages.py`, `mixin.py`
 - **Responsibility**: fill graph documents whose entity declares a `plane_ref` property.
-- **Depends on**: M1
+- **Depends on**: M1, M2 (`PlaneUnavailableError`)
 - **Interface Skeleton**:
   ```python
   # pages.py  (new; every parrot.knowledge.wiki import is inside a function)
+  class HydrationResult(BaseModel):
+      """Hydrated rows and their availability outcome, consumed by both callers."""
+
+      rows: list[dict[str, Any]]
+      degraded: bool = False
+
   class PlanePageResolver:
       def __init__(self, ontology: MergedOntology, *, base_dir: Path) -> None:
           """Use the `kind in ('wiki', 'schema')` planes of `ontology.planes`, and build the map
@@ -441,39 +551,48 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           raises ValueError here. Nothing is opened here.
           """
 
-      async def hydrate(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-          """Return rows with plane content filled in; input rows are not mutated.
+      async def hydrate(self, rows: list[dict[str, Any]]) -> HydrationResult:
+          """Return copied rows with plane content and an explicit degradation flag.
 
           A row is considered when its `_id` ('<collection>/<key>') belongs to a collection
           with a `plane_ref` property, that property holds a str, and `body` is absent or
           empty. The value is split with split_namespaced_id (verified: wiki/context.py:55);
           a value with no plane part is an error.
 
-          kind 'wiki': the plane is opened once, read-only, with open_namespace_store
-            (verified: wiki/federation.py:368) and read with get_page(ref, include_body=True)
-            (verified: wiki/store.py:940). `title` and `body` are read with row.get(); when
-            body is empty, `summary` is used.
-          kind 'schema': the plane is opened once with SchemaPlaneService.from_dir(path,
-            read_only=True) (verified: wiki/schema/service.py:72) and read with lookup(ref)
-            (verified: :247). The result's shape is (unverified — read LookupResult before
-            use); a list result (ambiguous reference) is a missing page.
+          kind 'wiki': open once with open_namespace_store(..., read_only=True)
+            (verified: wiki/federation.py:368).
+          kind 'schema': open once with SchemaPlaneService.from_dir(path, read_only=True)
+            (verified: wiki/schema/service.py:72) and use its PUBLIC .store (:85).
+
+          Both kinds use one get_page(ref, include_body=True) path (wiki/store.py:940).
+          Canonical schema page ids need no lookup or rendering. If get_page does not find
+          a schema shorthand, call service.lookup(ref) solely to resolve its page_id, then
+          get_page(page_id). An ambiguous list or missing page is an error. LookupResult
+          has page_id but no title/body (schema/models.py:60); do not render it. The stored
+          schema page already contains DDL, columns and relations (schema/render.py:142-160).
+          Read title/body with row.get(); use summary when body is empty. Schema, procedure
+          and ordinary wiki pages share this field projection and non-overwrite policy.
 
           Sets title and body, and source = the reference; never overwrites a non-empty
           field. Unknown plane name, missing page, or a failing required plane →
           PlaneUnavailableError. FileNotFoundError and StalePlaneError from the opener count
-          as a failing plane. A failing optional plane leaves the row unchanged and adds
-          page_unavailable=True.
+          as a failing plane. A failing optional plane leaves its content fields unchanged,
+          adds page_unavailable=True and sets HydrationResult.degraded=True for the batch.
+          A successful batch returns degraded=False. No input row is mutated.
           """
 
       async def close(self) -> None:
-          """Close every opened plane store."""
+          """Close each opened backing store exactly once, including schema service.store."""
 
   # mixin.py  (modifies)
   class OntologyRAGMixin:  # verified: mixin.py:83
       _ont_pages: PlanePageResolver | None = None
-      # _build_and_dispatch (verified: mixin.py:547): graph_result is hydrated before the
-      # EnrichedContext is built; PlaneUnavailableError is logged and the rows are used
-      # unhydrated.
+      # _build_and_dispatch (verified: mixin.py:547): before hydration, snapshot whether the
+      # graph read skipped any plane. Hydrate graph_result before EnrichedContext is built.
+      # On PlaneUnavailableError, log it and use HydrationResult(rows=graph_result,
+      # degraded=True); never turn a caught failure into an apparently healthy result.
+      # Use result.rows for context and result.degraded for M5's cache decision. With no
+      # resolver, use a healthy result over the existing rows, retaining legacy behavior.
 
   ```
 
@@ -484,15 +603,21 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Interface Skeleton**:
   ```python
   # bots/ontology.py  (modifies OntologyAgent.configure and shutdown)
-  #   configure(): when the merged ontology has graph planes, the store is
-  #     create_ontology_graph_store("federated", planes=..., strict_collections={<policy collection>},
+  #   configure(): derive strict_collections from merged.entities[governance.policy_entity]
+  #     .collection plus merged.entities[governance.principal.entity].collection when a
+  #     principal is configured. Reuse entity-to-collection lookup; no hardcoded names.
+  #     When the merged ontology has graph planes, the store is
+  #     create_ontology_graph_store("federated", planes=..., strict_collections=strict_collections,
   #     database_template=<the tenant manager's template>) and passing graph_options raises
   #     ValueError; with wiki or schema planes, a PlanePageResolver(merged, base_dir=ontology_dir)
   #     is set on _ont_pages and passed to PolicyCatalog(pages=...). With no planes, nothing changes.
   #   shutdown(): closes the resolver.
   # knowledge/ontology/mixin.py  (modifies _build_and_dispatch — cache write verified: mixin.py:655)
-  #   the cache write is skipped when getattr(store, "last_skipped", None) is non-empty or any
-  #   hydrated row carries page_unavailable.
+  #   one cache eligibility decision uses the graph degradation snapshot OR
+  #   HydrationResult.degraded OR any result row's page_unavailable marker. Any true value
+  #   suppresses cache.set, including a caught required-page failure, missing page or bad ref.
+  #   A subsequent healthy turn may hydrate and cache normally; status never leaks between
+  #   concurrent turns. The governed path remains uncached and rejects degradation in M3.
   ```
 
 ### Module 6: Documentation
@@ -500,7 +625,8 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Responsibility**: the `planes` YAML reference, layering rules, availability rules, `plane_ref`
   properties, and the republish step: the owner publishes `ontology:invalidate:<tenant>` (one message
   per tenant for a shared plane), which `OntologyCache.subscribe_invalidation` consumes when the host
-  application runs it.
+  application runs it. Include principal strictness, external-endpoint writer support, canonical
+  schema-page reuse, optional-page behavior in governed turns and the two-pass read cost.
 - **Depends on**: M2, M4, M5
 
 ---
@@ -513,16 +639,22 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_plane_def_kind_field_rules` | M1 | each invalid graph/wiki field combination fails |
 | `test_merge_planes_later_layer_adds_and_cannot_redeclare` | M1 | new name added; same name raises `OntologyMergeError` |
 | `test_planes_survive_all_merge_entry_points` | M1 | `merge`, `merge_definitions`, `merge_with_overlay` |
+| `test_shared_merge_preserves_provenance_and_overlay_guards` | M1 | common merge path retains names/paths, last-name rules, final validation, framework protection and empty-overlay equivalence, ignoring timestamp |
 | `test_plane_ref_property_type` | M1 | accepted; rejected with no wiki or schema plane declared |
 | `test_plane_def_has_no_backend_specific_field` | M1 | field set is exactly the one in §2 |
 | `test_merge_rejects_two_writable_or_equal_precedence` | M1 | integrity errors |
-| `test_merge_rejects_unknown_plane_reference` | M1 | pattern and operation references |
+| `test_merge_rejects_unknown_plane_reference` | M1 | pattern references; operations have no plane field |
 | `test_ontology_without_planes_unchanged` | M1 | existing YAML parses as before |
 | `test_get_document_prefers_higher_precedence` | M2 | first hit top-down |
 | `test_get_all_nodes_shadows_by_id` | M2 | same `_id` returned once, from the upper plane |
+| `test_filters_never_resurrect_shadowed_documents` | M2 | parameterize equality, extra filters and name matching: lower matches, replacement does not; lower document is absent |
 | `test_limit_applies_after_merge` | M2 | `find_by_field` / `search_by_name` / `query_documents` |
+| `test_sort_changing_shadow_preserves_global_top_n` | M2 | shared scores A=100/B=90/C=80, tenant A=0/D=-1; descending limit=2 yields B,C; name-length ranking likewise uses all candidates |
+| `test_federated_predicates_match_single_store` | M2 | one-plane parity for equality/null/JSON values, literal percent/underscore and case handling, missing sort values, ties and invalid field/limit inputs |
+| `test_optional_failure_in_second_pass_recomputes_winners` | M2 | discard failed plane's first-pass rows too; strict failure raises; successful planes remain eligible |
 | `test_edges_union_dedup` | M2 | union across planes without duplicates |
 | `test_is_reachable_across_planes` | M2 | path whose edges live in two planes |
+| `test_reachability_with_one_edge_owner_and_foreign_node` | M2 | all edges in writable plane, a node only in shared; inbound/outbound/any, depth bounds, cycles and missing/inactive nodes |
 | `test_execute_pattern_first_non_empty_and_explicit_plane` | M2 | both selection rules |
 | `test_plane_tenant_mapping` | M2 | shared plane queried with its literal tenant; database name from the template, never the caller's |
 | `test_options_env_resolved_and_missing_raises` | M2 | environment indirection |
@@ -530,25 +662,40 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_required_plane_failure_raises` | M2 | `PlaneUnavailableError` |
 | `test_optional_plane_failure_is_skipped` | M2 | result from the rest; `last_skipped` filled |
 | `test_strict_collection_failure_always_raises` | M2 | optional plane, strict collection |
+| `test_strict_point_read_checks_every_owner` | M2 | upper hit does not hide another owner's failure |
+| `test_nested_reads_accumulate_task_local_skips` | M2 | BFS nested reads retain earlier skip notes; concurrent top-level reads do not share them |
 | `test_writes_go_to_writable_plane_only` | M2 | routing, and `PlaneReadOnlyError` without one or outside `collections` |
+| `test_external_edge_capability_is_opt_in` | M2 | all-local writes use existing method; unsupported writer with foreign endpoint raises before mutation |
+| `test_external_edge_batch_reuses_atomic_writer` | M2 | default SQLite create_edges still rejects absent local endpoints; explicit verified external ids allow only those exceptions; dedup/counts/rollback preserved |
+| `test_missing_external_endpoint_aborts_batch` | M2 | one missing endpoint prevents the entire batch from reaching the writer; no placeholder node is created |
 | `test_catalog_knowledge_is_hydrated` | M3 | knowledge body filled from a plane reference |
 | `test_hydrate_fills_title_body_source` | M4 | page content copied; non-empty fields kept; input not mutated |
 | `test_hydrate_only_declared_plane_ref_properties` | M4 | a `page` key on an entity without the property is ignored |
 | `test_hydrate_from_schema_plane` | M4 | table reference filled from a schema plane built in `tmp_path` |
+| `test_schema_hydration_reuses_stored_page` | M4 | title/body exactly match stored page including DDL/columns/relations; canonical id never calls lookup; shorthand resolves page_id then reads same page; ambiguous shorthand raises |
 | `test_hydrate_from_procedure_plane` | M4 | procedure page read through a `wiki` plane |
 | `test_hydrate_unknown_plane_or_missing_page_raises` | M4 | `PlaneUnavailableError` |
-| `test_hydrate_optional_plane_marks_unavailable` | M4 | `page_unavailable=True` |
+| `test_hydrate_optional_plane_marks_unavailable` | M4 | `HydrationResult.degraded=True` and `page_unavailable=True`; healthy batch has degraded=False |
 | `test_catalog_knowledge_fails_closed_on_missing_page` | M3 | `PolicyGraphError` |
+| `test_catalog_rejects_optional_hydration_degradation` | M3 | optional plane outage is rejected before projection; no marker is lost |
+| `test_resolver_closes_each_backing_store_once` | M4 | wiki and schema handles share lifecycle handling |
 | `test_agent_builds_federation_from_planes` | M5 | federated store and resolver wired; `graph_options` rejected |
+| `test_agent_derives_strict_principal_collection` | M5 | custom policy/principal collection names resolved from entities; no principal configured adds no extra collection |
 | `test_degraded_read_is_not_cached` | M5 | skipped plane or unavailable page → no cache write |
+| `test_caught_hydration_error_is_not_cached` | M5 | required outage, unknown reference or missing page with a healthy graph: caught error sets degraded outcome and prevents cache.set; next healthy turn may cache |
+| `test_hydration_status_is_turn_local` | M5 | concurrent healthy/degraded turns do not suppress or enable each other's cache writes |
 
 ### Integration Tests
 | Test | Description |
 |---|---|
 | `test_two_sqlite_planes_layered` | shared + tenant SQLite planes: a tenant policy with the same `policy_id` replaces the shared one; shared knowledge still readable |
 | `test_tenant_plane_down_denies_governed_turn` | the turn ends `tool_failed` and grants no tool, never under the shared policy |
+| `test_principal_plane_down_denies_governed_turn` | policies available, optional tenant principal plane unavailable: no fallback to shared entity binding and no self-service tool granted; authenticated session roles remain unchanged |
 | `test_knowledge_from_wiki_plane` | policy knowledge hydrated from a SQLite wiki plane built in `tmp_path` |
+| `test_optional_page_plane_down_denies_governed_turn` | unavailable optional knowledge page produces `tool_failed` before tool materialization |
+| `test_required_page_recovers_without_incomplete_cache` | ungoverned healthy graph + required page outage; after recovery next read hydrates, with no incomplete cached context |
 | `test_seed_into_writable_plane` | `GraphSeedLoader` through the federation writes only the writable plane |
+| `test_write_and_traverse_foreign_endpoint` | real SQLite shared + tenant stores; endpoint exists only in shared, edge only in tenant; write and reachability succeed without copied vertices |
 
 ### Validation Contract
 
@@ -558,6 +705,8 @@ tests:
 - packages/ai-parrot/tests/knowledge/ontology/test_plane_pages.py
 - packages/ai-parrot/tests/knowledge/ontology/test_planes_integration.py
 - packages/ai-parrot/tests/knowledge/ontology/test_contracts.py
+- packages/ai-parrot/tests/knowledge/ontology/test_sqlite_store.py
+- packages/ai-parrot/tests/knowledge/ontology/test_merger_overlay.py
 - packages/ai-parrot/tests/knowledge/ontology/test_policy_catalog.py
 - packages/ai-parrot/tests/knowledge/ontology/test_sqlite_ontology_integration.py
 - packages/ai-parrot/tests/knowledge/test_ontology_merger.py
@@ -587,26 +736,32 @@ def failing_store() -> GraphDocumentStore:
 - [ ] AC3: the merger rejects two writable graph planes, equal precedences and dangling plane references.
 - [ ] AC4: `FederatedGraphStore` implements every abstract method of both contracts with unchanged signatures.
 - [ ] AC5: a document present in two planes is returned once, from the higher precedence.
-- [ ] AC6: `limit` and ordering hold over the merged result, not per plane.
+- [ ] AC6: filtering applies to winning documents only; a non-matching replacement never exposes the lower version. Ordering and limit apply globally, including sort-changing shadows; no per-plane top-N shortcut loses candidates.
 - [ ] AC7: reachability holds across a path whose edges live in different planes.
 - [ ] AC8: `execute_pattern` never mixes rows from two planes.
 - [ ] AC9: each plane is queried with its own tenant id, and with a database name derived from that tenant when a template is given.
 - [ ] AC10: a failing required plane raises; a failing optional plane is skipped, logged with its owner and listed in `last_skipped`.
-- [ ] AC11: a read of a strict collection raises when any owning plane fails, required or not.
+- [ ] AC11: a read of a strict collection raises when any owning plane fails, required or not, including point reads with an earlier hit; nested reads retain every skip of their top-level read without cross-task leakage.
 - [ ] AC12: every write reaches only the writable plane; without one, or outside its collections, it raises.
 - [ ] AC13: a governed agent over a federated store sees a tenant policy in place of the shared policy with the same `policy_id`, with no change to `PolicyCatalog.authorized`.
 - [ ] AC14: a graph document whose entity declares a `plane_ref` property, with a reference and no body, is returned with the page's title and body; a document of an entity without that property is returned unchanged.
 - [ ] AC15: hydration never overwrites a non-empty field and never mutates its input.
-- [ ] AC16: a governed turn whose knowledge page cannot be read ends `tool_failed` and grants no tool.
+- [ ] AC16: a governed turn whose knowledge page cannot be read ends `tool_failed` and grants no tool, including optional-plane outages returned as a degraded hydration result; the outcome is checked before field projection and tool materialization.
 - [ ] AC17: wiki and schema planes are opened read-only.
 - [ ] AC18: with no `planes` declared, `OntologyAgent` builds the same single store as before this spec.
 - [ ] AC19: with a tenant plane down, no tool is granted under a shared-plane policy.
 - [ ] AC20: documentation page declared in §10 exists under `wiki/` (`parrot sdd techwiki check`).
 - [ ] AC21: `ruff check` passes on every touched file; `federated_store.py` and `pages.py` import no concrete backend module at import time.
 - [ ] AC22: a `plane_ref` resolves against a page plane, a procedure plane and a schema plane.
-- [ ] AC23: a read that skipped a plane or left a page unavailable is not written to `OntologyCache`.
+- [ ] AC23: a read that skipped a plane or left a page unavailable is not written to `OntologyCache`, including caught required-page/missing-reference errors; a subsequent healthy turn hydrates and may cache, independently of other concurrent turns.
 - [ ] AC24: every test of this spec runs on the `sqlite` backend; no source or test file created by this spec names ArangoDB.
+- [ ] AC25: a real two-plane SQLite federation writes an edge with a foreign-only endpoint without copying vertices; absent endpoints or unsupported writer capabilities fail before mutation. Ordinary SQLite create_edges still enforces local endpoints, and both entry points share atomic insertion/deduplication behavior.
+- [ ] AC26: federated reachability resolves active nodes across planes even with one edge owner and preserves direction, depth and cycle behavior; absent/inactive endpoints do not bridge paths.
+- [ ] AC27: strict collections are derived from configured policy and principal entities; an optional principal-owning plane outage cannot restore a shared entity binding and grants no governed tool. Authenticated session roles remain unchanged, as required by FEAT-1007 v0.7.
+- [ ] AC28: schema hydration reuses the stored title/body through the common get_page path; canonical ids need no lookup, shorthand resolution retains page_id behavior, and no new schema renderer is introduced.
+- [ ] AC29: the three merger entry points share layer application/finalization while preserving provenance, ordering, final validation, framework overlay protection and no-plane behavior.
 - [ ] No signature of `GraphDocumentStore`, `OntologyTraversalStore`, or a FEAT-1007 constructor changes other than the optional `pages` keyword.
+- [ ] `ExternalEndpointEdgeStore` is a separate opt-in capability; existing backends need not implement it for local-edge writes. `HydrationResult` is new in this feature and has no legacy caller to migrate.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
 
 ---
@@ -616,6 +771,11 @@ def failing_store() -> GraphDocumentStore:
 Verified against `origin/dev` at `4c580fc5a6`. Paths are relative to
 `packages/ai-parrot/src/parrot/` unless they start with `packages/` or `wiki/`.
 FEAT-1007 symbols are specified in `sdd/specs/declarative-ontology-agent.spec.md` and do not exist yet.
+Integration has been aligned with its concurrent v0.7 revision: principal resolution binds the
+graph entity but preserves authenticated session identity/roles; core aliases are rejected.
+The v0.4 review additionally verified SQLite endpoint checks/queries, merger orchestration,
+schema `store` / rendered pages and the cache write against checkout `502d7e6136`. New capability
+and result-model signatures below are proposed by this feature, not claimed as existing imports.
 
 ### Verified Imports
 ```python
@@ -683,6 +843,10 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):  # :
     def __init__(self, root: Path | str) -> None       # one SQLite file per ctx.tenant_id under root;
                                                        # reads only ctx.tenant_id
     async def edges_incident(...)                      # :973 — inbound and outbound, matched on _from / _to
+    async def create_edges(...)                       # :863 — local endpoint checks at :907-915;
+                                                       # batch transaction/dedup/rollback reused by M2
+    async def is_reachable(...)                       # :1050 — CTE requires local active nodes;
+                                                       # federation uses its own shared BFS
 
 # knowledge/ontology/merger.py
 class OntologyMerger:                                                     # :29
@@ -724,7 +888,14 @@ class SchemaPlaneService:
     @classmethod
     def from_dir(cls, plane_dir: Path, *, config: Optional[SchemaPlaneConfig] = None,
                  read_only: bool = True) -> "SchemaPlaneService"          # :72 — no project checkout needed
+    @property
+    def store(self) -> SchemaStore                                      # :85 — public backing page reader
     async def lookup(self, ref: str, *, annotation_store: Optional[BaseWikiStore] = None) -> LookupResult | list[str]  # :247
+
+# knowledge/wiki/schema/models.py — :60; no title/body fields
+class LookupResult(BaseModel):
+    page_id: str
+    # also: frontmatter, ddl, columns, relations, annotations, age_days, stale
 
 # knowledge/wiki/schema/store.py
 class SchemaStore(SQLiteWikiStore):                                       # :101
@@ -745,15 +916,19 @@ class OntologyCache:
 | `FederatedGraphStore` | each plane's store | `create_ontology_graph_store(backend, **options)` | `knowledge/ontology/contracts.py:187` |
 | `"federated"` backend | `create_ontology_graph_store` | built-in branch with lazy import | `knowledge/ontology/contracts.py:187` |
 | `PlanePageResolver` | wiki planes | `open_namespace_store(..., read_only=True)` then `get_page` | `knowledge/wiki/federation.py:368`, `knowledge/wiki/store.py:940` |
-| `PlanePageResolver` | schema plane | `SchemaPlaneService.from_dir(...)` then `lookup` | `knowledge/wiki/schema/service.py:72`, `:247` |
+| `PlanePageResolver` | schema plane | `SchemaPlaneService.from_dir(..., read_only=True).store.get_page`; lookup only resolves shorthand page_id | `knowledge/wiki/schema/service.py:72`, `:85`, `:247`; `schema/render.py:142-160` |
+| `FederatedGraphStore.create_edges` | optional external-endpoint writer | `ExternalEndpointEdgeStore.create_edges_with_external_endpoints`; one existing transaction beneath both SQLite APIs | new capability M2; local checks verified `sqlite_store.py:907-915` |
 | `FederatedGraphStore` | `options_env` | `resolve_setting` | `knowledge/wiki/project.py:883` |
-| `OntologyRAGMixin._ont_pages` | `_build_and_dispatch` | `hydrate(graph_result)` before `EnrichedContext` | `knowledge/ontology/mixin.py:547` |
-| `PolicyCatalog(pages=…)` | FEAT-1007 `PolicyCatalog.knowledge` | hydrate before the document is reduced | FEAT-1007 spec, Module 3 |
+| `OntologyRAGMixin._ont_pages` | `_build_and_dispatch` | `HydrationResult` before `EnrichedContext`; caught failure explicitly degraded; single cache guard | `knowledge/ontology/mixin.py:547`, `:655` |
+| `PolicyCatalog(pages=…)` | FEAT-1007 `PolicyCatalog.knowledge` | reject degraded hydration before document projection | FEAT-1007 spec, Module 3 |
+| derived strict collections | FEAT-1007 `PrincipalResolver.resolve` | existing query_documents calls receive strict availability through the federation | FEAT-1007 spec, Module 2 |
 
 ### Does NOT Exist (Anti-Hallucination)
 - ~~`PlaneDef`~~, ~~`OntologyDefinition.planes`~~, ~~`TraversalPattern.plane`~~ — created by M1
 - ~~`parrot.knowledge.ontology.federated_store`~~ / ~~`FederatedGraphStore`~~ — created by M2
 - ~~`parrot.knowledge.ontology.pages`~~ / ~~`PlanePageResolver`~~ — created by M4
+- ~~`HydrationResult`~~ — created in `pages.py` by M4; both callers consume its availability outcome
+- ~~`ExternalEndpointEdgeStore`~~ / ~~`create_edges_with_external_endpoints`~~ — opt-in capability created by M2 in `contracts.py`, implemented by SQLite; not a new method on either existing store ABC
 - ~~a `"federated"` ontology backend~~ — `create_ontology_graph_store` knows only registered names, `sqlite` and `arangodb`
 - ~~a Postgres ontology graph backend~~ — no `register_ontology_backend(` call exists in non-test code; Postgres exists only for wiki planes and for the vocabulary store
 - ~~a relation between `FederatedGraphStore` and the vocabulary `OntologyStore` Protocol~~ (`knowledge/ontology/vocabulary/contracts.py`, FEAT-824) — different contract, different registry
@@ -762,15 +937,16 @@ class OntologyCache:
 - ~~a caller of `OntologyCache.subscribe_invalidation` in non-test code~~ — none found; the host application must start it
 - ~~a `plane` or `namespace` argument on any store contract method~~ — none; this spec adds none
 - ~~`TenantContext.plane`~~ — the context carries no plane
-- ~~`parrot.knowledge.ontology.policy` / `PolicyCatalog` / `OperationDef` / `parrot.bots.ontology`~~ on `origin/dev` — specified by FEAT-1007 (version 0.5), not merged
+- ~~`parrot.knowledge.ontology.policy` / `PolicyCatalog` / `OperationDef` / `parrot.bots.ontology`~~ on `origin/dev` — specified by FEAT-1007 (current reviewed revision 0.7), not merged
 - ~~`OperationDef.plane`~~, ~~`PolicyCatalog.resolve`~~, ~~a traversal pattern per policy~~ — dropped from FEAT-1007 in its version 0.5
 - ~~a drop-tenant or close method on the store contracts~~ — stores open a connection per call
 - `get_page` key parity for `wiki/arango_store.py`, `wiki/file_store.py`, `wiki/remote_cli.py` and `wiki/execution.py` is (unverified — read fields with `row.get`)
-- The fields of `LookupResult` are (unverified — read `knowledge/wiki/schema/` before writing the schema reader)
+- `LookupResult.page_id` is verified at `knowledge/wiki/schema/models.py:60-63`; it has no title/body. Reuse the backing store page instead of adding a renderer.
 
 ### Edit Sites (Blueprint Anchors)
 
 Verified against: `4c580fc5a6`
+Additional v0.4 anchors verified against: `502d7e6136`.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
@@ -779,8 +955,12 @@ Verified against: `4c580fc5a6`
 | `packages/ai-parrot/src/parrot/knowledge/ontology/schema.py` | MODIFY | `class OntologyDefinition(BaseModel):` | `schema.py:421` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/schema.py` | MODIFY | `class MergedOntology(BaseModel):` | `schema.py:454` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/merger.py` | MODIFY | `    def _merge_search_views(` | `merger.py:403` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/ontology/merger.py` | MODIFY | `    def merge(self, yaml_paths: list[Path]) -> MergedOntology:` | `merger.py:54`; shared orchestration also replaces blocks in merge_definitions / merge_with_overlay | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/merger.py` | MODIFY | `    def _validate_integrity(self, merged: MergedOntology) -> None:` | `merger.py:419` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py` | MODIFY | `    if backend == "sqlite":` | `contracts.py:206` | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py` | MODIFY | `class OntologyTraversalStore(ABC):` | `contracts.py:111`; add separate ExternalEndpointEdgeStore next to existing ABCs | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py` | MODIFY | `class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):` | `sqlite_store.py:183`; add optional capability | 1 |
+| `packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py` | MODIFY | `    async def create_edges(self, ctx: TenantContext, edge_collection: str, edges: list[dict[str, Any]]) -> int:` | `sqlite_store.py:863`; extract one shared transaction | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py` | MODIFY | `    async def _build_and_dispatch(` | `mixin.py:547` | 1 |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/federated_store.py` | CREATE | — | — | — |
 | `packages/ai-parrot/src/parrot/knowledge/ontology/pages.py` | CREATE | — | — | — |
@@ -790,6 +970,10 @@ Verified against: `4c580fc5a6`
 | `packages/ai-parrot/tests/knowledge/ontology/test_federated_store.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/knowledge/ontology/test_plane_pages.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/knowledge/ontology/test_planes_integration.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/knowledge/ontology/test_sqlite_store.py` | MODIFY | `async def test_edges_and_reachability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:` | `test_sqlite_store.py:148`; atomicity tests at :210 | 1 |
+| `packages/ai-parrot/tests/knowledge/ontology/test_contracts.py` | MODIFY | `def test_dynamic_query_defaults_and_custom_backend_registry() -> None:` | `test_contracts.py:37`; add opt-in capability/registry assertions | 1 |
+| `packages/ai-parrot/tests/knowledge/ontology/test_merger_overlay.py` | MODIFY | `class TestMergeWithOverlayFrameworkGuard:` | `test_merger_overlay.py:121`; empty-overlay tests at :60 | 1 |
+| `packages/ai-parrot/tests/knowledge/test_ontology_merger.py` | MODIFY | `class TestMergedOntologyMetadata:` | `test_ontology_merger.py:327`; provenance regression | 1 |
 | `packages/ai-parrot/tests/knowledge/ontology/test_policy_catalog.py` | MODIFY | (created by FEAT-1007 — unverified, check before use) | — | — |
 | `packages/ai-parrot/tests/bots/test_ontology_agent.py` | MODIFY | (created by FEAT-1007 — unverified, check before use) | — | — |
 | `wiki/knowledge/ontology-knowledge-planes.md` | CREATE | — | — | — |
@@ -799,7 +983,7 @@ Verified against: `4c580fc5a6`
 ## 7. Implementation Notes & Constraints
 
 ### Patterns to Follow
-- The rules of `FederatedWikiStore` (`knowledge/wiki/federation.py:632`): foreign planes are read-only, writes go to one plane, a broken optional plane is a note. This spec departs from it in one place only: governance reads fail closed.
+- Reuse the read-only foreign-plane, single-writer and task-local skip patterns of `FederatedWikiStore` (`knowledge/wiki/federation.py:632`). Do not subclass it: graph `_id` shadowing differs from namespace-qualified wiki identity, and governance reads fail closed. Reuse its opening/id/config helpers where applicable, not its writable-local-plane requirement.
 - Lazy backend import in `create_ontology_graph_store`, as for `sqlite` and `arangodb`.
 - Concurrent fan-out with `asyncio.gather(..., return_exceptions=True)`, then apply the availability rule per plane.
 - `schema.py` stays free of `parrot.knowledge.wiki` imports; `PlaneDef.wiki` is a mapping validated in `pages.py`. `federated_store.py` and `pages.py` import wiki helpers inside functions, as `vocabulary/settings.py` does for `resolve_setting`.
@@ -807,16 +991,19 @@ Verified against: `4c580fc5a6`
 - An environment-dependent value is stored as the NAME of a variable (`options_env`), as `credentials_env` and `dsn_env` do.
 - The `"federated"` backend is a built-in branch, not a `register_ontology_backend` call: a registration needs an import side effect to run, and a registered name is consulted before the built-ins.
 - `self.logger`; a skip logs the plane name and owner, never document contents.
+- One private graph selection/availability path, one existing SQLite insertion transaction, one page projection for wiki/procedure/schema, and one merger orchestration path. Add neither a generic federation framework nor a schema renderer.
+- `HydrationResult` is the explicit availability outcome shared by the two consumers. Governed reads reject degradation before projection; ungoverned reads retain it through the cache decision, including caught exceptions.
 
 ### Known Risks / Gotchas
-- **Fail-open by shadowing.** The reason for strict collections: a tenant plane that disables a shared policy must not disappear silently. Any new collection that carries governance state must be added to `strict_collections` by the agent.
+- **Fail-open by shadowing.** The agent derives strict policy and principal collections from governance entity declarations. An outage must not restore a lower policy or principal binding. Session roles remain authoritative under FEAT-1007 v0.7. Any additional graph authorization input must join this derived set; strict point reads check every owner too.
 - **Override by `policy_id`.** Layers merge by `_id`. A tenant policy replaces a shared one only when it reuses its `policy_id`; a different `policy_id` for the same operation makes FEAT-1007's catalog raise on the duplicate operation, which denies it.
-- **`limit` per plane.** Backends apply `limit` before the federation sees the rows; a shadowed row can consume a slot. Ask each plane for `limit` rows, merge, then cut — and accept that a merged page may be shorter than a single-store one when many rows are shadowed.
+- **Predicates and limits.** Filtering/truncating before resolving identity can expose a shadowed document or omit the true global top-N. Use M2's complete winner map and backend predicate reuse; the final requested limit is applied only once. The additional read cost is explicit, never a reason to return an incorrect page.
+- **Cross-plane endpoints.** The current SQLite writer rejects missing local endpoints and its native traversal checks local nodes. M2 adds an opt-in external-endpoint writer over the existing transaction and uses one federated BFS, even with one edge owner. Local validation remains the default; no placeholder documents or silent unsupported-backend fallback.
 - **One dialect.** `edges_incident` matches on `_from` / `_to` with a full `_id` in the SQLite store and on other fields in the ArangoDB store, and `TraversalPattern.query_templates` is keyed by dialect. A federation over mixed dialects would need id translation and one template per dialect; the constructor rejects it.
 - **Backend replacement.** When the server-side store lands (FEAT-824 D-P3), it must honour the tenant mapping of §2: the plane's tenant decides the physical location. FEAT-824 G1-12 asks that store for no cross-tenant read; a shared plane is read by every tenant through its own literal tenant id, which that requirement has to allow.
-- **Ontology cache.** `OntologyCache` keys carry no plane component. A republished plane is seen after the owner publishes `ontology:invalidate:<tenant>` or the entry expires; a shared plane needs one message per tenant. M5 keeps degraded reads out of the cache. The governed path of FEAT-1007 does not use the cache.
+- **Ontology cache.** `OntologyCache` keys carry no plane component. A republished plane is seen after the owner publishes `ontology:invalidate:<tenant>` or the entry expires; a shared plane needs one message per tenant. M5 combines the graph skip snapshot with explicit hydration degradation, including caught required-page/missing-reference failures. The governed path of FEAT-1007 does not use the cache.
 - **Tenant loosening a base policy.** Allowed by decision: a tenant plane that reuses a `policy_id` replaces the base policy, including with a wider one. The plane owner is trusted; there is no lock in this spec.
-- **Schema plane surface.** `knowledge/wiki/schema/` changed 20 times in the week before this spec; use only `SchemaPlaneService.from_dir` and `lookup`, and re-verify both at task time.
+- **Schema plane surface.** Reuse `SchemaPlaneService.from_dir(..., read_only=True).store.get_page` and the existing rendered page. Use `lookup` only for shorthand normalization; `LookupResult` is not a page and has no title/body. Re-verify these public seams at task time.
 - **Request-local skips.** `last_skipped` must not leak between concurrent requests on a shared agent instance; hold it in a `ContextVar`, as `FederatedWikiStore` does for its own.
 - **Paths in `options`.** They are passed to the backend as written; relative paths resolve against the process working directory, which `import parrot` may change. Use absolute paths in graph plane options.
 
@@ -828,6 +1015,7 @@ None.
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
+| M2 | complete collection winner map plus backend predicate pass | favors existing predicate semantics and correct global limits for small ontology collections; no distributed snapshot | profiling warrants a paginated/candidate-validation optimization with identical semantics |
 | M2 | cross-plane `is_reachable` walks `edges_incident` one node at a time | fine for the management-chain depths used today (`max_depth` ≤ ~10) | a traversal over multi-plane edge collections shows up in profiling |
 | M4 | one plane read per referenced row, no batching | fine for the 1–3 knowledge rows of a governed operation | the non-governed path returns tens of page-referencing rows |
 
@@ -840,7 +1028,7 @@ schema_version: 1
 document_id: ontology-knowledge-planes
 entries:
   - id: planes-layer-by-owner
-    statement: Ontology graph planes compose as owner layers in which a node is identified by its _id in every plane and the higher-precedence plane replaces the lower one whole.
+    statement: Ontology graph planes compose as owner layers in which a node is identified by its _id in every plane and the higher-precedence plane replaces the lower one whole before filtering, global ordering and the final limit.
     relation: constrains
     about: [bots]
     targets: ["file:packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py"]
@@ -852,13 +1040,13 @@ entries:
       - "A plane argument on every store contract method"
       - "Field-level merge of the same document across planes"
   - id: governance-reads-fail-closed
-    statement: A read of a governance collection fails when any plane that owns it is unavailable, whether or not that plane is optional.
+    statement: A read of a governance collection, including configured policy and principal collections, fails when any owner is unavailable; governed knowledge hydration also rejects unavailable pages even when their plane is optional.
     relation: requires
     about: [bots, auth]
     targets: ["sym:packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py#OntologyRAGMixin"]
     contradicts: []
     supersedes: []
-    rationale: "An upper plane may disable or tighten a lower policy; skipping it would authorize under the looser one."
+    rationale: "Skipping an upper plane can restore an obsolete policy or principal binding. Session roles remain authoritative. A governed turn must also reject incomplete knowledge before granting tools."
     rejected_alternatives:
       - "Treat every broken plane as a note, as the wiki federation does"
   - id: plane-references-are-typed-properties
@@ -883,11 +1071,33 @@ entries:
     rejected_alternatives:
       - "A Postgres graph store built for this feature"
       - "Federation over mixed dialects with id translation"
+  - id: external-endpoints-use-opt-in-writer
+    statement: Cross-plane edge writes validate endpoints through the federation and use a separate opt-in backend capability; ordinary local writes retain endpoint validation and both SQLite entry points share one atomic writer.
+    relation: requires
+    about: [bots]
+    targets: ["file:packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py", "file:packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py"]
+    contradicts: []
+    supersedes: []
+    rationale: "The existing SQLite writer rejects foreign-only endpoints. A narrow capability preserves cross-plane edges without copied vertices or a second persistence implementation."
+    rejected_alternatives:
+      - "Disable endpoint validation globally"
+      - "Copy shared vertices into the writable plane"
+  - id: reuse-stored-pages-and-hydration-outcome
+    statement: Wiki, procedure and schema references reuse the existing stored page title and body; both consumers use one explicit hydration outcome to deny governed tools or suppress ungoverned caching when content is unavailable.
+    relation: constrains
+    about: [bots]
+    targets: ["file:packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py", "file:packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py"]
+    contradicts: []
+    supersedes: []
+    rationale: "Schema pages are already rendered. A shared outcome prevents optional failures and caught exceptions from being lost during projection or cache decisions."
+    rejected_alternatives:
+      - "Render a second schema body from LookupResult"
+      - "Infer successful hydration solely from the absence of an exception"
 ```
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:fb941b17c608d44dd138a83e099935432042b361e3ac30dc94b8e51200e77433 evaluation_digest=sha256:eb936a11c85ef2e93a864d07d100775a96c6006959bd332c37c351f90eb65ba1 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204 evaluation_digest=sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -901,7 +1111,7 @@ Diagnostics:
 Coverage:
 - Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
 - Unmapped tags: federation, knowledge-planes, multi-tenant, ontology
-- Targets resolved: 3/3
+- Targets resolved: 6/6
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -925,8 +1135,8 @@ Coverage:
       "skills",
       "tools"
     ],
-    "targets_resolved": 3,
-    "targets_total": 3,
+    "targets_resolved": 6,
+    "targets_total": 6,
     "unmapped_tags": [
       "federation",
       "knowledge-planes",
@@ -935,7 +1145,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:eb936a11c85ef2e93a864d07d100775a96c6006959bd332c37c351f90eb65ba1",
+  "evaluation_digest": "sha256:0435b9400fee4d16b10b453f9528c939605ef36c7734c4fb7993820d27d10662",
   "exit_code": 0,
   "findings": [
     {
@@ -977,7 +1187,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:fb941b17c608d44dd138a83e099935432042b361e3ac30dc94b8e51200e77433",
+  "input_digest": "sha256:966ed14662291383a551ecd330fc3da23959bb355da56f772c0144d4589df204",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -993,7 +1203,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:21c2f9dcf6b77d00390bcb7bc9a964ce19081665b51ade81cd79cbbb63adaea3",
+    "structural_revision": "sha256:9b4d0794afc4ac9e225df4925e031a2520316f21cae304f15ed81cee116bf041",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -1009,6 +1219,7 @@ Coverage:
 - [x] Q2: Where graph plane connection options live — *Resolved by research (FEAT-1008 proposal, A10)*: `options_env` names environment variables, the convention `credentials_env` and `dsn_env` already follow.
 - [x] Q3: Scope of the page reference — *Resolved by Jesus Lara, 2026-12-10*: a typed property declared per entity.
 - [x] Q4: `OntologyCache` invalidation — *Resolved by research (A8)*: the existing `ontology:invalidate:<tenant>` channel, documented as the republish step; degraded reads are not cached.
+- [x] Review corrections — *Accepted by Jesus Lara, 2026-12-10*: apply all five findings and reuse recommendations to the spec. v0.4 defines winner-before-filter semantics, opt-in external endpoints and federated BFS, strict principal availability, explicit hydration outcomes, stored schema-page reuse and common merger orchestration. Runtime verification remains pending implementation.
 - [x] Schema and procedure planes — *Resolved by Jesus Lara, 2026-12-10*: in scope. The procedure plane is read as a `wiki` plane; the schema plane has its own kind.
 - [x] Backend of graph planes — *Resolved by Jesus Lara, 2026-12-10*: nothing against ArangoDB; `sqlite` now, since the feature under test is the federation logic and the SurrealDB store has no spec.
 - [ ] Q5: Should a base policy be lockable against tenant shadowing (a `global_only`-style flag)? Deferred in §1; decide when a base policy must not be relaxed. — *Owner: Jesus Lara*
@@ -1018,12 +1229,27 @@ Coverage:
 
 ## 9. Design Research Cross-Check
 
-> Model: `gpt-5.6-luna` · Status: skipped (no accepted exploration document when the spec was written). Version 0.2 applies the reuse research of `sdd/proposals/ontology-knowledge-planes.proposal.md`; no external reviewer ran.
+The initial design-research run was skipped (no accepted exploration document); v0.2 applied
+`sdd/proposals/ontology-knowledge-planes.proposal.md`. On 2026-12-10, the Codex review checked the
+draft against source at `502d7e6136` and used an independent read-only reviewer. The reviewer
+confirmed findings 1, 2, 3 and 5 plus the schema-page and merger recommendations; finding 4 was
+verified directly against FEAT-1007's principal contract. The user accepted all changes for v0.4.
+This is design evidence, not a passing implementation test run or approval of the still-draft spec.
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
+| 1 | Resolve shadowing before filtering/order/limit (major; `issue:57d403ddd303`) | CONFIRM | backend predicates can otherwise return a replaced document and per-plane limits lose global winners | M2 shared selection path, AC6, predicate/ranking regressions |
+| 2 | Support foreign-only edge endpoints explicitly (major; `issue:d18ff5f6a345`) | CONFIRM | SQLite checks local endpoints and its native traversal checks local nodes | M2 opt-in writer/shared transaction/BFS, edit sites, AC25–AC26 |
+| 3 | Reject optional page failures in governed turns (major; `issue:c8537d795c17`) | CONFIRM | a marker can otherwise disappear during projection | M3/M4 HydrationResult, AC16, governed optional-outage regression |
+| 4 | Include principal collections in strict availability (major; `issue:fb54f099bb4b`) | CONFIRM | graph principal binding participates in self-service authorization; updated for FEAT-1007 v0.7, where session roles stay authoritative and core aliases are removed | M5 derived strict collections, AC27, principal-outage regression |
+| 5 | Preserve caught hydration failures through cache eligibility (major; `issue:5c7ff2aa9065`) | CONFIRM | required-page exceptions otherwise leave unmarked rows cacheable | M4/M5 shared outcome, AC23, outage/recovery regression |
+| 6 | Reuse stored schema pages (simplification) | CONFIRM | public service.store already returns rendered title/body; LookupResult does not | M4 shared get_page path, AC28 |
+| 7 | Consolidate merger orchestration (simplification) | CONFIRM | three entry points repeat accumulation and construction | M1 shared private path, AC29, provenance/guard regressions |
+| 8 | Keep graph and wiki federation separate while reusing helpers (architecture) | CONFIRM | graph shadow identities and wiki namespace identities differ | M2 and §7 patterns; existing factories/openers retained |
 
-Summary: **0** confirmed · **0** rejected · **0** escalated.
+Summary: **8** confirmed and addressed in the specification · **0** rejected · **0** escalated.
+All five ledger entries describe draft-design defects; their implementation regressions remain
+explicit requirements in §4 and unchecked acceptance criteria in §5.
 
 ---
 
@@ -1031,10 +1257,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/knowledge/ontology-knowledge-planes.md` — create: `planes` YAML reference, layering and precedence, tenant mapping, availability and fail-closed rules, `plane_ref` properties, how an owner publishes a plane and invalidates the cache.
+  - `wiki/knowledge/ontology-knowledge-planes.md` — create: `planes` YAML reference, winner/filter/order/limit behavior, tenant mapping, strict policy/principal availability, opt-in external-edge support and BFS, shared page hydration and degradation, publication/cache invalidation, and the two-pass read cost.
 - **API modules**:
   - `parrot.knowledge.ontology.federated_store`
   - `parrot.knowledge.ontology.pages`
+  - `parrot.knowledge.ontology.contracts`
 
 ---
 
@@ -1044,11 +1271,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Module dependency graph**:
   - M2 → M1 (imports `PlaneDef`; reads `TraversalPattern.plane`)
   - M3 → M4 (calls `PlanePageResolver.hydrate`)
-  - M4 → M1 (imports `PlaneDef`)
+  - M4 → M1, M2 (imports `PlaneDef` and the shared `PlaneUnavailableError`)
   - M5 → M2, M4
   - M6 → M2, M4, M5
-  - M2 and M4 have no edge between them and run concurrently.
-- **Shared files**: `knowledge/ontology/policy.py` belongs to M3; `mixin.py` is modified by M4 and M5 (serialized). `schema.py` and `merger.py` belong to M1, `contracts.py` to M2.
+  - M4 follows M2; the shared exception is defined in `federated_store.py`.
+- **Shared files**: `knowledge/ontology/policy.py` belongs to M3; `mixin.py` is modified by M4 and M5 (serialized). `schema.py`, `merger.py` and merge regression tests belong to M1; `contracts.py`, `sqlite_store.py` and backend capability regressions belong to M2. `pages.py` and `HydrationResult` belong to M4. M5 consumes that result and derives strict collections; it does not add another resolver or principal-query implementation.
 - **Exclusive resources**: none.
 - **Cross-feature dependencies**: FEAT-1007 (`declarative-ontology-agent`) must be merged first: M3 and M5 modify files it creates, and M1 modifies `schema.py` / `merger.py` at the same sites.
 
@@ -1058,6 +1285,7 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.4 | 2026-12-10 | Jesus Lara / Codex | Applied all five review findings and reuse recommendations: correct layered filtering/top-N, opt-in external endpoint writes over shared SQLite transaction and federated BFS, principal fail-closed reads, explicit hydration/cache outcomes, stored schema pages and common merger orchestration; aligned contracts, scope, tests, AC25–AC29 and dependency graph |
 | 0.1 | 2026-12-10 | Jesus Lara / Claude | Initial draft |
 | 0.3 | 2026-12-10 | Jesus Lara / Claude | Aligned with FEAT-1007 version 0.5 (guarded tools per turn): operation-level plane selection removed; M3 becomes catalog knowledge hydration |
 | 0.2 | 2026-12-10 | Jesus Lara / Claude | Reuse research applied (proposal A1–A12): typed `plane_ref` property, schema and procedure planes, plane names locked across layers, tenant-derived location, `options_env`, single dialect on `sqlite`, no ArangoDB-specific field, degraded reads not cached, store renamed `FederatedGraphStore` |
