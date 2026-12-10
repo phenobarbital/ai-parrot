@@ -23,7 +23,7 @@ docs:
 **Feature ID**: FEAT-1007
 **Date**: 2026-12-10
 **Author**: Jesus Lara / Claude
-**Status**: draft
+**Status**: approved
 **Specification revision**: 0.7 — code-review corrections and reuse contracts
 **Target version**: siguiente entrega de desarrollo; sin compromiso de versión
 
