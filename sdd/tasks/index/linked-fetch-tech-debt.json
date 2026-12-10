@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1004",
       "feature": "linked-fetch-tech-debt",
       "spec": "sdd/specs/linked-fetch-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -69,8 +69,9 @@
       "parallelism_notes": "Depends on TASK-6307: both modify fetchHostSource in linked/fetch.ts and describe('fetchHostSource') in linked/fetch.test.ts; its tests pass allowedPrefixes: ALLOW, which TASK-6307 introduces.",
       "assigned_to": null,
       "started_at": "2026-12-09T23:38:46+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6308-host-row-cap.md"
+      "completed_at": "2026-12-10T00:35:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6308-host-row-cap.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6309",
