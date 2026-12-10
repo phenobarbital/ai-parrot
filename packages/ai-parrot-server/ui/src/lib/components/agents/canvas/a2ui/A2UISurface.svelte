@@ -154,6 +154,9 @@
 				statuses = {};
 				return undefined;
 			}
+			// `stop()` only halts the schedulers: a fetch already in flight still reports, and must not overwrite the
+			// rows of the lane that replaced this one (FEAT-1004).
+			let disposed = false;
 			const created = createLinkedLane(resolved, {
 				baseUrl: querySourceBaseUrl,
 				headers: querySourceHeaders,
@@ -161,6 +164,7 @@
 				surface: { baseUrl: config.apiBaseUrl, surfaceId: persistedSurfaceId, shareToken, headers: getAuthHeaders },
 				hosts: resolvedHosts,
 				onUpdate: (u: SourceUpdate) => {
+					if (disposed) return;
 					if (u.rows !== null) {
 						// S9/AC16: a source's rows always land as `dataModel[key] = {rows: [...]}` — the whole
 						// value is replaced, mirroring the Python executor's `data_model_patch` exactly.
@@ -172,6 +176,7 @@
 			lane = created;
 			created.start();
 			return () => {
+				disposed = true;
 				created.stop();
 				if (lane === created) lane = undefined;
 			};

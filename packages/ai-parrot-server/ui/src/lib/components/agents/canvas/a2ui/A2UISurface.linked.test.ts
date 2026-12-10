@@ -468,6 +468,29 @@ describe('host sources (FEAT-972)', () => {
     expect(callsTo(spy, 'https://rb.example/api/reports/42/sources/sales/data')).toHaveLength(oldHostCalls);
   });
 
+  it('a late response from the replaced host never overwrites the new rows', async () => {
+    let releaseOld: (res: Response) => void = () => {};
+    const oldResponse = new Promise<Response>((done) => (releaseOld = done));
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('https://rb.example/api/')) return oldResponse;
+      if (url.startsWith('https://rb2.example/api/')) {
+        return new Response(JSON.stringify({ rows: [{ region: 'NEW-HOST', amount: 1 }] }));
+      }
+      return new Response(JSON.stringify([{ program: 'live-prog', day: 'd', visits: 1 }]));
+    });
+    const { rerender } = render(A2UISurface, { envelope: hostEnvelope(), hosts: HOSTS });
+    await waitFor(() => expect(callsTo(spy, 'https://rb.example/api/')).toHaveLength(1));
+
+    await rerender({ hosts: { reportbuilder: { ...HOSTS.reportbuilder, baseUrl: 'https://rb2.example/api' } } });
+    await waitFor(() => expect(screen.getAllByText('NEW-HOST').length).toBeGreaterThan(0));
+
+    releaseOld(new Response(JSON.stringify({ rows: [{ region: 'OLD-HOST', amount: 9 }] })));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryAllByText('OLD-HOST')).toHaveLength(0);
+    expect(screen.getAllByText('NEW-HOST').length).toBeGreaterThan(0);
+  });
+
   it('server refresh keeps live host rows', async () => {
     hostFetch(
       () =>
