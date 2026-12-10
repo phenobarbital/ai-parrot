@@ -1,0 +1,199 @@
+"""FEAT-1005 — ``session()`` takes fresh, assurance-aware PDP decisions against a real PDP."""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from navigator_auth.conf import AUTH_SESSION_OBJECT
+from navigator_session.conf import SESSION_OBJECT
+
+import parrot.bots.abstract as abstract_module
+
+from .test_session_authorized_identity import _app, _enter, _identity
+from .test_turn_publish_after_save import _bot
+
+ALLOW_ROLE_ADMIN = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_role_admin
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      roles: ["agent_admin"]
+    priority: 1
+"""
+
+ALLOW_MFA_ONLY = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_mfa_only
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["*"]
+    conditions:
+      context:
+        mfa: true
+    priority: 1
+"""
+
+ALLOW_AUTH_METHOD = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_strong_auth
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["*"]
+    conditions:
+      context:
+        auth_method: [totp, webauthn]
+    priority: 1
+"""
+
+DENY_WITH_MFA = """\
+version: "1.0"
+defaults:
+  effect: allow
+policies:
+  - name: deny_with_mfa
+    effect: deny
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["*"]
+    conditions:
+      context:
+        mfa: true
+    priority: 1
+"""
+
+
+@pytest.fixture
+async def bot():
+    return await _bot()
+
+
+def _session_request(app: web.Application, **userinfo: Any):
+    """Build a request whose HTTP session carries ``userinfo``."""
+    request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app)
+    request[SESSION_OBJECT] = {
+        AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": ["staff"], **userinfo}
+    }
+    return request
+
+
+async def test_http_role_revocation_not_cached(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
+    assert await _enter(bot, request=_session_request(app, roles=["agent_admin"]), app=app) is True
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=_session_request(app, roles=[]), app=app)
+
+
+async def test_http_role_grant_not_cached(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=_session_request(app, roles=[]), app=app)
+    assert await _enter(bot, request=_session_request(app, roles=["agent_admin"]), app=app) is True
+
+
+async def test_http_session_leaves_no_cache_entry(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
+    evaluator = app["abac"]._evaluator
+    baseline = evaluator.get_stats()["cache_size"]
+
+    assert await _enter(bot, request=_session_request(app, roles=["agent_admin"]), app=app) is True
+    assert evaluator.get_stats()["cache_size"] == baseline
+
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=_session_request(app, roles=[]), app=app)
+    assert evaluator.get_stats()["cache_size"] == baseline
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("evaluator down")
+
+    monkeypatch.setattr(evaluator, "check_access", boom)
+    assert await _enter(bot, request=_session_request(app, roles=["agent_admin"]), app=app) is True
+    assert evaluator.get_stats()["cache_size"] == baseline
+
+
+async def test_http_mfa_required_denied_without_mfa(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+    with pytest.raises(web.HTTPUnauthorized) as denied:
+        await _enter(bot, request=_session_request(app), app=app)
+    assert denied.value.reason == "Access denied to agent 'alpha'"
+    assert "allow_mfa_only" not in denied.value.reason
+
+
+async def test_http_mfa_required_allowed_with_mfa(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+    assert await _enter(bot, request=_session_request(app, mfa=True), app=app) is True
+
+
+async def test_http_auth_method_condition(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, ALLOW_AUTH_METHOD)
+    assert await _enter(bot, request=_session_request(app, auth_method="totp"), app=app) is True
+    for userinfo in ({"auth_method": "password"}, {}):
+        with pytest.raises(web.HTTPUnauthorized) as denied:
+            await _enter(bot, request=_session_request(app, **userinfo), app=app)
+        assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+@pytest.mark.parametrize("with_request", [True, False], ids=["request", "no-request"])
+async def test_explicit_identity_never_satisfies_assurance(bot, tmp_path, monkeypatch, with_request):
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+    request = _session_request(app, mfa=True) if with_request else None
+    with pytest.raises(web.HTTPUnauthorized) as denied:
+        await _enter(
+            bot,
+            request=request,
+            app=app,
+            authorized_identity=_identity(groups=("staff",)),
+        )
+    assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+async def test_deny_policy_with_assurance_unchanged(bot, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, DENY_WITH_MFA)
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=_session_request(app, mfa=True), app=app)
+
+
+async def test_inspection_error_follows_branch_fail_mode(bot, tmp_path, monkeypatch, caplog):
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+
+    def boom(*args: Any, **kwargs: Any) -> tuple[str, ...]:
+        raise RuntimeError("policy index unavailable")
+
+    monkeypatch.setattr(abstract_module, "unmet_assurance_conditions", boom)
+    with caplog.at_level(logging.WARNING, logger="parrot.bots.abstract"):
+        assert await _enter(bot, request=_session_request(app, mfa=True), app=app) is True
+    assert "failing open" in caplog.text
+
+    with pytest.raises(web.HTTPUnauthorized) as denied:
+        await _enter(
+            bot,
+            request=_session_request(app, mfa=True),
+            app=app,
+            authorized_identity=_identity(groups=("staff",)),
+        )
+    assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+async def test_no_pdp_still_fail_open(bot):
+    app = web.Application()
+    request = _session_request(app)
+    assert await _enter(bot, request=request, app=app) is True
+    assert await _enter(bot, request=request, app=app, authorized_identity=_identity(groups=("staff",))) is True
