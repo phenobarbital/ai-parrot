@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6312
@@ -182,3 +182,20 @@ See the Implementation Blueprint: `test_http_policy_denial_survives_null_userinf
 
 ## Completion Note
 
+
+- Task: TASK-6318
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: 2af5ab4b61
+- Closed at (UTC): 2026-12-10T00:42:19+00:00
+- Resolves: `issue:623000fa9d5f`
+
+| Metric | Value |
+|---|---|
+| validation_refs | 3 |
+| fix_commits | 0 |
+| seat_summary | Built inline by a host `/sdd-fix` session (`agent:sdd-fix:4de16478`) in a baseline tree at `11cefe3a1f`, rebased onto `ffef6dbbbc`; the feature worker was idle. |
+| verification | The new test failed before the source change (the denied request entered the block) and passes after it. The feature test contract (5 files) passes: 123 tests. `ruff check` clean on both files, `black --check -l 120` clean on the test file. |
+
+The policy-deny block of `AbstractBot.session()` now reads the username through
+`(userinfo or {})`, as the assurance-denial block already did. The HTTP branch's fail-open mode on
+a real evaluator error is unchanged.
