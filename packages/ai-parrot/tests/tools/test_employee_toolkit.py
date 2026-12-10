@@ -590,6 +590,182 @@ async def test_traversal_filters_out_of_scope_rows() -> None:
 
 
 @pytest.mark.asyncio
+async def test_visibility_predicate_matches_authorize() -> None:
+    """The per-call predicate admits exactly the rows the per-row _authorize oracle admits (AC2)."""
+    profiles = {
+        "u-self": _profile("u-self", "E_PEER_ENG", groups=["staff"]),
+        "u-self-restricted": _profile("u-self-restricted", "E_SUB1", groups=["restricted"]),
+        "u-mgr": _profile("u-mgr", "E_MGR", groups=["staff"]),
+        "u-hr": _profile("u-hr", "E_MGR", groups=["hr"]),
+        "u-admin": _profile("u-admin", "E_SUB2", groups=["admin"]),
+    }
+    toolkit, _, hierarchy = _make_toolkit(
+        profiles_by_uid=profiles,
+        scope_groups={"hr": AccessScope.DEPARTMENT, "restricted": AccessScope.SELF, "admin": AccessScope.ALL},
+    )
+    org = _org_records()
+
+    async def _oracle(
+        caller: SessionProfile,
+        scope: AccessScope,
+        rows: list[EmployeeRecord],
+    ) -> tuple[list[dict], bool]:
+        visible: list[dict] = []
+        truncated = False
+        for row in rows:
+            if not await toolkit._authorize(caller, scope, row.employee_id):
+                continue
+            if len(visible) >= EmployeeToolkit.MAX_RESULTS:
+                truncated = True
+                break
+            visible.append(row.model_dump(mode="json"))
+        return visible, truncated
+
+    for uid in profiles:
+        bind_tool_caller(_pctx(uid))
+        caller, pctx, error = await toolkit._resolve_caller()
+        assert error is None and caller is not None
+        scope = await toolkit._caller_scope(caller, pctx)
+        for root_id in org:
+            for rows in (
+                await hierarchy.get_superiors(root_id, levels=None),
+                await hierarchy.get_colleagues(root_id),
+                await hierarchy.get_subordinates(root_id, depth=None),
+            ):
+                actual = await toolkit._filter_and_cap(caller, scope, rows)
+                expected = await _oracle(caller, scope, rows)
+                assert actual == expected, f"caller={uid} scope={scope} root={root_id}"
+
+
+@pytest.mark.asyncio
+async def test_filter_and_cap_makes_bounded_hierarchy_calls() -> None:
+    """SUBORDINATES and DEPARTMENT traversals make one visibility lookup, never one per row (AC1)."""
+    records = _org_records()
+    for idx in range(30):
+        eid = f"E_EXTRA_{idx:03d}"
+        records[eid] = EmployeeRecord(
+            employee_id=eid,
+            display_name=f"Extra {idx}",
+            department="ENG",
+            reports_to="E_MGR",
+        )
+    profiles = {
+        "u-mgr": _profile("u-mgr", "E_MGR", groups=["staff"]),
+        "u-hr": _profile("u-hr", "E_MGR", groups=["hr"]),
+    }
+    toolkit, _, hierarchy = _make_toolkit(
+        profiles_by_uid=profiles,
+        hierarchy=_make_fake_hierarchy(records),
+        scope_groups={"hr": AccessScope.DEPARTMENT},
+    )
+    rows = await hierarchy.get_subordinates("E_MGR", depth=None)
+    assert len(rows) >= 30
+
+    # SUBORDINATES: exactly one get_subordinates call, reports_to never awaited.
+    bind_tool_caller(_pctx("u-mgr"))
+    caller, pctx, error = await toolkit._resolve_caller()
+    assert error is None and caller is not None
+    scope = await toolkit._caller_scope(caller, pctx)
+    assert scope is AccessScope.SUBORDINATES
+    hierarchy.reset_mock()
+    visible, truncated = await toolkit._filter_and_cap(caller, scope, rows)
+    assert hierarchy.get_subordinates.await_count == 1
+    hierarchy.get_subordinates.assert_awaited_once_with("E_MGR", depth=None)
+    assert hierarchy.reports_to.await_count == 0
+    assert hierarchy.same_department.await_count == 0
+    assert truncated is False
+    assert {row["employee_id"] for row in visible} == {"E_SUB1", "E_SUB2", "E_CROSS_SUB"} | {
+        f"E_EXTRA_{idx:03d}" for idx in range(30)
+    }
+
+    # DEPARTMENT: exactly one get_employee call, same_department never awaited.
+    bind_tool_caller(_pctx("u-hr"))
+    caller, pctx, error = await toolkit._resolve_caller()
+    assert error is None and caller is not None
+    scope = await toolkit._caller_scope(caller, pctx)
+    assert scope is AccessScope.DEPARTMENT
+    hierarchy.reset_mock()
+    visible, truncated = await toolkit._filter_and_cap(caller, scope, rows)
+    assert hierarchy.get_employee.await_count == 1
+    hierarchy.get_employee.assert_awaited_once_with("E_MGR")
+    assert hierarchy.same_department.await_count == 0
+    assert hierarchy.reports_to.await_count == 0
+    assert hierarchy.get_subordinates.await_count == 0
+    assert truncated is False
+    assert {row["employee_id"] for row in visible} == {"E_SUB1", "E_SUB2"} | {
+        f"E_EXTRA_{idx:03d}" for idx in range(30)
+    }
+
+
+@pytest.mark.asyncio
+async def test_filter_and_cap_empty_records_makes_no_call() -> None:
+    """Empty records return ([], False) without touching the hierarchy (AC4)."""
+    profiles = {
+        "u-mgr": _profile("u-mgr", "E_MGR", groups=["staff"]),
+        "u-hr": _profile("u-hr", "E_MGR", groups=["hr"]),
+    }
+    toolkit, _, hierarchy = _make_toolkit(
+        profiles_by_uid=profiles,
+        scope_groups={"hr": AccessScope.DEPARTMENT},
+    )
+
+    for uid, expected_scope in (("u-mgr", AccessScope.SUBORDINATES), ("u-hr", AccessScope.DEPARTMENT)):
+        bind_tool_caller(_pctx(uid))
+        caller, pctx, error = await toolkit._resolve_caller()
+        assert error is None and caller is not None
+        scope = await toolkit._caller_scope(caller, pctx)
+        assert scope is expected_scope
+        hierarchy.reset_mock()
+        assert await toolkit._filter_and_cap(caller, scope, []) == ([], False)
+        assert hierarchy.get_subordinates.await_count == 0
+        assert hierarchy.get_employee.await_count == 0
+        assert hierarchy.reports_to.await_count == 0
+        assert hierarchy.same_department.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_visibility_backend_error_fails_closed(caplog: pytest.LogCaptureFixture) -> None:
+    """A failing visibility lookup admits only the caller's own row and logs a warning (AC3)."""
+    profiles = {
+        "u-mgr": _profile("u-mgr", "E_MGR", groups=["staff"]),
+        "u-hr": _profile("u-hr", "E_MGR", groups=["hr"]),
+    }
+
+    # SUBORDINATES: get_subordinates raising on the visibility call leaves only the caller's own row.
+    toolkit, _, hierarchy = _make_toolkit(profiles_by_uid=profiles, scope_groups={"hr": AccessScope.DEPARTMENT})
+    bind_tool_caller(_pctx("u-mgr"))
+    hierarchy.get_subordinates = AsyncMock(side_effect=RuntimeError("pg down"))
+    with caplog.at_level("WARNING"):
+        result = await toolkit.get_managers("E_SUB2", levels=None)
+    assert result["status"] == "ok"
+    assert [m["employee_id"] for m in result["managers"]] == ["E_MGR"]
+    assert any(
+        record.levelname == "WARNING" and "get_subordinates" in record.getMessage() for record in caplog.records
+    )
+
+    # DEPARTMENT: get_employee raising on the visibility call (second call) leaves only the caller's own row.
+    toolkit, _, hierarchy = _make_toolkit(profiles_by_uid=profiles, scope_groups={"hr": AccessScope.DEPARTMENT})
+    bind_tool_caller(_pctx("u-hr"))
+    real_get_employee = hierarchy.get_employee.side_effect
+    calls = 0
+
+    async def _fail_second_get_employee(eid: str) -> EmployeeRecord | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return await real_get_employee(eid)
+        raise RuntimeError("pg down")
+
+    hierarchy.get_employee = AsyncMock(side_effect=_fail_second_get_employee)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        result = await toolkit.get_managers("E_SUB2", levels=None)
+    assert result["status"] == "ok"
+    assert [m["employee_id"] for m in result["managers"]] == ["E_MGR"]
+    assert any(record.levelname == "WARNING" and "get_employee" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
 async def test_list_truncation_and_no_out_of_scope_truncation_leak() -> None:
     """Lists cap at MAX_RESULTS (200) with truncated=True, and hidden rows never flip truncated."""
     records = {
