@@ -272,23 +272,29 @@ def test_voice_saves_run_the_deletion_guard_first():
 @pytest.mark.parametrize("entry", ["invoke", "conversation"])
 async def test_the_stored_text_is_the_answer_not_the_markdown_wrapper(entry: str):
     """`get_response` writes a "**Question** / **Answer**" block to `response.response` for the caller;
-    the conversation (working memory, bus, next LLM call) keeps the answer itself."""
+    the conversation (working memory, bus, next LLM call) keeps the answer itself.
+
+    `invoke()` delegates to `ask()` (HOTFIX-9c6ba3259c6a-2): the `get_response` markdown wrapper was
+    part of the old `invoke()` body, so only `conversation` still renders it.
+    """
     bot = await _guarded_bot(_SecretClient())
     call = bot.invoke if entry == "invoke" else bot.conversation
     kwargs = {} if entry == "invoke" else {"use_vector_context": False}
     response = await call("what is the key?", user_id="u", session_id="s", **kwargs)
     stored, event = await _stored(bot), bot.turn_publisher.events[0]
-    assert "**Question**" in response.response  # the caller still gets the rendered block
+    if entry == "conversation":
+        assert "**Question**" in response.response  # the caller still gets the rendered block
     for text in (stored.assistant_response, event.turn["assistant_response"]):
         assert "**Question**" not in text and "what is the key?" not in text, text
         assert SECRET not in text and "REDACTED" in text
 
 
-@pytest.mark.parametrize(("entry", "expected_runs"), [("ask", 1), ("invoke", 2), ("conversation", 2)])
+@pytest.mark.parametrize(("entry", "expected_runs"), [("ask", 1), ("invoke", 1), ("conversation", 2)])
 async def test_a_passing_response_scans_each_distinct_text_once(entry: str, expected_runs: int):
     """A PASS scans the answer once, and a distinct presentation wrapper (`get_response`'s markdown block) once more.
 
     `ask()` without a formatter has no wrapper, so it still runs the OUTPUT guardrails exactly once.
+    `invoke()` delegates to `ask()` (HOTFIX-9c6ba3259c6a-2), so it now has `ask()`'s shape: one scan.
     """
     from parrot.bots.guardrails.base import GuardrailStage
 
@@ -335,13 +341,21 @@ async def test_a_passing_output_still_scans_its_wrapper():
 
 @pytest.mark.parametrize("entry", ["invoke", "conversation"])
 async def test_a_question_echoed_in_the_markdown_wrapper_is_redacted(entry: str):
-    """`get_response` echoes the question in its "**Question**" block: the answer passes, the echo is still scanned."""
+    """`get_response` echoes the question in its "**Question**" block: the answer passes, the echo is still scanned.
+
+    `invoke()` delegates to `ask()` (HOTFIX-9c6ba3259c6a-2): the `get_response` markdown wrapper was
+    part of the old `invoke()` body, so only `conversation` still renders it.
+    """
     bot = await _guarded_bot(Client())
     call = bot.invoke if entry == "invoke" else bot.conversation
     kwargs = {} if entry == "invoke" else {"use_vector_context": False}
     response = await call(f"my key is API_KEY={SECRET}", user_id="u", session_id="s", **kwargs)
-    assert "**Question**" in response.response  # the caller still gets the rendered block
-    assert SECRET not in response.response and SECRET not in response.to_text, response.response
+    if entry == "conversation":
+        assert "**Question**" in response.response  # the caller still gets the rendered block
+        assert SECRET not in response.response and SECRET not in response.to_text, response.response
+    else:
+        # invoke() → ask(): no markdown wrapper; the answer itself is scanned.
+        assert SECRET not in response.to_text, response.to_text
 
 
 async def test_a_blocked_wrapper_falls_back_to_the_passing_output():
@@ -460,14 +474,22 @@ class _StructuredClient(Client):
 
 @pytest.mark.parametrize("entry", ["invoke", "conversation"])
 async def test_a_question_echoed_beside_a_structured_output_is_redacted(entry: str):
-    """`get_response`'s "**Question**" block beside a structured output is scanned like any other text answer."""
+    """`get_response`'s "**Question**" block beside a structured output is scanned like any other text answer.
+
+    `invoke()` delegates to `ask()` (HOTFIX-9c6ba3259c6a-2): the `get_response` markdown wrapper was
+    part of the old `invoke()` body, so only `conversation` still renders it.
+    """
     bot = await _guarded_bot(_StructuredClient())
     call = bot.invoke if entry == "invoke" else bot.conversation
     kwargs = {} if entry == "invoke" else {"use_vector_context": False}
     response = await call(f"my key is API_KEY={SECRET}", user_id="u", session_id="s", **kwargs)
     assert response.output == {"rows": [1, 2]}
-    assert "**Question**" in response.response  # the caller still gets the rendered block
-    assert SECRET not in response.response and SECRET not in response.to_text, response.response
+    if entry == "conversation":
+        assert "**Question**" in response.response  # the caller still gets the rendered block
+        assert SECRET not in response.response and SECRET not in response.to_text, response.response
+    else:
+        # invoke() → ask(): no wrapper beside the structured output, nothing to scan.
+        assert response.response is None
 
 
 @pytest.mark.parametrize("kind", ["dict", "dataframe"])
