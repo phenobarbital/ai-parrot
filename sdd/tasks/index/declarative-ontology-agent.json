@@ -109,7 +109,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -117,8 +117,9 @@
       "parallelism_notes": "no dependency: PolicyGuardedTool/OntologyToolBundle only use core tools/ (abstract.py, toolkit.py, manager.py)",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6322-guarded-tool-and-bundle.md"
+      "completed_at": "2026-12-10T23:57:35+00:00",
+      "file": "sdd/tasks/completed/TASK-6322-guarded-tool-and-bundle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6323",
