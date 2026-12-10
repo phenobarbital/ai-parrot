@@ -610,6 +610,11 @@ QuerySource and not through parrot-server. What a renderer must implement (refer
 
 **Host endpoints must be read-only and POST-safe** (idempotent, no side effects), because every viewer POSTs to them on open and on each refresh.
 
+**Upgrade note for FEAT-972 embedders:** `allowedPrefixes` is required since FEAT-1004. It is a non-empty array of
+endpoint paths matched at a segment boundary (`/reports` admits `/reports/42/sources/sales/data`, not `/reportsX/1`).
+A TypeScript embedder gets a compile error until it adds the list; a JavaScript embedder's host sources fall back to
+their snapshots.
+
 Worked example: `ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json`
 (a slug source, a host source and a view derived from it); the endpoint accept/reject list lives in
 `contract/fixtures/host_endpoints.json`.
