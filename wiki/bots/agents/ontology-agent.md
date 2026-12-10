@@ -491,6 +491,9 @@ from revision 1/enabled to revision 2/disabled in a second graph and the same pr
 stops executing without a code or prompt change. The **seed** revision is separate
 and immutable at bootstrap: replaying the same checksum is idempotent; a changed
 revision or checksum requires stopping the agent and using a new tenant database.
+In `demo` mode the agent passes `recreate_stale=True`, so a database seeded from
+older assets is deleted and seeded again at `configure()` (a warning is logged);
+`connected` mode keeps the refusal.
 There is no hot policy editor or live seed overwrite in this feature.
 
 ## Gotchas
