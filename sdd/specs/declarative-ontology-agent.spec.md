@@ -45,6 +45,8 @@ necesita:
 
 - El ámbito de turno: un `ContextVar` por instancia, un gestor de contexto, y los overrides de
   `ask`, `conversation`, `ask_stream`, `execute_llm_call` y `_prepare_stream_request`.
+  `invoke()` no está envuelto en el ejemplo; este spec lo añade (decisión de Jesus Lara,
+  2026-12-10).
 - `PolicyGuardedTool` y `OntologyToolBundle`, que no tienen nada de "empresa demo".
 - El catálogo de policies autorizadas, con el filtro por rol y por autoservicio escrito a mano.
 - La identidad del llamante, proyectada a mano desde `ambient_permission_context()` y cruzada con
@@ -88,8 +90,6 @@ Construir un segundo agente ontológico hoy significa copiar ese código.
   federado sobre los mismos contratos.
 - Cambiar el pipeline no gobernado de `OntologyRAGMixin.ontology_process`.
 - Herramientas de escritura: toda herramienta guardada es de solo lectura.
-- Envolver `invoke()`. El ejemplo no lo hace; `invoke()` es una llamada sin herramientas de
-  ontología.
 - Deferred: un indicador en `OntologyRAGMixin` para que la sesión gane a `user_context` en su
   pipeline — `OntologyAgent` ya ignora `user_context`; lo justificaría un agente que use el
   pipeline del mixin con identidad gobernada.
@@ -105,7 +105,7 @@ Construir un segundo agente ontológico hoy significa copiar ese código.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:4a4bc04d6fbdf257665c4b5b94f46dec61157005de20ed2861a98e3f474a82f4 evaluation_digest=sha256:829cb6f9c911495ac14189e2ac9f18fcfabc4a954d131de914b16cbbb68d56f6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29 evaluation_digest=sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -123,7 +123,9 @@ identidad, revisión, `enabled`, autorización, alcance (`scope`) y `max_rows`.
 
 Ciclo de un turno:
 
-1. `ask`, `conversation` o `ask_stream` abren un ámbito de turno (`OntologyTurnToolsMixin`).
+1. `ask`, `conversation`, `ask_stream` o `invoke` abren un ámbito de turno
+   (`OntologyTurnToolsMixin`). `BaseBot.invoke` no pasa por el router ni enlaza la identidad
+   del llamante, así que `OntologyAgent.invoke` hace ambas cosas antes de delegar.
 2. El router llama a `OntologyAgent.ontology_process`. `principal_from_ambient()` proyecta la
    sesión autenticada y `PrincipalResolver` la cruza con la entidad principal del grafo. Sin
    identidad válida o con otro tenant: envelope `denied`.
@@ -164,7 +166,7 @@ Cuando varias operaciones autorizadas conceden la misma herramienta, su guarda u
 ### Component Diagram
 
 ```
-ask / conversation / ask_stream
+ask / conversation / ask_stream / invoke
         │  OntologyTurnToolsMixin: abre el ámbito de turno
         ▼
 IntentRouterMixin._run_graph_pageindex
@@ -309,14 +311,14 @@ class CompanyOntologyAgent(OntologyAgent):
 | M2: Principal | R3 | moves `_get_permission_context` and `_caller_identity` — verified: `agents/ontology_agent.py:337`, `:308`; `ambient_permission_context` — `packages/ai-parrot/src/parrot/tools/ambient_context.py:32`; `GraphDocumentStore.query_documents` — `contracts.py:81`. Does NOT Exist `PrincipalResolver` (query: `git grep -n "class PrincipalResolver" origin/dev -- packages agents`) | G4, AC3, AC4 | 1 model, 1 function, 1 class | ~110 |
 | M3: Policy catalog | R3 | moves `_authorized_policies` and `_load_ontology_plane_nodes` — verified: `agents/ontology_agent.py:575`, `:528`; `GraphDocumentStore.get_all_nodes` — `contracts.py:57`. Does NOT Exist `PolicyCatalog` (query: `git grep -n "class PolicyCatalog" origin/dev -- packages agents`) | G2, G6, AC5, AC6 | 2 models, 1 class, 1 exception | ~130 |
 | M4: Guarded tools | R3 | moves `PolicyGuardedTool` and `OntologyToolBundle` — verified: `agents/ontology_agent_support/tools.py:71`, `:116`; `AbstractTool` — `packages/ai-parrot/src/parrot/tools/abstract.py:423`; `AbstractToolkit.get_tools` — `packages/ai-parrot/src/parrot/tools/toolkit.py:544`. The builder replaces the per-chapter branches of `build_ontology_tools` (`tools.py:248`) with one loop over declared grants | G1, G2, AC7–AC12 | 2 moved classes, 1 builder class, 3 guard builders, 2 type aliases, 1 exception | ~260 |
-| M5: Turn scope | R3 | moves `_OntologyTurnState`, `_OntologyTurnScope` and five overrides — verified: `agents/ontology_agent.py:66`, `:72`, `:209`, `:214`, `:219`, `:225`, `:235`; `RequestToolPreparation` — `packages/ai-parrot/src/parrot/bots/base.py:116`; `execute_llm_call` — `packages/ai-parrot/src/parrot/bots/abstract.py:1650` | G3, AC13–AC15 | 1 mixin, 2 moved helpers | ~110 |
+| M5: Turn scope | R3 | moves `_OntologyTurnState`, `_OntologyTurnScope` and five overrides — verified: `agents/ontology_agent.py:66`, `:72`, `:209`, `:214`, `:219`, `:225`, `:235`; `RequestToolPreparation` — `packages/ai-parrot/src/parrot/bots/base.py:116`; `execute_llm_call` — `packages/ai-parrot/src/parrot/bots/abstract.py:1650` | G3, AC13–AC15 | 1 mixin, 2 moved helpers | ~115 |
 | M6: Governed context | R3 | moves the context assembly of `ontology_process` — verified: `agents/ontology_agent.py:446-526`; `EnrichedContext` / `ContextEnvelope` — `schema.py:586`, `:629` | G2, AC16 | 1 function | ~100 |
-| M7: OntologyAgent | R7 | `IntentRouterMixin` hooks — `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py:514`, `:568`, `:1258`; `BasicAgent` — `packages/ai-parrot/src/parrot/bots/agent.py:63`; `IdentityMixin` — `packages/ai-parrot/src/parrot/bots/mixins/identity.py:40`; `TenantOntologyManager` — `tenant.py:29`; `create_ontology_graph_store` — `contracts.py:187`; `assets_dir` / `skills_dir` — `packages/ai-parrot/src/parrot/bots/abstract.py:1602`, `:1618`. Does NOT Exist `OntologyAgent` (query: `git grep -n -E "class OntologyAgent\b" origin/dev -- packages agents`) | G2, G4, AC17–AC21 | 1 class | ~230 |
+| M7: OntologyAgent | R7 | `IntentRouterMixin` hooks — `packages/ai-parrot/src/parrot/bots/mixins/intent_router.py:514`, `:568`, `:1258`; `BasicAgent` — `packages/ai-parrot/src/parrot/bots/agent.py:63`; `IdentityMixin` — `packages/ai-parrot/src/parrot/bots/mixins/identity.py:40`; `TenantOntologyManager` — `tenant.py:29`; `create_ontology_graph_store` — `contracts.py:187`; `assets_dir` / `skills_dir` — `packages/ai-parrot/src/parrot/bots/abstract.py:1602`, `:1618`. Does NOT Exist `OntologyAgent` (query: `git grep -n -E "class OntologyAgent\b" origin/dev -- packages agents`) | G2, G4, AC17–AC21 | 1 class | ~270 |
 | M8: Example migration | R2 | M1–M7 and M10 of this spec | G5, AC22–AC25 | YAML sections, agent subclass, toolkit factories and two named guards kept from the example | net −1,950 |
 | M9: Documentation | R7 | `wiki/bots/agents/ontology-agent.md` (existing page) | AC26 | 1 new page, 1 updated page | docs |
 | M10: Graph seed loader | R7 | `GraphDocumentStore.initialize_tenant` / `ensure_collection` / `upsert_nodes` / `create_edges` / `get_document` / `upsert_document` — verified: `contracts.py:35`, `:39`, `:43`, `:53`, `:65`, `:69`. Does NOT Exist `GraphSeedLoader` (query: `git grep -n -E "class GraphSeedLoader\|def load_graph_seed" origin/dev -- packages agents`) | G7, AC27–AC30 | 1 exception, 1 class | ~160 |
 
-Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · moved 5 · new 4 · deferred 4 · est. new LOC ~1,220 (core), example net −1,950
+Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · moved 5 · new 4 · deferred 4 · est. new LOC ~1,265 (core), example net −1,950
 
 #### Delegation-eligible modules
 
@@ -569,8 +571,11 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
       async def ask(self, *args: Any, **kwargs: Any) -> Any:                    # verified: bots/base.py:1544
       async def conversation(self, *args: Any, **kwargs: Any) -> Any:           # verified: bots/base.py:456
       async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:  # verified: bots/base.py:2515
+      async def invoke(self, *args: Any, **kwargs: Any) -> Any:                 # verified: bots/base.py:1005
           """Each runs super() inside _ontology_turn_scope(). ask_stream is an async
-          generator: the scope stays open until the stream is exhausted or closed."""
+          generator: the scope stays open until the stream is exhausted or closed. The
+          invoke wrapper only opens the scope: BaseBot.invoke never calls the router, so a
+          class that wants tools there binds the bundle itself (OntologyAgent.invoke, M7)."""
 
       async def execute_llm_call(self, client: Any, method: str = "ask", **llm_kwargs: Any) -> Any:
           """verified: bots/abstract.py:1650. Inside a turn: tools = bundle tools,
@@ -660,7 +665,23 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
           skill raises ValueError), builds resolver / catalog / tool builder, registers one
           CapabilityEntry per governance group and calls configure_router (verified:
           intent_router.py:169). Raises ValueError when the merged ontology has no governance
-          or no operations."""
+          or no operations. Logs one warning per (operation, toolkit, method) whose ToolGrant
+          declares no guard of any kind and no named guard; the grant stays valid."""
+
+      @scoped_permission_context   # verified: tools/ambient_context.py, used at bots/base.py:1543
+      async def invoke(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
+          """Governed invoke. BaseBot.invoke (verified: bots/base.py:1005) takes no
+          permission_context, is not decorated with scoped_permission_context and never calls
+          _resolve_routed_context (verified: only bots/base.py:1764 and :2693 do). This
+          override therefore, inside one turn scope: binds the caller with
+          bind_ambient_permission_context(permission_context) (as ask does — bots/base.py:1763);
+          awaits _resolve_routed_context(question) (verified: intent_router.py:415); returns
+          the direct reply through _build_direct_skill_response (verified: bots/base.py:1347)
+          when there is one; otherwise calls super().invoke(question, vector_context=<routed
+          context>, **kwargs) — invoke forwards **kwargs to create_system_prompt (verified:
+          bots/base.py:1157; vector_context parameter — bots/abstract.py:5033). A caller-supplied
+          vector_context is discarded. Without a bound identity the envelope is `denied` and
+          the call runs with no tools."""
 
       async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
           """Runs GraphSeedLoader (M10) on seed_file when set; StaleSeedError propagates."""
@@ -822,11 +843,16 @@ Totals: 10 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single ch
 | `test_execute_llm_call_passes_only_bundle_tools` | M5 | tools set inside a turn; disabled with none; untouched outside |
 | `test_stream_request_uses_request_tools_overlay` | M5 | `RequestToolPreparation.request_tools` |
 | `test_ask_stream_scope_open_until_exhausted` | M5 | bundle alive during iteration, released after |
+| `test_invoke_runs_inside_turn_scope` | M5 | scope open during `super().invoke`, released after, also on error |
 | `test_governed_context_shape` | M6 | caller row, group rows, tool hint, metadata |
 | `test_agent_denies_without_principal_or_tenant` | M7 | both denials |
 | `test_agent_governed_only_routing` | M7 | single strategy, fixed fallback text |
 | `test_agent_configure_requires_governance` | M7 | `ValueError` |
 | `test_agent_no_tools_outside_turn` | M7 | `ontology_process` called directly materializes nothing |
+| `test_agent_invoke_routes_and_grants_tools` | M7 | `invoke` with a permission context: routed context in the system prompt, only bundle tools reach the client |
+| `test_agent_invoke_without_identity_denied` | M7 | `invoke` with no permission context: `denied` envelope, no tools |
+| `test_agent_invoke_restores_ambient_identity` | M7 | ambient permission context after `invoke` equals the one before |
+| `test_agent_warns_on_unguarded_grant` | M7 | one warning per unguarded grant; `configure` succeeds; guarded grants log nothing |
 | `test_agent_identity_from_files` | M7 | role/goal/capabilities read from `identity_dir` |
 | `test_agent_always_ontology_enabled` | M7 | enabled with the global flag off |
 | `test_seed_rejects_unknown_collection_and_dangling_edge` | M10 | one case per validation rule; store receives no write |
@@ -912,6 +938,9 @@ def recording_toolkit():
 - [ ] AC30: the `ready=True` marker is the last write of a successful load.
 - [ ] AC31: `OntologyAgent` grants tools with the global ontology flag off.
 - [ ] AC32: `ruff check` passes on every touched file.
+- [ ] AC33: `OntologyAgent.invoke` with an authorized caller hands the LLM client exactly the tools of that turn and releases them on return or error.
+- [ ] AC34: `OntologyAgent.invoke` with no bound identity runs with no tools and leaves the ambient permission context as it found it.
+- [ ] AC35: a `ToolGrant` with no guard is accepted and logs one warning at `configure()` naming the operation, toolkit and method.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
 
 ---
@@ -957,7 +986,7 @@ from parrot.tools.manager import ToolManager                             # tools
 class RequestToolPreparation:                                             # :116 (dataclass)
     use_tools: bool; structured_output: Any = None; request_tools: Optional[List[Any]] = None
 async def conversation(...)                                               # :456
-async def invoke(...)                                                     # :1005 — not wrapped by this spec
+async def invoke(self, question, session_id=None, user_id=None, use_conversation_history=True, memory=None, ctx=None, response_model=None, **kwargs)  # :1005 — no permission_context, no router call
 async def ask(...)                                                        # :1544
 async def _prepare_stream_request(self, question: str, *, llm, rendered_history, output_mode,
                                   use_tools: bool, structured_output, ctx=None) -> RequestToolPreparation  # :2496
@@ -1108,7 +1137,7 @@ async def configure_finance_datasets(...)                                 # :720
 - ~~a use of `CompanyPolicyExecutor` by the agent~~ — only `packages/ai-parrot/tests/bots/test_ontology_company_policy.py:331` imports it
 - ~~a drop-tenant method on `GraphDocumentStore`~~ — the example deletes the SQLite file itself (`bootstrap.py:612`)
 - ~~`OntologyTraversalStore` use by any module of this spec~~ — the catalog reads documents only
-- Whether `invoke()` reaches the intent router is (unverified — read `bots/base.py:1005` before documenting it)
+- ~~a call to `_resolve_routed_context` or a `permission_context` parameter in `BaseBot.invoke`~~ — the router is reached only from `ask` (`bots/base.py:1764`) and `ask_stream` (`:2693`)
 - The `rag` preset's handling of the capabilities layer is (unverified — check before M7 sets a prompt preset)
 
 ### Edit Sites (Blueprint Anchors)
@@ -1229,7 +1258,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:4a4bc04d6fbdf257665c4b5b94f46dec61157005de20ed2861a98e3f474a82f4 evaluation_digest=sha256:829cb6f9c911495ac14189e2ac9f18fcfabc4a954d131de914b16cbbb68d56f6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29 evaluation_digest=sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1276,7 +1305,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:829cb6f9c911495ac14189e2ac9f18fcfabc4a954d131de914b16cbbb68d56f6",
+  "evaluation_digest": "sha256:7a926c40df6a24921f37fce451c0585d82d7dccf33a758eb15b7d07ebd091daa",
   "exit_code": 0,
   "findings": [
     {
@@ -1297,7 +1326,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:4a4bc04d6fbdf257665c4b5b94f46dec61157005de20ed2861a98e3f474a82f4",
+  "input_digest": "sha256:2592c5ac46cdbefe535ebd8fef76ff98bd2e93f07d23e8e16956cf910c924b29",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1326,9 +1355,9 @@ Coverage:
 - [x] Q2: Contract out of the graph Policy node — *Resolved by Jesus Lara, 2026-12-10*: confirmed. The YAML is the single source.
 - [x] Q3: Global ontology flag — *Resolved by Jesus Lara, 2026-12-10*: an `OntologyAgent` is ontology-enabled by being one.
 - [x] Q4: Execution model — *Resolved by Jesus Lara, 2026-12-10*: guarded tools per turn, as the example on `dev` does since `1809203688`. The typed selector and the step executor of versions 0.1–0.4 are dropped.
-- [ ] Q5: `invoke()`. The example wraps `ask`, `conversation` and `ask_stream` only. Should `invoke()` also open a turn scope, or stay a call without ontology tools (this spec)? — *Owner: Jesus Lara*
+- [x] Q5: `invoke()` — *Resolved by Jesus Lara, 2026-12-10*: wrapped too. M5 opens the scope; `OntologyAgent.invoke` (M7) binds the caller and runs the router, because `BaseBot.invoke` does neither.
 - [x] Q6: FEAT-1008 built on `PolicyCatalog.resolve`, a traversal pattern per policy and `OperationDef.plane`, none of which exist in this version. — *Resolved 2026-12-10*: FEAT-1008 was revised to version 0.3 in the same commit; it now only adds an optional `pages` keyword to `PolicyCatalog`.
-- [ ] Q7: A tool with no declared guard is limited only by which operations grant it. Should `configure()` reject or warn about an unguarded grant? — *Owner: Jesus Lara*
+- [x] Q7: Unguarded grants — *Resolved by Jesus Lara, 2026-12-10*: allowed, with a warning at `configure()`.
 
 ---
 
@@ -1388,4 +1417,5 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-10 | Jesus Lara / Claude | Add M10 graph seed loader (was deferred) |
 | 0.3 | 2026-12-10 | Jesus Lara / Claude | Resolve Q1–Q4; agent identity through IdentityMixin; always-enabled class |
 | 0.4 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 from the FEAT-1008 design |
+| 0.6 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 and Q7: `invoke()` wrapped and routed by `OntologyAgent`; unguarded grants allowed with a warning |
 | 0.5 | 2026-12-10 | Jesus Lara / Claude | Rewritten on the guarded-tools-per-turn model of the example (`1809203688`): operations declare tool grants and guards; new turn-scope mixin, guarded-tool builder and governed context; typed selector, step executor, `run_operation`, `trust_session_identity` and `OperationDef.plane` removed |
