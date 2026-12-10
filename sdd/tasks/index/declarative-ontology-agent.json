@@ -50,7 +50,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -58,8 +58,9 @@
       "parallelism_notes": "no dependency: first task; creates ToolGrant/OperationDef/GovernanceDef/PrincipalDef in schema.py and merger support",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6319-operation-schema-and-merger.md"
+      "completed_at": "2026-12-10T23:57:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6319-operation-schema-and-merger.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6320",
