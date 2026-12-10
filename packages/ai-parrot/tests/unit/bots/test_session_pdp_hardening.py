@@ -127,6 +127,17 @@ async def test_http_assurance_denial_survives_null_userinfo(bot, tmp_path, monke
         await _enter(bot, request=request, app=app)
 
 
+async def test_http_policy_denial_survives_null_userinfo(bot, tmp_path, monkeypatch, caplog):
+    """A plain policy deny on a session whose auth object is ``None`` stays a 401 (issue:623000fa9d5f)."""
+    app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
+    request = _session_request(app)
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: None}
+    with caplog.at_level(logging.INFO), pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=request, app=app)
+    assert "PBAC: access denied for user=unknown agent=alpha" in caplog.text
+    assert "failing open" not in caplog.text
+
+
 async def test_http_session_leaves_no_cache_entry(bot, tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
     evaluator = app["abac"]._evaluator
