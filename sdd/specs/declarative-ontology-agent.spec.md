@@ -89,7 +89,7 @@ Construir un segundo agente ontológico gobernado hoy significa copiar ese códi
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef evaluation_digest=sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:02d61fbeb26f277eb9b789c9abbe4193b4db7da085b243d2e285e928e1c6dc98 evaluation_digest=sha256:01ee7072debadadbbe3047c8596197aeb93f6f0dceaef971711ae201f98990d1 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -1159,7 +1159,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef evaluation_digest=sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:02d61fbeb26f277eb9b789c9abbe4193b4db7da085b243d2e285e928e1c6dc98 evaluation_digest=sha256:01ee7072debadadbbe3047c8596197aeb93f6f0dceaef971711ae201f98990d1 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1207,10 +1207,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:91081e4a6a6adf8dd33f72d3c084385e7786292f0f895fc551caaa6df19f81e7",
+  "evaluation_digest": "sha256:01ee7072debadadbbe3047c8596197aeb93f6f0dceaef971711ae201f98990d1",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:b3d9f835388ad285100cdb9a1de5ee67b8678e47b3abbec231e4baa556592cef",
+  "input_digest": "sha256:02d61fbeb26f277eb9b789c9abbe4193b4db7da085b243d2e285e928e1c6dc98",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -1239,7 +1239,7 @@ Coverage:
 - [x] Q2: Step templates leave the graph Policy node — *Resolved by Jesus Lara, 2026-12-10*: confirmed. FEAT-998's choice is what forced the contract into Python; the YAML is the single source.
 - [x] Q3: `OperationDef.plane` — *Resolved by Jesus Lara, 2026-12-10*: it is the right hook; the federated knowledge planes spec is to be written as a sibling.
 - [x] Q4: Global ontology flag — *Resolved by Jesus Lara, 2026-12-10*: an `OntologyAgent` is ontology-enabled by being one; `_is_ontology_enabled` returns `True` in the class and the example drops its override.
-- [ ] Q5: The sibling planes spec may need a plane argument on the store contracts or on `TenantContext`. If its design changes a constructor signature of M3, M5 or M10, this spec is amended before `/sdd-task`. — *Owner: Jesus Lara*
+- [x] Q5: Does the sibling planes spec change a constructor signature of M3, M5 or M10? — *Resolved by the FEAT-1008 design (`ontology-knowledge-planes`), 2026-12-10*: no. Planes sit behind the two store contracts; FEAT-1008 later adds one optional keyword (`pages`) to `PolicyCatalog` and gives `OperationDef.plane` its effect.
 
 ---
 
@@ -1297,3 +1297,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-10 | Jesus Lara / Claude | Initial draft |
 | 0.2 | 2026-12-10 | Jesus Lara / Claude | Add M10 graph seed loader (was deferred) |
 | 0.3 | 2026-12-10 | Jesus Lara / Claude | Resolve Q1–Q4; agent identity through IdentityMixin; always-enabled class |
+| 0.4 | 2026-12-10 | Jesus Lara / Claude | Resolve Q5 from the FEAT-1008 design |
