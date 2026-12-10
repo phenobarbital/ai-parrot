@@ -5,6 +5,9 @@ assurance, and its Rust engine ignores ``conditions.context``. These helpers tak
 is never read from or left in that cache, and report the assurance conditions (``mfa``, ``amr``,
 ``auth_method``) of the winning policy that the request does not satisfy.
 
+navigator-auth's ``EvalContext`` has no ``amr`` attribute and stores ``bool(userinfo["mfa"])``, so
+``amr`` falls back to the session userinfo and ``mfa`` is checked against the raw userinfo value.
+
 Duck-typed on purpose: no navigator-auth import, so this module loads without it.
 """
 
@@ -102,7 +105,7 @@ def _condition_met(key: str, expected: Any, actual: Any) -> bool:
     Args:
         key: One of ``ASSURANCE_CONDITION_KEYS``.
         expected: The policy's ``conditions[key]`` value.
-        actual: ``getattr(eval_ctx, key, None)``.
+        actual: The request's value for ``key`` (``_context_value``).
 
     Returns:
         ``True`` when satisfied (or when ``expected`` imposes no requirement).
@@ -124,8 +127,48 @@ def _condition_met(key: str, expected: Any, actual: Any) -> bool:
     return False
 
 
+def _userinfo_entry(eval_ctx: Any, key: str) -> tuple[bool, Any]:
+    """``(present, value)`` of ``key`` in ``eval_ctx.userinfo`` (a mapping or an attribute object)."""
+    userinfo = getattr(eval_ctx, "userinfo", None)
+    if userinfo is None:
+        return False, None
+    if isinstance(userinfo, Mapping):
+        return key in userinfo, userinfo.get(key)
+    return hasattr(userinfo, key), getattr(userinfo, key, None)
+
+
+def _context_value(eval_ctx: Any, key: str) -> Any:
+    """The request's value for the assurance condition ``key``.
+
+    ``getattr(eval_ctx, key, None)``, with two corrections for navigator-auth's ``EvalContext``:
+
+    - ``amr``: the context has no such attribute, so a missing (``None``) one falls back to the
+      session userinfo's ``amr`` entry.
+    - ``mfa``: the context stores ``bool(userinfo["mfa"])``, which turns ``"false"`` or ``1`` into
+      ``True``. When the userinfo carries an ``mfa`` entry, that raw value is returned instead, so
+      only a literal ``True`` satisfies the condition.
+
+    Args:
+        eval_ctx: The ``EvalContext`` that was evaluated.
+        key: One of ``ASSURANCE_CONDITION_KEYS``.
+
+    Returns:
+        The value to compare against the policy's condition; ``None`` when the request has none.
+    """
+    value = getattr(eval_ctx, key, None)
+    if key == "amr" and value is None:
+        return _userinfo_entry(eval_ctx, key)[1]
+    if key == "mfa" and value is True:
+        present, raw = _userinfo_entry(eval_ctx, key)
+        return raw if present else value
+    return value
+
+
 def unmet_assurance_conditions(evaluator: Any, result: Any, eval_ctx: Any) -> tuple[str, ...]:
     """Assurance keys of the policy that allowed ``result`` that ``eval_ctx`` does not satisfy.
+
+    The request's values come from ``_context_value``: the context attribute, with ``amr`` falling
+    back to the session userinfo and ``mfa`` checked against the raw userinfo value.
 
     Args:
         evaluator: The navigator-auth ``PolicyEvaluator`` that produced ``result``.
@@ -152,7 +195,7 @@ def unmet_assurance_conditions(evaluator: Any, result: Any, eval_ctx: Any) -> tu
             conditions = getattr(policy, "conditions", None)
             if not isinstance(conditions, Mapping) or key not in conditions:
                 continue
-            if not _condition_met(key, conditions[key], getattr(eval_ctx, key, None)):
+            if not _condition_met(key, conditions[key], _context_value(eval_ctx, key)):
                 unmet.append(key)
                 break
     return tuple(unmet)

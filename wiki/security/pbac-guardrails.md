@@ -145,7 +145,7 @@ allow policy itself (`unmet_assurance_conditions`): an unmet `mfa`, `amr` or `au
 condition turns the allow into `web.HTTPUnauthorized` (reason `Access denied to agent '<name>'`; the
 policy and keys are logged at INFO).
 
-| Key | Condition value | Satisfied when (context value = `getattr(eval_ctx, key, None)`) |
+| Key | Condition value | Satisfied when (context value: see below the table) |
 |---|---|---|
 | `mfa` | truthy | context value `is True` |
 | `mfa` | falsy (`false`, `0`, `null`, `""`) | always: no requirement |
@@ -160,7 +160,15 @@ policy and keys are logged at INFO).
 
 A missing context value (`None`) never satisfies a requirement.
 Context values are read as attributes (`eval_ctx.mfa`); `eval_ctx["mfa"]` is always `False` on
-navigator-auth's `EvalContext`. Explicit identities carry no assurance and never satisfy one.
+navigator-auth's `EvalContext`. Two keys are corrected against the session userinfo:
+
+- `amr`: navigator-auth's `EvalContext` has no `amr` attribute, so the value is the session
+  userinfo's `amr` entry. It must be a collection of method names; a bare string does not count.
+- `mfa`: navigator-auth stores `bool(userinfo["mfa"])`, so `"false"` or `1` would read as `True`.
+  When the userinfo has an `mfa` entry, that raw value is compared: only the boolean `True`
+  satisfies `mfa: true`.
+
+Explicit identities carry no assurance (no `mfa`, `amr` or `auth_method`) and never satisfy one.
 
 ### Fail modes
 
@@ -179,8 +187,8 @@ navigator-auth's `EvalContext`. Explicit identities carry no assurance and never
 
 - An unmet assurance condition on the winning policy denies; it does not fall through to a
   lower-priority policy (only navigator-auth's engine could re-evaluate without it).
-- An `amr` condition can never be satisfied with navigator-auth 0.29.0: its `EvalContext` does not
-  carry `amr`, so a policy that requires it denies every user, whatever the session holds.
+- A session whose `mfa` is stored as anything but the boolean `True` (for example `1` or `"true"`)
+  does not satisfy `mfa: true`.
 - Context conditions other than `mfa`/`amr`/`auth_method` are still not enforced.
 - The other `check_access` callers (agent guard, resolver, data-plane/dataset guards, server
   handlers) keep navigator-auth's roles-cache and assurance gaps; the root fix belongs in

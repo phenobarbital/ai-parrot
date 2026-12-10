@@ -64,6 +64,23 @@ policies:
     priority: 1
 """
 
+ALLOW_AMR = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_passkey
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["*"]
+    conditions:
+      context:
+        amr: [hwk, otp]
+    priority: 1
+"""
+
 DENY_WITH_MFA = """\
 version: "1.0"
 defaults:
@@ -178,6 +195,34 @@ async def test_http_auth_method_condition(bot, tmp_path, monkeypatch):
         with pytest.raises(web.HTTPUnauthorized) as denied:
             await _enter(bot, request=_session_request(app, **userinfo), app=app)
         assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+async def test_http_amr_condition(bot, tmp_path, monkeypatch):
+    """``amr`` lives only in the session userinfo; a matching method satisfies the policy."""
+    app = _app(tmp_path, monkeypatch, ALLOW_AMR)
+    assert await _enter(bot, request=_session_request(app, amr=["pwd", "hwk"]), app=app) is True
+    for userinfo in ({"amr": ["pwd"]}, {"amr": "hwk"}, {}):
+        with pytest.raises(web.HTTPUnauthorized) as denied:
+            await _enter(bot, request=_session_request(app, **userinfo), app=app)
+        assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+@pytest.mark.parametrize("raw", ["false", "true", 1])
+async def test_http_mfa_needs_literal_true(bot, tmp_path, monkeypatch, raw):
+    """A session ``mfa`` that is not the boolean ``True`` does not satisfy ``mfa: true``."""
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+    with pytest.raises(web.HTTPUnauthorized) as denied:
+        await _enter(bot, request=_session_request(app, mfa=raw), app=app)
+    assert denied.value.reason == "Access denied to agent 'alpha'"
+
+
+@pytest.mark.parametrize("with_request", [True, False], ids=["request", "no-request"])
+async def test_explicit_identity_never_satisfies_amr(bot, tmp_path, monkeypatch, with_request):
+    app = _app(tmp_path, monkeypatch, ALLOW_AMR)
+    request = _session_request(app, amr=["hwk"]) if with_request else None
+    with pytest.raises(web.HTTPUnauthorized) as denied:
+        await _enter(bot, request=request, app=app, authorized_identity=_identity(groups=("staff",)))
+    assert denied.value.reason == "Access denied to agent 'alpha'"
 
 
 @pytest.mark.parametrize("with_request", [True, False], ids=["request", "no-request"])

@@ -231,6 +231,97 @@ def test_assurance_amr_rules() -> None:
     assert unmet_assurance_conditions(_evaluator_with(policy_none), result, SimpleNamespace()) == ()
 
 
+ALLOW_AMR_ONLY = """\
+version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: allow_amr_only
+    effect: allow
+    resources: ["agent:alpha"]
+    actions: ["agent:chat"]
+    subjects:
+      groups: ["*"]
+    conditions:
+      context:
+        amr: [hwk, otp]
+    priority: 1
+"""
+
+
+def test_assurance_amr_read_from_session_userinfo(tmp_path, monkeypatch) -> None:
+    """navigator-auth's EvalContext has no ``amr`` attribute: the session userinfo supplies it."""
+    app, evaluator = _real_evaluator(tmp_path, monkeypatch, ALLOW_AMR_ONLY)
+
+    def unmet(**userinfo: Any) -> tuple[str, ...]:
+        ctx = _eval_ctx(app, {"username": "u", "groups": ["g"], **userinfo})
+        assert getattr(ctx, "amr", None) is None  # the premise: drop the fallback when this fails
+        result = evaluator.check_access(ctx, ResourceType.AGENT, "alpha", "agent:chat")
+        assert result.allowed is True
+        return unmet_assurance_conditions(evaluator, result, ctx)
+
+    assert unmet(amr=["pwd", "hwk"]) == ()
+    assert unmet(amr=("otp",)) == ()
+    assert unmet(amr=["pwd"]) == ("amr",)
+    assert unmet() == ("amr",)
+    assert unmet(amr=None) == ("amr",)
+    assert unmet(amr="hwk") == ("amr",)  # a bare string is not a collection of methods
+
+
+def test_assurance_amr_userinfo_fallback_rules() -> None:
+    evaluator, result = _evaluator_with(_policy("p", amr="hwk")), _allowed("p")
+    # mapping and attribute-object userinfo both supply amr
+    assert unmet_assurance_conditions(evaluator, result, _ctx({"amr": ["hwk"]})) == ()
+    assert unmet_assurance_conditions(evaluator, result, _ctx(SimpleNamespace(amr=["hwk"]))) == ()
+    # a context attribute, when set, wins over the userinfo
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(amr=["pwd"], userinfo={"amr": ["hwk"]})) == (
+        "amr",
+    )
+    # no userinfo, or one without amr -> unmet
+    for userinfo in (None, {}, {"amr": None}, SimpleNamespace()):
+        assert unmet_assurance_conditions(evaluator, result, _ctx(userinfo)) == ("amr",)
+    # auth_method gets no such fallback: navigator-auth already copies it onto the context
+    evaluator_am = _evaluator_with(_policy("p", auth_method="totp"))
+    assert unmet_assurance_conditions(evaluator_am, result, _ctx({"auth_method": "totp"})) == ("auth_method",)
+
+
+@pytest.mark.parametrize("raw", ["false", "true", "False", 1, "1", [True], {"mfa": True}])
+def test_assurance_mfa_needs_literal_true_in_userinfo(tmp_path, monkeypatch, raw) -> None:
+    """navigator-auth stores ``bool(userinfo["mfa"])``; only the raw value ``True`` counts."""
+    policy_yaml = ALLOW_AMR_ONLY.replace("amr: [hwk, otp]", "mfa: true")
+    app, evaluator = _real_evaluator(tmp_path, monkeypatch, policy_yaml)
+    ctx = _eval_ctx(app, {"username": "u", "groups": ["g"], "mfa": raw})
+    assert ctx.mfa is True  # the premise: navigator-auth coerced the value
+    result = evaluator.check_access(ctx, ResourceType.AGENT, "alpha", "agent:chat")
+    assert result.allowed is True
+    assert unmet_assurance_conditions(evaluator, result, ctx) == ("mfa",)
+
+
+def test_assurance_mfa_raw_userinfo_rules() -> None:
+    evaluator, result = _evaluator_with(_policy("p", mfa=True)), _allowed("p")
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(mfa=True, userinfo={"mfa": True})) == ()
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(mfa=True, userinfo={"mfa": "false"})) == (
+        "mfa",
+    )
+    assert unmet_assurance_conditions(
+        evaluator, result, SimpleNamespace(mfa=True, userinfo=SimpleNamespace(mfa="false"))
+    ) == ("mfa",)
+    # the userinfo has no mfa entry (or there is no userinfo): the context attribute decides
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(mfa=True, userinfo={})) == ()
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(mfa=True, userinfo=None)) == ()
+    # the userinfo never grants what the context does not
+    assert unmet_assurance_conditions(evaluator, result, SimpleNamespace(mfa=False, userinfo={"mfa": True})) == ("mfa",)
+    assert unmet_assurance_conditions(evaluator, result, _ctx({"mfa": True})) == ("mfa",)
+
+
+def test_shortcut_markers_present() -> None:
+    """Spec section 7 declares two shortcuts; each implementation site carries its marker."""
+    import inspect  # noqa: PLC0415
+
+    assert "# shortcut: per-call invalidation" in inspect.getsource(check_access_fresh)
+    assert "# shortcut: post-check through the private" in inspect.getsource(unmet_assurance_conditions)
+
+
 @pytest.mark.parametrize(
     ("conditions", "context"),
     [
