@@ -64,7 +64,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -74,8 +74,9 @@
       "parallelism_notes": "Imports check_access_fresh and unmet_assurance_conditions from TASK-6311 (parrot/auth/session_pdp.py); sole writer of bots/abstract.py.",
       "assigned_to": null,
       "started_at": "2026-12-09T23:52:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6312-session-pdp-wiring.md"
+      "completed_at": "2026-12-10T00:28:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6312-session-pdp-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6313",

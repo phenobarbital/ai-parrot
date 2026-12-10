@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6311
@@ -411,22 +411,17 @@ When you pick up this task:
 
 ## Completion Note
 
-**BLOCKED — not completed (2026-12-10, execution `8ac1129d-9b69-477f-b483-e03d224c8038`).**
 
-The contract contradicts itself. This task requires every test in
-`test_session_authorized_identity.py` to pass unchanged, but 6 of them assert that HTTP-branch
-decisions stay in the evaluator cache, which spec G1 / AC2 forbid:
+- Task: TASK-6312
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: 47642cb386e2279e7b5226459a757a5d165d37ac
+- Closed at (UTC): 2026-12-10T00:28:09+00:00
+- Fix commits: 47642cb386e2279e7b5226459a757a5d165d37ac
 
-- `test_http_session_tenant_header_precedence[trusted|untrusted]` (line 315): `assert evaluator._cache`
-  after the HTTP deny.
-- `test_explicit_malformed_username_denies_before_cache_access[4 params]` (lines 358-360): after an
-  HTTP allow, `calls == ["check"]` (no invalidation) and a non-empty cache.
-
-Evidence: three attempts (kimi-k3 twice, gpt-5.6-sol once) reported the same conflict. The attempt-3
-branch `feat-FEAT-1005-bots-abstract-fixes-4--TASK-6312-a3-8ac1129d9b69477fb483e03d224c8038`
-(`fd8ca92440`, not merged, not yet reviewed) was re-run by the worker: 109 passed, exactly these 6 failed.
-
-Proposed resolution (needs owner approval): add `test_session_authorized_identity.py` to this task's
-files (MODIFY) and update only those assertions — capture the tenant pair from the `check_access`
-call instead of reading the cache; expect `["invalidate", "check", "invalidate"]` for the HTTP allow
-and seed the "unrelated entry" with a direct `check_access` for another user.
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| scope_amendment | Owner approved editing two tests in test_session_authorized_identity.py that asserted HTTP decisions stay cached, contradicting spec AC2. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (kimi-k3 x2, then gpt-5.6-sol) · Duration: 847.9s · Tokens: kimi-k3 3966685 in / 20556 out; sol unknown |
+| verification | 115 session tests passed; merge-tier validation green at 47642cb386 |
