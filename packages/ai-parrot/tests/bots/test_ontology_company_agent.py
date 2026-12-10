@@ -364,6 +364,7 @@ async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.Monkey
     assert rendered.startswith("Ambiguous reference 'monthly finance'. No operation ran.")
     assert "It still needs: end_date (the last day of the period); start_date" in rendered
     assert "labor_records (" in rendered
+    assert "_format_non_ok_envelope" not in vars(module.CompanyOntologyAgent)
     assert 'Example question for it: "Summarize the finances of January 2026."' in rendered
     assert 'example: "Show the contracts of E001 for 2026."' in rendered
     assert set(module._OPERATION_EXAMPLES) == set(module._ARGUMENT_CONTRACTS) == set(module._OPERATION_DESCRIPTIONS)

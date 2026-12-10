@@ -1022,6 +1022,11 @@ class IntentRouterMixin:
             cl = envelope.clarification or {}
             mention = cl.get("mention", "")
             candidates = cl.get("candidates", [])
+            enriched = any(cl.get(key) for key in ("operation", "note", "missing", "unsupported")) or any(
+                isinstance(c, dict) and (c.get("description") or c.get("example")) for c in candidates
+            )
+            if enriched:
+                return IntentRouterMixin._format_enriched_clarification(cl)
             cand_names = [c.get("name", str(c)) for c in candidates[:5]]
             return f"Ambiguous reference '{mention}'. " f"Did you mean: {', '.join(cand_names)}?"
 
@@ -1043,6 +1048,61 @@ class IntentRouterMixin:
 
         # Catch-all for any unexpected non-ok states
         return f"Pipeline returned state: {state}"
+
+    @staticmethod
+    def _format_enriched_clarification(clarification: dict[str, Any]) -> str:
+        """Render a clarification that says why it was raised and how to complete the request.
+
+        Used when the producer of an ``ambiguous`` envelope supplies any of the optional keys
+        below; a clarification with only ``mention`` and bare ``candidates`` keeps the short
+        "Did you mean" rendering. Every candidate is listed, not only the first five.
+
+        Args:
+            clarification: Mapping with ``mention`` and ``candidates`` (each a mapping with
+                ``name`` and optionally ``description`` and ``example``), plus optionally
+                ``operation`` (the closest option), ``operation_description``, ``example``
+                (a request that would work for it), ``missing`` and ``unsupported``
+                (argument names), ``hints`` (argument name to a short explanation) and
+                ``note`` (the selector's own reason).
+
+        Returns:
+            One line starting with ``Ambiguous reference`` that names the closest option,
+            what it lacks or does not accept, its example, the note and every option.
+        """
+        parts = [f"Ambiguous reference '{clarification.get('mention', '')}'. No operation ran."]
+        operation = clarification.get("operation")
+        if operation:
+            description = clarification.get("operation_description")
+            parts.append(
+                f"Closest operation: {operation} ({description})."
+                if description
+                else f"Closest operation: {operation}."
+            )
+        hints = clarification.get("hints") or {}
+        missing = clarification.get("missing") or []
+        if missing:
+            needs = "; ".join(f"{name} ({hints[name]})" if hints.get(name) else str(name) for name in missing)
+            parts.append(f"It still needs: {needs}.")
+        unsupported = clarification.get("unsupported") or []
+        if unsupported:
+            parts.append(f"It does not accept: {', '.join(str(name) for name in unsupported)}.")
+        if clarification.get("example"):
+            parts.append(f'Example question for it: "{clarification["example"]}"')
+        if clarification.get("note"):
+            parts.append(f"Selector note: {clarification['note']}")
+        described = []
+        for candidate in clarification.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                described.append(str(candidate))
+                continue
+            details = [str(candidate["description"])] if candidate.get("description") else []
+            if candidate.get("example"):
+                details.append(f'example: "{candidate["example"]}"')
+            name = candidate.get("name", str(candidate))
+            described.append(f"{name} ({'; '.join(details)})" if details else str(name))
+        if described:
+            parts.append(f"Available options: {'; '.join(described)}.")
+        return " ".join(parts)
 
     async def _run_dataset_query(
         self,

@@ -247,13 +247,15 @@ A question about the agent itself ("what can you do?", "help", a greeting) is th
 for (chapter, operation, description, required and optional arguments). No graph traversal or
 business call runs, and an operation the caller's roles do not grant is not listed.
 
-A clarification says why it was raised. When the selector picked an authorized operation whose
-arguments do not match its contract, `clarification` also carries `operation`, `missing` and
-`unsupported`; when the selector itself asked, it carries `note`. The agent overrides
-`_format_non_ok_envelope()` for `ambiguous` so the text handed to the synthesis LLM names the
-closest operation, what it still needs (`record_kind`: contracts, time_entries, leave_balances,
-absences), what it does not accept (a period on `employee_profile`), and every operation the
-caller may run — the inherited formatter lists only the first five and no reason.
+A clarification says why it was raised. Every candidate carries its `description` and `example`;
+when the selector picked an authorized operation whose arguments do not match its contract,
+`clarification` also carries `operation`, `operation_description`, `example`, `missing`,
+`unsupported` and `hints`; when the selector itself asked, it carries `note`.
+`IntentRouterMixin._format_enriched_clarification()` renders those keys for any agent that
+supplies them: the closest operation, what it still needs (`record_kind`: contracts,
+time_entries, leave_balances, absences), what it does not accept (a period on
+`employee_profile`), its example and every option. A clarification with only `mention` and bare
+candidate names keeps the short "Did you mean" line capped at five names.
 
 The caller is identified from host facts only (`_caller_identity()`): the roles and tenant of the
 principal, the seed employee whose `user_id` matches it (id, name, department), and the host login

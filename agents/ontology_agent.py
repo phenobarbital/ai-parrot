@@ -762,50 +762,27 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         """
         clarification: dict[str, Any] = {
             "mention": query,
-            "candidates": [{"name": operation_id} for operation_id in sorted(policies)],
+            "candidates": [
+                {
+                    "name": operation_id,
+                    "description": _OPERATION_DESCRIPTIONS[operation_id],
+                    "example": _OPERATION_EXAMPLES[operation_id],
+                }
+                for operation_id in sorted(policies)
+            ],
         }
         if selection is not None and selection.operation_id in _ARGUMENT_CONTRACTS:
             required, optional = _ARGUMENT_CONTRACTS[selection.operation_id]
             supplied = frozenset(selection.arguments.model_dump(mode="json", exclude_none=True))
             clarification["operation"] = selection.operation_id
+            clarification["operation_description"] = _OPERATION_DESCRIPTIONS[selection.operation_id]
+            clarification["example"] = _OPERATION_EXAMPLES[selection.operation_id]
             clarification["missing"] = sorted(required - supplied)
             clarification["unsupported"] = sorted(supplied - required - optional)
+            clarification["hints"] = {name: _ARGUMENT_HINTS[name] for name in clarification["missing"]}
         if note:
             clarification["note"] = note
         return ContextEnvelope(state="ambiguous", clarification=clarification)
-
-    @staticmethod
-    def _format_non_ok_envelope(envelope: ContextEnvelope) -> str:
-        """Render a clarification with every offered operation and what the closest one lacks.
-
-        The inherited formatter lists five candidates and no reason, which hides operations
-        and leaves the user guessing; every other state keeps the inherited rendering.
-        """
-        if envelope.state != "ambiguous":
-            return IntentRouterMixin._format_non_ok_envelope(envelope)
-        clarification = envelope.clarification or {}
-        parts = [f"Ambiguous reference '{clarification.get('mention', '')}'. No operation ran."]
-        operation = clarification.get("operation")
-        if operation:
-            parts.append(f"Closest operation: {operation} ({_OPERATION_DESCRIPTIONS[operation]}).")
-            missing = clarification.get("missing") or []
-            if missing:
-                needs = "; ".join(f"{name} ({_ARGUMENT_HINTS[name]})" for name in missing)
-                parts.append(f"It still needs: {needs}.")
-            unsupported = clarification.get("unsupported") or []
-            if unsupported:
-                parts.append(f"It does not accept: {', '.join(unsupported)}.")
-            parts.append(f'Example question for it: "{_OPERATION_EXAMPLES[operation]}"')
-        if clarification.get("note"):
-            parts.append(f"Selector note: {clarification['note']}")
-        offered = [candidate["name"] for candidate in clarification.get("candidates", [])]
-        if offered:
-            described = "; ".join(
-                f'{name} ({_OPERATION_DESCRIPTIONS.get(name, name)}; example: "{_OPERATION_EXAMPLES.get(name, "")}")'
-                for name in offered
-            )
-            parts.append(f"Operations this user may run: {described}.")
-        return " ".join(parts)
 
     @staticmethod
     def _capabilities(policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
