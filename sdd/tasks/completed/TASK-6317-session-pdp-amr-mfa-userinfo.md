@@ -2,10 +2,10 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
-**Depends-on**: TASK-6311, TASK-6312, TASK-6313
+**Depends-on**: TASK-6311, TASK-6312, TASK-6313, TASK-6318
 **Assigned-to**: unassigned
 **Discovered-from**: `issue:c7ef827ec5ab`
 **Discovered-from**: `issue:5034f4ec9cea`
@@ -159,3 +159,22 @@ commit only the files above, then close with `scripts/sdd/close_task.sh TASK-631
 
 ## Completion Note
 
+- Task: TASK-6317
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: 5a038a378941
+- Closed at (UTC): 2026-12-10T00:47:34+00:00
+- Fix commits: fa23cd90b3 (review fixes)
+- Resolves: issue:c7ef827ec5ab (amr never satisfiable), issue:5034f4ec9cea (string mfa satisfies mfa: true)
+- issue:502979e1efe0 (shortcut markers) was fixed by 8fe081bacc on this branch; this task adds the test that pins them.
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_correction | Independent read-only review (Claude sdd-secondopinion; no codex run): 2 low + 2 nit findings, all adopted. Userinfo lookup never raises and reads a non-dict mapping by attribute; the explicit-identity test carries amr/mfa in metadata; the positive amr session test rules out a fail-open. |
+| verification | 141 tests of the feature test contract passed at the rebased tip; ruff and black clean; techwiki check ok; new tests fail against the unfixed source (15 failures) |
+
+Design note: the spec's AC5 was amended (spec v0.2). `amr` is read from the session userinfo because
+navigator-auth 0.29.0's `EvalContext` has no such attribute; an attribute, once navigator-auth sets
+one, wins. A session `mfa` stored as `1` or `"true"` no longer satisfies `mfa: true`; navigator-auth's
+own backends store a boolean.
