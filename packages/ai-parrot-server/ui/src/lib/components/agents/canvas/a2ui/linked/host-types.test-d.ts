@@ -2,6 +2,7 @@
 // against the generated types with no cast — Python ↔ TS drift on HostDataSource is a type error.
 import { expectTypeOf } from 'vitest';
 import type { HostDataSource, LinkedSources } from '$lib/types/generated/LinkedSources';
+import type { HostConfig } from './index';
 
 const host = {
   kind: 'host_endpoint',
@@ -24,5 +25,9 @@ expectTypeOf<HostDataSource['kind']>().toEqualTypeOf<'host_endpoint'>();
 // @ts-expect-error — endpoint is required
 const missing: HostDataSource = { kind: 'host_endpoint', name: 'x', target: '/x/rows' };
 
+// @ts-expect-error — allowedPrefixes is required (FEAT-1004: fail-closed per-host allow-list)
+const noAllowList: HostConfig = { baseUrl: 'https://host.example/api', headers: () => ({}) };
+
 void sources;
 void missing;
+void noAllowList;
