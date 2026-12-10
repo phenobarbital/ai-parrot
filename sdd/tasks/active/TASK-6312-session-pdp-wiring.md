@@ -46,7 +46,11 @@ This task replaces the explicit branch's inline cache block and the HTTP branch'
 
 **NOT in scope**: the helpers themselves (TASK-6311); the wiki page (TASK-6313); `session()`'s
 signature; the per-branch fail modes; any other `check_access` caller (spec §1 Non-Goals);
-editing `test_session_authorized_identity.py` (it must pass unchanged).
+any change to `test_session_authorized_identity.py` beyond the two tests named below.
+
+**Scope amendment (owner-approved 2026-12-10)**: `test_http_session_tenant_header_precedence` and
+`test_explicit_malformed_username_denies_before_cache_access` asserted that HTTP decisions stay
+cached, which contradicts spec G1/AC2. Update those assertions only (see Completion Note).
 
 ---
 
@@ -56,6 +60,7 @@ editing `test_session_authorized_identity.py` (it must pass unchanged).
 |---|---|---|
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | Import + `session()` wiring + docstring |
 | `packages/ai-parrot/tests/unit/bots/test_session_pdp_hardening.py` | CREATE | Session-level regressions |
+| `packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py` | MODIFY | Two tests only: stop asserting that HTTP decisions are cached (owner-approved) |
 
 ---
 
@@ -277,7 +282,8 @@ Start from the Test Specification scaffold. All 10 tests are required.
       (spec AC1).
 - [ ] After `session()` on either branch the evaluator holds no entry for that user (spec AC2).
 - [ ] The explicit branch still returns a 401 for a blank or non-`str` username before any cache call
-      (spec AC3), and every test in `test_session_authorized_identity.py` passes unchanged.
+      (spec AC3), and every test in `test_session_authorized_identity.py` passes (only the two tests in
+      the scope amendment are edited).
 - [ ] An unmet `mfa`/`amr`/`auth_method` condition on the winning allow policy gives a 401 with reason
       `Access denied to agent 'alpha'` on both branches (spec AC4).
 - [ ] Deny decisions, policies without assurance conditions and the no-PDP path behave as before (spec
