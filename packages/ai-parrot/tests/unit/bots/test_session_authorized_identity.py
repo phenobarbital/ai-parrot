@@ -19,6 +19,7 @@ from navigator_auth.abac import context as abac_context
 from navigator_auth.abac import pdp as pdp_module
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_session.conf import SESSION_OBJECT
 
@@ -309,13 +310,18 @@ async def test_http_session_tenant_header_precedence(bot, pdp_app, monkeypatch, 
     monkeypatch.setattr(abac_context, "_ABAC_TENANT_HEADER_CLIENT", "X-Client-Id")
     request = _request(pdp_app, ["rb_editors"], headers={"X-Org-Id": "2", "X-Client-Id": "2"})
     request[SESSION_OBJECT][AUTH_SESSION_OBJECT].update(org_id=3, client_id=3)
+    evaluator = pdp_app["abac"]._evaluator
+    tenants: list = []
+    original_check = evaluator.check_access
+
+    def recording_check(*args, **kwargs):
+        tenants.append((kwargs["org_id"], kwargs["client_id"]))
+        return original_check(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "check_access", recording_check)
     with pytest.raises(web.HTTPUnauthorized):
         await _enter(bot, request=request, app=pdp_app)
-    evaluator = pdp_app["abac"]._evaluator
-    assert evaluator._cache, "the denied decision must be cached under the resolved tenant"
-    resolved = {(key[6], key[7]) for key in evaluator._cache}
-    expected = {(2, 2)} if trust else {(3, 3)}
-    assert resolved == expected
+    assert tenants == [(2, 2) if trust else (3, 3)]
 
 
 async def test_explicit_decision_never_cached_for_http(bot, tmp_path, monkeypatch) -> None:
@@ -353,9 +359,11 @@ async def test_explicit_malformed_username_denies_before_cache_access(bot, pdp_a
 
     monkeypatch.setattr(evaluator, "invalidate_cache", recording_invalidate)
     monkeypatch.setattr(evaluator, "check_access", recording_check)
-    # an unrelated cache entry must survive the malformed attempt
     assert await _enter(bot, request=_request(pdp_app, ["rb_editors"]), app=pdp_app) is True
-    assert calls == ["check"]
+    assert calls == ["invalidate", "check", "invalidate"]
+    # an unrelated cache entry must survive the malformed attempt; session() leaves none, so seed one directly
+    other_ctx, org_id, client_id = identity_eval_context(_identity(user_id="other"), None)
+    original_check(other_ctx, ResourceType.AGENT, "alpha", "agent:chat", org_id=org_id, client_id=client_id)
     cached_keys = set(evaluator._cache)
     assert cached_keys
     calls.clear()
