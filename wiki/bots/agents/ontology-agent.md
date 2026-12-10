@@ -78,7 +78,8 @@ the original `user_id` for credential resolution.
 | `graph_root` | `COMPANY_ONTOLOGY_ROOT` | `artifacts/ontology-agent` | Root for one SQLite file per tenant |
 | `tenant_id` | `COMPANY_ONTOLOGY_TENANT` | `demo-company` | Fixed tenant for the whole agent; must be non-empty |
 | `mode` | `COMPANY_AGENT_MODE` | `demo` | Closed `Literal["demo", "connected"]` |
-| `llm` | `COMPANY_AGENT_LLM` | `google` | LLM identifier used for selection and synthesis |
+| `llm` | `COMPANY_AGENT_LLM` | `google:gemini-4-hydrogen` | LLM identifier used for selection and synthesis. Name the model: a bare `google` selects with the client's lightweight model and answers with its default one |
+| `demo_principals` | `COMPANY_DEMO_PRINCIPALS` | empty | Demo mode only: host user id → seed employee (`35:E001,42:E002`; `E001` or `user-e001`) for HTTP callers |
 
 `CompanyOntologyAgent(company_config=None, **kwargs)` is inert until `configure()`:
 
@@ -137,7 +138,20 @@ tenant from the prompt, tool arguments or LLM output.
 tenant mismatch as `state="denied"`. The public `ask()` / `ask_stream()` receive the same object via
 `permission_context=` and bind it before intent routing runs, so the router — and `ontology_process()` —
 see the caller. Over HTTP, AgentTalk builds it from the authenticated session with `permission_context_for()`;
-a `permission_context` sent in the request body is dropped. Concurrent calls keep their own
+a `permission_context` sent in the request body is dropped.
+
+That HTTP context carries the host's tenant (the session's program, or the user id) and the host's
+roles, which never match the fictional seed: without a mapping every chat from the local UI
+(`/agents/ontology-agent/chat`) ends in "Tenant identity is missing or mismatched". Set
+`COMPANY_DEMO_PRINCIPALS=35:E001,42:E002` (`<host user id>:<seed employee>`, the employee as `E001`
+or `user-e001`; `demo` mode only, rejected in `connected`) and each listed user, authenticated on
+channel `"http"`, acts as its seed employee, with the agent's tenant and the employee's roles. A user
+that is not listed keeps its host identity and is still denied, as is an unauthenticated request;
+other channels are not mapped, and `configure()` fails if an entry names no seed employee. Each seed
+employee holds one chapter's reader role, so map different users to test different chapters. Restart
+the server after changing it.
+
+Concurrent calls keep their own
 principal, operation selection, arguments, tool manager, Jira dataframe and
 `ContextVar` state; cancellation restores the context.
 
@@ -227,6 +241,25 @@ parameter templates. Unknown operations, ambiguous requests, multi-chapter reque
 or missing required arguments produce a clarification before any graph traversal or
 business call.
 
+A question about the agent itself ("what can you do?", "help", a greeting) is the third
+`CompanySelection.decision`, `"capabilities"`: `ontology_process()` returns `state="ok"` with
+`context.source == "company-capabilities"` and one entry per operation the caller is authorized
+for (chapter, operation, description, required and optional arguments). No graph traversal or
+business call runs, and an operation the caller's roles do not grant is not listed.
+
+A clarification says why it was raised. When the selector picked an authorized operation whose
+arguments do not match its contract, `clarification` also carries `operation`, `missing` and
+`unsupported`; when the selector itself asked, it carries `note`. The agent overrides
+`_format_non_ok_envelope()` for `ambiguous` so the text handed to the synthesis LLM names the
+closest operation, what it still needs (`record_kind`: contracts, time_entries, leave_balances,
+absences), what it does not accept (a period on `employee_profile`), and every operation the
+caller may run — the inherited formatter lists only the first five and no reason.
+
+Both the clarification and the capability listing carry one example question per operation
+(`_OPERATION_EXAMPLES`, keyed like `_ARGUMENT_CONTRACTS`), and the prompt rules tell the synthesis
+LLM to answer an incomplete request with what is missing plus those examples, never with the bare
+"ambiguous reference" fact. Add an example whenever an operation is added.
+
 Jira JQL is generated from the policy template, never copied from the user. A search
 page is not presented as a total: `jira_count_issues` is used when completeness is
 required. `jira_search_aggregate` is a two-step sequence; its second step can only
@@ -266,7 +299,7 @@ async def main() -> None:
         graph_root=REPO_ROOT / "artifacts/ontology-agent",
         tenant_id="demo-company",
         mode="demo",
-        llm="google",  # provider credentials stay in the environment, never here
+        llm="google:gemini-4-hydrogen",  # provider credentials stay in the environment, never here
     )
     agent = CompanyOntologyAgent(company_config=config)
     permission = PermissionContext(
@@ -491,6 +524,9 @@ from revision 1/enabled to revision 2/disabled in a second graph and the same pr
 stops executing without a code or prompt change. The **seed** revision is separate
 and immutable at bootstrap: replaying the same checksum is idempotent; a changed
 revision or checksum requires stopping the agent and using a new tenant database.
+In `demo` mode the agent passes `recreate_stale=True`, so a database seeded from
+older assets is deleted and seeded again at `configure()` (a warning is logged);
+`connected` mode keeps the refusal.
 There is no hot policy editor or live seed overwrite in this feature.
 
 ## Gotchas

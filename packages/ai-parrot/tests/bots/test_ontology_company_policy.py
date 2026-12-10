@@ -193,6 +193,16 @@ async def test_seed_atomic_visibility(tmp_path: Path, monkeypatch: pytest.Monkey
     with pytest.raises(ValueError, match="new database"):
         await bootstrap.bootstrap_company_graph(store, context, changed_checksum_assets)
 
+    changed_context = _tenant_context(changed_checksum_assets)
+    await bootstrap.bootstrap_company_graph(store, changed_context, changed_checksum_assets, recreate_stale=True)
+    recreated = await store.get_document(changed_context, "bootstrap_state", "company-seed")
+    assert recreated is not None and recreated["ready"] is True and recreated["checksum"] != ready["checksum"]
+    knowledge = {node["_key"]: node for node in await store.get_all_nodes(changed_context, "knowledge")}
+    assert knowledge["finance-guide"]["body"].endswith(" Contenido revisado.")
+    assert len(await store.get_all_nodes(changed_context, "policies")) == 9
+    await bootstrap.bootstrap_company_graph(store, changed_context, changed_checksum_assets, recreate_stale=True)
+    assert (await store.get_document(changed_context, "bootstrap_state", "company-seed")) == recreated
+
     invalid_assets = tmp_path / "invalid-assets"
     shutil.copytree(_assets_dir(), invalid_assets)
     invalid_seed = json.loads((invalid_assets / "company.seed.json").read_text(encoding="utf-8"))

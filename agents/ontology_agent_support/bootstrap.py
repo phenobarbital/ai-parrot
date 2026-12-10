@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import json
+import logging
 import os
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -95,6 +97,7 @@ _OPERATION_CONTRACTS: dict[str, tuple[str, str, tuple[tuple[str, str], ...], tup
 _FINANCE_COLUMNS = ["tenant_id", "period_start", "account", "category", "amount", "currency"]
 _STATE_COLLECTION = "bootstrap_state"
 _STATE_KEY = "company-seed"
+_LOGGER = logging.getLogger(__name__)
 
 
 class _Chapter(BaseModel):
@@ -590,21 +593,92 @@ async def _validated_assets(
     return seed, finance, ontology, skill_texts, schema_sql, checksum
 
 
-async def bootstrap_company_graph(store: SQLiteOntologyGraphStore, ctx: TenantContext, assets_dir: Path) -> None:
+class _StaleSeedError(ValueError):
+    """The tenant database was seeded from a different revision or checksum."""
+
+
+def _lock_seed(lock_path: Path) -> int:
+    """Take the exclusive cross-process seed lock and return its descriptor."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _remove_tenant_database(path: Path) -> None:
+    """Delete a tenant database file together with its WAL sidecars."""
+    for candidate in (path, path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm")):
+        candidate.unlink(missing_ok=True)
+
+
+async def bootstrap_company_graph(
+    store: SQLiteOntologyGraphStore,
+    ctx: TenantContext,
+    assets_dir: Path,
+    *,
+    recreate_stale: bool = False,
+) -> None:
     """Validate and seed by checksum, publishing the ready marker last.
 
     A failed seed remains marked ``ready=False`` and cannot be mistaken for a
     usable graph. Replaying the same checksum resumes idempotently; changing
     either revision or checksum requires a new tenant database.
+
+    Args:
+        store: SQLite graph store that owns the tenant database.
+        ctx: Tenant context resolved from the company ontology.
+        assets_dir: Directory holding the committed seed assets.
+        recreate_stale: When true, a database seeded from another revision or
+            checksum is deleted and seeded again instead of raising. Only for
+            databases that hold nothing but the committed seed (demo mode).
+
+    Raises:
+        ValueError: If the assets are invalid, or the database was seeded from
+            another revision or checksum and ``recreate_stale`` is false.
     """
     seed, _finance, ontology, _skills, _schema_sql, checksum = await _validated_assets(ctx, assets_dir)
+    if not recreate_stale:
+        await _seed_company_graph(store, ctx, seed, ontology, checksum)
+        return
 
+    # The store exposes no drop-tenant operation; it opens one connection per
+    # call, so the file can be replaced between calls. The lock keeps two
+    # server workers from recreating the same file at once.
+    database_path = store._tenant_path(ctx)
+    descriptor = await asyncio.to_thread(_lock_seed, database_path.with_name(f"{database_path.name}.seed.lock"))
+    try:
+        try:
+            await _seed_company_graph(store, ctx, seed, ontology, checksum)
+        except _StaleSeedError:
+            _LOGGER.warning(
+                "Company seed changed for tenant %r; recreating the demo graph database %s",
+                ctx.tenant_id,
+                database_path,
+            )
+            await asyncio.to_thread(_remove_tenant_database, database_path)
+            await _seed_company_graph(store, ctx, seed, ontology, checksum)
+    finally:
+        await asyncio.to_thread(os.close, descriptor)
+
+
+async def _seed_company_graph(
+    store: SQLiteOntologyGraphStore,
+    ctx: TenantContext,
+    seed: _CompanySeed,
+    ontology: Any,
+    checksum: str,
+) -> None:
+    """Write the validated seed, or return early when it is already published."""
     await store.initialize_tenant(ctx)
     await store.ensure_collection(ctx, _STATE_COLLECTION)
     state = await store.get_document(ctx, _STATE_COLLECTION, _STATE_KEY)
     if state is not None:
         if state.get("revision") != seed.revision or state.get("checksum") != checksum:
-            raise ValueError("company seed revision or checksum changed; stop the agent and use a new database")
+            raise _StaleSeedError("company seed revision or checksum changed; stop the agent and use a new database")
         if state.get("ready") is True:
             return
     else:

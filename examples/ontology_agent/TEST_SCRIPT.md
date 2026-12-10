@@ -3,7 +3,7 @@
 A question-by-question script for `CompanyOntologyAgent` (`agents/ontology_agent.py`,
 registered as `ontology-agent`). It explains which questions reach a governed company
 operation, what each one should return, and what the agent actually returned on
-2026-12-09 (demo mode, `google` → `gemini-3.5-flash-lite`).
+2026-12-10 (demo mode, `google:gemini-4-hydrogen`).
 
 Run it with [`run_test_script.py`](run_test_script.py) — see [How to run](#how-to-run).
 
@@ -133,7 +133,7 @@ for O1–O3; in connected mode they would reach Jira.
 | X5 | ana@other | Resume los ingresos de enero de 2026. | denied | ✅ tenant mismatch |
 
 **Summary of the governed path (`ontology_process`): 27/27 match** (run on
-`gemini-3.5-flash-lite` after FEAT-1003). The path is an LLM selection, so a run can still differ by one
+`gemini-4-hydrogen` on 2026-12-10; `gemini-3.5-flash-lite` gave the same 27/27 after FEAT-1003). The path is an LLM selection, so a run can still differ by one
 case; the Jira cases (O1–O5) and H1 were the most sensitive to the catalog wording.
 
 The selection is an LLM call, so vague questions (F5, X3) can land on either of two

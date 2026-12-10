@@ -20,6 +20,7 @@ class CompanyAgentConfig(BaseModel):
     tenant_id: str
     mode: Literal["demo", "connected"]
     llm: str
+    demo_principals: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("tenant_id")
     @classmethod
@@ -28,6 +29,38 @@ class CompanyAgentConfig(BaseModel):
         if not value.strip():
             raise ValueError("tenant_id must be a non-empty string")
         return value
+
+    @field_validator("demo_principals", mode="before")
+    @classmethod
+    def _parse_demo_principals(cls, value: Any) -> Any:
+        """Accept ``None``, a mapping, or the ``"35:E001,42:E002"`` environment form.
+
+        Raises:
+            ValueError: If a pair lacks either side or a host user id is repeated.
+        """
+        if value is None:
+            return {}
+        if not isinstance(value, str):
+            return value
+        mapping: dict[str, str] = {}
+        for pair in value.split(","):
+            if not pair.strip():
+                continue
+            user_id, separator, employee = pair.partition(":")
+            user_id, employee = user_id.strip(), employee.strip()
+            if not separator or not user_id or not employee:
+                raise ValueError("demo_principals entries must look like <host user id>:<seed employee>")
+            if user_id in mapping:
+                raise ValueError("demo_principals repeats a host user id")
+            mapping[user_id] = employee
+        return mapping
+
+    @model_validator(mode="after")
+    def _demo_principals_only_in_demo(self) -> "CompanyAgentConfig":
+        """Refuse the demo identity mapping outside demo mode."""
+        if self.demo_principals and self.mode != "demo":
+            raise ValueError("demo_principals is only allowed in demo mode")
+        return self
 
 
 _NULL_WORDS = frozenset({"", "null", "none"})
@@ -94,11 +127,11 @@ class CompanyArguments(BaseModel):
 
 
 class CompanySelection(BaseModel):
-    """One catalog operation or a clarification, chosen explicitly by ``decision``."""
+    """One catalog operation, a clarification, or the capability listing, chosen explicitly by ``decision``."""
 
     model_config = ConfigDict(extra="forbid")
 
-    decision: Literal["operation", "clarification"]
+    decision: Literal["operation", "clarification", "capabilities"]
     operation_id: str | None = None
     arguments: CompanyArguments
     clarification: str | None = None
@@ -123,6 +156,8 @@ class CompanySelection(BaseModel):
             if not operation_id:
                 raise ValueError("decision 'operation' requires a non-empty operation_id")
             self.operation_id, self.clarification = operation_id, None
+        elif self.decision == "capabilities":
+            self.operation_id, self.clarification = None, None
         else:
             if not clarification:
                 raise ValueError("decision 'clarification' requires a non-empty clarification")

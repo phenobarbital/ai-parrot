@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from contextvars import ContextVar
@@ -54,6 +55,14 @@ _ARGUMENT_CONTRACTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "jira_search_aggregate": (frozenset({"project", "start_date", "end_date"}), frozenset()),
 }
 _PERIOD_ARGUMENTS = frozenset({"start_date", "end_date"})
+_ARGUMENT_HINTS = {
+    "employee_id": "an employee id such as E001",
+    "department": "a department name",
+    "start_date": "the first day of the period",
+    "end_date": "the last day of the period",
+    "project": "a Jira project key",
+    "record_kind": "one of contracts, time_entries, leave_balances, absences",
+}
 _OPERATION_DESCRIPTIONS = {
     "finance_overview": "what the finance chapter covers and how to read its figures; needs no period",
     "finance_monthly_summary": "actual revenue and expenses per currency for a period",
@@ -65,6 +74,17 @@ _OPERATION_DESCRIPTIONS = {
     "jira_count_by_status": "only counts the Jira issues of a project per status in a period, without listing them",
     "jira_search_aggregate": "searches the Jira issues of a project in a period and then aggregates them (for example by status); use it when the query asks to search or list AND aggregate",
 }
+_OPERATION_EXAMPLES = {
+    "finance_overview": "What does the finance chapter cover?",
+    "finance_monthly_summary": "Summarize the finances of January 2026.",
+    "finance_budget_variance": "Compare actuals against the budget for February 2026.",
+    "employee_profile": "Show the profile of employee E002.",
+    "employees_by_department": "List the employees of the Finance department.",
+    "labor_records": "Show the contracts of E001 for 2026.",
+    "jira_search": "List the Jira issues of project DEMO in January 2026.",
+    "jira_count_by_status": "How many Jira issues per status did project DEMO have in January 2026?",
+    "jira_search_aggregate": "Search the Jira issues of project OPS in January 2026 and aggregate them by status.",
+}
 _CHAPTER_DESCRIPTIONS = {
     "finance": "Read-only finance summaries and budget comparisons by period and currency.",
     "hr": "Fictional employee directory lookups.",
@@ -75,7 +95,8 @@ _CHAPTER_DESCRIPTIONS = {
 _GOVERNED_OUTCOME_RULES = """Governed company operations:
 - <knowledge_context> holds the result of exactly one authorized company operation, or the reason none ran. It is the only source of company facts.
 - "Access denied: ..." means the user is not authorized for that request: say so, give no data, do not guess it.
-- "Ambiguous reference ..." means no operation ran: ask the user for one chapter, an explicit period with its year, or an employee id (E###), and list the chapters you cover.
+- "[Source: company-capabilities]" lists the operations this user may run and ran none: it answers "what can you do" or a greeting. Describe them in plain language grouped by chapter, say what each one needs, give each operation's example question in the user's language, and do not present it as an error.
+- "Ambiguous reference ..." means no operation ran because the request was incomplete, not that the user did something wrong: never answer with only that fact. Help the user finish the request: say in plain words what is missing or not accepted for the closest operation, show its example question, then offer the other operations this user may run with one example question each, grouped by chapter. Give the examples in the user's language, keeping ids, project keys and dates as written. Relative periods such as "this year" are understood, so never ask to restate one.
 - "Authorization required for ..." means the user must authenticate first: relay the link exactly.
 - An unavailability or error message means the company source is unavailable now: say so, never answer from memory.
 - Quote amounts, currencies, dates and ids exactly as given; never merge currencies.
@@ -94,7 +115,8 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             graph_root=Path(os.environ.get("COMPANY_ONTOLOGY_ROOT", "artifacts/ontology-agent")),
             tenant_id=os.environ.get("COMPANY_ONTOLOGY_TENANT", "demo-company"),
             mode=os.environ.get("COMPANY_AGENT_MODE", "demo"),
-            llm=os.environ.get("COMPANY_AGENT_LLM", "google"),
+            llm=os.environ.get("COMPANY_AGENT_LLM", "google:gemini-4-hydrogen"),
+            demo_principals=os.environ.get("COMPANY_DEMO_PRINCIPALS"),
         )
         kwargs["use_tools"] = False
         kwargs["cache"] = OntologyCache(redis_client=None)
@@ -131,6 +153,7 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         self._company_skill_toolkit: SkillFileToolkit | None = None
         self._company_executor: CompanyPolicyExecutor | None = None
         self._company_configured = False
+        self._demo_identities: dict[str, dict[str, Any]] = {}
         self.enable_tools = False
         self.auto_tool_detection = False
 
@@ -148,7 +171,13 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         )
         tenant_context = manager.resolve(self._company_config.tenant_id)
         graph_store = create_ontology_graph_store("sqlite", root=self._company_config.graph_root)
-        await bootstrap_company_graph(graph_store, tenant_context, _ASSETS_DIR)
+        await bootstrap_company_graph(
+            graph_store,
+            tenant_context,
+            _ASSETS_DIR,
+            recreate_stale=self._company_config.mode == "demo",
+        )
+        self._demo_identities = await asyncio.to_thread(self._load_demo_identities)
 
         skill_registry = SkillFileRegistry(_ASSETS_DIR / "skills")
         await skill_registry.load()
@@ -193,6 +222,39 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         )
         self._company_configured = True
 
+    def _load_demo_identities(self) -> dict[str, dict[str, Any]]:
+        """Resolve the configured demo principals against the committed seed employees.
+
+        Returns:
+            For each mapped host user id, the seed employee's ``user_id`` and sorted
+            ``roles``; empty when no demo principal is configured.
+
+        Raises:
+            ValueError: If a configured demo principal is not a seed employee.
+        """
+        principals = self._company_config.demo_principals
+        if not principals:
+            return {}
+        seed = json.loads((_ASSETS_DIR / "company.seed.json").read_text(encoding="utf-8"))
+        employees: dict[str, dict[str, Any]] = {}
+        for employee in seed.get("employees", []):
+            identity = {"user_id": employee["user_id"], "roles": sorted(set(employee["roles"]))}
+            employees[employee["_key"]] = identity
+            employees[employee["user_id"]] = identity
+        identities: dict[str, dict[str, Any]] = {}
+        for host_user_id, principal in principals.items():
+            identity = employees.get(principal)
+            if identity is None:
+                raise ValueError("COMPANY_DEMO_PRINCIPALS names an employee that is not in the company seed.")
+            identities[host_user_id] = identity
+            self.logger.warning(
+                "Demo identity mapping is active: HTTP user %s acts as %s (%s)",
+                host_user_id,
+                identity["user_id"],
+                ", ".join(identity["roles"]),
+            )
+        return identities
+
     def _get_permission_context(self) -> dict[str, Any]:
         """Project only the authenticated ambient principal into ontology policy fields."""
         permission_context = ambient_permission_context()
@@ -215,6 +277,16 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             return {}
         if not isinstance(roles, (list, tuple, set, frozenset)) or not all(isinstance(role, str) for role in roles):
             return {}
+        demo_identity = self._demo_identities.get(user_id) if channel == "http" else None
+        if demo_identity is not None:
+            # Demo mode only: an authenticated HTTP session carries its host's tenant and roles,
+            # which never match the fictional seed, so a mapped user acts as its seed employee.
+            return {
+                "user_id": demo_identity["user_id"],
+                "tenant_id": self._company_config.tenant_id,
+                "roles": list(demo_identity["roles"]),
+                "channel": channel,
+            }
         return {
             "user_id": user_id,
             "tenant_id": tenant_id,
@@ -270,9 +342,15 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         selection = await self._select_operation(query, policies)
         if selection is None:
             return self._clarification(query, policies)
+        if selection.decision == "capabilities":
+            return self._capabilities(policies)
+        if selection.decision == "clarification":
+            return self._clarification(query, policies, note=selection.clarification)
         policy = policies.get(selection.operation_id or "")
-        if policy is None or not self._selection_arguments_complete(selection):
+        if policy is None:
             return self._clarification(query, policies)
+        if not self._selection_arguments_complete(selection):
+            return self._clarification(query, policies, selection=selection)
 
         pattern = self._company_tenant_context.ontology.traversal_patterns.get(policy.operation_id)
         triggers = list(getattr(pattern, "trigger_intents", []) or []) if pattern is not None else []
@@ -471,6 +549,8 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
             "operation can answer the query; a question about what a chapter covers or how to read its figures "
             "is answered by that chapter's overview operation, and splitting by currency is part of the finance "
             "summary operations.\n"
+            "Set decision to 'capabilities' only when the user asks what you can do, asks for help or just greets, "
+            "without requesting any company data.\n"
             "Fill only the arguments the chosen operation lists as required or optional and leave every other "
             "argument null (for example record_kind belongs to labor_records only). Give dates as ISO YYYY-MM-DD "
             "and always supply every required date for the operation, including for Jira operations. "
@@ -589,12 +669,91 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
                 raise ValueError("workforce source reference mismatch")
 
     @staticmethod
-    def _clarification(query: str, policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
-        """Build a bounded clarification envelope without executing a business source."""
-        candidates = [{"name": operation_id} for operation_id in sorted(policies)]
+    def _clarification(
+        query: str,
+        policies: dict[str, CompanyPolicy],
+        *,
+        selection: CompanySelection | None = None,
+        note: str | None = None,
+    ) -> ContextEnvelope:
+        """Build a bounded clarification envelope without executing a business source.
+
+        Args:
+            query: The user query that could not be resolved.
+            policies: Operations the caller is authorized for.
+            selection: An authorized operation whose arguments are incomplete or not accepted.
+            note: The selector's own reason for asking, when it returned a clarification.
+
+        Returns:
+            An ``ambiguous`` envelope naming the offered operations and, when known, the
+            closest operation with its missing and unsupported arguments.
+        """
+        clarification: dict[str, Any] = {
+            "mention": query,
+            "candidates": [{"name": operation_id} for operation_id in sorted(policies)],
+        }
+        if selection is not None and selection.operation_id in _ARGUMENT_CONTRACTS:
+            required, optional = _ARGUMENT_CONTRACTS[selection.operation_id]
+            supplied = frozenset(selection.arguments.model_dump(mode="json", exclude_none=True))
+            clarification["operation"] = selection.operation_id
+            clarification["missing"] = sorted(required - supplied)
+            clarification["unsupported"] = sorted(supplied - required - optional)
+        if note:
+            clarification["note"] = note
+        return ContextEnvelope(state="ambiguous", clarification=clarification)
+
+    @staticmethod
+    def _format_non_ok_envelope(envelope: ContextEnvelope) -> str:
+        """Render a clarification with every offered operation and what the closest one lacks.
+
+        The inherited formatter lists five candidates and no reason, which hides operations
+        and leaves the user guessing; every other state keeps the inherited rendering.
+        """
+        if envelope.state != "ambiguous":
+            return IntentRouterMixin._format_non_ok_envelope(envelope)
+        clarification = envelope.clarification or {}
+        parts = [f"Ambiguous reference '{clarification.get('mention', '')}'. No operation ran."]
+        operation = clarification.get("operation")
+        if operation:
+            parts.append(f"Closest operation: {operation} ({_OPERATION_DESCRIPTIONS[operation]}).")
+            missing = clarification.get("missing") or []
+            if missing:
+                needs = "; ".join(f"{name} ({_ARGUMENT_HINTS[name]})" for name in missing)
+                parts.append(f"It still needs: {needs}.")
+            unsupported = clarification.get("unsupported") or []
+            if unsupported:
+                parts.append(f"It does not accept: {', '.join(unsupported)}.")
+            parts.append(f'Example question for it: "{_OPERATION_EXAMPLES[operation]}"')
+        if clarification.get("note"):
+            parts.append(f"Selector note: {clarification['note']}")
+        offered = [candidate["name"] for candidate in clarification.get("candidates", [])]
+        if offered:
+            described = "; ".join(
+                f'{name} ({_OPERATION_DESCRIPTIONS.get(name, name)}; example: "{_OPERATION_EXAMPLES.get(name, "")}")'
+                for name in offered
+            )
+            parts.append(f"Operations this user may run: {described}.")
+        return " ".join(parts)
+
+    @staticmethod
+    def _capabilities(policies: dict[str, CompanyPolicy]) -> ContextEnvelope:
+        """List the caller's authorized operations without executing a business source."""
+        operations = []
+        for operation_id, policy in sorted(policies.items()):
+            required, optional = _ARGUMENT_CONTRACTS[operation_id]
+            operations.append(
+                {
+                    "chapter": policy.chapter,
+                    "operation": operation_id,
+                    "description": _OPERATION_DESCRIPTIONS[operation_id],
+                    "needs": sorted(required),
+                    "optional": sorted(optional),
+                    "example": _OPERATION_EXAMPLES[operation_id],
+                }
+            )
         return ContextEnvelope(
-            state="ambiguous",
-            clarification={"mention": query, "candidates": candidates},
+            state="ok",
+            context=EnrichedContext(source="company-capabilities", graph_context=operations),
         )
 
     @staticmethod

@@ -14,7 +14,7 @@ Usage (from the repository root, venv active)::
 
 The graph is built in a temporary directory, the agent runs in ``demo`` mode
 and no business credential is needed. The selection and synthesis calls use
-the provider named by ``--llm`` (default ``google``), whose key must already
+the provider named by ``--llm`` (default ``google:gemini-4-hydrogen``), whose key must already
 be in the environment.
 """
 
@@ -471,7 +471,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the ontology-agent test script against a real LLM.")
     parser.add_argument("--case", nargs="*", default=[], help="case ids to run (default: all)")
     parser.add_argument("--ask", action="store_true", help="also render each answer through ask()")
-    parser.add_argument("--llm", default="google", help="LLM used for selection and synthesis")
+    parser.add_argument("--llm", default="google:gemini-4-hydrogen", help="LLM used for selection and synthesis")
     args = parser.parse_args()
 
     handler = logging.StreamHandler(sys.stdout)

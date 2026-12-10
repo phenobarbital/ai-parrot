@@ -105,6 +105,7 @@ async def _configured_agent(
     monkeypatch: pytest.MonkeyPatch,
     *,
     mode: str = "demo",
+    demo_principals: dict[str, str] | None = None,
 ) -> tuple[Any, Any, _SelectionClient]:
     """Load and configure one agent with an isolated real SQLite graph."""
     module = _load_agent_module(monkeypatch)
@@ -116,6 +117,7 @@ async def _configured_agent(
         tenant_id="demo-company",
         mode=mode,
         llm="stub",
+        demo_principals=demo_principals,
     )
     agent = module.CompanyOntologyAgent(company_config=config, llm=client, injection_detection=False)
     await agent.configure()
@@ -221,6 +223,81 @@ async def test_four_chapters_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_demo_principal_maps_http_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Map an authenticated HTTP caller to the seed employee; leave every other caller untouched."""
+    from pydantic import ValidationError
+
+    from parrot.auth.permission import PermissionContext, UserSession
+
+    module, agent, _client = await _configured_agent(
+        tmp_path, monkeypatch, demo_principals={"35": "E001", "42": "user-e002"}
+    )
+    from ontology_agent_support.models import CompanyAgentConfig
+
+    current: Any = PermissionContext(
+        session=UserSession(user_id="35", tenant_id="navigator", roles=frozenset({"superuser"})),
+        channel="http",
+    )
+    monkeypatch.setattr(module, "ambient_permission_context", lambda: current)
+    assert agent._get_permission_context() == {
+        "user_id": "user-e001",
+        "tenant_id": "demo-company",
+        "roles": ["employee", "finance_reader"],
+        "channel": "http",
+    }
+
+    current = PermissionContext(session=UserSession(user_id="42", tenant_id="42", roles=frozenset()), channel="http")
+    assert agent._get_permission_context()["user_id"] == "user-e002"
+    assert agent._get_permission_context()["roles"] == ["employee", "hr_reader"]
+
+    current = PermissionContext(
+        session=UserSession(user_id="99", tenant_id="navigator", roles=frozenset()), channel="http"
+    )
+    assert agent._get_permission_context()["tenant_id"] == "navigator"
+    assert (await agent.ontology_process("finance", {}, "demo-company")).state == "denied"
+
+    current = {"user_id": "35", "tenant_id": "other", "roles": [], "channel": "test"}
+    assert agent._get_permission_context()["tenant_id"] == "other"
+    assert (await agent.ontology_process("finance", {}, "demo-company")).state == "denied"
+
+    current = None
+    assert agent._get_permission_context() == {}
+    assert (await agent.ontology_process("finance", {}, "demo-company")).state == "denied"
+    await agent.shutdown()
+
+    with pytest.raises(ValidationError, match="demo mode"):
+        CompanyAgentConfig(
+            graph_root=tmp_path / "x", tenant_id="demo-company", mode="connected", llm="stub", demo_principals="35:E001"
+        )
+    parsed = CompanyAgentConfig(
+        graph_root=tmp_path / "x",
+        tenant_id="demo-company",
+        mode="demo",
+        llm="stub",
+        demo_principals=" 35:E001 , 42:E002 ",
+    )
+    assert parsed.demo_principals == {"35": "E001", "42": "E002"}
+    for malformed in ("35", "35:", ":E001", "35:E001,35:E002"):
+        with pytest.raises(ValidationError, match="demo_principals"):
+            CompanyAgentConfig(
+                graph_root=tmp_path / "x", tenant_id="demo-company", mode="demo", llm="stub", demo_principals=malformed
+            )
+    unknown = module.CompanyOntologyAgent(
+        company_config=CompanyAgentConfig(
+            graph_root=tmp_path / "unknown",
+            tenant_id="demo-company",
+            mode="demo",
+            llm="stub",
+            demo_principals={"35": "E999"},
+        ),
+        llm=_SelectionClient(),
+        injection_detection=False,
+    )
+    with pytest.raises(ValueError, match="COMPANY_DEMO_PRINCIPALS"):
+        await unknown.configure()
+
+
+@pytest.mark.asyncio
 async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reject absent/mismatched identity and invented or incomplete selections before source execution."""
     module, agent, client = await _configured_agent(tmp_path, monkeypatch)
@@ -253,6 +330,50 @@ async def test_selection_and_identity(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     incomplete = await agent.ontology_process("monthly finance", {}, "demo-company")
     assert incomplete.state == "ambiguous"
+    assert incomplete.clarification["operation"] == "finance_monthly_summary"
+    assert incomplete.clarification["missing"] == ["end_date", "start_date"]
+    rendered = agent._format_non_ok_envelope(incomplete)
+    assert rendered.startswith("Ambiguous reference 'monthly finance'. No operation ran.")
+    assert "It still needs: end_date (the last day of the period); start_date" in rendered
+    assert "labor_records (" in rendered
+    assert 'Example question for it: "Summarize the finances of January 2026."' in rendered
+    assert 'example: "Show the contracts of E001 for 2026."' in rendered
+    assert set(module._OPERATION_EXAMPLES) == set(module._ARGUMENT_CONTRACTS) == set(module._OPERATION_DESCRIPTIONS)
+
+    current_principal = _principal("finance-user", "finance_reader", "employee")
+    client.selection = CompanySelection(
+        decision="operation",
+        operation_id="employee_profile",
+        arguments=CompanyArguments(employee_id="E001", start_date="2026-01-01", end_date="2026-12-31"),
+    )
+    period = await agent.ontology_process("employee current year E001", {}, "demo-company")
+    assert period.state == "ambiguous" and period.clarification["missing"] == []
+    assert "It does not accept: end_date, start_date." in agent._format_non_ok_envelope(period)
+
+    client.selection = CompanySelection(
+        decision="operation", operation_id="labor_records", arguments=CompanyArguments(employee_id="E001")
+    )
+    labor = agent._format_non_ok_envelope(await agent.ontology_process("E001 this year", {}, "demo-company"))
+    assert "It still needs: record_kind (one of contracts, time_entries, leave_balances, absences)." in labor
+
+    client.selection = CompanySelection(
+        decision="clarification", arguments=CompanyArguments(), clarification="Which chapter?"
+    )
+    noted = await agent.ontology_process("numbers", {}, "demo-company")
+    assert "Selector note: Which chapter?" in agent._format_non_ok_envelope(noted)
+    denied = module.ContextEnvelope(state="denied", denial_reason="nope")
+    assert agent._format_non_ok_envelope(denied) == "Access denied: nope"
+
+    client.selection = CompanySelection(decision="capabilities", arguments=CompanyArguments())
+    capabilities = await agent.ontology_process("what are you able to do?", {}, "demo-company")
+    assert capabilities.state == "ok" and capabilities.tool_result is None
+    assert capabilities.context.source == "company-capabilities"
+    listed = {item["operation"]: item for item in capabilities.context.graph_context}
+    assert {"finance_overview", "finance_monthly_summary", "finance_budget_variance"} <= set(listed)
+    assert not any(operation.startswith("jira_") for operation in listed)
+    assert listed["finance_monthly_summary"]["needs"] == ["end_date", "start_date"]
+    assert listed["finance_overview"]["example"] == "What does the finance chapter cover?"
+    assert "Source: company-capabilities" in agent._format_envelope_context(capabilities)
     assert agent._company_context.get() is None
     await agent.shutdown()
 
