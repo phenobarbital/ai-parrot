@@ -1,4 +1,4 @@
-"""FEAT-1003: intent routing on ask()/ask_stream() through _resolve_routed_context."""
+"""FEAT-1003: intent routing on ask()/ask_stream()/invoke() through _resolve_routed_context."""
 
 from __future__ import annotations
 
@@ -228,19 +228,13 @@ async def test_hook_default_is_noop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invoke_never_routes() -> None:
-    """AC7: invoke() never calls _resolve_routed_context."""
+async def test_invoke_routes() -> None:
+    """AC7 (superseded, HOTFIX-9c6ba3259c6a-2): invoke() delegates to ask() and routes once."""
     bot, _ = _bot()
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
-
-    async def invoke_client(prompt: str, **kwargs: Any) -> AIMessage:
-        return AIMessage(
-            input=prompt, output="ok", model="stub", provider="stub", usage=CompletionUsage(), turn_id=str(uuid.uuid4())
-        )
-
-    bot._llm.invoke = invoke_client
-    await bot.invoke("q", use_conversation_history=False)
-    bot._resolve_routed_context.assert_not_awaited()
+    response = await bot.invoke("q", use_conversation_history=False, use_tools=False)
+    bot._resolve_routed_context.assert_awaited_once()
+    assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
 
 
 @pytest.mark.asyncio

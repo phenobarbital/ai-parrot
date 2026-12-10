@@ -58,7 +58,8 @@ class FakeBase:
         yield await self._run()
 
     async def invoke(self, question, **kwargs):
-        return await self._run()
+        # Mirrors BaseBot.invoke: invoke() delegates to ask() (HOTFIX-9c6ba3259c6a-2).
+        return await self.ask(question, **kwargs)
 
 
 class Bot(GlossaryMixin, FakeBase):
@@ -111,6 +112,23 @@ async def test_block_reset_when_base_raises(agents, method):
     with pytest.raises(RuntimeError):
         await _call(bot, method, "la sabana")
     assert "<glossary>" in bot.prompts[-1]
+    assert _glossary_block.get() is None
+
+
+async def test_invoke_enters_glossary_once(agents, monkeypatch):
+    """AC-9 (HOTFIX-9c6ba3259c6a-2): one _enter_glossary per invoke() call."""
+    bot = Bot(agents)
+    entries = []
+    real_enter = bot._enter_glossary
+
+    async def counting(question, ctx, tenant):
+        entries.append(question)
+        return await real_enter(question, ctx, tenant)
+
+    monkeypatch.setattr(bot, "_enter_glossary", counting)
+    prompt = await bot.invoke("send la sabana")
+    assert entries == ["send la sabana"]
+    assert "Sábana (agent)." in prompt
     assert _glossary_block.get() is None
 
 

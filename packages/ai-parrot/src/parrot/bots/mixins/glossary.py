@@ -329,26 +329,6 @@ class GlossaryMixin:
             if close is not None:
                 await close()
 
-    async def invoke(self, question: str, *args: Any, **kwargs: Any) -> Any:
-        """Run the base ``invoke`` with the glossary block bound.
-
-        Args:
-            question: The user's question.
-            *args: Positional arguments of the base method.
-            **kwargs: Keyword arguments of the base method.
-
-        Returns:
-            The base method's response.
-        """
-        tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
-        token = None
-        try:
-            token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
-            return await super().invoke(question, *args, **kwargs)  # type: ignore[misc]
-        finally:
-            self._exit_glossary(token)
-            self._unbind_glossary_tenant(tenant_token)
-
     async def create_system_prompt(self, *args: Any, **kwargs: Any) -> Union[str, List]:
         """Append the bound glossary block to the rendered system prompt.
 

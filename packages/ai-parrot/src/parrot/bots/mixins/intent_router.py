@@ -414,7 +414,7 @@ class IntentRouterMixin:
         return await super().conversation(prompt, **kwargs)  # type: ignore[misc]
 
     async def _resolve_routed_context(self, question: str) -> Optional[RoutedContext]:
-        """Route one ask()/ask_stream() turn (FEAT-1003).
+        """Route one ask()/ask_stream()/invoke() turn (FEAT-1003).
 
         Inactive (``_router_active`` False) → chains ``super()`` (``None`` from ``AbstractBot``).
         Active → exactly one ``self._route(question)``. A HITL decision becomes a ``direct_reply``
