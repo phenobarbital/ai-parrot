@@ -258,6 +258,145 @@ class ToolCallSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ToolGrant(BaseModel):
+    """One tool an operation grants, with its declarative guards.
+
+    Args:
+        toolkit: Name of a toolkit factory registered on the agent.
+        method: Toolkit method name (matched on the tool's ``_method_name``).
+        allowed_from: Argument name -> key of ``GraphPolicy.scope`` whose values bound it.
+        principal_argument: Argument that must equal the caller's entity key (self-service).
+        max_rows_argument: Argument bounded by ``GraphPolicy.max_rows``.
+        guards: Named guards registered by the agent, run after the declarative ones.
+
+    Raises:
+        ValueError: When one argument appears in more than one of ``allowed_from``,
+            ``principal_argument`` and ``max_rows_argument``.
+    """
+
+    toolkit: str
+    method: str
+    allowed_from: dict[str, str] = Field(default_factory=dict)
+    principal_argument: str | None = None
+    max_rows_argument: str | None = None
+    guards: list[str] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _one_guard_per_argument(self) -> "ToolGrant":
+        """Reject an argument governed by two declarative guards.
+
+        Returns:
+            Self after validation.
+
+        Raises:
+            ValueError: When the same argument name appears in more than one
+                of ``allowed_from``, ``principal_argument`` and
+                ``max_rows_argument``.
+        """
+        guarded: dict[str, str] = {}
+        for argument in self.allowed_from:
+            guarded[argument] = "allowed_from"
+        for kind, argument in (
+            ("principal_argument", self.principal_argument),
+            ("max_rows_argument", self.max_rows_argument),
+        ):
+            if argument is None:
+                continue
+            if argument in guarded:
+                raise ValueError(
+                    f"Argument '{argument}' is governed by more than one declarative guard "
+                    f"('{guarded[argument]}' and '{kind}'); each argument may have only one."
+                )
+            guarded[argument] = kind
+        return self
+
+
+class OperationDef(BaseModel):
+    """Contract of one governed operation (YAML ``operations.<id>``).
+
+    Args:
+        group: Operation group id; must be a key of ``GovernanceDef.groups``.
+        description: Human-readable description of the operation.
+        skill: Optional skill name loaded for this operation.
+        tools: Tool grants of this operation; empty means a knowledge-only
+            operation.
+
+    Raises:
+        ValueError: On a duplicate ``(toolkit, method)`` pair in ``tools``.
+    """
+
+    group: str
+    description: str
+    skill: str | None = None
+    tools: list[ToolGrant] = Field(default_factory=list)  # empty = knowledge-only operation
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _unique_grants(self) -> "OperationDef":
+        """Reject the same toolkit method granted twice by one operation.
+
+        Returns:
+            Self after validation.
+
+        Raises:
+            ValueError: On a repeated ``(toolkit, method)`` pair in ``tools``.
+        """
+        seen: set[tuple[str, str]] = set()
+        for grant in self.tools:
+            pair = (grant.toolkit, grant.method)
+            if pair in seen:
+                raise ValueError(
+                    f"Duplicate tool grant '{grant.toolkit}.{grant.method}' in one operation; "
+                    "each (toolkit, method) pair may be granted only once."
+                )
+            seen.add(pair)
+        return self
+
+
+class PrincipalDef(BaseModel):
+    """Which entity represents the authenticated caller and how to find it.
+
+    Args:
+        entity: Name of the ontology entity representing the caller.
+        user_field: Property of that entity holding the authenticated user id.
+        display_fields: Properties loaded into ``Principal.record`` for display.
+    """
+
+    entity: str
+    user_field: str = "user_id"
+    display_fields: list[str] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GovernanceDef(BaseModel):
+    """Entities for policies, knowledge and optional group titles, plus operation groups.
+
+    ``group_entity=None`` means titles fall back to the YAML group id. When set, its entity's
+    ``key_field`` stores that id and ``group_title_field`` names the declared title property.
+
+    Args:
+        policy_entity: Entity whose documents hold the operation policies.
+        knowledge_entity: Entity whose documents hold the knowledge items.
+        group_entity: Optional entity whose documents hold group titles.
+        group_title_field: Declared title property of ``group_entity``.
+        principal: Which entity represents the authenticated caller.
+        groups: Operation group id -> description.
+    """
+
+    policy_entity: str
+    knowledge_entity: str
+    group_entity: str | None = None
+    group_title_field: str = "title"
+    principal: PrincipalDef | None = None
+    groups: dict[str, str] = Field(default_factory=dict)  # group id -> description
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class TraversalPattern(BaseModel):
     """Predefined graph traversal pattern for a known query type.
 
@@ -434,6 +573,10 @@ class OntologyDefinition(BaseModel):
         traversal_patterns: Traversal pattern definitions keyed by name.
         search_views: Declarative ArangoSearch view definitions keyed by
             view name (FEAT-449 R15).
+        operations: Governed operation contracts keyed by operation id
+            (FEAT-1007 M1).
+        governance: Governance section — policy/knowledge/group entities,
+            principal and operation groups (FEAT-1007 M1).
     """
 
     name: str
@@ -444,6 +587,8 @@ class OntologyDefinition(BaseModel):
     relations: dict[str, RelationDef] = Field(default_factory=dict)
     traversal_patterns: dict[str, TraversalPattern] = Field(default_factory=dict)
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    operations: dict[str, OperationDef] = Field(default_factory=dict)
+    governance: GovernanceDef | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -467,6 +612,11 @@ class MergedOntology(BaseModel):
             keyed by view name (FEAT-449 R15). Union-by-name across
             layers — a later layer's same-named view replaces an
             earlier one wholesale.
+        operations: All governed operation contracts, keyed by operation id
+            (FEAT-1007 M1). A later layer's same-named operation replaces
+            an earlier one wholesale.
+        governance: Governance section of the last layer that declared one
+            (FEAT-1007 M1); ``None`` when no layer declared governance.
         layers: List of YAML file paths that were merged.
         merge_timestamp: When the merge was performed.
     """
@@ -477,6 +627,8 @@ class MergedOntology(BaseModel):
     relations: dict[str, RelationDef]
     traversal_patterns: dict[str, TraversalPattern]
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    operations: dict[str, OperationDef] = Field(default_factory=dict)
+    governance: GovernanceDef | None = None
     layers: list[str]
     merge_timestamp: datetime
 
