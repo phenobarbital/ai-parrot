@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-10T01:30:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-10T00:15:44+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -77,7 +77,7 @@
       "feature_id": "FEAT-1006",
       "feature": "tools-employee-toolkit-tech-debt",
       "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -88,8 +88,9 @@
       "parallelism_notes": "Documents _visibility_predicate from TASK-6314 and _traversal_result's message from TASK-6315 in wiki/tools/user-employee-toolkits.md.",
       "assigned_to": null,
       "started_at": "2026-12-10T00:04:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6316-docs-employee-traversal-visibility.md"
+      "completed_at": "2026-12-10T00:15:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6316-docs-employee-traversal-visibility.md",
+      "verification": "verified"
     }
   ]
 }
