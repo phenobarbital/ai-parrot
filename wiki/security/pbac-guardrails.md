@@ -146,7 +146,7 @@ policy and keys are logged at INFO).
 | Key | Condition value | Satisfied when (context value = `getattr(eval_ctx, key, None)`) |
 |---|---|---|
 | `mfa` | truthy | context value `is True` |
-| `mfa` | falsy (`false`, `0`, `null`, ``) | always: no requirement |
+| `mfa` | falsy (`false`, `0`, `null`, `""`) | always: no requirement |
 | `auth_method` | `str` | context value `==` condition |
 | `auth_method` | non-empty `list`/`tuple`/`set`/`frozenset` | context value `in` condition |
 | `auth_method` | `None` or empty collection | always |
@@ -156,6 +156,7 @@ policy and keys are logged at INFO).
 | `amr` | `None` or empty collection | always |
 | `amr` | any other type | never |
 
+A missing context value (`None`) never satisfies a requirement.
 Context values are read as attributes (`eval_ctx.mfa`); `eval_ctx["mfa"]` is always `False` on
 navigator-auth's `EvalContext`. Explicit identities carry no assurance and never satisfy one.
 
@@ -180,11 +181,9 @@ navigator-auth's `EvalContext`. Explicit identities carry no assurance and never
 - The other `check_access` callers (agent guard, resolver, data-plane/dataset guards, server
   handlers) keep navigator-auth's roles-cache and assurance gaps; the root fix belongs in
   navigator-auth.
-  lower-priority policy (only navigator-auth's engine could re-evaluate without it).
-- Context conditions other than `mfa`/`amr`/`auth_method` are still not enforced.
-- The other `check_access` callers (agent guard, resolver, data-plane/dataset guards, server
-  handlers) keep navigator-auth's roles-cache and assurance gaps; the root fix belongs in
-  navigator-auth.
+
+### AgentTalk hook
+
 AgentTalk has one overridable coroutine feeding the request-scoped `session()` call:
 
 ```python
