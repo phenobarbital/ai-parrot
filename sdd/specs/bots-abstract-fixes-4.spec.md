@@ -179,6 +179,17 @@ A missing context value (`None`) never satisfies a requirement. This is delibera
 navigator-auth's Python `ResourcePolicy.evaluate_conditions`, which skips a key whose context value
 is `None`. The comparison rules otherwise follow it: equality for a scalar, membership for a list.
 
+**Amendment (TASK-6317, issue:c7ef827ec5ab, issue:5034f4ec9cea).** The context value is
+`getattr(eval_ctx, key, None)` with two corrections for navigator-auth 0.29.0's `EvalContext`:
+
+- `amr`: the context has no `amr` attribute, so a `None` attribute falls back to the `amr` entry of
+  `eval_ctx.userinfo` (a mapping or an attribute object). An attribute that is set wins.
+- `mfa`: the context stores `bool(userinfo["mfa"])`. When the attribute is `True` and the userinfo
+  carries an `mfa` entry, that raw entry is the context value, so only a literal `True` satisfies
+  the condition. The userinfo never grants what the attribute does not.
+
+`auth_method` gets no fallback: navigator-auth copies it onto the context unchanged.
+
 ### New Public Interfaces
 
 ```python
@@ -391,7 +402,10 @@ policies:
       condition (rules in §2 Data Models) becomes `web.HTTPUnauthorized` on both branches. The reason
       is `Access denied to agent '<name>'`, and the policy and keys are logged at INFO only.
 - [ ] AC5: The context value is read with `getattr(eval_ctx, key, None)`. A real `EvalContext` whose
-      userinfo has `mfa: True` satisfies `mfa: true`.
+      userinfo has `mfa: True` satisfies `mfa: true`. Amended by TASK-6317: a real `EvalContext`
+      whose userinfo has an `amr` collection sharing a method with the condition satisfies `amr`,
+      and a userinfo `mfa` that is not the boolean `True` (`"false"`, `"true"`, `1`) does not
+      satisfy `mfa: true` (§2 Data Models, Amendment).
 - [ ] AC6: Policies without assurance conditions, deny decisions, default-effect decisions
       (`matched_policy` empty) and non-assurance context conditions behave exactly as before.
 - [ ] AC7: An exception from either helper follows the branch's existing error path: HTTP warns and
@@ -754,3 +768,4 @@ because its task was filed.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-10 | Claude (`/sdd-fix fixgroup:3a504679ad30`) | Initial spec from ledger group (issue:589d68ffdf5c, issue:e4a30c5d889b) |
+| 0.2 | 2026-12-10 | Claude (`/sdd-fix issue:c7ef827ec5ab`) | TASK-6317: `amr` read from the session userinfo, raw `mfa` check, `# shortcut:` markers (issue:c7ef827ec5ab, issue:5034f4ec9cea, issue:502979e1efe0) |
