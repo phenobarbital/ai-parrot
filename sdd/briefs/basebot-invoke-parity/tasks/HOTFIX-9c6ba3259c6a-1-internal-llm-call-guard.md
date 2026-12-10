@@ -155,4 +155,12 @@ do not import them from the other test module):
 
 ## Completion Note
 
-_(filled in on close)_
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 278s · Tokens: 3109248 in / 11792 out
+
+Implemented as specified in commit `1108ee9f12` (merged as `dde632cb14`). Reviewed with no corrections needed.
+
+Validation:
+- Task tier (engine-run, on the attempt worktree): 58 passed.
+- Merge tier (engine-run): `timed_out` — the core batch exceeded the runner cap, so it is not a green receipt.
+  The same selection was then run by hand with and without this task's source change: no new failures
+  (core 64 failed + 14 errors on both sides, integrations 12 + 3, server 16, tools 2, root 5).

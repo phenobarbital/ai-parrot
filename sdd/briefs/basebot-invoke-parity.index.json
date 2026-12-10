@@ -21,7 +21,7 @@
       "feature_id": "BRIEF-9c6ba3259c6a",
       "feature": "basebot-invoke-parity",
       "spec": "sdd/briefs/basebot-invoke-parity.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -29,7 +29,7 @@
       "parallelism_notes": "bots/internal_call.py (new) + base.py ask/ask_stream + intent_router.py + abstract.py; task 2 edits the same files",
       "assigned_to": null,
       "started_at": "2026-12-10T14:30:54+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-10T15:12:02+00:00",
       "file": "sdd/briefs/basebot-invoke-parity/tasks/HOTFIX-9c6ba3259c6a-1-internal-llm-call-guard.md"
     },
     {
