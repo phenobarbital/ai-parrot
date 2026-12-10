@@ -148,7 +148,12 @@ class CompanyOntologyAgent(IntentRouterMixin, OntologyRAGMixin, BasicAgent):
         )
         tenant_context = manager.resolve(self._company_config.tenant_id)
         graph_store = create_ontology_graph_store("sqlite", root=self._company_config.graph_root)
-        await bootstrap_company_graph(graph_store, tenant_context, _ASSETS_DIR)
+        await bootstrap_company_graph(
+            graph_store,
+            tenant_context,
+            _ASSETS_DIR,
+            recreate_stale=self._company_config.mode == "demo",
+        )
 
         skill_registry = SkillFileRegistry(_ASSETS_DIR / "skills")
         await skill_registry.load()
