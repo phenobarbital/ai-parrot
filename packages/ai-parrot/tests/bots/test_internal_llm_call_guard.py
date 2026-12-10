@@ -170,6 +170,17 @@ async def test_ask_inside_guard_ignores_agent_default_output_mode() -> None:
 
 
 @pytest.mark.asyncio
+async def test_internal_call_keeps_the_outer_trace_context() -> None:
+    """A nested internal invoke() leaves the outer turn's trace context in place."""
+    bot, _ = _bot()
+    outer = object()
+    bot._current_trace_context = outer
+    with internal_llm_call():
+        await bot.invoke("q", **_KWARGS)
+    assert bot._current_trace_context is outer
+
+
+@pytest.mark.asyncio
 async def test_ask_outside_guard_still_routes() -> None:
     """AC-5: outside the guard ask() awaits _resolve_routed_context once."""
     bot, client = _bot()

@@ -1576,8 +1576,10 @@ class BaseBot(AbstractBot):
                 return _hitl_reply
 
             # FEAT-176: publish the trace context resolved above and emit
-            # BeforeInvokeEvent.
-            self._current_trace_context = _trace_ctx
+            # BeforeInvokeEvent. An internal LLM call runs inside an outer
+            # turn and must leave that turn's trace context in place.
+            if not in_internal_llm_call():
+                self._current_trace_context = _trace_ctx
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx,
@@ -2279,7 +2281,8 @@ class BaseBot(AbstractBot):
             exit_active_skill_scope(_skill_scope)
             self._exit_task_turn(_task_turn)
             self.status = AgentStatus.IDLE
-            self._current_trace_context = None
+            if not in_internal_llm_call():
+                self._current_trace_context = None
             if _memkey_token is not None:
                 current_memory_key_id.reset(_memkey_token)
             if _session_token is not None:
