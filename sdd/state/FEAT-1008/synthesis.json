@@ -508,7 +508,8 @@
     "SurrealDB, as FEAT-824 decided",
     "PostgreSQL; FEAT-824 D-P3 is superseded"
    ],
-   "ask_user": true
+   "ask_user": true,
+   "user_answer": "SQLite for now: the simplest of PostgreSQL and SQLite, since no SurrealDB spec exists yet."
   }
  ],
  "recommended_next_command": {

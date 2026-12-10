@@ -15,7 +15,7 @@
  },
  "mode": "enrichment",
  "detected_mode": "enrichment",
- "phase": "proposal_drafted",
+ "phase": "committed",
  "phases": {
   "source": {
    "status": "completed"
@@ -73,7 +73,7 @@
   "qa": {
    "status": "completed",
    "questions_total": 5,
-   "questions_answered": 4
+   "questions_answered": 5
   },
   "output": {
    "status": "completed",
@@ -96,6 +96,6 @@
  },
  "resume_hint": {
   "next_phase": "committed",
-  "next_action": "user settles U5, then amend sdd/specs/ontology-knowledge-planes.spec.md"
+  "next_action": "amend sdd/specs/ontology-knowledge-planes.spec.md with A1-A12"
  }
 }

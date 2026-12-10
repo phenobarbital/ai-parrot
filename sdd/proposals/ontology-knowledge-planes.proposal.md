@@ -4,7 +4,7 @@ title: Reuse research for ontology knowledge planes — what the codebase alread
 slug: ontology-knowledge-planes
 type: feature
 mode: enrichment
-status: discussion
+status: review
 source:
   kind: file
   jira_key: null
@@ -161,8 +161,8 @@ Total: about 640 new lines (was about 625).
 - **A11.** A tenant plane may shadow a base policy (user decision, U1). The fail-closed rule stays.
   A per-policy lock on the model of `global_only` in skills is recommended, not decided.
 - **A12.** Nothing targets ArangoDB (user decision, U4): `PlaneDef` carries no ArangoDB-specific
-  field or wording, every test runs on `sqlite`, and the server-side graph backend is a dependency on
-  the ArangoDB retirement programme.
+  field or wording, and graph planes are built and tested on `sqlite` (user decision, U5). A server-side
+  graph backend is not part of this spec.
 
 ### What's Untouched (Non-Goals)
 
@@ -211,12 +211,13 @@ Total: about 640 new lines (was about 625).
 - [x] U2 — Typed property or free field for the page reference? **Typed property.**
 - [x] U3 — Schema and procedure planes in scope? **Yes, M4 grows.**
 - [x] U4 — Is a non-ArangoDB graph backend needed? **Yes; nothing may remain against ArangoDB.**
+- [x] U5 — Which backend for graph planes now? **SQLite.** No spec exists yet for the SurrealDB store of
+  FEAT-824 D-P3, so the user chose the simplest of PostgreSQL and SQLite for now. `SQLiteOntologyGraphStore`
+  is already registered (F002); a PostgreSQL graph store would be a new backend. FEAT-824 D-P3 is not
+  reopened: FEAT-1008 stays backend-neutral and a later server-side store plugs in through the registry.
 
 ### Unresolved (defer to spec / implementation)
 
-- [ ] U5 — The user asked for a Postgres graph plane. FEAT-824 D-P3 (2026-11-06) sends the instance
-  graph to SurrealDB and lists PostgreSQL edge tables as a rejected alternative. Which holds? FEAT-1008
-  is backend-neutral either way, but its integration tests and documentation name a backend.
 - [ ] How the procedure plane is opened without a repository: `ProcedurePlane` was located, not read.
 - [ ] `get_page` key parity across the six wiki stores that were not read.
 - [ ] Who publishes to `ontology:invalidate:<tenant>` and where the subscriber is started.
@@ -225,11 +226,10 @@ Total: about 640 new lines (was about 625).
 
 ## 6. Recommended Next Step
 
-Amend `sdd/specs/ontology-knowledge-planes.spec.md` with A1–A12, after U5 is settled.
+Amend `sdd/specs/ontology-knowledge-planes.spec.md` with A1–A12.
 
 ### Alternatives
 
-- Settle U5 inside FEAT-824 first, if the answer changes that programme.
 - Read `ProcedurePlane` before amending M4, to size its reader.
 
 ---
