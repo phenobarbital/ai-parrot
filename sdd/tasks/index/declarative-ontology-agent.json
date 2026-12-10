@@ -1,0 +1,349 @@
+{
+  "feature": "declarative-ontology-agent",
+  "feature_id": "FEAT-1007",
+  "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-10T23:34:50+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/ontology/test_operation_schema.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_principal.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_policy_catalog.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_guarded_tools.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_governed_context.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_graph_seed.py",
+          "packages/ai-parrot/tests/bots/test_ontology_turn_tools.py",
+          "packages/ai-parrot/tests/bots/test_ontology_agent.py",
+          "packages/ai-parrot/tests/bots/test_ontology_company_agent.py",
+          "packages/ai-parrot/tests/bots/test_intent_router_ask_routing.py",
+          "packages/ai-parrot/tests/bots/test_intent_router.py",
+          "packages/ai-parrot/tests/knowledge/test_ontology_mixin.py",
+          "packages/ai-parrot/tests/knowledge/test_ontology_merger.py",
+          "packages/ai-parrot/tests/knowledge/test_ontology_schema.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_sqlite_ontology_integration.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:45f87c02a54607751eb609f6a29404c6e5dca4b43ae0df77ef6c252f7600df01"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6319",
+      "slug": "operation-schema-and-merger",
+      "title": "Operation schema — ToolGrant / OperationDef / GovernanceDef and merger support",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: first task; creates ToolGrant/OperationDef/GovernanceDef/PrincipalDef in schema.py and merger support",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6319-operation-schema-and-merger.md"
+    },
+    {
+      "id": "TASK-6320",
+      "slug": "principal-resolution",
+      "title": "Principal — authenticated projection and graph-bound PrincipalResolver",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6319"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports GovernanceDef/PrincipalDef from TASK-6319 (knowledge/ontology/schema.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6320-principal-resolution.md"
+    },
+    {
+      "id": "TASK-6321",
+      "slug": "policy-catalog",
+      "title": "Policy catalog — GraphPolicy and PolicyCatalog",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6320"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports Principal from TASK-6320 (knowledge/ontology/principal.py); reads OperationDef/GovernanceDef from TASK-6319 transitively",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6321-policy-catalog.md"
+    },
+    {
+      "id": "TASK-6322",
+      "slug": "guarded-tool-and-bundle",
+      "title": "Guarded tools I — PolicyGuardedTool and OntologyToolBundle",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: PolicyGuardedTool/OntologyToolBundle only use core tools/ (abstract.py, toolkit.py, manager.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6322-guarded-tool-and-bundle.md"
+    },
+    {
+      "id": "TASK-6323",
+      "slug": "ontology-tool-builder",
+      "title": "Guarded tools II — OntologyToolBuilder, factories and declarative guards",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6321",
+        "TASK-6322"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports PolicyCatalog/GraphPolicy from TASK-6321 (policy.py); appends to guarded_tools.py and test_guarded_tools.py created by TASK-6322",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6323-ontology-tool-builder.md"
+    },
+    {
+      "id": "TASK-6324",
+      "slug": "ontology-turn-scope-mixin",
+      "title": "Turn scope — OntologyTurnToolsMixin",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6320",
+        "TASK-6322"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports Principal from TASK-6320 (principal.py) and OntologyToolBundle from TASK-6322 (guarded_tools.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6324-ontology-turn-scope-mixin.md"
+    },
+    {
+      "id": "TASK-6325",
+      "slug": "governed-context",
+      "title": "Governed context — build_governed_context",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6321",
+        "TASK-6322"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports GraphPolicy from TASK-6321 (policy.py) and OntologyToolBundle from TASK-6322 (guarded_tools.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6325-governed-context.md"
+    },
+    {
+      "id": "TASK-6326",
+      "slug": "graph-seed-loader",
+      "title": "Graph seed loader — GraphSeedLoader and StaleSeedError",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6321"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports GraphPolicy from TASK-6321 (policy.py) to validate seed policies",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6326-graph-seed-loader.md"
+    },
+    {
+      "id": "TASK-6327",
+      "slug": "router-classification-hook",
+      "title": "Router — protected classification hook `_invoke_router_llm`",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: one protected hook in bots/mixins/intent_router.py plus a test in test_intent_router_ask_routing.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6327-router-classification-hook.md"
+    },
+    {
+      "id": "TASK-6328",
+      "slug": "ontology-agent-configure-and-routing",
+      "title": "OntologyAgent I — construction, configure, routing and identity",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6323",
+        "TASK-6324",
+        "TASK-6326",
+        "TASK-6327"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports OntologyToolBuilder/ToolkitFactory/GuardFactory from TASK-6323, OntologyTurnToolsMixin from TASK-6324, GraphSeedLoader from TASK-6326; overrides _invoke_router_llm from TASK-6327",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6328-ontology-agent-configure-and-routing.md"
+    },
+    {
+      "id": "TASK-6329",
+      "slug": "ontology-agent-governed-turn",
+      "title": "OntologyAgent II — governed turn (ontology_process, graph boundary, invoke hook)",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6328",
+        "TASK-6325"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies bots/ontology.py and test_ontology_agent.py created by TASK-6328; imports build_governed_context from TASK-6325 (governed.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6329-ontology-agent-governed-turn.md"
+    },
+    {
+      "id": "TASK-6330",
+      "slug": "ontology-agent-end-to-end-sqlite",
+      "title": "End-to-end — governed OntologyAgent on SQLite",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6329"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies test_ontology_agent.py after TASK-6329 and exercises its ontology_process/_invoke_in_turn end to end",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6330-ontology-agent-end-to-end-sqlite.md"
+    },
+    {
+      "id": "TASK-6331",
+      "slug": "company-toolkit-and-guard-factories",
+      "title": "Example — company toolkit factories and named guards",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6323"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports ToolBuildRequest/ToolkitFactory/GuardFactory/SourceUnavailable from TASK-6323 (guarded_tools.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6331-company-toolkit-and-guard-factories.md"
+    },
+    {
+      "id": "TASK-6332",
+      "slug": "company-example-migration",
+      "title": "Example — migrate the company agent onto OntologyAgent",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "XL",
+      "depends_on": [
+        "TASK-6329",
+        "TASK-6331"
+      ],
+      "parallel": true,
+      "parallelism_notes": "subclasses the complete OntologyAgent from TASK-6329 (bots/ontology.py); modifies tools.py and test_ontology_company_agent.py after TASK-6331",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6332-company-example-migration.md"
+    },
+    {
+      "id": "TASK-6333",
+      "slug": "documentation-governed-ontology",
+      "title": "Documentation — ontology-governed-operations.md and ontology-agent.md",
+      "feature_id": "FEAT-1007",
+      "feature": "declarative-ontology-agent",
+      "spec": "sdd/specs/declarative-ontology-agent.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6332"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents the migrated example and every module of the feature; last after TASK-6332 (all symbols exist)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6333-documentation-governed-ontology.md"
+    }
+  ]
+}
