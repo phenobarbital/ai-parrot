@@ -376,7 +376,11 @@ describe('host sources (FEAT-972)', () => {
     '../../ai-parrot/src/parrot/outputs/a2ui/linked/contract/fixtures/envelopes/linked_host_endpoint.json',
   );
   const HOSTS = {
-    reportbuilder: { baseUrl: 'https://rb.example/api', headers: () => ({ Authorization: 'Bearer h' }) },
+    reportbuilder: {
+      baseUrl: 'https://rb.example/api',
+      headers: () => ({ Authorization: 'Bearer h' }),
+      allowedPrefixes: ['/reports'],
+    },
   };
 
   /** The shared fixture with three tables, one per source, so every key's rows are visible text. */

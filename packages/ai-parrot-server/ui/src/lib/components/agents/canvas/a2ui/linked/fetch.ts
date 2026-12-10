@@ -126,9 +126,24 @@ export class HostEndpointRejected extends Error {
 }
 
 /**
+ * True when `value` is a usable host allow-list (FEAT-1004): a non-empty array whose every entry passes
+ * `isSafeHostEndpoint`. Anything else — undefined, a string, `[]`, `['/']`, `['reports']`, `['/a/../b']` — is false,
+ * so a host without a usable list is never fetched (fail-closed).
+ */
+export function isHostAllowList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => isSafeHostEndpoint(entry));
+}
+
+/** True when `endpoint` equals one of `prefixes` or continues it at a segment boundary (`prefix + '/'`). */
+function endpointAllowed(endpoint: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => endpoint === prefix || endpoint.startsWith(`${prefix}/`));
+}
+
+/**
  * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
  * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
- * allow-list, the URL is built with the URL parser, and its origin and exact pathname must equal base + endpoint.
+ * allow-list, the host's `allowedPrefixes` must be usable and admit it (FEAT-1004), the URL is built with the
+ * URL parser, and its origin and exact pathname must equal base + endpoint.
  * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
  */
 /** A HeadersInit as a plain record: a `Headers` instance or a pairs array would otherwise spread as `{}`
@@ -148,9 +163,12 @@ function headerRecord(init: HeadersInit): Record<string, string> {
 export async function fetchHostSource(
   src: HostDataSource,
   params: Record<string, unknown>,
-  opts: { baseUrl: string; headers: () => HeadersInit; refresh?: boolean },
+  opts: { baseUrl: string; headers: () => HeadersInit; allowedPrefixes: readonly string[]; refresh?: boolean },
 ): Promise<Row[]> {
   if (!isSafeHostEndpoint(src.endpoint)) throw new HostEndpointRejected(src.endpoint);
+  if (!isHostAllowList(opts.allowedPrefixes) || !endpointAllowed(src.endpoint, opts.allowedPrefixes)) {
+    throw new HostEndpointRejected(src.endpoint);
+  }
   let base: URL;
   let url: URL;
   const expected = (basePath: string) => basePath.replace(/\/$/, '') + src.endpoint;
