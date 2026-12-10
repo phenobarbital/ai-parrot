@@ -201,4 +201,23 @@ In `test_glossary_mixin.py`: add or adapt one test asserting `_enter_glossary` i
 
 ## Completion Note
 
-_(filled in on close)_
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 661s · Tokens: 7818265 in / 25597 out
+
+Implemented in commit `52f34ebfe0`. Status **done-with-issues**.
+
+**Issue — `VoiceBot.invoke()` is broken** (`issue:a964c443709e`, major): `VoiceBot.ask` is an async generator and
+`VoiceBot` inherits `BaseBot.invoke`, which now awaits `self.ask`, so the call raises `TypeError`. Not fixed here:
+`bots/voice.py` is outside this task, and the Implementation Notes say to record an incompatible override.
+
+Changed assertions, each caused by the delegation:
+- `test_intent_router_ask_routing.py`: `test_invoke_never_routes` → `test_invoke_routes` (FEAT-1003 AC7 superseded).
+- `test_finalize_persist_turn.py`: `invoke` no longer renders the `get_response` markdown wrapper (three tests now
+  assert it only for `conversation`; with structured output `response.response` is `None`), and the output
+  guardrails run once instead of twice.
+- `test_glossary_mixin.py`: the fake base's `invoke` delegates to `ask`; added `test_invoke_enters_glossary_once`.
+- `test_guardrails_input_migration.py`: a blocked input now returns `ask()`'s refusal text.
+
+Validation:
+- Task tier (engine-run, on the attempt worktree): 197 passed.
+- The merge-tier selection from task 1 (the engine run times out on it) was run by hand with and without this
+  task's source change: no new failures.

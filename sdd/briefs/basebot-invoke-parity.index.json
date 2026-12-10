@@ -39,7 +39,7 @@
       "feature_id": "BRIEF-9c6ba3259c6a",
       "feature": "basebot-invoke-parity",
       "spec": "sdd/briefs/basebot-invoke-parity.brief.md",
-      "status": "in-progress",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -49,7 +49,7 @@
       "parallelism_notes": "base.py invoke body + abstract.py + glossary.py + tests; needs the guard from task 1",
       "assigned_to": null,
       "started_at": "2026-12-10T14:30:54+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-10T15:41:48+00:00",
       "file": "sdd/briefs/basebot-invoke-parity/tasks/HOTFIX-9c6ba3259c6a-2-invoke-delegates-to-ask.md"
     }
   ]
