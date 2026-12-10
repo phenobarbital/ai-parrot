@@ -139,13 +139,6 @@ function endpointAllowed(endpoint: string, prefixes: readonly string[]): boolean
   return prefixes.some((prefix) => endpoint === prefix || endpoint.startsWith(`${prefix}/`));
 }
 
-/**
- * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
- * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
- * allow-list, the host's `allowedPrefixes` must be usable and admit it (FEAT-1004), the URL is built with the
- * URL parser, and its origin and exact pathname must equal base + endpoint.
- * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
- */
 /** A HeadersInit as a plain record: a `Headers` instance or a pairs array would otherwise spread as `{}`
  * (the request would silently go out unauthenticated). Plain objects keep their key casing. */
 function headerRecord(init: HeadersInit): Record<string, string> {
@@ -160,6 +153,14 @@ function headerRecord(init: HeadersInit): Record<string, string> {
   return init as Record<string, string>;
 }
 
+/**
+ * Fetch one host-served source (FEAT-972): POST `{params}` to the configured host base URL + `src.endpoint`.
+ * The descriptor is untrusted, so — in this order and BEFORE `headers()` is called — the endpoint must pass the
+ * allow-list, the host's `allowedPrefixes` must be usable and admit it (FEAT-1004), the URL is built with the
+ * URL parser, and its origin and exact pathname must equal base + endpoint.
+ * The request never follows a redirect and a response from another origin is not read. 404 is "unavailable".
+ * At most `DEFAULT_MAX_FETCH_ROWS` rows are returned (the first ones), with a warning beyond that.
+ */
 export async function fetchHostSource(
   src: HostDataSource,
   params: Record<string, unknown>,

@@ -91,7 +91,7 @@ whose host is not configured keeps its snapshot and is never fetched.
 
 **Upgrade note for FEAT-972 embedders:** `allowedPrefixes` is now required. A TypeScript compile error flags it, and JavaScript callers fall back to snapshots until they add it.
 
-**Replacing the `hosts` prop recreates the lane**, refetching every source; in-place mutation is not observed. Pass a stable object.
+**Replacing the `hosts` prop recreates the lane**, refetching every source; in-place mutation is not observed. Pass a stable object. Host-fed rows return to the saved snapshot until the new lane fetches them, so removing a host never leaves its data on screen.
 
 **`endpoint` is a path, never an address.** It must match
 `^(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}){1,32}$` — an allow-list identical in Python (`HostDataSource`) and

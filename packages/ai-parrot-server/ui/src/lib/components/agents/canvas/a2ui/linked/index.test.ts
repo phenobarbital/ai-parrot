@@ -585,6 +585,26 @@ describe('host sources (FEAT-972)', () => {
     linkedLane.stop();
   });
 
+  it('a host config that is a class instance keeps its getter and prototype method', async () => {
+    class Host {
+      readonly allowedPrefixes = ['/reports'];
+      get baseUrl() {
+        return 'https://host.example/api';
+      }
+      headers() {
+        return { Authorization: 'Bearer c' };
+      }
+    }
+    fetchHostSourceMock.mockResolvedValue([]);
+    const { linkedLane } = make({ b: host() }, { default: new Host() } as never);
+    linkedLane.start();
+    await vi.waitFor(() => expect(fetchHostSourceMock).toHaveBeenCalledTimes(1));
+    const opts = fetchHostSourceMock.mock.calls[0][2];
+    expect(opts.baseUrl).toBe('https://host.example/api');
+    expect(opts.headers()).toEqual({ Authorization: 'Bearer c' });
+    linkedLane.stop();
+  });
+
   it('the lane forwards a copy of the allow-list', async () => {
     const list = ['/reports'];
     fetchHostSourceMock.mockResolvedValue([]);

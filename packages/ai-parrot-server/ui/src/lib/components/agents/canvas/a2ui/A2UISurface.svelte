@@ -142,6 +142,9 @@
 	};
 	setContext(WIRE_INDEX_CONTEXT, wireIndex);
 
+	// The `hosts` object the current lane was built with (plain variable: never a dependency).
+	let laneHosts = untrack(() => hosts);
+
 	$effect(() => {
 		// `sources` and `hosts` are the ONLY tracked dependencies (FEAT-1004: a replaced `hosts` object recreates the
 		// lane): `start()` may call `onUpdate` synchronously, which reads and writes `statuses` / `baseDataModel` —
@@ -149,6 +152,15 @@
 		const resolved = sources;
 		const resolvedHosts = hosts;
 		return untrack(() => {
+			if (resolvedHosts !== laneHosts) {
+				laneHosts = resolvedHosts;
+				// Rows fetched with the previous configuration must not outlive it (a removed host, a tenant
+				// switch): host-fed keys go back to the envelope's snapshot until the new lane reports.
+				const snapshot = structuredClone(envelope.createSurface.dataModel ?? {}) as Record<string, unknown>;
+				const reset = { ...baseDataModel };
+				for (const key of staticKeys) reset[key] = snapshot[key];
+				baseDataModel = reset;
+			}
 			if (!resolved) {
 				lane = undefined;
 				statuses = {};

@@ -202,7 +202,9 @@ function normalizeHosts(hosts: Record<string, HostConfig> | undefined): Map<stri
         console.warn(`a2ui linked lane: host '${id}' has no usable allowedPrefixes; its sources stay on their snapshot`);
         continue;
       }
-      out.set(id, { ...cfg, allowedPrefixes: Object.freeze([...cfg.allowedPrefixes]) });
+      // Field by field: a spread would drop a class instance's getters and prototype methods.
+      const allowedPrefixes = Object.freeze([...cfg.allowedPrefixes]);
+      out.set(id, { baseUrl: cfg.baseUrl, headers: cfg.headers, allowedPrefixes });
     } catch {
       /* not an absolute URL: dropped */
     }

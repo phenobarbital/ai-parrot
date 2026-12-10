@@ -588,7 +588,7 @@ QuerySource and not through parrot-server. What a renderer must implement (refer
 - **`hosts` map, from the embedding application only.** `Record<hostId, {baseUrl, headers: () => HeadersInit, allowedPrefixes: readonly string[]}>`
   (`A2UISurface` prop `hosts`, forwarded to `createLinkedLane`). Never read it from the envelope or from global
   config. Look a source's `host` (default `default`) up as an **own key** only (`constructor` / `__proto__` must not
-  resolve); ignore a `baseUrl` that is not absolute `https:` (or `http:` on `localhost`). A host without a usable `allowedPrefixes` is treated as not configured: its sources stay on their snapshot and a `console.warn` names the host id. Replacing the `hosts` object recreates the lane; in-place mutation is not observed.
+  resolve); ignore a `baseUrl` that is not absolute `https:` (or `http:` on `localhost`). A host without a usable `allowedPrefixes` is treated as not configured: its sources stay on their snapshot and a `console.warn` names the host id. Replacing the `hosts` object recreates the lane; in-place mutation is not observed. On replacement, put every key of `staticSourceKeys(sources)` back to its envelope snapshot and ignore late replies from the old lane.
 - **Check before any credential is obtained.** In this order, and before `headers()` is called: the `endpoint`
   passes the allow-list (`isSafeHostEndpoint`, the TS twin of the Python rule); the endpoint is admitted by the host's
   `allowedPrefixes` (equal to an entry or under `entry + '/'`); the URL is built with the URL parser
