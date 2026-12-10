@@ -108,6 +108,25 @@ async def test_http_role_grant_not_cached(bot, tmp_path, monkeypatch):
     assert await _enter(bot, request=_session_request(app, roles=["agent_admin"]), app=app) is True
 
 
+async def test_http_role_revocation_with_unhashable_groups(bot, tmp_path, monkeypatch):
+    """The evaluator files such a decision under "anonymous"; it must still not be reused."""
+    app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
+    groups = [{"name": "staff"}]
+    assert await _enter(bot, request=_session_request(app, roles=["agent_admin"], groups=groups), app=app) is True
+    assert app["abac"]._evaluator.get_stats()["cache_size"] == 0
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=_session_request(app, roles=[], groups=groups), app=app)
+
+
+async def test_http_assurance_denial_survives_null_userinfo(bot, tmp_path, monkeypatch):
+    """A session whose auth object is ``None`` is still denied; logging must not fail open."""
+    app = _app(tmp_path, monkeypatch, ALLOW_MFA_ONLY)
+    request = _session_request(app)
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: None}
+    with pytest.raises(web.HTTPUnauthorized):
+        await _enter(bot, request=request, app=app)
+
+
 async def test_http_session_leaves_no_cache_entry(bot, tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, ALLOW_ROLE_ADMIN)
     evaluator = app["abac"]._evaluator

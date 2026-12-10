@@ -24,7 +24,8 @@ def evaluator_cache_user(eval_ctx: Any) -> str:
     """User component navigator-auth's PolicyEvaluator puts in its cache key for ``eval_ctx``.
 
     Mirrors ``PolicyEvaluator.check_access``: ``userinfo["username"]``, else ``userinfo["user_id"]``,
-    else ``"anonymous"`` (also for a missing/empty userinfo or an AttributeError/TypeError), as ``str``.
+    else ``"anonymous"`` (also for a missing/empty userinfo or an AttributeError/TypeError, including
+    one raised while building the set of groups), as ``str``.
 
     Args:
         eval_ctx: The navigator-auth ``EvalContext`` about to be evaluated.
@@ -35,6 +36,9 @@ def evaluator_cache_user(eval_ctx: Any) -> str:
     try:
         userinfo = eval_ctx.userinfo
         user = userinfo.get("username", userinfo.get("user_id", "anonymous")) if userinfo else "anonymous"
+        if userinfo:
+            # Same ``try`` as the evaluator: unhashable groups make it file the decision as "anonymous".
+            set(userinfo.get("groups", []))
     except (AttributeError, TypeError):
         user = "anonymous"
     return str(user)

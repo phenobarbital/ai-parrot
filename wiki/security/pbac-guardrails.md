@@ -177,6 +177,8 @@ navigator-auth's `EvalContext`. Explicit identities carry no assurance and never
 
 - An unmet assurance condition on the winning policy denies; it does not fall through to a
   lower-priority policy (only navigator-auth's engine could re-evaluate without it).
+- An `amr` condition can never be satisfied with navigator-auth 0.29.0: its `EvalContext` does not
+  carry `amr`, so a policy that requires it denies every user, whatever the session holds.
 - Context conditions other than `mfa`/`amr`/`auth_method` are still not enforced.
 - The other `check_access` callers (agent guard, resolver, data-plane/dataset guards, server
   handlers) keep navigator-auth's roles-cache and assurance gaps; the root fix belongs in
