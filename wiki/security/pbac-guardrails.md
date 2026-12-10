@@ -104,7 +104,12 @@ of being blocked. Default is `fail_closed` when no covering policy sets
 
 `AbstractBot.session()` evaluates `agent:chat` on `agent:<bot.name>` against the shared PDP
 evaluator (`app["abac"]._evaluator`). By default the identity it evaluates is the **HTTP
-session's userinfo**: the check is exactly what it was before FEAT-975.
+session's userinfo**.
+
+Whichever identity is evaluated, the check is **fresh** (FEAT-1005): `check_access_fresh` drops the
+user's cached decisions right before and right after `check_access`, because navigator-auth's cache
+key has no roles; a user component of `""` clears the whole cache. An allow is then subject to the
+[assurance conditions](#assurance-conditions) of the winning policy.
 
 A host that has already authorized the caller itself (for example ReportBuilder, which decides
 per request who may edit) passes that decision instead:
@@ -129,11 +134,41 @@ else raises `TypeError` before any PDP lookup. When given and an evaluator is in
   when `ABAC_TENANT_TRUST_HEADERS` is on, an identity without its own pair lets the client pick
   the evaluated tenant through `X-Org-Id` / `X-Client-Id`; hosts that authorize on the server
   side should always put `org_id` / `client_id` in the identity's `metadata`;
-- the user's cached decisions are invalidated right before the check (`invalidate_cache(username)`):
-  navigator-auth's cache key has no roles, so a revoked role would otherwise be served from cache;
 - groups/programs/roles are validated first (`identity_eval_context`): a `str` where a collection is
   expected, a non-`str` element or a half/non-`int` tenant pair raises `TypeError`, which the explicit
   branch turns into a 401. `UserSession` itself refuses a `str`/`bytes` `roles`.
+
+### Assurance conditions
+
+navigator-auth's engine ignores `conditions.context`. `session()` therefore checks the **winning**
+allow policy itself (`unmet_assurance_conditions`): an unmet `mfa`, `amr` or `auth_method`
+condition turns the allow into `web.HTTPUnauthorized` (reason `Access denied to agent '<name>'`; the
+policy and keys are logged at INFO).
+
+| Key | Condition value | Satisfied when (context value: see below the table) |
+|---|---|---|
+| `mfa` | truthy | context value `is True` |
+| `mfa` | falsy (`false`, `0`, `null`, `""`) | always: no requirement |
+| `auth_method` | `str` | context value `==` condition |
+| `auth_method` | non-empty `list`/`tuple`/`set`/`frozenset` | context value `in` condition |
+| `auth_method` | `None` or empty collection | always |
+| `auth_method` | any other type | never (malformed fails closed) |
+| `amr` | `str` | context value is a `list`/`tuple`/`set`/`frozenset` containing it |
+| `amr` | non-empty `list`/`tuple`/`set`/`frozenset` | context value is such a collection and shares at least one element |
+| `amr` | `None` or empty collection | always |
+| `amr` | any other type | never |
+
+A missing context value (`None`) never satisfies a requirement.
+Context values are read as attributes (`eval_ctx.mfa`); `eval_ctx["mfa"]` is always `False` on
+navigator-auth's `EvalContext`. Two keys are corrected against the session userinfo:
+
+- `amr`: navigator-auth's `EvalContext` has no `amr` attribute, so the value is the session
+  userinfo's `amr` entry. It must be a collection of method names; a bare string does not count.
+- `mfa`: navigator-auth stores `bool(userinfo["mfa"])`, so `"false"` or `1` would read as `True`.
+  When the userinfo has an `mfa` entry, that raw value is compared: only the boolean `True`
+  satisfies `mfa: true`.
+
+Explicit identities carry no assurance (no `mfa`, `amr` or `auth_method`) and never satisfy one.
 
 ### Fail modes
 
@@ -145,13 +180,19 @@ else raises `TypeError` before any PDP lookup. When given and an evaluator is in
 | Evaluator error, **with** identity | `web.HTTPUnauthorized` (fail closed) |
 | Malformed identity metadata/roles | `web.HTTPUnauthorized` (fail closed) |
 | Identity is not a `PermissionContext` | `TypeError` on entry |
+| Winning allow policy has an unmet assurance condition | `web.HTTPUnauthorized` |
+| Assurance inspection error | same as an evaluator error for that branch |
 
 ### Known limitations
 
-- **No MFA/assurance enforcement on either branch.** The evaluator never forwards `mfa`/`amr`/
-  `auth_method` to the engine and drops non-environment conditions, so a policy with a
-  `conditions.context.mfa` rule is not enforced. Pre-existing; a navigator-auth follow-up.
-- The default (`None`) branch keeps its roles-cache gap and default-tenant evaluation.
+- An unmet assurance condition on the winning policy denies; it does not fall through to a
+  lower-priority policy (only navigator-auth's engine could re-evaluate without it).
+- A session whose `mfa` is stored as anything but the boolean `True` (for example `1` or `"true"`)
+  does not satisfy `mfa: true`.
+- Context conditions other than `mfa`/`amr`/`auth_method` are still not enforced.
+- The other `check_access` callers (agent guard, resolver, data-plane/dataset guards, server
+  handlers) keep navigator-auth's roles-cache and assurance gaps; the root fix belongs in
+  navigator-auth.
 
 ### AgentTalk hook
 

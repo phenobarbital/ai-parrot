@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -520,10 +520,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6311
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: 93d7e8c4bd81ac580dbde69e99a13a014f12a970
+- Closed at (UTC): 2026-12-10T00:01:01+00:00
+- Fix commits: 93d7e8c4bd81ac580dbde69e99a13a014f12a970
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_correction | Assurance comparisons now use equality: unhashable values are reported unmet instead of raising TypeError, and a missing value never satisfies a [null] condition. Feedback coder-feedback:bc0c132ff6b113af57dc1d82. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 339.1s · Tokens: 2611209 in / 11009 out |
+| verification | merge-tier validation green at 93d7e8c4bd: 23 passed |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1005 — Fresh and assurance-aware PDP decisions in AbstractBot.session()
 **Spec**: `sdd/specs/bots-abstract-fixes-4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6311
@@ -46,7 +46,11 @@ This task replaces the explicit branch's inline cache block and the HTTP branch'
 
 **NOT in scope**: the helpers themselves (TASK-6311); the wiki page (TASK-6313); `session()`'s
 signature; the per-branch fail modes; any other `check_access` caller (spec §1 Non-Goals);
-editing `test_session_authorized_identity.py` (it must pass unchanged).
+any change to `test_session_authorized_identity.py` beyond the two tests named below.
+
+**Scope amendment (owner-approved 2026-12-10)**: `test_http_session_tenant_header_precedence` and
+`test_explicit_malformed_username_denies_before_cache_access` asserted that HTTP decisions stay
+cached, which contradicts spec G1/AC2. Update those assertions only (see Completion Note).
 
 ---
 
@@ -56,6 +60,7 @@ editing `test_session_authorized_identity.py` (it must pass unchanged).
 |---|---|---|
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | Import + `session()` wiring + docstring |
 | `packages/ai-parrot/tests/unit/bots/test_session_pdp_hardening.py` | CREATE | Session-level regressions |
+| `packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py` | MODIFY | Two tests only: stop asserting that HTTP decisions are cached (owner-approved) |
 
 ---
 
@@ -277,7 +282,8 @@ Start from the Test Specification scaffold. All 10 tests are required.
       (spec AC1).
 - [ ] After `session()` on either branch the evaluator holds no entry for that user (spec AC2).
 - [ ] The explicit branch still returns a 401 for a blank or non-`str` username before any cache call
-      (spec AC3), and every test in `test_session_authorized_identity.py` passes unchanged.
+      (spec AC3), and every test in `test_session_authorized_identity.py` passes (only the two tests in
+      the scope amendment are edited).
 - [ ] An unmet `mfa`/`amr`/`auth_method` condition on the winning allow policy gives a 401 with reason
       `Access denied to agent 'alpha'` on both branches (spec AC4).
 - [ ] Deny decisions, policies without assurance conditions and the no-PDP path behave as before (spec
@@ -405,10 +411,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6312
+- Feature: bots-abstract-fixes-4
+- Implementation SHA: 47642cb386e2279e7b5226459a757a5d165d37ac
+- Closed at (UTC): 2026-12-10T00:28:09+00:00
+- Fix commits: 47642cb386e2279e7b5226459a757a5d165d37ac
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| scope_amendment | Owner approved editing two tests in test_session_authorized_identity.py that asserted HTTP decisions stay cached, contradicting spec AC2. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (kimi-k3 x2, then gpt-5.6-sol) · Duration: 847.9s · Tokens: kimi-k3 3966685 in / 20556 out; sol unknown |
+| verification | 115 session tests passed; merge-tier validation green at 47642cb386 |

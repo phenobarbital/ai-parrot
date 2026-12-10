@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T23:44:28.038782+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-10T00:47:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -35,7 +35,9 @@
   "claim_actor": "agent:sdd-fix:76e3f2dd",
   "ledger_issues": [
     "issue:589d68ffdf5c",
-    "issue:e4a30c5d889b"
+    "issue:e4a30c5d889b",
+    "issue:d8123739831f",
+    "issue:2c96cbd07a5f"
   ],
   "tasks": [
     {
@@ -45,16 +47,17 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates parrot/auth/session_pdp.py and its unit test; touches no shared file.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6311-session-pdp-helpers.md"
+      "started_at": "2026-12-09T23:52:00+00:00",
+      "completed_at": "2026-12-10T00:01:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6311-session-pdp-helpers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6312",
@@ -63,7 +66,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,9 +75,10 @@
       "parallel": true,
       "parallelism_notes": "Imports check_access_fresh and unmet_assurance_conditions from TASK-6311 (parrot/auth/session_pdp.py); sole writer of bots/abstract.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6312-session-pdp-wiring.md"
+      "started_at": "2026-12-09T23:52:00+00:00",
+      "completed_at": "2026-12-10T00:28:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6312-session-pdp-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6313",
@@ -83,7 +87,7 @@
       "feature_id": "FEAT-1005",
       "feature": "bots-abstract-fixes-4",
       "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -92,9 +96,58 @@
       "parallel": true,
       "parallelism_notes": "Documents AbstractBot.session() behaviour wired in TASK-6312 (bots/abstract.py) and the helpers TASK-6311 creates; docs task is last in the graph.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6313-session-pdp-docs.md"
+      "started_at": "2026-12-09T23:52:00+00:00",
+      "completed_at": "2026-12-10T00:32:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6313-session-pdp-docs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6318",
+      "slug": "session-null-userinfo-deny",
+      "title": "session() — a policy deny must survive a null session userinfo",
+      "feature_id": "FEAT-1005",
+      "feature": "bots-abstract-fixes-4",
+      "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6312"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Edits one expression of AbstractBot.session() (bots/abstract.py) wired by TASK-6312 and adds one test to its test file.",
+      "assigned_to": null,
+      "started_at": "2026-12-10T00:42:11+00:00",
+      "completed_at": "2026-12-10T00:42:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6318-session-null-userinfo-deny.md",
+      "discovered_from": [
+        "issue:623000fa9d5f"
+      ],
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6317",
+      "slug": "session-pdp-amr-mfa-userinfo",
+      "title": "Assurance values from the session userinfo — satisfiable amr, raw mfa check",
+      "feature_id": "FEAT-1005",
+      "feature": "bots-abstract-fixes-4",
+      "spec": "sdd/specs/bots-abstract-fixes-4.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6311",
+        "TASK-6312",
+        "TASK-6313",
+        "TASK-6318"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Edits parrot/auth/session_pdp.py (TASK-6311), its tests and the wiki page (TASK-6313); runs last.",
+      "assigned_to": null,
+      "started_at": "2026-12-10T00:40:00+00:00",
+      "completed_at": "2026-12-10T00:47:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6317-session-pdp-amr-mfa-userinfo.md",
+      "verification": "verified"
     }
   ]
 }

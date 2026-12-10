@@ -4,6 +4,7 @@ Harness: a real navigator-auth PDP + ``PolicyEvaluator`` installed by ``setup_pb
 ``tmp_path`` (only the audit log is replaced), a real ``BaseBot``, a real aiohttp request carrying the
 HTTP session the way ``navigator_session.get_session`` reads it, and real ``PermissionContext`` identities.
 """
+
 from __future__ import annotations
 
 import inspect
@@ -19,6 +20,7 @@ from navigator_auth.abac import context as abac_context
 from navigator_auth.abac import pdp as pdp_module
 from navigator_auth.abac.policies import PolicyEffect
 from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+from navigator_auth.abac.policies.resources import ResourceType
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from navigator_session.conf import SESSION_OBJECT
 
@@ -71,9 +73,7 @@ def pdp_app(tmp_path, monkeypatch) -> web.Application:
 
 def _request(app: web.Application, groups: Optional[list] = None, headers: Optional[dict] = None):
     request = make_mocked_request("POST", "/api/v1/agents/chat/alpha", app=app, headers=headers or {})
-    request[SESSION_OBJECT] = {
-        AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": list(groups or [])}
-    }
+    request[SESSION_OBJECT] = {AUTH_SESSION_OBJECT: {"username": "sess", "user_id": 1, "groups": list(groups or [])}}
     return request
 
 
@@ -194,23 +194,29 @@ async def test_identity_type_checked(bot, monkeypatch, bad):
 def _bad_identities():
     return {
         "container-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": "rb_editors"})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": "rb_editors"})
+        ),
         "container-dict": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": {"rb_editors": 1}})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": {"rb_editors": 1}})
+        ),
         "element-int": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": ["rb_editors", 1]})),
-        "element-none": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"groups": [None]})),
+            session=UserSession("42", "t", frozenset(), metadata={"groups": ["rb_editors", 1]})
+        ),
+        "element-none": PermissionContext(session=UserSession("42", "t", frozenset(), metadata={"groups": [None]})),
         "programs-container-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"programs": "p"})),
+            session=UserSession("42", "t", frozenset(), metadata={"programs": "p"})
+        ),
         "programs-element-int": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"programs": ["p", 1]})),
+            session=UserSession("42", "t", frozenset(), metadata={"programs": ["p", 1]})
+        ),
         "roles-element-int": PermissionContext(session=UserSession("42", "t", frozenset({1}), metadata={})),
         "tenant-half": PermissionContext(session=UserSession("42", "t", frozenset(), metadata={"org_id": 2})),
         "tenant-str": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"org_id": "2", "client_id": "2"})),
+            session=UserSession("42", "t", frozenset(), metadata={"org_id": "2", "client_id": "2"})
+        ),
         "tenant-bool": PermissionContext(
-            session=UserSession("42", "t", frozenset(), metadata={"org_id": True, "client_id": 2})),
+            session=UserSession("42", "t", frozenset(), metadata={"org_id": True, "client_id": 2})
+        ),
     }
 
 
@@ -309,13 +315,18 @@ async def test_http_session_tenant_header_precedence(bot, pdp_app, monkeypatch, 
     monkeypatch.setattr(abac_context, "_ABAC_TENANT_HEADER_CLIENT", "X-Client-Id")
     request = _request(pdp_app, ["rb_editors"], headers={"X-Org-Id": "2", "X-Client-Id": "2"})
     request[SESSION_OBJECT][AUTH_SESSION_OBJECT].update(org_id=3, client_id=3)
+    evaluator = pdp_app["abac"]._evaluator
+    tenants: list = []
+    original_check = evaluator.check_access
+
+    def recording_check(*args, **kwargs):
+        tenants.append((kwargs["org_id"], kwargs["client_id"]))
+        return original_check(*args, **kwargs)
+
+    monkeypatch.setattr(evaluator, "check_access", recording_check)
     with pytest.raises(web.HTTPUnauthorized):
         await _enter(bot, request=request, app=pdp_app)
-    evaluator = pdp_app["abac"]._evaluator
-    assert evaluator._cache, "the denied decision must be cached under the resolved tenant"
-    resolved = {(key[6], key[7]) for key in evaluator._cache}
-    expected = {(2, 2)} if trust else {(3, 3)}
-    assert resolved == expected
+    assert tenants == [(2, 2) if trust else (3, 3)]
 
 
 async def test_explicit_decision_never_cached_for_http(bot, tmp_path, monkeypatch) -> None:
@@ -353,9 +364,11 @@ async def test_explicit_malformed_username_denies_before_cache_access(bot, pdp_a
 
     monkeypatch.setattr(evaluator, "invalidate_cache", recording_invalidate)
     monkeypatch.setattr(evaluator, "check_access", recording_check)
-    # an unrelated cache entry must survive the malformed attempt
     assert await _enter(bot, request=_request(pdp_app, ["rb_editors"]), app=pdp_app) is True
-    assert calls == ["check"]
+    assert calls == ["invalidate", "check", "invalidate"]
+    # an unrelated cache entry must survive the malformed attempt; session() leaves none, so seed one directly
+    other_ctx, org_id, client_id = identity_eval_context(_identity(user_id="other"), None)
+    original_check(other_ctx, ResourceType.AGENT, "alpha", "agent:chat", org_id=org_id, client_id=client_id)
     cached_keys = set(evaluator._cache)
     assert cached_keys
     calls.clear()
@@ -387,18 +400,20 @@ async def test_explicit_evaluator_error_cleans_up_same_user(bot, pdp_app, monkey
 
 
 def _tenant_deny(app: web.Application, org: int, client: int) -> None:
-    app["abac"]._evaluator.load_policies([
-        ResourcePolicy(
-            name=f"t{org}{client}_deny",
-            effect=PolicyEffect.DENY,
-            resources=["agent:alpha"],
-            actions=["agent:chat"],
-            subjects={"groups": ["rb_editors"]},
-            priority=10,
-            org_id=org,
-            client_id=client,
-        )
-    ])
+    app["abac"]._evaluator.load_policies(
+        [
+            ResourcePolicy(
+                name=f"t{org}{client}_deny",
+                effect=PolicyEffect.DENY,
+                resources=["agent:alpha"],
+                actions=["agent:chat"],
+                subjects={"groups": ["rb_editors"]},
+                priority=10,
+                org_id=org,
+                client_id=client,
+            )
+        ]
+    )
 
 
 @pytest.mark.parametrize("pair", ["2-2", "3-3", "no-pair-default"])
