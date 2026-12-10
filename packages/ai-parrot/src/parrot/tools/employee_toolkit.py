@@ -1,6 +1,6 @@
 """Employee directory tools with per-target authorization (FEAT-999)."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, ClassVar
@@ -306,6 +306,89 @@ class EmployeeToolkit(AbstractToolkit):
 
         return record, None
 
+    async def _visibility_predicate(
+        self,
+        caller: SessionProfile,
+        scope: AccessScope,
+    ) -> Callable[[EmployeeRecord], bool]:
+        """Build, with at most one hierarchy call, the traversal-row predicate equivalent to ``_authorize``.
+
+        ``ALL`` and ``SELF`` make no call. ``SUBORDINATES`` calls ``get_subordinates(caller_id, depth=None)``
+        once and admits the caller plus those ids. ``DEPARTMENT`` calls ``get_employee(caller_id)`` once and
+        admits the caller plus rows whose non-blank ``department`` equals the caller's non-blank department.
+        A blank row id is never admitted; a blank caller id admits nothing unless the scope is ``ALL``.
+
+        Only valid for rows of a traversal whose target was authorized first (see ``_filter_and_cap``).
+
+        Args:
+            caller: Authenticated caller's ``SessionProfile``.
+            scope: Caller's resolved :class:`AccessScope`.
+
+        Returns:
+            A synchronous predicate over traversal rows. When the hierarchy call raises, a warning is logged
+            and the predicate admits only the caller's own row (fail closed).
+        """
+        caller_id = caller.profile.employee_id
+        caller_ok = isinstance(caller_id, str) and bool(caller_id.strip())
+
+        def _row_id(record: EmployeeRecord) -> str | None:
+            rid = record.employee_id
+            return rid if isinstance(rid, str) and rid.strip() else None
+
+        if scope == AccessScope.ALL:
+            return lambda record: _row_id(record) is not None
+        if not caller_ok:
+            return lambda record: False
+
+        def _self_only(record: EmployeeRecord) -> bool:
+            return _row_id(record) == caller_id
+
+        if scope == AccessScope.SUBORDINATES:
+            try:
+                rows = await self._resolver.hierarchy.get_subordinates(caller_id, depth=None)
+            except Exception as exc:
+                self.logger.warning(
+                    "EmployeeToolkit: get_subordinates failed for caller=%s: %s",
+                    caller_id,
+                    exc,
+                )
+                return _self_only
+            ids = frozenset(rid for row in rows if (rid := _row_id(row)) is not None)
+            return lambda record: _self_only(record) or _row_id(record) in ids
+
+        if scope == AccessScope.DEPARTMENT:
+            try:
+                caller_record = await self._resolver.hierarchy.get_employee(caller_id)
+            except Exception as exc:
+                self.logger.warning(
+                    "EmployeeToolkit: get_employee failed for caller=%s: %s",
+                    caller_id,
+                    exc,
+                )
+                return _self_only
+            department = (
+                caller_record.department
+                if caller_record is not None
+                and isinstance(caller_record.department, str)
+                and caller_record.department.strip()
+                else None
+            )
+
+            def _same_department(record: EmployeeRecord) -> bool:
+                if _self_only(record):
+                    return True
+                row_department = record.department
+                return (
+                    department is not None
+                    and isinstance(row_department, str)
+                    and bool(row_department.strip())
+                    and row_department == department
+                )
+
+            return _same_department
+
+        return _self_only
+
     async def _filter_and_cap(
         self,
         caller: SessionProfile,
@@ -314,7 +397,8 @@ class EmployeeToolkit(AbstractToolkit):
     ) -> tuple[list[dict[str, Any]], bool]:
         """Filter traversal rows by caller scope and cap at :attr:`MAX_RESULTS`.
 
-        Filtering precedes capping so out-of-scope employees are never exposed
+        Visibility is resolved once per call through :meth:`_visibility_predicate`; no hierarchy call is made
+        when ``records`` is empty. Filtering precedes capping so out-of-scope employees are never exposed
         directly or indirectly via the ``truncated`` flag.
 
         Args:
@@ -325,10 +409,13 @@ class EmployeeToolkit(AbstractToolkit):
         Returns:
             ``(serialized_visible_records, truncated)``.
         """
+        if not records:
+            return [], False
+        visible_row = await self._visibility_predicate(caller, scope)
         visible: list[dict[str, Any]] = []
         truncated = False
         for record in records:
-            if not await self._authorize(caller, scope, record.employee_id):
+            if not visible_row(record):
                 continue
             if len(visible) >= self.MAX_RESULTS:
                 truncated = True
