@@ -37,14 +37,14 @@
       "feature_id": "FEAT-1006",
       "feature": "tools-employee-toolkit-tech-debt",
       "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: adds _visibility_predicate and rewrites the _filter_and_cap loop (employee_toolkit.py); adds four tests to test_employee_toolkit.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-10T00:04:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6314-employee-visibility-predicate.md"
     },
@@ -55,7 +55,7 @@
       "feature_id": "FEAT-1006",
       "feature": "tools-employee-toolkit-tech-debt",
       "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -64,7 +64,7 @@
       "parallel": true,
       "parallelism_notes": "Shares employee_toolkit.py and test_employee_toolkit.py with TASK-6314 (same files, serialized after it); adds _traversal_result below TASK-6314's _filter_and_cap.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-10T00:04:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6315-employee-empty-traversal-message.md"
     },
@@ -75,7 +75,7 @@
       "feature_id": "FEAT-1006",
       "feature": "tools-employee-toolkit-tech-debt",
       "spec": "sdd/specs/tools-employee-toolkit-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -85,7 +85,7 @@
       "parallel": true,
       "parallelism_notes": "Documents _visibility_predicate from TASK-6314 and _traversal_result's message from TASK-6315 in wiki/tools/user-employee-toolkits.md.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-10T00:04:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6316-docs-employee-traversal-visibility.md"
     }
