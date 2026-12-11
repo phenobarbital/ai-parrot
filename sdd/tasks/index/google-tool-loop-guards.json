@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T19:30:53Z",
-  "completed_at": null,
+  "completed_at": "2026-12-11T20:43:33+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -187,7 +187,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -198,9 +198,10 @@
       "parallelism_notes": "Ledger fix for issue:c845211246b8 (/sdd-fix). Edits tool_loop_guard.py (TASK-6360), the two guard test files (TASK-6360/6362) and wiki/clients/tool-loop-guards.md (TASK-6366).",
       "assigned_to": "agent:sdd-fix:e88eaf91",
       "started_at": "2026-12-11T20:38:47+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6367-auth-required-neutral-guard-outcome.md",
-      "discovered_from": "issue:c845211246b8"
+      "completed_at": "2026-12-11T20:43:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6367-auth-required-neutral-guard-outcome.md",
+      "discovered_from": "issue:c845211246b8",
+      "verification": "verified"
     }
   ]
 }

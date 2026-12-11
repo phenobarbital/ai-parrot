@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1013 — Client Tool-Loop Spiral Guards (core) & GoogleGenAIClient Streaming Parity
 **Spec**: `sdd/specs/google-tool-loop-guards.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6362, TASK-6366
@@ -82,11 +82,11 @@ async def _execute_tool(self, tool_name, parameters, tool_context=None) -> Any: 
 
 ## Acceptance Criteria
 
-- [ ] `classify_tool_outcome(ToolResult(status="authorization_required", result=None))` returns `(False, False, "authorization_required")`
-- [ ] A neutral outcome leaves the tool's consecutive-failure count unchanged (not raised, not reset) and is never refused as a duplicate
-- [ ] Through `_execute_tool`, three identical `authorization_required` calls all dispatch and each returns the needs-auth message
-- [ ] Both new tests fail on the feature tip without the fix
-- [ ] `ruff check` clean on the changed files; techwiki check passes
+- [x] `classify_tool_outcome(ToolResult(status="authorization_required", result=None))` returns `(False, False, "authorization_required")`
+- [x] A neutral outcome leaves the tool's consecutive-failure count unchanged (not raised, not reset) and is never refused as a duplicate
+- [x] Through `_execute_tool`, three identical `authorization_required` calls all dispatch and each returns the needs-auth message
+- [x] Both new tests fail on the feature tip without the fix
+- [x] `ruff check` clean on the changed files; techwiki check passes
 
 ---
 
@@ -117,6 +117,20 @@ Implemented by `/sdd-fix issue:c845211246b8` in a baseline tree at the FEAT-1013
 
 ## Completion Note
 
-**Completed by**:
-**Date**:
+**Completed by**: agent:sdd-fix:e88eaf91 (`/sdd-fix issue:c845211246b8`)
+**Date**: 2026-12-11
 **Notes**:
+
+Implementation commit `35c57e557a`, built in a baseline tree at the feature tip `238a02d5ee` and fast-forwarded
+into the feature worktree.
+
+- `classify_tool_outcome` returns `(False, False, "authorization_required")` before the `.result` unwrap;
+  `record_outcome` skips the streak reset for a neutral reason. Non-failures already skip the signature cache.
+- Mutation checks: with the old `tool_loop_guard.py` both new tests fail (the wiring test sees `duplicate_blocked`
+  on the second call). With the classifier change alone and the old reset line, the unit test fails
+  (`consecutive_failures` drops to 0), so the "unchanged streak" half is pinned.
+- Feature test contract (6 files): 89 passed, 1 failed. The failure, `test_tool_loop_capability.py::
+  test_flag_matches_resolved_ask[gemini]`, also fails on the unmodified tip; the FEAT-1013 worker reported it as
+  failing on the base branch too.
+- `ruff check` and `black --check -l 120` clean on the three Python files;
+  `parrot sdd techwiki check --spec sdd/specs/google-tool-loop-guards.spec.md` → `Docs: required — ok`.
