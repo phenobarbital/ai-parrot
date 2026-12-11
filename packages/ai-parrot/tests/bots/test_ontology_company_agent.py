@@ -23,7 +23,6 @@ from parrot.registry.capabilities.models import RoutingType
 from parrot.tools.ambient_context import _ambient, bind_ambient_permission_context
 from parrot.tools.dataset_manager import DatasetManager
 
-
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
     return Path(__file__).resolve().parents[4]
@@ -319,7 +318,9 @@ async def test_four_chapters_ontology_plane_by_role(tmp_path: Path, monkeypatch:
     assert ops_demo.context.metadata["groups"] == ["operations"]
     assert ops_demo.context.metadata["skills"] == ["jira-operations"]
     assert ops_demo.context.metadata["authorized_tools"] == []
-    assert ops_demo.context.metadata["source_status"]["operations"] == "unavailable: Jira is not connected in demo mode."
+    assert (
+        ops_demo.context.metadata["source_status"]["operations"] == "unavailable: Jira is not connected in demo mode."
+    )
     await demo_agent.shutdown()
 
     # 4. Operations reader in connected mode -> read-only Jira tools authorized
@@ -658,9 +659,7 @@ async def test_demo_alias_requires_demo_http_and_same_tenant(
 
 
 @pytest.mark.asyncio
-async def test_demo_alias_missing_or_ambiguous_is_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_demo_alias_missing_or_ambiguous_is_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Missing or ambiguous demo aliases fail terminally with no tools and no retrieval fallback."""
     from parrot.auth.permission import PermissionContext, UserSession
 

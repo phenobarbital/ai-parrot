@@ -219,9 +219,7 @@ async def _resolve_demo_principal(
     emp_roles = employee.get("roles")
     if not isinstance(emp_user_id, str) or not emp_user_id.strip():
         raise ValueError(f"Demo principal {alias!r} has no valid {user_field!r}.")
-    if not isinstance(emp_roles, (list, tuple, set, frozenset)) or not all(
-        isinstance(role, str) for role in emp_roles
-    ):
+    if not isinstance(emp_roles, (list, tuple, set, frozenset)) or not all(isinstance(role, str) for role in emp_roles):
         raise ValueError(f"Demo principal {alias!r} has invalid roles.")
     sorted_roles = sorted(set(emp_roles))
 
