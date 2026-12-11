@@ -170,6 +170,24 @@ async def test_llm_walk_only_without_adapter_raises(tmp_path: Path) -> None:
         await tk.search("guide", "edelweiss", use_bm25=False, use_llm_walk=True)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [None, False, True])
+async def test_no_llm_walk_tristate(tmp_path: Path, flag: bool | None) -> None:
+    """Default and overridden flags preserve BM25 fallback without an adapter."""
+    pytest.importorskip("bm25s")
+    tk = PageIndexToolkit(storage_dir=tmp_path)
+    await tk.create_tree("guide")
+    await tk.insert_markdown("guide", DOC)
+
+    results = await tk.search("guide", "edelweiss", use_llm_walk=flag)
+
+    assert results
+    assert all(result["source"] == "bm25" for result in results)
+    if flag is True:
+        with pytest.raises(ValueError, match="LLM walk requested"):
+            await tk.search("guide", "edelweiss", use_bm25=False, use_llm_walk=True)
+
+
 _TAIL = "lower top_k or narrow the query]"
 
 
