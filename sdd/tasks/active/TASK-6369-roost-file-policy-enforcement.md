@@ -35,6 +35,7 @@ cross-trust-domain transport, or changing the meaning of completed original-task
 | `packages/ai-parrot/tests/auth/test_agent_access_by_identity.py` | MODIFY | Repair issue:329fdc3d8486 |
 | `packages/ai-parrot/tests/roost/test_peer_policy_directory.py` | MODIFY | Repair issue:329fdc3d8486 |
 | `packages/ai-parrot/tests/roost/test_peer_consultation_flow.py` | MODIFY | Repair issue:329fdc3d8486 |
+| `packages/ai-parrot/tests/roost/test_hosting.py` | MODIFY | Cascade: serve-guard test double must declare `evaluator = None` (found at merge-tier) |
 
 ## Codebase Contract (Anti-Hallucination)
 
