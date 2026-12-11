@@ -3,7 +3,7 @@
   "feat_id": "FEAT-1015",
   "feature_slug": "amazon-bedrock-fixes",
   "started_at": "2026-12-11T19:30:12Z",
-  "updated_at": "2026-12-11T19:40:00Z",
+  "updated_at": "2026-12-11T20:30:00Z",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -14,11 +14,16 @@
     "summary_oneline": "Amazon Bedrock fixes (Converse + Mantle): tool-loop round limit, botocore 1.41.5 key auth, promptCaching rejected by Nova, live E2E"
   },
   "mode": "auto",
-  "detected_mode": null,
+  "detected_mode": "enrichment",
   "wiki_available": true,
-  "phase": "plan_approved",
+  "phase": "proposal_drafted",
   "phases": {
-    "source": {"status": "completed", "started_at": "2026-12-11T19:30:12Z", "completed_at": "2026-12-11T19:30:12Z", "duration_seconds": 0},
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-11T19:30:12Z",
+      "completed_at": "2026-12-11T19:30:12Z",
+      "duration_seconds": 0
+    },
     "plan": {
       "status": "completed",
       "started_at": "2026-12-11T19:30:12Z",
@@ -28,7 +33,80 @@
       "edited_by_user": false,
       "plan_path": "sdd/state/FEAT-1015/research_plan.json"
     },
-    "research": {"status": "running", "started_at": "2026-12-11T19:40:00Z"}
+    "research": {
+      "status": "completed",
+      "queries_executed": 32,
+      "queries_skipped": 3,
+      "depth_reached": 1,
+      "files_read": 21,
+      "grep_calls": 20,
+      "git_calls": 11,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "duration_seconds": 330,
+            "findings_count": 12,
+            "queries_executed": 19,
+            "queries_skipped": 2,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "duration_seconds": 74,
+            "findings_count": 5,
+            "queries_executed": 6,
+            "queries_skipped": 1,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "duration_seconds": 230,
+            "findings_count": 6,
+            "queries_executed": 7,
+            "queries_skipped": 0,
+            "error": null
+          }
+        },
+        "merge": {
+          "input_count": 23,
+          "output_count": 18,
+          "merged_count": 5,
+          "audit_dir": "findings/.audit"
+        }
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1015/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "high",
+      "claims_total": 14,
+      "claims_high_conf": 10,
+      "claims_medium_conf": 4,
+      "claims_low_conf": 0,
+      "unknowns_count": 4,
+      "lint_passed": true,
+      "lint_iterations": 1
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 4,
+      "questions_answered": 4,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/amazon-bedrock-fixes.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Change sites localized and verified; scope decisions answered.",
+      "state_tracked_in_git": false
+    }
   },
   "budget": {
     "profile": "default",
@@ -38,7 +116,15 @@
     "max_depth": 2,
     "max_wall_seconds": 300
   },
-  "consumed": {"files_read": 0, "grep_calls": 0, "git_calls": 0, "wall_seconds": 0},
+  "consumed": {
+    "files_read": 21,
+    "grep_calls": 20,
+    "git_calls": 11,
+    "wall_seconds": 330
+  },
   "errors": [],
-  "resume_hint": {"next_phase": "research", "next_action": "dispatch the codebase / git / wiki lanes (§4.0)"}
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-1015"
+  }
 }
