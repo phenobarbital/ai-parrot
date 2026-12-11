@@ -23,7 +23,6 @@ from parrot.registry.capabilities.models import RoutingTrace, RoutingType
 from parrot.tools.ambient_context import _ambient, bind_ambient_permission_context
 from parrot.tools.toolkit import AbstractToolkit
 
-
 _ONTOLOGY_YAML = """\
 name: governed-test
 version: "1.0"
@@ -332,9 +331,7 @@ async def test_agent_warns_on_unguarded_grant(
     await agent.shutdown()
 
 
-async def test_agent_governed_only_routing(
-    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
-) -> None:
+async def test_agent_governed_only_routing(governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness) -> None:
     """Governed-only routing selects the graph and returns the fixed terminal fallback."""
     agent, _ = _agent(governed_ontology_dir, recording_toolkit)
     await agent.configure()

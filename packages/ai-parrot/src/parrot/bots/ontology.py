@@ -109,9 +109,7 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         available_skills = {skill.name for skill in skill_registry.list_skills()}
         for operation_name, operation in ontology.operations.items():
             if operation.skill is not None and operation.skill not in available_skills:
-                raise ValueError(
-                    f"Operation {operation_name!r} names unknown or rejected skill {operation.skill!r}"
-                )
+                raise ValueError(f"Operation {operation_name!r} names unknown or rejected skill {operation.skill!r}")
         skill_toolkit = SkillFileToolkit(skill_registry, learned_dir=None)
 
         principal_resolver = PrincipalResolver(store, tenant_ctx)
