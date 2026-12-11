@@ -247,7 +247,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -260,11 +260,12 @@
       "parallelism_notes": "Needs merged planes from TASK-6336 (merger.py), the 'federated' factory branch from TASK-6338 (contracts.py), OntologyRAGMixin._ont_pages from TASK-6340 (mixin.py) and PolicyCatalog(pages=) from TASK-6341 (policy.py). Modifies bots/ontology.py created by FEAT-1007.",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6342-ontology-agent-planes.md",
+      "completed_at": "2026-12-11T15:57:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6342-ontology-agent-planes.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6343",
