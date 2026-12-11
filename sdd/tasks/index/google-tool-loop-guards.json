@@ -143,7 +143,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -153,8 +153,9 @@
       "parallelism_notes": "TASK-6362: passes tool_loop_guard= through LLMFactory.create, a keyword AbstractClient.__init__ accepts only after TASK-6362, and appends a test to tests/clients/test_tool_loop_guard_wiring.py, which TASK-6362 creates. Touches benchmarks/ and that test file only, so it runs beside TASK-6363 / TASK-6364.",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6365-benchmark-client-guard-switch.md"
+      "completed_at": "2026-12-11T20:07:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6365-benchmark-client-guard-switch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6366",
