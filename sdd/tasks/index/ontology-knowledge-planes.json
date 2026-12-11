@@ -274,7 +274,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -284,11 +284,12 @@
       "parallelism_notes": "Exercises the fully wired OntologyAgent from TASK-6342 (bots/ontology.py) and, through it, every earlier task; uses FEAT-1007 GraphSeedLoader.",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6343-planes-integration-tests.md",
+      "completed_at": "2026-12-11T16:08:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6343-planes-integration-tests.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6344",
