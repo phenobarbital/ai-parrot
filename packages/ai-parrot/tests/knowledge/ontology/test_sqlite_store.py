@@ -13,6 +13,7 @@ import pytest
 
 from parrot.knowledge.ontology.contracts import (
     DynamicQuery,
+    ExternalEndpointEdgeStore,
     create_ontology_graph_store,
     register_ontology_backend,
 )
@@ -142,6 +143,55 @@ async def test_crud_and_reopen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     reopened = SQLiteOntologyGraphStore(tmp_path)
     persisted = await reopened.get_document(ctx, "people", "bob")
     assert persisted is not None and persisted["age"] == 41
+
+
+@pytest.mark.asyncio
+async def test_external_edge_batch_reuses_atomic_writer(tmp_path: Path) -> None:
+    """Default create_edges still rejects absent local endpoints; explicit ids forgive only themselves."""
+    store, ctx = await _make_store(tmp_path)
+    await store.upsert_nodes(
+        ctx,
+        "people",
+        [{"slug": "a", "name": "A"}, {"slug": "b", "name": "B"}],
+        "slug",
+    )
+
+    assert isinstance(store, ExternalEndpointEdgeStore)
+    edge = {"_from": "people/a", "_to": "people/ghost", "kind": "works_with"}
+    with pytest.raises(ValueError, match="endpoint 'people/ghost' does not exist"):
+        await store.create_edges(ctx, "works_with", [edge])
+
+    created = await store.create_edges_with_external_endpoints(
+        ctx,
+        "works_with",
+        [edge],
+        external_endpoint_ids=frozenset({"people/ghost"}),
+    )
+    assert created == 1
+
+    with pytest.raises(ValueError, match="endpoint 'people/phantom' does not exist"):
+        await store.create_edges_with_external_endpoints(
+            ctx,
+            "works_with",
+            [
+                {"_from": "people/a", "_to": "people/ghost2", "kind": "works_with"},
+                {"_from": "people/a", "_to": "people/phantom", "kind": "works_with"},
+            ],
+            external_endpoint_ids=frozenset({"people/ghost2"}),
+        )
+
+    stored_edges = await store.get_all_edges(ctx, "works_with")
+    assert [(stored["_from"], stored["_to"]) for stored in stored_edges] == [("people/a", "people/ghost")]
+    assert (
+        await store.create_edges_with_external_endpoints(
+            ctx,
+            "works_with",
+            [edge, dict(edge)],
+            external_endpoint_ids=frozenset({"people/ghost"}),
+        )
+        == 0
+    )
+    assert await store.get_document(ctx, "people", "ghost") is None
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,9 @@ import pytest
 
 from parrot.knowledge.ontology.contracts import (
     DynamicQuery,
+    ExternalEndpointEdgeStore,
     GraphDocumentStore,
+    OntologyTraversalStore,
     create_ontology_graph_store,
     register_ontology_backend,
 )
@@ -32,6 +34,15 @@ async def test_aql_mutation_dispatch_is_a_query_validation_error() -> None:
     """AQL-specific rejection remains catchable through the shared base."""
     with pytest.raises(AQLValidationError):
         await validate_query("aql", "REMOVE d IN c")
+
+
+def test_external_endpoint_capability_is_separate_abc() -> None:
+    """The capability is opt-in: neither existing contract gains an abstract method."""
+    assert ExternalEndpointEdgeStore.__abstractmethods__ == {"create_edges_with_external_endpoints"}
+    assert "create_edges_with_external_endpoints" not in (
+        GraphDocumentStore.__abstractmethods__ | OntologyTraversalStore.__abstractmethods__
+    )
+    assert not issubclass(GraphDocumentStore, ExternalEndpointEdgeStore)
 
 
 def test_dynamic_query_defaults_and_custom_backend_registry() -> None:
