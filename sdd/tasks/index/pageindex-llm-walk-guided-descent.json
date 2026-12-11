@@ -47,7 +47,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -55,8 +55,9 @@
       "parallelism_notes": "No dependencies: uses existing adapter/framing/utilities; owns llm_walk.py, schemas.py, package exports and its new test file.",
       "assigned_to": null,
       "started_at": "2026-12-11T17:52:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6354-pageindex-bounded-llm-walk.md"
+      "completed_at": "2026-12-11T18:31:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6354-pageindex-bounded-llm-walk.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6355",
