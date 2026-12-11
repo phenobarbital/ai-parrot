@@ -28,10 +28,11 @@ from ..tools.pythonpandas import PythonPandasTool
 from ..tools.json_tool import ToJsonTool
 from ..human.ingress import current_hitl_message, hitl_message_scope
 from .agent import BasicAgent
-from .base import RequestToolPreparation, with_call_identity
+from .base import BaseBot, RequestToolPreparation, with_call_identity
 from .mixins.intent_router import IntentRouterMixin
 from .abstract import _OUTPUT_BLOCKED_TEXT
 from .guardrails.base import GuardrailContext, GuardrailStage
+from .internal_call import in_internal_llm_call
 from ..registry.capabilities.models import IntentRouterConfig
 from ..registry.routing.route_bank import resolve_route_banks
 from ..registry.routing.route_labels import OutputShape, get_component_hint, is_inline_component, set_output_shape
@@ -1250,11 +1251,19 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         Args:
             question: Question to ask
+            response_model: Pydantic model for structured output; forwarded to
+                ``ask()`` as ``structured_output`` (an explicit
+                ``structured_output=`` keyword wins).
             **kwargs: Additional parameters
 
         Returns:
-            AgentResponse with answer and metadata
+            AgentResponse with answer and metadata. An internal LLM call
+            (:mod:`parrot.bots.internal_call`) returns the raw ``AIMessage``.
         """
+        if in_internal_llm_call():
+            return await BaseBot.invoke(self, question, response_model=response_model, **kwargs)
+        if response_model is not None:
+            kwargs.setdefault("structured_output", response_model)
         response = await self.ask(question=question, **kwargs)
         if isinstance(response, AgentResponse):
             return response
@@ -2173,7 +2182,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     "a2ui_component=%r ignored: explicit output_mode=%s takes precedence", a2ui_component, output_mode
                 )
                 a2ui_component = None
-            elif output_mode == OutputMode.DEFAULT:
+            elif output_mode == OutputMode.DEFAULT and not in_internal_llm_call():
                 _resolved_mode = await self._resolve_output_mode(question, ctx)
                 if _resolved_mode is not None:
                     output_mode = _resolved_mode
@@ -2195,7 +2204,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
             # Apply agent-level default (e.g. output_mode=TEXT in constructor)
             # when neither the caller nor the router resolved a specific mode.
-            output_mode = self._apply_default_output_mode(output_mode)
+            # An internal LLM call needs the raw text, so no default applies.
+            if not in_internal_llm_call():
+                output_mode = self._apply_default_output_mode(output_mode)
 
             # Build context from different sources (no vector context for PandasAgent)
             vector_metadata = {"activated_kbs": []}

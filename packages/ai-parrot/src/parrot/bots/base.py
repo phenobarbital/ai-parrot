@@ -5,7 +5,7 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List, NamedTuple, Sequence, Tuple
+from typing import Optional, Union, Type, AsyncIterator, Any, Dict, List, NamedTuple, Sequence, Tuple
 from collections.abc import Callable
 from contextlib import aclosing
 from contextvars import ContextVar, Token
@@ -1024,8 +1024,11 @@ class BaseBot(AbstractBot):
         ``response_model`` onto ``ask()``'s ``structured_output`` (an explicit
         ``structured_output=`` keyword wins). Every other ``ask()`` keyword is
         accepted and forwarded unchanged. Intent routing runs as it does for
-        ``ask()`` — only a call made inside
-        :func:`parrot.bots.internal_call.internal_llm_call` skips it.
+        ``ask()``.
+
+        A call made inside :func:`parrot.bots.internal_call.internal_llm_call`
+        is framework-internal (a routing decision) and does not reach ``ask()``:
+        it runs :meth:`_internal_completion` instead.
 
         Args:
             question: The user's question
@@ -1043,11 +1046,18 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        if in_internal_llm_call():
+            return await self._internal_completion(
+                question,
+                session_id=session_id,
+                user_id=user_id,
+                response_model=response_model,
+            )
         kwargs.setdefault("use_vector_context", False)
         kwargs.setdefault("return_sources", False)
         if response_model is not None and "structured_output" not in kwargs:
             kwargs["structured_output"] = response_model
-        return await self.ask(
+        return await self._invoke_turn(
             question,
             session_id=session_id,
             user_id=user_id,
@@ -1057,6 +1067,67 @@ class BaseBot(AbstractBot):
             permission_context=permission_context,
             **kwargs,
         )
+
+    async def _invoke_turn(self, question: str, **kwargs: Any) -> AIMessage:
+        """Run the text turn behind :meth:`invoke`.
+
+        Bots whose ``ask()`` does not return an ``AIMessage`` (``VoiceBot``
+        streams audio) override this.
+
+        Args:
+            question: The user's question.
+            **kwargs: Arguments for :meth:`ask`.
+
+        Returns:
+            AIMessage: The response of the turn.
+        """
+        return await self.ask(question, **kwargs)
+
+    async def _internal_completion(
+        self,
+        prompt: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        response_model: Optional[Type[BaseModel]] = None,
+    ) -> AIMessage:
+        """Make one bare LLM call for the framework's own use.
+
+        Routing prompts embed user text, so the call sends no tools. It also has
+        no history, memory, knowledge context, ask hooks, invoke events or
+        persistence, and subclass ``ask()`` overrides do not apply. The INPUT
+        guardrails still run.
+
+        Args:
+            prompt: The framework-built prompt.
+            session_id: Session identifier, for the guardrail context.
+            user_id: User identifier, for the guardrail context.
+            response_model: Pydantic model for structured output.
+
+        Returns:
+            AIMessage: The raw response from the LLM client.
+        """
+        outcome = await self._run_input_pipeline(
+            question=prompt,
+            user_id=user_id or "anonymous",
+            session_id=session_id or str(uuid.uuid4()),
+            method="invoke",
+        )
+        if outcome.blocked:
+            return AIMessage(
+                input=prompt,
+                output="Your request could not be processed due to security concerns.",
+                model="",
+                provider="",
+                usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+                metadata={"error": "security_block"},
+            )
+        llm_kwargs: Dict[str, Any] = {"prompt": outcome.content, "history": [], "use_tools": False}
+        if (max_tokens := self._llm_kwargs.get("max_tokens")) is not None:
+            llm_kwargs["max_tokens"] = max_tokens
+        if response_model is not None:
+            llm_kwargs["structured_output"] = StructuredOutputConfig(output_type=response_model)
+        async with self.get_client() as client:
+            return await self.execute_llm_call(client, "ask", **llm_kwargs)
 
     # ── ask() lifecycle hooks (overridden by mixins) ──
 

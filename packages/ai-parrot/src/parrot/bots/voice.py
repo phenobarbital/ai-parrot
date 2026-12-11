@@ -28,6 +28,7 @@ from ..a2a.server import A2AEnabledMixin
 from ..clients.base import AbstractClient
 from ..human.ingress import _AUDIO_INGRESS_QUESTION, _stream_in_hitl_scope, current_hitl_message
 from ..human.journal import HitlAuditUnavailable
+from ..models.responses import AIMessage
 from ..models.voice import LiveCompletionUsage, LiveVoiceResponse
 
 # FEAT-416 (TASK-2151): VoiceCapable Protocol for runtime type-checking
@@ -807,6 +808,18 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
             usage=final_usage,
             metadata=metadata,
         )
+
+    async def _invoke_turn(self, question: str, **kwargs: Any) -> AIMessage:
+        """Run ``invoke()`` as a text turn: this class's ``ask()`` is a voice stream.
+
+        Args:
+            question: The user's question.
+            **kwargs: Arguments for :meth:`BaseBot.ask`.
+
+        Returns:
+            AIMessage: The text response.
+        """
+        return await BaseBot.ask(self, question, **kwargs)
 
     async def ask(
         self, question: str, session_id: Optional[str] = None, user_id: Optional[str] = None, **kwargs

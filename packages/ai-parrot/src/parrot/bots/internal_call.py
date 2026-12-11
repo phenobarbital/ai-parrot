@@ -2,10 +2,11 @@
 
 Some framework internals (the intent router's LLM fallbacks, the store
 router's LLM ranking) call ``self.invoke()`` while an ``ask()`` /
-``ask_stream()`` turn is being assembled. Once ``invoke()`` delegates to
-``ask()``, those internal calls would re-enter output-mode resolution and
-intent routing and recurse. This module marks such a call so ``ask()`` and
-``ask_stream()`` can skip both steps for it.
+``ask_stream()`` turn is being assembled. ``invoke()`` otherwise delegates to
+``ask()``, which would recurse into routing and run tools on a prompt that
+embeds user text. This module marks such a call: ``invoke()`` then makes a
+bare LLM call, and an ``ask()`` / ``ask_stream()`` reached anyway skips
+output-mode resolution and intent routing.
 
 The flag is a :class:`contextvars.ContextVar`, so it propagates into tasks
 created inside the guard (e.g. by ``asyncio.wait_for``) and never leaks

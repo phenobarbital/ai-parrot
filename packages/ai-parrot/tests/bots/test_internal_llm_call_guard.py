@@ -13,11 +13,16 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from parrot.bots.base import BaseBot
+from parrot.bots.data import PandasAgent
+from parrot.bots.database.agent import DatabaseAgent
 from parrot.bots.internal_call import in_internal_llm_call, internal_llm_call
 from parrot.bots.mixins.intent_router import IntentRouterMixin
+from parrot.bots.voice import VoiceBot
 from parrot.clients.base import AbstractClient
+from parrot.core.events.lifecycle.events import BeforeInvokeEvent
 from parrot.models import AIMessage
 from parrot.models.outputs import OutputMode
 from parrot.models.responses import CompletionUsage
@@ -171,12 +176,12 @@ async def test_ask_inside_guard_ignores_agent_default_output_mode() -> None:
 
 @pytest.mark.asyncio
 async def test_internal_call_keeps_the_outer_trace_context() -> None:
-    """A nested internal invoke() leaves the outer turn's trace context in place."""
+    """A nested internal ask() leaves the outer turn's trace context in place."""
     bot, _ = _bot()
     outer = object()
     bot._current_trace_context = outer
     with internal_llm_call():
-        await bot.invoke("q", **_KWARGS)
+        await bot.ask("q", **_KWARGS)
     assert bot._current_trace_context is outer
 
 
@@ -231,3 +236,101 @@ async def test_router_internal_calls_enter_the_guard() -> None:
     assert seen == [True]
     assert choice == "terminal"
     assert in_internal_llm_call() is False
+
+
+# ── invoke() under the guard is a bare LLM call ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_internal_invoke_is_a_bare_llm_call() -> None:
+    """No ask(), tools, history, system prompt, invoke events or stored turn."""
+    bot, client = _bot()
+    seen: list[dict] = []
+    original = client.ask
+
+    async def spy(prompt: str, **kwargs: Any) -> AIMessage:
+        seen.append(kwargs)
+        return await original(prompt, **kwargs)
+
+    client.ask = spy
+    bot.ask = AsyncMock()
+    bot._on_pre_ask = AsyncMock()
+    events: list = []
+
+    async def capture(event: Any) -> None:
+        events.append(event)
+
+    bot.events.subscribe(BeforeInvokeEvent, capture)
+    with internal_llm_call():
+        response = await bot.invoke("q", user_id="u", session_id="s")
+
+    assert response.output == "ok"
+    assert len(seen) == 1
+    assert seen[0]["use_tools"] is False
+    assert seen[0]["history"] == []
+    assert "system_prompt" not in seen[0]
+    bot.ask.assert_not_awaited()
+    bot._on_pre_ask.assert_not_awaited()
+    assert events == []
+    history = await bot.conversation_memory.get_history("u", "s", chatbot_id=bot.memory_key_id)
+    assert history is None or not history.turns
+
+
+@pytest.mark.parametrize("agent_class", [PandasAgent, DatabaseAgent])
+@pytest.mark.asyncio
+async def test_internal_invoke_bypasses_subclass_overrides(agent_class: type) -> None:
+    """Agents that override invoke() still make the bare call under the guard."""
+    host = MagicMock()
+    host.ask = AsyncMock()
+    host._internal_completion = AsyncMock(return_value="bare")
+    with internal_llm_call():
+        assert await agent_class.invoke(host, "q") == "bare"
+    host.ask.assert_not_awaited()
+    host._internal_completion.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pandas_invoke_forwards_response_model() -> None:
+    """response_model reaches PandasAgent.ask() as structured_output."""
+
+    class M(BaseModel):
+        answer: str
+
+    host = MagicMock()
+    host.ask = AsyncMock(return_value=AIMessage(input="q", output="a", model="s", provider="s", usage=CompletionUsage()))
+    await PandasAgent.invoke(host, "q", response_model=M)
+    assert host.ask.await_args.kwargs["structured_output"] is M
+
+
+# ── VoiceBot.invoke() is a text turn ──────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_voicebot_invoke_returns_a_text_response() -> None:
+    """VoiceBot.ask() is an async generator; invoke() must not await it."""
+    client = _RecordingClient()
+    bot = VoiceBot(name="voice-probe", injection_detection=False, memory_type="memory")
+    bot._llm = client
+    bot.configure_conversation_memory()
+
+    response = await bot.invoke("q", **_KWARGS)
+
+    assert isinstance(response, AIMessage)
+    assert response.output == "ok"
+    assert client.system_prompts
+
+
+@pytest.mark.asyncio
+async def test_pandas_ask_inside_guard_skips_output_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PandasAgent.ask() neither routes nor defaults the output mode under the guard."""
+    # The default tools create a report directory on disk; they play no part here.
+    monkeypatch.setattr(PandasAgent, "_get_default_tools", lambda self, tools, **_: list(tools or []))
+    client = _RecordingClient()
+    bot = PandasAgent(name="pandas-probe", llm=client, injection_detection=False, model="stub")
+    bot.llm = client
+    bot._resolve_output_mode = AsyncMock(return_value=OutputMode.TERMINAL)
+    bot._apply_default_output_mode = MagicMock(return_value=OutputMode.TEXT)
+    with internal_llm_call():
+        await bot.ask("q", use_conversation_history=False, use_tools=False)
+    bot._resolve_output_mode.assert_not_awaited()
+    bot._apply_default_output_mode.assert_not_called()
