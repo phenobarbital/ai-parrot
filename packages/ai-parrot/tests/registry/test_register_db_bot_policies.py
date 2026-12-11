@@ -140,12 +140,20 @@ def test_declaration_readiness_lifecycle(source: str) -> None:
     if source == "db":
         assert registry.register_db_bot_policies("cve-analyst", {"permissions": rules}) == 0
     else:
-        registry._collect_and_register_policies("cve-analyst", Factory, None if source == "class" else BotConfig(
-            name="cve-analyst",
-            class_name="parrot.bots.agent.BasicAgent",
-            module="parrot.bots.agent",
-            policies=[PolicyRuleConfig(**rule) for rule in rules],
-        ))
+        registry._collect_and_register_policies(
+            "cve-analyst",
+            Factory,
+            (
+                None
+                if source == "class"
+                else BotConfig(
+                    name="cve-analyst",
+                    class_name="parrot.bots.agent.BasicAgent",
+                    module="parrot.bots.agent",
+                    policies=[PolicyRuleConfig(**rule) for rule in rules],
+                )
+            ),
+        )
     assert registry.agent_policy_ready("cve-analyst") is False
     assert registry.has_agent_policy("cve-analyst") is False
 
