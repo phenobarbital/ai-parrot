@@ -44,7 +44,12 @@ class OntologyTurnScope:
         """Restore the previous state and release this turn's bundle."""
         del exc_type, tb
         if self._token is not None:
-            self._scope_var.reset(self._token)
+            try:
+                self._scope_var.reset(self._token)
+            except ValueError:
+                # A stream closed from another task exits in another context, which never held this
+                # binding. There is nothing to restore there, and the bundle must still be released.
+                logger.debug("Ontology turn scope closed outside the context that opened it")
             self._token = None
 
         if self._state is None or self._state.bundle is None:

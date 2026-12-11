@@ -207,6 +207,25 @@ async def test_turn_scope_releases_on_success_error_cancel() -> None:
 
 
 @pytest.mark.asyncio
+async def test_turn_scope_releases_when_closed_from_another_task() -> None:
+    """Release the bundle when a stream holding the scope is closed from a different task."""
+    bot, _ = _bot()
+    bundle, manager = _bundle()
+
+    async def stream():
+        async with bot._ontology_turn_scope():
+            await bot._set_turn_bundle(bundle)
+            yield "first"
+            yield "second"
+
+    generator = stream()
+    await generator.__anext__()
+    await asyncio.create_task(generator.aclose())
+
+    assert manager.finished.is_set()
+
+
+@pytest.mark.asyncio
 async def test_turn_scopes_isolated_between_concurrent_asks() -> None:
     """Keep bundles and states isolated between concurrent turns on one bot."""
     bot, client = _bot()
