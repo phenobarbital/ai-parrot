@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -72,6 +73,61 @@ async def library(tmp_path, two_scope_locations, fake_adapter):
 @pytest.fixture
 def facade(tmp_path, two_scope_locations) -> LibraryPageIndexToolkit:
     return LibraryPageIndexToolkit(project_root=tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_facade_walk_inheritance(
+    tmp_path: Path,
+    two_scope_locations: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Facade constructor and explicit search overrides reach the configured store."""
+    pytest.importorskip("bm25s")
+    llm_client = MagicMock()
+    llm_client.model = "heavy"
+
+    for constructor_default in (False, True):
+        toolkit = LibraryPageIndexToolkit(
+            project_root=tmp_path,
+            llm_client=llm_client,
+            use_llm_walk=constructor_default,
+        )
+        tree_name = f"walk-{constructor_default}"
+        await toolkit.create_tree(tree_name)
+        await toolkit.add_node(tree_name, title="Alpine guide", body="Edelweiss grows in alpine meadows.")
+        pageindex = await toolkit._toolkit_for(tree_name)
+        assert pageindex._use_llm_walk is constructor_default
+        engine = pageindex._search_for(tree_name)
+        walk = AsyncMock(return_value=[])
+        monkeypatch.setattr(engine, "_llm_rank", walk)
+
+        for call_override in (None, False, True):
+            walk.reset_mock()
+            await toolkit.search(tree_name, "edelweiss", use_llm_walk=call_override)
+            expected = constructor_default if call_override is None else call_override
+            if expected:
+                walk.assert_awaited_once()
+            else:
+                walk.assert_not_awaited()
+
+        walk.reset_mock()
+        await toolkit.retrieve(tree_name, "edelweiss")
+        if constructor_default:
+            walk.assert_awaited_once()
+        else:
+            walk.assert_not_awaited()
+
+    no_llm = LibraryPageIndexToolkit(project_root=tmp_path)
+    await no_llm.create_tree("no-llm")
+    await no_llm.add_node("no-llm", title="Alpine guide", body="Edelweiss grows in alpine meadows.")
+    no_llm_pageindex = await no_llm._toolkit_for("no-llm")
+    no_llm_walk = AsyncMock(return_value=[])
+    monkeypatch.setattr(no_llm_pageindex._search_for("no-llm"), "_llm_rank", no_llm_walk)
+
+    with pytest.raises(RuntimeError, match="No LLM configured for the bookstore"):
+        await no_llm.search("no-llm", "edelweiss", use_llm_walk=True)
+    assert await no_llm.search("no-llm", "edelweiss", top_k=0, use_llm_walk=True) == []
+    no_llm_walk.assert_not_awaited()
 
 
 def _tool_names(toolkit) -> set[str]:
