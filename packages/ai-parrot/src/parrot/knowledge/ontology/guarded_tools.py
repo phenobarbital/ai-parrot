@@ -281,9 +281,7 @@ class OntologyToolBuilder:
                     continue
 
                 original_tools = toolkit.get_tools()
-                new_managers = [
-                    manager for manager in bundle.local_managers if id(manager) not in manager_ids_before
-                ]
+                new_managers = [manager for manager in bundle.local_managers if id(manager) not in manager_ids_before]
                 self._retain_toolkit_owner(toolkit, original_tools, bundle, new_managers)
                 bundle.toolkits.append(toolkit)
 
@@ -376,7 +374,8 @@ class OntologyToolBuilder:
             }
             guards.append(self._allowed_from_guard(allowed_by_argument))
             notes.extend(
-                f"{argument} must be one of {list(values)!r}" for argument, values in sorted(allowed_by_argument.items())
+                f"{argument} must be one of {list(values)!r}"
+                for argument, values in sorted(allowed_by_argument.items())
             )
 
         if grant.principal_argument is not None:
