@@ -1,4 +1,5 @@
 """Roost bot hosting: endpoint assembly, serving guard and caller-identity wake (FEAT-1009 M4)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -16,9 +17,15 @@ from parrot.roost.performatives import FailureCode, InteractionProtocol, Perform
 
 def _query(pctx: object = None, hops: int = 2) -> RoostMessage:
     return RoostMessage(
-        performative=Performative.QUERY, protocol=InteractionProtocol.QUERY, conversation_id="c-1",
-        envelope=LocalEnvelope(correlation_id="c-1", caller="caller"), sender=AgentAddress(name="caller"),
-        receivers=[AgentAddress(name="hr")], content="who?", permission_context=pctx, hops=hops,
+        performative=Performative.QUERY,
+        protocol=InteractionProtocol.QUERY,
+        conversation_id="c-1",
+        envelope=LocalEnvelope(correlation_id="c-1", caller="caller"),
+        sender=AgentAddress(name="caller"),
+        receivers=[AgentAddress(name="hr")],
+        content="who?",
+        permission_context=pctx,
+        hops=hops,
     )
 
 
@@ -110,9 +117,13 @@ async def test_wake_typed_failures() -> None:
     assert current_roost_hops.get() == 0
 
     inform = RoostMessage(
-        performative=Performative.INFORM, protocol=InteractionProtocol.QUERY, conversation_id="c-1",
-        envelope=LocalEnvelope(correlation_id="c-1", caller="caller"), sender=AgentAddress(name="caller"),
-        receivers=[AgentAddress(name="hr")], content="fyi",
+        performative=Performative.INFORM,
+        protocol=InteractionProtocol.QUERY,
+        conversation_id="c-1",
+        envelope=LocalEnvelope(correlation_id="c-1", caller="caller"),
+        sender=AgentAddress(name="caller"),
+        receivers=[AgentAddress(name="hr")],
+        content="fyi",
     )
     assert await make_bot_wake(_agent(AsyncMock()))(inform, MagicMock()) is None
 

@@ -1,4 +1,5 @@
 """Host a core bot on Roost: endpoint assembly, identity-checked serving, caller-identity wake (FEAT-1009)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -97,10 +98,14 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
             return msg.reply(Performative.INFORM, content=text, tokens=tokens)
         except asyncio.TimeoutError:
             logger.warning("Roost wake for %s timed out after %.1fs", agent.name, turn_timeout)
-            return msg.reply(Performative.FAILURE, failure=FailureInfo(code=FailureCode.TIMEOUT, detail="agent turn timed out"))
+            return msg.reply(
+                Performative.FAILURE, failure=FailureInfo(code=FailureCode.TIMEOUT, detail="agent turn timed out")
+            )
         except Exception as exc:  # noqa: BLE001 — never propagate into the carrier's delivery loop
             logger.error("Roost wake failed for %s: %s", agent.name, type(exc).__name__)
-            return msg.reply(Performative.FAILURE, failure=FailureInfo(code=FailureCode.INTERNAL, detail=type(exc).__name__))
+            return msg.reply(
+                Performative.FAILURE, failure=FailureInfo(code=FailureCode.INTERNAL, detail=type(exc).__name__)
+            )
         finally:
             current_roost_hops.reset(hops_token)
 
