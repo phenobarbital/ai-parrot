@@ -128,9 +128,7 @@ class OntologyTurnToolsMixin:
         state = self._current_turn_state()
         if state is not None:
             tools = list(state.bundle.tools) if state.bundle is not None else []
-            allow_tools = bool(
-                self.enable_tools and state.use_tools and llm_kwargs.get("use_tools", True) and tools
-            )
+            allow_tools = bool(self.enable_tools and state.use_tools and llm_kwargs.get("use_tools", True) and tools)
             llm_kwargs["tools"] = tools if allow_tools else []
             llm_kwargs["use_tools"] = allow_tools
             client._permission_context = bind_ambient_permission_context(None)
