@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1008 — Planos de conocimiento para agentes ontológicos
 **Spec**: `sdd/specs/ontology-knowledge-planes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6334, TASK-6337
@@ -289,10 +289,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6339
+- Feature: ontology-knowledge-planes
+- Implementation SHA: 4a9e2540978cf16d78c53efb2ef86ce01be53dee
+- Closed at (UTC): 2026-12-11T15:40:58+00:00
+- Fix commits: 4a9e2540978cf16d78c53efb2ef86ce01be53dee
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 417.9s · Tokens: n/a · Delivery commit: fec5c26ba6 · Feedback: coder-feedback:65c4348a8f4bf030ea215551 |

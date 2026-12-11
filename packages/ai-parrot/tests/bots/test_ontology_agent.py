@@ -18,6 +18,7 @@ from parrot.registry.capabilities.models import RoutingDecision, RoutingType
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.ontology import OntologyAgent
 from parrot.clients.base import AbstractClient
+from parrot.knowledge.ontology.federated_store import FederatedGraphStore
 from parrot.knowledge.ontology.guarded_tools import OntologyToolBundle, ToolBuildRequest
 from parrot.knowledge.ontology.principal import Principal
 from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext
@@ -994,3 +995,141 @@ async def test_empty_routing_outcome_is_terminal(
     assert inactive is not None
     assert inactive.context == "Ontology information is unavailable; no operation was executed."
     await agent.shutdown()
+
+
+def _declare_knowledge_planes(assets_dir: Path) -> None:
+    """Add two SQLite graph planes and one wiki plane to the fixture ontology."""
+    ontology = _read_ontology(assets_dir)
+    ontology["planes"] = {
+        "shared": {
+            "kind": "graph",
+            "owner": "platform",
+            "tenant": "shared",
+            "precedence": 0,
+            "options": {"root": str(assets_dir / "planes" / "shared")},
+        },
+        "tenant": {
+            "kind": "graph",
+            "owner": "tenant",
+            "precedence": 10,
+            "writable": True,
+            "options": {"root": str(assets_dir / "planes" / "tenant")},
+        },
+        "handbook": {
+            "kind": "wiki",
+            "owner": "people",
+            "wiki": {"store": str(assets_dir / "handbook")},
+        },
+    }
+    _write_ontology(assets_dir, ontology)
+
+
+def _plane_agent(assets_dir: Path, recording_toolkit: _ToolkitHarness) -> _TestOntologyAgent:
+    """Build an inert fixture agent whose graph configuration comes only from ontology planes."""
+    return _TestOntologyAgent(
+        tenant_id="tenant-1",
+        toolkit_factories={"RecordingToolkit": recording_toolkit.factory},
+        assets_dir=assets_dir,
+        llm=_RecordingClient(),
+        injection_detection=False,
+    )
+
+
+async def test_agent_builds_federation_from_planes(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Graph planes build a federation and page resolver, while graph_options are rejected."""
+    _declare_knowledge_planes(governed_ontology_dir)
+    agent = _plane_agent(governed_ontology_dir, recording_toolkit)
+    agent.seed_file = None
+
+    await agent.configure()
+
+    assert isinstance(agent._ont_graph_store, FederatedGraphStore)
+    assert agent._ont_pages is not None
+    assert agent._policy_catalog is not None
+    assert agent._policy_catalog._pages is agent._ont_pages
+    await agent.shutdown()
+
+    rejected = _TestOntologyAgent(
+        tenant_id="tenant-1",
+        graph_options={"root": governed_ontology_dir / "legacy-graph"},
+        toolkit_factories={"RecordingToolkit": recording_toolkit.factory},
+        assets_dir=governed_ontology_dir,
+        llm=_RecordingClient(),
+        injection_detection=False,
+    )
+    with pytest.raises(ValueError, match="graph_options cannot be combined with graph planes"):
+        await rejected.configure()
+    await rejected.shutdown()
+
+
+async def test_agent_derives_strict_principal_collection(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Strict collections use the custom policy and configured principal entity collections."""
+    ontology = _read_ontology(governed_ontology_dir)
+    ontology["entities"]["Policy"]["collection"] = "tenant_policies"
+    ontology["entities"]["Employee"]["collection"] = "tenant_people"
+    _write_ontology(governed_ontology_dir, ontology)
+    _declare_knowledge_planes(governed_ontology_dir)
+    agent = _plane_agent(governed_ontology_dir, recording_toolkit)
+    agent.seed_file = None
+
+    await agent.configure()
+
+    assert isinstance(agent._ont_graph_store, FederatedGraphStore)
+    assert agent._ont_graph_store._strict == frozenset({"tenant_policies", "tenant_people"})
+    await agent.shutdown()
+
+
+async def test_agent_without_principal_adds_no_strict_collection(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """An ontology without principal binding makes only the policy collection strict."""
+    ontology = _read_ontology(governed_ontology_dir)
+    ontology["governance"].pop("principal")
+    _write_ontology(governed_ontology_dir, ontology)
+    _declare_knowledge_planes(governed_ontology_dir)
+    agent = _plane_agent(governed_ontology_dir, recording_toolkit)
+    agent.seed_file = None
+
+    await agent.configure()
+
+    assert isinstance(agent._ont_graph_store, FederatedGraphStore)
+    assert agent._ont_graph_store._strict == frozenset({"policies"})
+    await agent.shutdown()
+
+
+async def test_agent_without_planes_builds_single_store(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """The no-planes path retains the configured legacy graph store and no page resolver."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+
+    await agent.configure()
+
+    assert not isinstance(agent._ont_graph_store, FederatedGraphStore)
+    assert agent._ont_pages is None
+    assert agent._policy_catalog is not None
+    assert agent._policy_catalog._pages is None
+    await agent.shutdown()
+
+
+async def test_shutdown_closes_page_resolver_once(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Repeated shutdown clears and closes the configured page resolver only once."""
+    _declare_knowledge_planes(governed_ontology_dir)
+    agent = _plane_agent(governed_ontology_dir, recording_toolkit)
+    agent.seed_file = None
+    await agent.configure()
+    resolver = agent._ont_pages
+    assert resolver is not None
+    resolver.close = AsyncMock(wraps=resolver.close)
+
+    await agent.shutdown()
+    await agent.shutdown()
+
+    resolver.close.assert_awaited_once_with()
+    assert agent._ont_pages is None

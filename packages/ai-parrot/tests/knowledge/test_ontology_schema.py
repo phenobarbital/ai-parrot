@@ -25,7 +25,7 @@ from parrot.knowledge.ontology.schema import (
 class TestPropertyDef:
 
     def test_valid_types(self):
-        for t in ("string", "int", "float", "boolean", "date", "list", "dict"):
+        for t in ("string", "int", "float", "boolean", "date", "list", "dict", "plane_ref"):
             p = PropertyDef(type=t)
             assert p.type == t
 

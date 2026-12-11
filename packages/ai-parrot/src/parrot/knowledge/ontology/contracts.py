@@ -171,6 +171,31 @@ class OntologyTraversalStore(ABC):
         """Execute a dialect-bound dynamic query."""
 
 
+class ExternalEndpointEdgeStore(ABC):
+    """Opt-in writer capability for edges whose external endpoints a federation verified (FEAT-1008).
+
+    Not part of GraphDocumentStore or OntologyTraversalStore: existing backends need not implement it
+    for local-edge writes.
+    """
+
+    @abstractmethod
+    async def create_edges_with_external_endpoints(
+        self,
+        ctx: TenantContext,
+        edge_collection: str,
+        edges: list[dict[str, Any]],
+        *,
+        external_endpoint_ids: frozenset[str],
+    ) -> int:
+        """Atomically create edges, accepting the explicitly verified external endpoints.
+
+        The caller has resolved these ids through the federation. Every endpoint not in this set must
+        pass the backend's ordinary local-existence check. No placeholder vertices are inserted.
+        Collection, shape, duplicate and rollback rules remain those of create_edges. This is a
+        trusted writer capability, not a YAML bypass.
+        """
+
+
 _ONTOLOGY_BACKENDS: dict[str, Callable[..., GraphDocumentStore]] = {}
 
 
@@ -187,12 +212,14 @@ def register_ontology_backend(name: str, factory: Callable[..., GraphDocumentSto
 def create_ontology_graph_store(backend: str, **options: Any) -> GraphDocumentStore:
     """Create an ontology graph store from the registered backend name.
 
-    The built-in SQLite and ArangoDB stores are imported only when requested
-    so importing the contracts does not load optional database dependencies.
+    The built-in federated, SQLite and ArangoDB stores are imported only when
+    requested so importing the contracts does not load optional database
+    dependencies.
 
     Args:
-        backend: Registered backend name, ``"sqlite"``, or ``"arangodb"``.
-        **options: Backend constructor keyword arguments.
+        backend: Registered backend name, ``"federated"``, ``"sqlite"``, or ``"arangodb"``.
+        **options: Backend constructor keyword arguments (``"federated"`` takes
+            ``planes``, ``strict_collections``, ``database_template`` and ``stores``).
 
     Returns:
         The requested graph document store.
@@ -203,6 +230,10 @@ def create_ontology_graph_store(backend: str, **options: Any) -> GraphDocumentSt
     factory = _ONTOLOGY_BACKENDS.get(backend)
     if factory is not None:
         return factory(**options)
+    if backend == "federated":
+        from parrot.knowledge.ontology.federated_store import FederatedGraphStore
+
+        return FederatedGraphStore(**options)
     if backend == "sqlite":
         from parrot.knowledge.ontology.sqlite_store import SQLiteOntologyGraphStore
 
@@ -211,5 +242,5 @@ def create_ontology_graph_store(backend: str, **options: Any) -> GraphDocumentSt
         from parrot.knowledge.ontology.graph_store import ArangoOntologyGraphStore
 
         return ArangoOntologyGraphStore(**options)
-    known = ", ".join(repr(name) for name in (*_ONTOLOGY_BACKENDS, "sqlite", "arangodb"))
+    known = ", ".join(repr(name) for name in (*_ONTOLOGY_BACKENDS, "federated", "sqlite", "arangodb"))
     raise ValueError(f"Unknown ontology graph backend {backend!r} — expected one of {known}")
