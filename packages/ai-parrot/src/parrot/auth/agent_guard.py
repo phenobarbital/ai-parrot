@@ -14,12 +14,15 @@ Public API:
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from aiohttp import web
 
 from parrot.auth.eval_context import build_eval_context as _build_eval_context_from_request
 from parrot.auth.models import PolicyRuleConfig
+
+if TYPE_CHECKING:
+    from parrot.auth.permission import PermissionContext
 
 logger = logging.getLogger("parrot.auth.agent_guard")
 
@@ -167,6 +170,62 @@ def parse_bot_permissions(
 # `parrot.auth.agent_guard._build_eval_context_from_request`) keeps working
 # unchanged. See `parrot/auth/eval_context.py::build_eval_context` for the
 # canonical implementation and docstring.
+
+
+PEER_ACTION = "agent:chat"
+"""PBAC action evaluated for peer consultation — the action the HTTP chat routes evaluate."""
+
+
+def agent_access_allowed(
+    evaluator: object | None,
+    bot_name: str,
+    context: "PermissionContext | None",
+    *,
+    has_policy: bool,
+    action: str = PEER_ACTION,
+) -> bool:
+    """Whether ``context`` may consult agent ``bot_name``, without an HTTP request. Never raises.
+
+    Args:
+        evaluator: Shared ``PolicyEvaluator`` (``AgentRegistry.evaluator``) or ``None``.
+        bot_name: Agent name, evaluated as resource ``agent:<bot_name>``.
+        context: Identity of the user the consultation acts for, or ``None``.
+        has_policy: Whether policy rules are registered for this agent.
+        action: PBAC action to evaluate.
+
+    Returns:
+        ``True`` for an agent without a registered policy. With a policy: ``False`` when the
+        evaluator or the context is missing, navigator-auth is absent or evaluation raises;
+        otherwise the evaluator's ``allowed``.
+    """
+    if not has_policy:
+        return True
+    if evaluator is None or context is None:
+        return False
+    try:
+        from navigator_auth.abac.policies.resources import ResourceType  # noqa: PLC0415
+        from navigator_auth.abac.policies.environment import Environment  # noqa: PLC0415
+
+        from parrot.auth.permission import to_eval_context  # noqa: PLC0415
+    except ImportError:
+        return False
+    try:
+        eval_ctx = to_eval_context(context)
+        result = evaluator.check_access(
+            ctx=eval_ctx,
+            resource_type=ResourceType.AGENT,
+            resource_name=bot_name,
+            action=action,
+            env=Environment(),
+        )
+        allowed = bool(result.allowed)
+    except Exception:  # noqa: BLE001 — fail closed when the agent has a policy (spec §2, AC 5)
+        logger.warning("PBAC PEER DENY: bot=%s (policy evaluation failed)", bot_name)
+        return False
+    if not allowed:
+        # Never log the matched policy or the denial reason (spec §7 "Existence leak").
+        logger.warning("PBAC PEER DENY: bot=%s user=%s", bot_name, context.session.user_id)
+    return allowed
 
 
 async def enforce_agent_access(

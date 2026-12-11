@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Type, Set, Unio
 
 if TYPE_CHECKING:
     from .capabilities.registry import CapabilityRegistry
+    from parrot.auth.permission import PermissionContext
 from pathlib import Path
 import hashlib
 from types import ModuleType
@@ -386,6 +387,7 @@ class AgentRegistry:
         # PBAC: app and evaluator references (set via setup())
         self._app: Any = None
         self._evaluator: Any = None
+        self._agents_with_policy: set[str] = set()
 
         # Ensure primary discovery directory exists
         primary_dir = self._prepare_discovery_dir(self.agents_dir)
@@ -453,6 +455,20 @@ class AgentRegistry:
             self.logger.info("AgentRegistry: PDP evaluator available for policy registration")
         else:
             self.logger.info("AgentRegistry: No PDP evaluator — bot policies will not be auto-registered")
+
+    def has_agent_policy(self, name: str) -> bool:
+        """Whether policy rules were loaded into the PDP for agent ``name`` by this registry.
+
+        Recorded by ``_collect_and_register_policies`` and ``register_db_bot_policies`` after
+        ``load_policies`` succeeds. Policies loaded from policy files are not recorded (spec §7).
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when this registry loaded policy rules for ``name`` into the PDP.
+        """
+        return name in self._agents_with_policy
 
     def _collect_and_register_policies(
         self,
@@ -532,6 +548,7 @@ class AgentRegistry:
             if len(policies) != len(policy_dicts):
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
             self.logger.info(
                 "AgentRegistry: registered %d policy rule(s) for agent '%s'",
                 len(policy_dicts),
@@ -591,6 +608,7 @@ class AgentRegistry:
             if len(policies) != len(policy_dicts):
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
         except Exception as exc:  # pylint: disable=broad-except
             self.logger.warning(
                 "AgentRegistry: failed to register DB policies for %s: %s",
@@ -1680,6 +1698,8 @@ class AgentRegistry:
         caller: Optional[str] = None,
         limit: int = 5,
         include_remote: bool = True,
+        viewer: "PermissionContext | None" = None,
+        enforce_agent_policy: bool = False,
     ) -> List[CapabilityMatch]:
         """Perform deterministic capability lookup with optional caller grant filtering.
 
@@ -1691,6 +1711,12 @@ class AgentRegistry:
             caller: Optional registered caller whose grant scopes constrain matches.
             limit: Maximum number of ranked matches to return.
             include_remote: Whether entries with remote locality are eligible.
+            viewer: Identity of the user the lookup acts for, evaluated against each
+                matched agent's PBAC policy when ``enforce_agent_policy`` is true.
+            enforce_agent_policy: When true, drop matches whose agent fails
+                ``agent_access_allowed`` before ranking and the limit, so a denied
+                agent never consumes a result slot. Defaults to false, preserving
+                the previous behaviour exactly.
 
         Returns:
             Ranked capability matches permitted for the caller.
@@ -1729,6 +1755,21 @@ class AgentRegistry:
 
         if not include_remote:
             matches = [match for match in matches if match.locality != Locality.REMOTE]
+
+        if enforce_agent_policy:
+            from parrot.auth.agent_guard import agent_access_allowed  # noqa: PLC0415
+
+            # Evaluate once per distinct agent (an agent may match several capabilities).
+            allowed_by_agent: Dict[str, bool] = {}
+            for match in matches:
+                if match.agent_name not in allowed_by_agent:
+                    allowed_by_agent[match.agent_name] = agent_access_allowed(
+                        self._evaluator,
+                        match.agent_name,
+                        viewer,
+                        has_policy=self.has_agent_policy(match.agent_name),
+                    )
+            matches = [match for match in matches if allowed_by_agent[match.agent_name]]
         return rank(matches)[:limit]
 
     def clear_registry(self) -> None:

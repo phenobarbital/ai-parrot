@@ -1,0 +1,90 @@
+"""has_agent_policy and policy-filtered find_capability (FEAT-1009 M1)."""
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+
+from parrot.auth.permission import build_principal_context
+from parrot.bots.abstract import AbstractBot
+from parrot.registry import AgentRegistry
+from parrot.roost import RoostAgentConfig
+
+RULES = {"permissions": [{"action": "agent:chat", "roles": ["hr_admin"]}]}
+
+
+class _DummyBot(AbstractBot):
+    """Registration-only bot."""
+
+
+class _PolicyBot(_DummyBot):
+    """Bot carrying a class-level policy rule."""
+
+    policy_rules = [{"action": "agent:chat", "roles": ["hr_admin"]}]
+
+
+def _registry(tmp_path: Path) -> AgentRegistry:
+    registry = AgentRegistry(agents_dir=tmp_path / "agents")
+    for name in ("workday-agent", "hr-public"):
+        registry.register(name, _DummyBot, roost=RoostAgentConfig(capabilities=[f"hr.{name}"], keywords=["hr"]))
+    return registry
+
+
+def test_has_agent_policy_recorded_on_registration(tmp_path: Path) -> None:
+    """A successful load_policies records the agent; a failed load does not."""
+    registry = _registry(tmp_path)
+    assert registry.has_agent_policy("workday-agent") is False
+
+    # DB path: successful load records the name.
+    registry._evaluator = MagicMock()
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+    assert registry.has_agent_policy("workday-agent") is True
+    assert registry.has_agent_policy("hr-public") is False
+
+    # Class/BotConfig path: successful load records the name.
+    registry._collect_and_register_policies("hr-public", _PolicyBot, None)
+    assert registry.has_agent_policy("hr-public") is True
+
+    # A load_policies failure must not mark the agent.
+    registry._evaluator = MagicMock()
+    registry._evaluator.load_policies.side_effect = RuntimeError("boom")
+    assert registry.register_db_bot_policies("other-agent", RULES) == 0
+    assert registry.has_agent_policy("other-agent") is False
+    registry._collect_and_register_policies("another-agent", _PolicyBot, None)
+    assert registry.has_agent_policy("another-agent") is False
+
+
+def test_find_capability_hides_denied_agent(tmp_path: Path) -> None:
+    """A denied agent is filtered before rank/limit and never consumes a slot (AC 3)."""
+    registry = _registry(tmp_path)
+    registry._evaluator = PolicyEvaluator()
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    matches = registry.find_capability("hr", limit=1, viewer=viewer, enforce_agent_policy=True)
+    assert [match.agent_name for match in matches] == ["hr-public"]
+
+    # The privileged viewer still sees the restricted agent.
+    admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
+    names = {
+        match.agent_name
+        for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)
+    }
+    assert names == {"workday-agent", "hr-public"}
+
+
+def test_find_capability_unchanged_without_flag(tmp_path: Path) -> None:
+    """enforce_agent_policy=False keeps today's behaviour; the evaluator is never called (AC 13)."""
+    registry = _registry(tmp_path)
+    registry._evaluator = MagicMock()
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+    registry._evaluator.reset_mock()
+
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    without_viewer = registry.find_capability("hr")
+    with_viewer = registry.find_capability("hr", viewer=viewer)
+    # Same result as today: both agents, in the same (ranked) order, flag off.
+    assert [match.agent_name for match in without_viewer] == [match.agent_name for match in with_viewer]
+    assert {match.agent_name for match in without_viewer} == {"workday-agent", "hr-public"}
+    registry._evaluator.check_access.assert_not_called()
