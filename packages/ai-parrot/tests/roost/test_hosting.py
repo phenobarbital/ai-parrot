@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from parrot.auth.permission import build_principal_context
+from parrot.bots.mixins.roost import RoostPeerMixin
+from parrot.roost.carriers.inprocess import InProcessCarrier
 from parrot.roost.directory import InterAgentGrant, RoostAgentConfig
+from parrot.roost.endpoint import RoostEndpoint
 from parrot.roost.hosting import build_bot_endpoint, current_roost_hops, make_bot_wake, make_serve_guard
 from parrot.roost.messages import AgentAddress, LocalEnvelope, RoostMessage
-from parrot.roost.performatives import FailureCode, InteractionProtocol, Performative
-
+from parrot.roost.performatives import CarrierKind, FailureCode, InteractionProtocol, Performative
 
 def _query(pctx: object = None, hops: int = 2) -> RoostMessage:
     return RoostMessage(
@@ -144,3 +147,60 @@ def test_serve_guard_requires_identity() -> None:
     denying.evaluator = None  # policy registered but no evaluator -> fail closed
     denying_guard = make_serve_guard("hr", denying)
     assert denying_guard(_query(pctx=pctx)) == "not available"
+
+
+class _BaseBot:
+    """Stands in for AbstractBot: configure/shutdown counters plus the attributes hosting reads."""
+
+    def __init__(self, name: str) -> None:
+        self.name, self.tool_manager, self.logger = name, MagicMock(), logging.getLogger("test.roost")
+        self.ask = AsyncMock()
+        self.configured = self.shut_down = 0
+
+    async def configure(self, app=None) -> None:
+        self.configured += 1
+
+    async def shutdown(self, **kwargs) -> None:
+        self.shut_down += 1
+
+
+@pytest.mark.asyncio
+async def test_mixin_starts_and_stops_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """configure() builds/starts/publishes the endpoint, shutdown() stops/clears it (AC 1)."""
+
+    class _Bot(RoostPeerMixin, _BaseBot):
+        def roost_carriers(self):
+            return {CarrierKind.IN_PROCESS: InProcessCarrier()}
+
+    advert = SimpleNamespace(roost=RoostAgentConfig(capabilities=["hr.people"], grant=InterAgentGrant(scopes=["*"])))
+    registry = MagicMock()
+    registry.get_metadata.side_effect = lambda name: advert if name == "hr" else None
+    monkeypatch.setattr("parrot.registry.agent_registry", registry)
+    start = AsyncMock()
+    stop = AsyncMock()
+    monkeypatch.setattr(RoostEndpoint, "start", start)
+    monkeypatch.setattr(RoostEndpoint, "stop", stop)
+
+    bot = _Bot("hr")
+    await bot.configure()
+    assert bot.configured == 1
+    assert isinstance(bot.roost_endpoint, RoostEndpoint)
+    start.assert_awaited_once()
+
+    await bot.configure()  # idempotent: same endpoint, no second start
+    assert bot.configured == 2
+    assert isinstance(bot.roost_endpoint, RoostEndpoint)
+    start.assert_awaited_once()
+
+    await bot.shutdown()
+    stop.assert_awaited_once()
+    assert bot.roost_endpoint is None
+    assert bot.shut_down == 1
+
+    nobody = _Bot("nobody")  # no advert -> stays None, never raises (AC 1)
+    await nobody.configure()
+    assert nobody.roost_endpoint is None
+    start.assert_awaited_once()
+    await nobody.shutdown()
+    stop.assert_awaited_once()
+    assert nobody.shut_down == 1
