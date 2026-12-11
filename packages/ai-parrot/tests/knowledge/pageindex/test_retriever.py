@@ -9,7 +9,6 @@ from parrot.knowledge.pageindex.llm_walk import LLMWalkSettings
 from parrot.knowledge.pageindex.retriever import PageIndexRetriever
 from parrot.knowledge.pageindex.schemas import TreeSearchResult, WalkStep
 
-
 SAMPLE_TREE = {
     "doc_name": "test.pdf",
     "structure": [
@@ -58,9 +57,9 @@ SAMPLE_TREE = {
 def _make_mock_adapter(search_result: TreeSearchResult) -> MagicMock:
     """Return a walk-compatible adapter for an expected public result."""
     adapter = MagicMock()
-    adapter.ask_structured = AsyncMock(return_value=WalkStep(
-        thinking=search_result.thinking, select=search_result.node_list, expand=[]
-    ))
+    adapter.ask_structured = AsyncMock(
+        return_value=WalkStep(thinking=search_result.thinking, select=search_result.node_list, expand=[])
+    )
     adapter.ask = AsyncMock(return_value="mocked response")
     return adapter
 
