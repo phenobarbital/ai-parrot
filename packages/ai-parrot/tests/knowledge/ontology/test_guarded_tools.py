@@ -771,3 +771,52 @@ async def test_builder_cleans_partial_resources() -> None:
     with pytest.raises(asyncio.CancelledError):
         await build_task
     assert blocking_manager.cleanup_calls == 1
+
+
+async def test_guarded_tool_opens_lazy_inner_tool_and_keeps_hidden_args() -> None:
+    """A standalone inner tool with auto_open is opened before its body runs."""
+
+    class _LazyTool(AbstractTool):
+        name = "lazy"
+        description = "Lazy tool."
+        auto_open = True
+        studio_hidden_args = frozenset({"export_path"})
+
+        async def _open(self) -> None:
+            self.resource = "open"
+
+        async def _execute(self, **kwargs: Any) -> str:
+            return getattr(self, "resource", "closed")
+
+    inner = _LazyTool()
+    wrapped = PolicyGuardedTool(inner)
+
+    result = await wrapped.execute()
+
+    assert result.result == "open"
+    assert wrapped.studio_hidden_args == frozenset({"export_path"})
+
+
+async def test_builder_releases_a_toolkit_that_never_got_an_owner() -> None:
+    """A failure between the factory and ownership still releases the new toolkit."""
+    released: list[bool] = []
+
+    class _BrokenToolkit(_RecordingToolkit):
+        def get_tools(self, *args: Any, **kwargs: Any) -> list[AbstractTool]:
+            raise RuntimeError("cannot list tools")
+
+        async def cleanup(self) -> None:
+            released.append(True)
+
+    async def _factory(request: Any) -> AbstractToolkit:
+        return _BrokenToolkit()
+
+    grant = ToolGrant(toolkit="Records", method="rows")
+    builder = OntologyToolBuilder(
+        _ontology({"read": _operation("records", grant)}), _catalog(), toolkit_factories={"Records": _factory}
+    )
+
+    with pytest.raises(RuntimeError, match="cannot list tools"):
+        await builder.build({"read": _policy("read")}, _principal())
+
+    assert released == [True]

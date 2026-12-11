@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -484,3 +485,29 @@ async def test_invoke_disabled_tools_and_ambient_client_marker() -> None:
         assert calls[prompt]["use_tools"] is False
         assert calls[prompt]["marker"] is AMBIENT_PERMISSION_CONTEXT
         assert calls[prompt]["ambient"] is identity
+
+
+async def test_cancelling_a_bundle_swap_keeps_the_new_bundle_for_the_scope() -> None:
+    """Cancellation while the previous bundle is cleaned must not orphan the new one."""
+    entered = asyncio.Event()
+
+    class _Bundle:
+        def __init__(self, block: bool = False) -> None:
+            self.block = block
+
+        async def cleanup(self) -> None:
+            if self.block:
+                entered.set()
+                await asyncio.Event().wait()
+
+    state = SimpleNamespace(bundle=_Bundle(block=True))
+    agent = SimpleNamespace(_current_turn_state=lambda: state)
+    replacement = _Bundle()
+
+    swap = asyncio.create_task(OntologyTurnToolsMixin._set_turn_bundle(agent, replacement))
+    await entered.wait()
+    swap.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await swap
+
+    assert state.bundle is replacement

@@ -14,8 +14,10 @@ La política del grafo y la autorización prevalecen; esta skill no concede acce
 - `JiraToolkit.jira_count_issues` para totales completos y agrupaciones admitidas.
 - `JiraToolkit.jira_aggregate_data` solo sobre el dataframe aislado creado por la búsqueda autorizada.
 
-Las operaciones aceptan un `project` enumerado por la política y `start_date`/`end_date` con
-una ventana máxima de 31 días. El JQL procede de la plantilla de política, no de la pregunta.
+El JQL debe unir con `AND` un filtro `project = <clave>` de un proyecto enumerado por la política y
+una ventana máxima de 31 días sobre `updated`, `created` o `resolved`: por ejemplo
+`project = DEMO AND updated >= "2026-01-01" AND updated <= "2026-01-31"`, o `updated >= -30d`.
+No uses `OR` al nivel superior.
 Una página de búsqueda no se presenta como total; para totales se usa el método de conteo.
 
 Incluye proyecto, periodo, alcance de completitud, fuente Jira, `synthetic=false`, `policy_id` y

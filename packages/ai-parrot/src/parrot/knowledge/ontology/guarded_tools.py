@@ -53,6 +53,7 @@ class PolicyGuardedTool(AbstractTool):
         self._inner = inner
         self._guards = tuple(guards)
         self.args_schema = inner.args_schema
+        self.studio_hidden_args = inner.studio_hidden_args
         if hasattr(inner, "input_schema"):
             self.input_schema = inner.input_schema
         self.return_direct = getattr(inner, "return_direct", False)
@@ -82,6 +83,9 @@ class PolicyGuardedTool(AbstractTool):
         """Run every guard, then the inner tool with this call's permission context."""
         for guard in self._guards:
             guard(kwargs)
+        # _execute() is called directly below, so open the inner tool's lazy resources here.
+        if self._inner.auto_open:
+            await self._inner._ensure_open()
         self._inner._current_pctx = self._current_pctx
         try:
             return await self._inner._execute(**kwargs)
@@ -280,9 +284,16 @@ class OntologyToolBuilder:
                         bundle.source_status[group] = _GENERIC_UNAVAILABLE
                     continue
 
-                original_tools = toolkit.get_tools()
-                new_managers = [manager for manager in bundle.local_managers if id(manager) not in manager_ids_before]
-                self._retain_toolkit_owner(toolkit, original_tools, bundle, new_managers)
+                try:
+                    original_tools = toolkit.get_tools()
+                    new_managers = [
+                        manager for manager in bundle.local_managers if id(manager) not in manager_ids_before
+                    ]
+                    self._retain_toolkit_owner(toolkit, original_tools, bundle, new_managers)
+                except BaseException:
+                    # No manager owns this toolkit yet, so the bundle cleanup would not reach it.
+                    await self._release_unowned(toolkit)
+                    raise
                 bundle.toolkits.append(toolkit)
 
                 tools_by_method: dict[str, AbstractTool] = {}
@@ -314,6 +325,21 @@ class OntologyToolBuilder:
 
         bundle.authorized_tool_names = sorted(f"{toolkit}.{method}" for toolkit, method in materialized_pairs)
         return bundle
+
+    @staticmethod
+    async def _release_unowned(toolkit: AbstractToolkit) -> None:
+        """Best-effort release of a toolkit that never reached an owning manager."""
+        try:
+            if getattr(toolkit, "_opened", False):
+                await toolkit._close()
+                toolkit._opened = False
+            release = getattr(toolkit, "cleanup", None) or getattr(toolkit, "stop", None)
+            if callable(release):
+                result = release()
+                if asyncio.iscoroutine(result):
+                    await result
+        except Exception as exc:  # noqa: BLE001 - the original build error must propagate
+            logger.warning("Failed to release an unowned ontology toolkit: %s", type(exc).__name__)
 
     @staticmethod
     def _retain_toolkit_owner(

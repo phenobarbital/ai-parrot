@@ -6,8 +6,12 @@ import asyncio
 import json
 import re
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable
+
+import sqlglot
+from sqlglot import exp
 
 from parrot.knowledge.ontology.guarded_tools import (
     GuardFactory,
@@ -51,6 +55,11 @@ _JQL_PROJECT_CLAUSE = re.compile(
 )
 _JQL_STRUCTURE = re.compile(r"\(|\)|\b(?:and|or|order\s+by)\b", re.IGNORECASE)
 _JQL_ORDERING = re.compile(r"[\w\s,.\[\]~]*")
+_JQL_DATE_BOUND = re.compile(
+    r"""\s*(updated|created|resolved|resolutiondate)\s*(>=|>|<=|<)\s*(["']?)(\d{4}-\d{2}-\d{2}|-\d+[dw])\3\s*""",
+    re.IGNORECASE,
+)
+_JQL_MAX_DAYS = 31
 
 
 def _jql_conjuncts(jql: str) -> list[str] | None:
@@ -109,6 +118,47 @@ def _scope_jql(jql: str, allowed: frozenset[str]) -> str:
     return f"project in ({projects}) AND ({jql[:end].strip()}) {jql[end:].strip()}".strip()
 
 
+def _jql_has_bounded_window(jql: str) -> bool:
+    """True when top-level clauses limit one date field of ``jql`` to at most ``_JQL_MAX_DAYS`` days."""
+    lower: dict[str, date] = {}
+    upper: dict[str, date] = {}
+    for conjunct in _jql_conjuncts(jql) or []:
+        match = _JQL_DATE_BOUND.fullmatch(conjunct)
+        if match is None:
+            continue
+        field, operator, value = match.group(1).lower(), match.group(2), match.group(4)
+        if value.startswith("-"):
+            # A relative lower bound (`updated >= -30d`) is a window on its own: it ends now.
+            days = int(value[1:-1]) * (7 if value[-1].lower() == "w" else 1)
+            if operator.startswith(">") and days <= _JQL_MAX_DAYS:
+                return True
+            continue
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            continue
+        if operator.startswith(">"):
+            lower[field] = max(day, lower.get(field, day))
+        else:
+            upper[field] = min(day, upper.get(field, day))
+    return any(field in upper and (upper[field] - start).days <= _JQL_MAX_DAYS for field, start in lower.items())
+
+
+def _cap_sql_rows(sql: str, max_rows: int) -> str:
+    """Return ``sql`` limited to at most ``max_rows`` rows; unchanged when its LIMIT already is."""
+    try:
+        tree = sqlglot.parse_one(sql.strip().rstrip(";"), dialect="postgres")
+    except sqlglot.errors.SqlglotError:
+        raise ValueError("sql could not be parsed.") from None
+    if not isinstance(tree, exp.Query):
+        raise PermissionError("Access denied: only read-only SELECT queries are allowed.")
+    limit = tree.args.get("limit")
+    value = limit.expression if isinstance(limit, exp.Limit) else None
+    if isinstance(value, exp.Literal) and value.is_int and int(value.this) <= max_rows:
+        return sql
+    return tree.limit(max_rows).sql(dialect="postgres")
+
+
 def _extract_jql_projects(jql: str) -> set[str]:
     """Extract referenced Jira project keys from a JQL filter string."""
     projects: set[str] = set()
@@ -162,7 +212,11 @@ def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> d
     async def _datasets(request: ToolBuildRequest) -> DatasetManager:
         del request
         datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
-        await configure_finance_datasets(datasets, config, assets_dir)
+        try:
+            await configure_finance_datasets(datasets, config, assets_dir)
+        except BaseException:
+            await datasets.cleanup()
+            raise
         return datasets
 
     async def _workforce(request: ToolBuildRequest) -> DemoWorkforceToolkit:
@@ -190,7 +244,8 @@ def company_guard_factories() -> dict[str, GuardFactory]:
     def _readonly_sql(
         grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
     ) -> Callable[[dict[str, Any]], None]:
-        del grant, policies, principal
+        del grant, principal
+        max_rows = max((policy.max_rows for policy in policies), default=1)
 
         def _check(kwargs: dict[str, Any]) -> None:
             # fetch_dataset merges `conditions` over `sql`, which would replace the statement checked here.
@@ -202,6 +257,7 @@ def company_guard_factories() -> dict[str, GuardFactory]:
             if not isinstance(sql, str):
                 raise ValueError("sql must be a string.")
             _validate_readonly_sql(sql)
+            kwargs["sql"] = _cap_sql_rows(sql, max_rows)
 
         return _check
 
@@ -224,6 +280,11 @@ def company_guard_factories() -> dict[str, GuardFactory]:
             if not referenced or not referenced <= allowed or not _jql_confined_to(jql, allowed):
                 raise PermissionError(
                     f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
+                )
+            if not _jql_has_bounded_window(jql):
+                raise PermissionError(
+                    f"Access denied: Jira JQL must limit the period to {_JQL_MAX_DAYS} days, for example "
+                    'updated >= "2026-01-01" AND updated <= "2026-01-31", or updated >= -30d.'
                 )
             kwargs["jql"] = _scope_jql(jql, allowed)
 

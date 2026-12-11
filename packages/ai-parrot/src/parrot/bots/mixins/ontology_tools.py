@@ -92,10 +92,10 @@ class OntologyTurnToolsMixin:
             return
 
         previous = state.bundle
-        state.bundle = None
-        if previous is not None:
-            await previous.cleanup()
+        # Stored before the await: a cancellation here must leave the new bundle for the scope to release.
         state.bundle = bundle
+        if previous is not None and previous is not bundle:
+            await previous.cleanup()
 
     async def ask(self, *args: Any, **kwargs: Any) -> Any:
         """Run one ask turn with request-local ontology tools."""

@@ -1109,6 +1109,18 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     readonly_sql({"sql": "SELECT period_start, amount FROM finance_actuals LIMIT 5"})
     readonly_sql({"sql": "WITH totals AS (SELECT 1 AS n) SELECT * FROM totals;"})
 
+    # The policy row cap (100) is written into the statement; a lower LIMIT is kept.
+    for sql, limit in (
+        ("SELECT amount FROM finance_actuals", "LIMIT 100"),
+        ("SELECT amount FROM finance_actuals LIMIT 5000;", "LIMIT 100"),
+        ("SELECT amount FROM finance_actuals LIMIT 5", "LIMIT 5"),
+        ("SELECT amount FROM finance_actuals UNION SELECT amount FROM finance_budget", "LIMIT 100"),
+        ("SELECT amount FROM finance_actuals FETCH FIRST 5000 ROWS ONLY", "LIMIT 100"),
+    ):
+        capped = {"sql": sql}
+        readonly_sql(capped)
+        assert capped["sql"].endswith(limit), capped["sql"]
+
     # Malformed / empty SQL -> ValueError
     for bad_value in (123, "", "   ", " ; "):
         with pytest.raises(ValueError):
@@ -1151,8 +1163,24 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Allowed JQL (case-insensitive project keys, union across policies; max_results not enforced here)
     jql_projects({"jql": "project = NAV AND updated >= -7d"})
-    jql_projects({"jql": "project = 'demo' ORDER BY updated DESC"})
-    jql_projects({"jql": "project in (NAV, DEMO)", "max_results": 99999})
+    jql_projects({"jql": "project = 'demo' AND updated >= -4w ORDER BY updated DESC"})
+    jql_projects(
+        {"jql": 'project in (NAV, DEMO) AND created >= "2026-01-01" AND created <= "2026-02-01"', "max_results": 99999}
+    )
+
+    # No period, a period over 31 days, or one that does not restrict every result -> PermissionError
+    for unbounded_jql in (
+        "project = NAV",
+        "project = NAV AND updated >= -32d",
+        "project = NAV AND updated <= -7d",
+        'project = NAV AND updated >= "2026-01-01"',
+        'project = NAV AND updated >= "2026-01-01" AND updated <= "2026-02-02"',
+        'project = NAV AND updated >= "2026-01-01" AND created <= "2026-01-31"',
+        "project = NAV AND (updated >= -7d OR status = Open)",
+        'project = NAV AND summary ~ "updated >= -7d"',
+    ):
+        with pytest.raises(PermissionError, match="limit the period to 31 days"):
+            jql_projects({"jql": unbounded_jql})
 
     # Missing, non-string, or blank JQL -> ValueError
     for bad_kwargs in ({}, {"jql": None}, {"jql": 42}, {"jql": ""}, {"jql": "   "}):
@@ -1189,11 +1217,11 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
             jql_projects({"jql": widened_jql})
 
     # Alternatives nested under a top-level project restriction stay allowed.
-    request = {"jql": 'project = NAV AND (status = Open OR summary ~ "a or b") ORDER BY created'}
+    request = {"jql": 'project = NAV AND updated >= -7d AND (status = Open OR summary ~ "a or b") ORDER BY created'}
     jql_projects(request)
     # What reaches Jira is additionally wrapped under the authorized projects.
     assert request["jql"] == (
-        'project in ("DEMO", "NAV") AND (project = NAV AND (status = Open OR summary ~ "a or b")) ORDER BY created'
+        'project in ("DEMO", "NAV") AND (project = NAV AND updated >= -7d AND (status = Open OR summary ~ "a or b")) ORDER BY created'
     )
 
     # `conditions` would replace the checked statement inside fetch_dataset.

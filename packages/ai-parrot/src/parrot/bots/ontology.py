@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from datetime import date
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
 from aiohttp import web
@@ -263,9 +263,47 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
                 use_tools=False,
             )
 
+    async def conversation(self, prompt: str, **kwargs: Any) -> Any:
+        """Apply the input guardrail before routing, then run the routed conversation turn."""
+        refusal = await self._refuse_blocked_input(prompt, "conversation", kwargs)
+        if refusal is not None:
+            return refusal
+        return await super().conversation(prompt, **kwargs)
+
+    async def _refuse_blocked_input(self, question: str, method: str, kwargs: dict[str, Any]) -> Optional[AIMessage]:
+        """Return the security refusal when the INPUT guardrail blocks ``question``, else None.
+
+        ``ask()`` applies the guardrail before routing; ``invoke()`` and ``conversation()`` route
+        first, so a rejected prompt would still read the graph and materialize tools.
+        """
+        user_id = kwargs.get("user_id") or "anonymous"
+        session_id = kwargs.get("session_id") or str(uuid4())
+        outcome = await self._run_input_pipeline(
+            question=question,
+            user_id=user_id,
+            session_id=session_id,
+            method=method,
+            _trusted_source=kwargs.get("_trusted_source", False),
+        )
+        if not outcome.blocked:
+            return None
+        reply = self._build_direct_skill_response(
+            question=question,
+            content="Your request could not be processed due to security concerns.",
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=kwargs.get("turn_id") or str(uuid4()),
+        )
+        reply.provider = "guardrail"
+        reply.metadata = {"error": "security_block"}
+        return reply
+
     async def _invoke_in_turn(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
         """Governed invoke inside the scope opened by OntologyTurnToolsMixin.invoke."""
         bind_ambient_permission_context(permission_context)
+        refusal = await self._refuse_blocked_input(question, "invoke", kwargs)
+        if refusal is not None:
+            return refusal
         kwargs.pop("vector_context", None)
         routed = await self._resolve_routed_context(question)
         if routed is not None and routed.direct_reply is not None:
