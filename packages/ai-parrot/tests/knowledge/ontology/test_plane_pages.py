@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -294,3 +295,24 @@ def test_pages_module_imports_no_wiki_at_import_time() -> None:
 
     assert not any(module.startswith("parrot.knowledge.wiki") for module in imported_modules)
     assert not {"sqlite_store", "graph_store"} & imported_modules
+
+
+async def test_concurrent_hydration_opens_each_plane_once(plane_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent turns share one handle instead of leaking a second one."""
+    resolver = PlanePageResolver(_ontology(), base_dir=plane_root)
+    opened: list[str] = []
+    original = resolver._open_plane
+
+    async def slow_open(name: str):
+        """Yield to the other task while the plane is being opened."""
+        opened.append(name)
+        await asyncio.sleep(0)
+        return await original(name)
+
+    monkeypatch.setattr(resolver, "_open_plane", slow_open)
+    row = {"_id": "knowledge/a", "page": "handbook::page:vacation-policy"}
+
+    await asyncio.gather(resolver.hydrate([row]), resolver.hydrate([row]))
+
+    assert opened == ["handbook"]
+    await resolver.close()

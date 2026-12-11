@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ class PlanePageResolver:
             name: plane for name, plane in ontology.planes.items() if plane.kind in ("wiki", "schema")
         }
         self._handles: dict[str, Any] = {}
+        self._open_lock = asyncio.Lock()
         self._ref_props: dict[str, list[str]] = {}
         self._wiki_configs: dict[str, Any] = {}
 
@@ -62,11 +64,16 @@ class PlanePageResolver:
                 raise ValueError(f"invalid wiki plane {name!r}: {exc}") from exc
 
     async def _open(self, name: str) -> Any:
-        """Open (once) and return the read-only page source of a plane."""
-        handle = self._handles.get(name)
-        if handle is not None:
+        """Open (once, even under concurrent turns) and return the read-only page source of a plane."""
+        async with self._open_lock:
+            handle = self._handles.get(name)
+            if handle is None:
+                handle = await self._open_plane(name)
+                self._handles[name] = handle
             return handle
 
+    async def _open_plane(self, name: str) -> Any:
+        """Open the read-only page source of one plane."""
         plane = self._planes[name]
         if plane.kind == "wiki":
             from parrot.knowledge.wiki.federation import open_namespace_store
@@ -85,7 +92,6 @@ class PlanePageResolver:
                 plane_dir = self._base_dir / plane_dir
             handle = SchemaPlaneService.from_dir(plane_dir, read_only=True)
 
-        self._handles[name] = handle
         return handle
 
     async def _read_page(self, name: str, ref: str) -> dict[str, Any] | None:
