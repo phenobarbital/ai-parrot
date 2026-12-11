@@ -5478,9 +5478,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         synthesis_usage = CompletionUsage.from_gemini(
                             {
                                 "prompt_token_count": getattr(synthesis_usage_metadata, "prompt_token_count", 0) or 0,
-                                "candidates_token_count": getattr(
-                                    synthesis_usage_metadata, "candidates_token_count", 0
-                                )
+                                "candidates_token_count": getattr(synthesis_usage_metadata, "candidates_token_count", 0)
                                 or 0,
                                 "total_token_count": getattr(synthesis_usage_metadata, "total_token_count", 0) or 0,
                             }
