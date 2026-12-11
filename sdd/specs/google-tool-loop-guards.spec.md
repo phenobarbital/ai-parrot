@@ -26,7 +26,7 @@ docs:
 **Feature ID**: FEAT-1013
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 0.26.0
 
 ---
@@ -80,7 +80,7 @@ Two conclusions drive this revision:
 - **G7 — Live evidence.** `benchmarks/tool_surface_xclient` gains a switch for the core guard, and the feature is accepted only with a cross-provider run that reproduces the damage limit without the recovery loss (see §5).
 
 ### Non-Goals (explicitly out of scope)
-- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.** They get G1/G2 (blocking and in-band refusals) but not G3. A tools-disabled final attempt exists in `OpenAIBaseClient` and `BedrockConverseBase` only as part of the FEAT-550 token-budget path, and `AnthropicClient` has none; reusing or generalising that path needs its own research. Recorded as a follow-up, not designed here.
+- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.** They get G1/G2 (blocking and in-band refusals) but not G3. A tools-disabled final attempt exists in `OpenAIBaseClient` and `BedrockConverseBase` only as part of the FEAT-550 token-budget path, and `AnthropicClient` has none; reusing or generalising that path needs its own research. It will be added as an extension of this spec once M1 and M2 have landed (§8); it is not designed here.
 - **Guided tool errors as an `AbstractTool` contract** (an error envelope carrying valid values and a hint) and **composite / plan-as-tool facades**. The cross-provider run shows they are what raises the pass rate; they are toolkit-authoring features, complementary to loop guards.
 - Modifying `GeminiClient` (v4 Interactions API) loops; it inherits G1/G2 through `AbstractClient` and nothing else.
 - Blocking or deduplicating successful identical tool calls.
@@ -90,7 +90,7 @@ Two conclusions drive this revision:
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4 evaluation_digest=sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:05c4e94f33dd8d563d519e7c17c6d7e9cbdb3116efb16d4fc202ddb4d6965c13 evaluation_digest=sha256:6c4b81618f26d0f9cfe81e95fca40c089aa8bce84014704413591f7b5e644f78 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -689,7 +689,7 @@ Verified against: `8beeacba9d` (`origin/dev`)
 - **Empty is not always failure.** A search that legitimately returns nothing still counts toward the streak. `classify_tool_outcome` only treats the listed envelope shapes as empty, and a single non-empty result resets the counter; a toolkit whose normal answer is an empty list should return a non-empty envelope or raise the threshold.
 - **False-positive duplicate blocking on polling tools**: only signatures previously recorded as `error` or `empty` are refused; successful results are never cached.
 - **Batched parallel invalid calls in one round**: a model may emit several failing calls to one tool in a single turn (observed on `gemini-4-hydrogen`). Outcomes are recorded as each call completes, so the streak can reach the threshold inside one round; calls of that round already dispatched still run, later rounds are refused.
-- **Refusals reach providers that cannot halt.** On OpenAI, Anthropic and Bedrock clients a model can keep calling an exhausted tool and keep receiving refusals (cheap: no dispatch, but still a round each). Their loops have no round limit today (§1, defect 2); that is the follow-up named in Non-Goals.
+- **Refusals reach providers that cannot halt.** On OpenAI, Anthropic and Bedrock clients a model can keep calling an exhausted tool and keep receiving refusals (cheap: no dispatch, but still a round each). Their loops have no round limit today (§1, defect 2); that is the extension named in Non-Goals.
 - **`ask_stream()` forced synthesis with `chat._config`**: `chat.send_message_stream(synthesis_prompt)` reads `chat._config`, which the loop mutates in place. Disable tools on it with `_disable_tool_calling_on_config(chat._config)` before the forced synthesis call, and guard against `chat._config` being `None` or missing `tool_config`.
 - **Line numbers move fast in `client.py`**: the 0.2 anchors (verified at `3eb5c28c5a`) were already ~150 lines off at `8beeacba9d`. Match on the verbatim anchor lines, not the numbers.
 
@@ -719,7 +719,7 @@ Verified against: `8beeacba9d` (`origin/dev`)
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4 evaluation_digest=sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:05c4e94f33dd8d563d519e7c17c6d7e9cbdb3116efb16d4fc202ddb4d6965c13 evaluation_digest=sha256:6c4b81618f26d0f9cfe81e95fca40c089aa8bce84014704413591f7b5e644f78 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -773,10 +773,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/google-tool-loop-guards.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169",
+  "evaluation_digest": "sha256:6c4b81618f26d0f9cfe81e95fca40c089aa8bce84014704413591f7b5e644f78",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4",
+  "input_digest": "sha256:05c4e94f33dd8d563d519e7c17c6d7e9cbdb3116efb16d4fc202ddb4d6965c13",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -801,8 +801,8 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] **Default of `max_consecutive_tool_failures`: `5` (this revision) or `3` (decision of revision 0.2)?** Revision 0.2 resolved "keep `3`" before the cross-provider run existed. That run shows `3` would have cut 10 of 64 real recoveries, `4` would have cut 2 and `5` none, while `5` still removes about 45% of the wasted searches in the unrecoverable case (§1). This revision writes `5` throughout; confirming it, or restoring `3`, is the author's call and gates re-approval.
-- [ ] **Follow-up for the non-Google clients** (round limit + tools-disabled final turn in `OpenAIBaseClient`, `AnthropicClient`, `BedrockConverseBase`): own spec, or an extension of this one once M1/M2 land?
+- [x] **Default of `max_consecutive_tool_failures`: `5` or `3`?** — *Resolved by Jesus Lara (2026-12-11)*: `5`. This supersedes the "keep `3`" resolution of revision 0.2, which predates the cross-provider run: `3` would have cut 10 of 64 real recoveries, `4` would have cut 2 and `5` none, while `5` still removes about 45% of the wasted searches in the unrecoverable case (§1). Strict search agents can still lower it per client via `ToolLoopGuardConfig(max_consecutive_tool_failures=...)`.
+- [x] **Follow-up for the non-Google clients** (round limit + tools-disabled final turn in `OpenAIBaseClient`, `AnthropicClient`, `BedrockConverseBase`) — *Resolved by Jesus Lara (2026-12-11)*: an extension of this spec, written once M1 and M2 have landed; not a separate spec.
 
 ---
 
@@ -838,3 +838,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft grounded in 52-run live Gemini verification (`benchmarks/google_roundtrip_verify/results/latest.md`) |
 | 0.2 | 2026-12-11 | Jesus Lara | Assigned FEAT-1013; resolved the open question (`max_consecutive_tool_failures` default stays `3`); status → approved |
 | 0.3 | 2026-12-11 | Jesus Lara | Re-scoped after the 224-cell cross-provider run (`benchmarks/tool_surface_xclient/results/latest.md`): guard and its wiring move to core (`parrot.clients.tool_loop_guard`, `AbstractClient`), Google keeps spiral halt and `ask_stream()` parity, non-Google halting deferred; default threshold `3` → `5` and the question reopened; anchors re-verified at `8beeacba9d`; live validation criterion added; status → draft pending re-approval |
+| 0.4 | 2026-12-11 | Jesus Lara | Resolved both open questions: default `max_consecutive_tool_failures` is `5`; the non-Google halting work will extend this spec after M1/M2 land; status → approved |
