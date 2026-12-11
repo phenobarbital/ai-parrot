@@ -5174,9 +5174,18 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             accumulated_usage: Optional[CompletionUsage] = None
             hallucinated_tool_activity_retried = False
             _TOOL_ACTIVITY_MARKER = "<tool-activity>"
+            # FEAT-1013: the guard bound by tool_loop_guard_entry for this ask_stream() step (None outside it).
+            guard = self._current_tool_loop_guard()
+            if guard is not None and self._computer_use_enabled(model):
+                guard.suspend()  # computer-use calls repeat legitimately (screenshots)
+            note_guard = guard if guard is not None else ToolLoopGuard(getattr(self, "_tool_loop_guard_config", None))
+            include_pandas_hint = self._has_pandas_repl_tool()
+            round_decisions: List[ToolGuardDecision] = []
+            last_round_requested_tools = False
 
             while keep_looping and retry_count <= retry_config.max_retries and iteration < max_iterations:
                 keep_looping = False
+                last_round_requested_tools = False
                 iteration += 1
 
                 try:
@@ -5376,10 +5385,30 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                 tc.result = self._maybe_scrub(result, tool_name=tc.name)  # FEAT-252
 
                         all_tool_calls_history.extend(tool_call_objects)
+                        last_round_requested_tools = True
+                        self._relax_any_tool_mode(chat._config)  # G4: ANY only guaranteed the first tool round
+                        round_decisions = guard.drain_round_decisions() if guard is not None else []
+                        if guard is not None and guard.should_halt_tools(round_decisions):
+                            self.logger.warning(
+                                "Tool-loop guard: every call of stream round %d was refused or exhausted; "
+                                "disabling tool calls.",
+                                iteration,
+                            )
+                            self._disable_tool_calling_on_config(chat._config)
+                        name_map = getattr(self, "_sanitized_name_map", None) or {}
 
                         function_response_parts = []
                         for fc, result in zip(collected_function_calls, tool_results, strict=False):
                             response_content = self._process_tool_result_for_api(result, tool_name=fc.name)
+                            decision = next(
+                                (d for d in reversed(round_decisions) if d.tool_name == name_map.get(fc.name, fc.name)),
+                                None,
+                            )
+                            note = note_guard.build_loop_note(
+                                iteration, max_iterations, decision, include_data_variable_hint=include_pandas_hint
+                            )
+                            if note and isinstance(response_content, dict):
+                                response_content = {**response_content, "loop_note": note}
                             fr_kwargs: Dict[str, Any] = {
                                 "name": fc.name,
                                 "response": response_content,
@@ -5417,6 +5446,48 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     else:
                         yield f"\n\n❌ **Streaming failed: {str(e)}**\n"
                         break
+
+            # FEAT-1013 G4: stopped at max_iterations while the model still wanted tools -> one tool-free streamed
+            # turn instead of falling through to _create_simple_summary() (LLM_NO_FINAL_ANSWER).
+            if iteration >= max_iterations and last_round_requested_tools and not "".join(all_assistant_text).strip():
+                self.logger.warning(
+                    "Reached max_iterations (%d) with the model still requesting tools; streaming a tool-free "
+                    "synthesis turn.",
+                    max_iterations,
+                )
+                self._disable_tool_calling_on_config(getattr(chat, "_config", None))
+                synthesis_prompt = note_guard.build_forced_synthesis_prompt(
+                    reason="max_iterations", include_data_variable_hint=include_pandas_hint
+                )
+                synthesis_message: Any = (
+                    [*current_message_content, Part(text=synthesis_prompt)]
+                    if isinstance(current_message_content, list)
+                    else synthesis_prompt
+                )
+                try:
+                    synthesis_usage_metadata = None
+                    async for chunk in await chat.send_message_stream(synthesis_message):
+                        chunk_usage_metadata = getattr(chunk, "usage_metadata", None)
+                        if chunk_usage_metadata is not None:
+                            synthesis_usage_metadata = chunk_usage_metadata
+                        text = self._safe_extract_text(chunk, is_stream_chunk=True)
+                        if text:
+                            all_assistant_text.append(text)
+                            yield text
+                    if synthesis_usage_metadata is not None:
+                        synthesis_usage = CompletionUsage.from_gemini(
+                            {
+                                "prompt_token_count": getattr(synthesis_usage_metadata, "prompt_token_count", 0) or 0,
+                                "candidates_token_count": getattr(synthesis_usage_metadata, "candidates_token_count", 0)
+                                or 0,
+                                "total_token_count": getattr(synthesis_usage_metadata, "total_token_count", 0) or 0,
+                            }
+                        )
+                        accumulated_usage = (
+                            synthesis_usage if accumulated_usage is None else accumulated_usage + synthesis_usage
+                        )
+                except Exception as e:  # noqa: BLE001 — fall back to _create_simple_summary() below
+                    self.logger.error("Streamed forced synthesis turn failed: %s", e)
 
             final_text = "".join(all_assistant_text)
 

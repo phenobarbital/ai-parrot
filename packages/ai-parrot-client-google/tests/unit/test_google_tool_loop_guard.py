@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, AsyncIterator, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -87,6 +88,7 @@ def _client_with_empty_search() -> tuple[GoogleGenAIClient, Dict[str, int]]:
 def _tool_config(mode: Any) -> Any:
     """Return a config with the requested function-calling mode and a non-empty tools list."""
     return SimpleNamespace(
+        max_output_tokens=None,
         tools=["placeholder"],
         tool_config=SimpleNamespace(function_calling_config=SimpleNamespace(mode=mode)),
     )
@@ -215,3 +217,296 @@ def test_tool_config_helpers_relax_and_disable() -> None:
 
     GoogleGenAIClient._relax_any_tool_mode(None)
     GoogleGenAIClient._disable_tool_calling_on_config(None)
+
+
+def _stream_text_chunk(text: str, *, usage: Any = None) -> Any:
+    """Return a streamed text chunk with optional usage metadata."""
+    return SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                finish_reason=None,
+                content=SimpleNamespace(parts=[SimpleNamespace(text=text, function_call=None, thought=False)]),
+            )
+        ],
+        usage_metadata=usage,
+    )
+
+
+def _stream_fc_chunk(name: str, args: Dict[str, Any], *, usage: Any = None) -> Any:
+    """Return a streamed chunk whose single part carries a function call."""
+    function_call = SimpleNamespace(name=name, args=args, id=f"call_{name}")
+    return SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                finish_reason=None,
+                content=SimpleNamespace(parts=[SimpleNamespace(text=None, function_call=function_call, thought=False)]),
+            )
+        ],
+        usage_metadata=usage,
+    )
+
+
+class _ScriptedChat:
+    """Fake async chat that streams scripted rounds and records each message."""
+
+    def __init__(self, rounds: List[List[Any]], config: Any) -> None:
+        """Initialize the scripted rounds and mutable chat config."""
+        self._rounds = list(rounds)
+        self._config = config
+        self.sent_messages: List[Any] = []
+        self.config_modes: List[Any] = []
+
+    async def send_message_stream(self, message: Any) -> AsyncIterator[Any]:
+        """Record ``message`` and return the next scripted async chunk iterator."""
+        self.sent_messages.append(message)
+        fcc = getattr(getattr(self._config, "tool_config", None), "function_calling_config", None)
+        self.config_modes.append(getattr(fcc, "mode", None))
+        chunks = self._rounds.pop(0)
+
+        async def _gen() -> AsyncIterator[Any]:
+            """Yield the next round's chunks while allowing concurrent calls to interleave."""
+            for chunk in chunks:
+                await asyncio.sleep(0)
+                yield chunk
+
+        return _gen()
+
+
+def _usage(prompt: int, candidates: int) -> Any:
+    """Return Gemini-shaped usage metadata."""
+    return SimpleNamespace(
+        prompt_token_count=prompt,
+        candidates_token_count=candidates,
+        total_token_count=prompt + candidates,
+    )
+
+
+def _wire_stream_chat(client: GoogleGenAIClient, chat: _ScriptedChat) -> None:
+    """Wire ``client`` to an SDK facade that always creates ``chat``."""
+    fake_sdk = SimpleNamespace(aio=SimpleNamespace(chats=SimpleNamespace(create=lambda **_: chat)))
+
+    async def _fake_get_client(**_: Any) -> Any:
+        """Return the fake Google SDK facade."""
+        return fake_sdk
+
+    client.get_client = _fake_get_client  # type: ignore[method-assign]
+
+
+def _client_with_search_results() -> tuple[GoogleGenAIClient, Dict[str, int]]:
+    """Return a client whose search is empty only for the ``missing`` query."""
+    dispatches = {"missing": 0, "known": 0, "other": 0}
+
+    async def search_docs(q: str) -> Dict[str, Any]:
+        """Return a deterministic result for guard tests."""
+        await asyncio.sleep(0)
+        bucket = q if q in dispatches else "other"
+        dispatches[bucket] += 1
+        if q == "missing":
+            return {"hits": [], "total": 0}
+        return {"hits": [{"id": q}], "total": 1}
+
+    client = GoogleGenAIClient(api_key="fake_key")
+    client.logger = MagicMock()
+    client.tool_manager.register_tool(
+        ToolDefinition(
+            name="search_docs",
+            description="Search documents.",
+            input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+            function=search_docs,
+        )
+    )
+    return client, dispatches
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_relaxes_any_to_auto_after_round_one() -> None:
+    """The streaming loop relaxes forced function calling after its first tool round."""
+    client, dispatches = _client_with_search_results()
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_fc_chunk("search_docs", {"q": "known"})],
+            [_stream_text_chunk("Known result.")],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.ANY),
+    )
+    _wire_stream_chat(client, chat)
+
+    items = [
+        item
+        async for item in client.ask_stream(
+            prompt="find known",
+            model="gemini-3.6-flash",
+            use_tools=False,
+            max_iterations=2,
+        )
+    ]
+
+    assert dispatches["known"] == 1
+    assert chat.config_modes == [types.FunctionCallingConfigMode.ANY, types.FunctionCallingConfigMode.AUTO]
+    assert any(getattr(item, "output", None) == "Known result." for item in items)
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_forced_synthesis_on_max_iterations() -> None:
+    """A tool-only final round is sent with its results to one tool-free streamed synthesis turn."""
+    client, dispatches = _client_with_search_results()
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_fc_chunk("search_docs", {"q": "one"}, usage=_usage(10, 1))],
+            [_stream_fc_chunk("search_docs", {"q": "two"}, usage=_usage(20, 2))],
+            [_stream_fc_chunk("search_docs", {"q": "three"}, usage=_usage(30, 3))],
+            [_stream_text_chunk("Synthesized answer.", usage=_usage(40, 4))],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.ANY),
+    )
+    _wire_stream_chat(client, chat)
+
+    items = [
+        item
+        async for item in client.ask_stream(
+            prompt="synthesize three searches",
+            model="gemini-3.6-flash",
+            use_tools=False,
+            max_iterations=3,
+        )
+    ]
+
+    text_chunks = [item for item in items if isinstance(item, str)]
+    message = [item for item in items if hasattr(item, "usage")][-1]
+    synthesis_message = chat.sent_messages[-1]
+    assert dispatches["other"] == 3
+    assert chat.config_modes[-1] == types.FunctionCallingConfigMode.NONE
+    assert isinstance(synthesis_message, list)
+    assert synthesis_message[0].function_response.name == "search_docs"
+    assert "write your final answer" in synthesis_message[-1].text
+    assert text_chunks == ["Synthesized answer."]
+    assert message.output == "Synthesized answer."
+    assert message.usage.prompt_tokens == 100
+    assert message.usage.completion_tokens == 10
+    assert message.usage.total_tokens == 110
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_spiral_halt_and_inband_loop_note() -> None:
+    """A refused repeated empty search carries a note and disables tools for the next streaming round."""
+    client, dispatches = _client_with_search_results()
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_fc_chunk("search_docs", {"q": "missing"})],
+            [_stream_fc_chunk("search_docs", {"q": "missing"})],
+            [_stream_text_chunk("No matching documents.")],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.ANY),
+    )
+    _wire_stream_chat(client, chat)
+
+    items = [
+        item
+        async for item in client.ask_stream(
+            prompt="find missing",
+            model="gemini-3.6-flash",
+            use_tools=False,
+            max_iterations=3,
+        )
+    ]
+
+    refused_response = chat.sent_messages[2][0].function_response.response
+    assert dispatches["missing"] == 1
+    assert refused_response["result"]["status"] == "duplicate_blocked"
+    assert "loop_note" in refused_response
+    assert chat.config_modes == [
+        types.FunctionCallingConfigMode.ANY,
+        types.FunctionCallingConfigMode.AUTO,
+        types.FunctionCallingConfigMode.NONE,
+    ]
+    assert any(getattr(item, "output", None) == "No matching documents." for item in items)
+
+
+class _ConcurrentChat:
+    """Route one fake chat to ask or ask_stream from its first send method."""
+
+    def __init__(self) -> None:
+        """Initialize independent ask and streaming scripts."""
+        self._config = _tool_config(types.FunctionCallingConfigMode.ANY)
+        self.route = ""
+        self._ask_rounds = [
+            _fc_response("search_docs", {"q": "known"}),
+            _fc_response("search_docs", {"q": "known"}),
+            _text_response("Known answer."),
+        ]
+        self._stream_rounds = [
+            [_stream_fc_chunk("search_docs", {"q": "missing"})],
+            [_stream_fc_chunk("search_docs", {"q": "missing"})],
+            [_stream_text_chunk("Missing answer.")],
+        ]
+
+    async def send_message(self, message: Any, config: Any = None) -> Any:
+        """Return the next non-streaming response."""
+        if not self.route:
+            self.route = "ask" if message == "ask-known" else "unexpected"
+        await asyncio.sleep(0)
+        return self._ask_rounds.pop(0)
+
+    async def send_message_stream(self, message: Any) -> AsyncIterator[Any]:
+        """Return the next streaming response."""
+        if not self.route:
+            self.route = "stream" if message == "stream-missing" else "unexpected"
+        chunks = self._stream_rounds.pop(0)
+
+        async def _gen() -> AsyncIterator[Any]:
+            """Yield scripted stream chunks with a scheduling point."""
+            for chunk in chunks:
+                await asyncio.sleep(0)
+                yield chunk
+
+        return _gen()
+
+
+@pytest.mark.asyncio
+async def test_multiturn_ask_and_stream_concurrent_guard_isolation() -> None:
+    """Concurrent ask and ask_stream calls on one client keep their tool-loop guards isolated."""
+    client, dispatches = _client_with_search_results()
+    chats: List[_ConcurrentChat] = []
+
+    def _create_chat(**_: Any) -> _ConcurrentChat:
+        """Create a chat whose first send method selects its script."""
+        chat = _ConcurrentChat()
+        chats.append(chat)
+        return chat
+
+    fake_sdk = SimpleNamespace(aio=SimpleNamespace(chats=SimpleNamespace(create=_create_chat)))
+
+    async def _fake_get_client(**_: Any) -> Any:
+        """Return the shared fake SDK facade."""
+        return fake_sdk
+
+    client.get_client = _fake_get_client  # type: ignore[method-assign]
+
+    async def _collect_stream() -> List[Any]:
+        """Collect the concurrent streaming response."""
+        return [
+            item
+            async for item in client.ask_stream(
+                prompt="stream-missing",
+                model="gemini-3.6-flash",
+                use_tools=False,
+                max_iterations=3,
+            )
+        ]
+
+    stream_items, ask_message = await asyncio.gather(
+        _collect_stream(),
+        client.ask(
+            prompt="ask-known",
+            model="gemini-3.6-flash",
+            use_tools=False,
+            max_iterations=3,
+        ),
+    )
+
+    assert len(chats) == 2
+    assert {chat.route for chat in chats} == {"ask", "stream"}
+    assert dispatches["missing"] == 1
+    assert dispatches["known"] == 2
+    assert ask_message.output == "Known answer."
+    assert any(getattr(item, "output", None) == "Missing answer." for item in stream_items)
