@@ -324,6 +324,31 @@ class TestIntegrityValidation:
         assert len(merged.layers) == 2
 
 
+class TestSharedMergePath:
+    def test_shared_merge_preserves_provenance_and_last_name(self, merger, base_ontology, domain_ontology):
+        """AC29: the shared _apply_layer/_finalize path keeps provenance and last-name rules."""
+        merged = merger.merge_definitions([base_ontology, domain_ontology])
+        assert merged.layers == ["base", "field_services"]
+        assert merged.name == "field_services"
+        # No planes declared by these fixtures → empty plane mapping.
+        assert merged.planes == {}
+
+    def test_shared_merge_still_validates_integrity(self, merger):
+        """AC29: integrity errors still raise from the single final validation."""
+        bad = OntologyDefinition(
+            name="bad",
+            entities={
+                "Employee": EntityDef(
+                    collection="employees",
+                    properties=[{"name": PropertyDef(type="string")}],
+                    vectorize=["nonexistent_field"],
+                ),
+            },
+        )
+        with pytest.raises(OntologyIntegrityError, match="vectorize"):
+            merger.merge_definitions([bad])
+
+
 class TestMergedOntologyMetadata:
 
     def test_layers_tracked(self, merger, base_ontology, domain_ontology):
