@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1009 — Consulta gobernada a agentes peer vía Roost
 **Spec**: `sdd/specs/roost-governed-peer-consultation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -290,10 +290,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6346
+- Feature: roost-governed-peer-consultation
+- Implementation SHA: c3b38a755f91e5f982019d457d2038d7672251f8
+- Closed at (UTC): 2026-12-11T16:13:00+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 212.0s · Tokens: n/a |
