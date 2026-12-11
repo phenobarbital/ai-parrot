@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1008 — Planos de conocimiento para agentes ontológicos
 **Spec**: `sdd/specs/ontology-knowledge-planes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -348,10 +348,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6334
+- Feature: ontology-knowledge-planes
+- Implementation SHA: eead074ac185914cc3ebeee220f84b4f5606bb25
+- Closed at (UTC): 2026-12-11T15:16:05+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 138.8s · Tokens: 560037/7040 |

@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -64,11 +64,12 @@
       "parallelism_notes": "Wave 1. Edits schema.py only (PlaneDef, plane_ref, TraversalPattern.plane, planes fields); no task-internal dependency. FEAT-1007 edits the same schema.py sites and must be merged first.",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6334-plane-schema-models.md",
+      "completed_at": "2026-12-11T15:16:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6334-plane-schema-models.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6335",
