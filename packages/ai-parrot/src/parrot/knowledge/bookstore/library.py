@@ -318,6 +318,8 @@ class Bookstore:
             BM25-only search and deterministic carding.
         lightweight_model: Optional cheap model id for PageIndex helper
             calls. Ignored (with a warning) when ``adapter`` is ``None``.
+        use_llm_walk: Whether searches opt in to the LLM tree walk. The walk
+            remains disabled when no real LLM adapter is configured.
     """
 
     def __init__(
@@ -327,6 +329,7 @@ class Bookstore:
         lightweight_model: Optional[str] = None,
         *,
         reindex_lock_timeout_s: float = 5.0,
+        use_llm_walk: bool = False,
     ) -> None:
         if not locations:
             raise BookstoreError("No library locations resolved")
@@ -345,6 +348,7 @@ class Bookstore:
             )
             lightweight_model = None
         self.lightweight_model = lightweight_model
+        self.use_llm_walk = use_llm_walk
         self.logger = logger
         self._catalogs: dict[str, CatalogStore] = {}
         self._toolkits: dict[str, PageIndexToolkit] = {}
@@ -382,6 +386,7 @@ class Bookstore:
                 adapter=self.adapter if self.adapter is not None else _NullAdapter(),
                 storage_dir=loc.trees_dir,
                 lightweight_model=self.lightweight_model,
+                use_llm_walk=self.use_llm_walk and self.has_llm,
                 generation_grace_s=_STAGING_MAX_AGE_S,
             )
         return self._toolkits[scope]
@@ -772,8 +777,9 @@ class Bookstore:
     async def search_book(self, book_id: str, query: str, top_k: int = 8) -> list[dict[str, Any]]:
         """Hybrid search inside one book's tree.
 
-        The LLM tree-walk runs only when an adapter is configured;
-        otherwise this is BM25-only (requires the optional ``bm25s``).
+        The LLM tree walk runs only when explicitly enabled on this store and
+        a real adapter is configured; otherwise this is BM25-only (requires
+        the optional ``bm25s``).
         """
         card, loc = self.resolve_book(book_id)
         toolkit = await self._ready_toolkit(loc.scope)
@@ -782,7 +788,7 @@ class Bookstore:
             query=query,
             top_k=top_k,
             use_bm25=True,
-            use_llm_walk=self.has_llm,
+            use_llm_walk=None,
         )
 
     def read_section(self, book_id: str, node_id: str) -> dict[str, Any]:
@@ -1164,10 +1170,11 @@ class Bookstore:
         """Which books treat ``query`` and where: sectors of every ``_library_notes`` first, catalog FTS fallback.
 
         Each scope's library notebook is searched with the PageIndex hybrid search (BM25; the LLM
-        walk only when an adapter is configured), project scope first. A hit counts only when it
-        is a sector node (``metadata.sector_code``) sharing at least one query term with its code,
-        title, summary or note body; its anchors are resolved through ``(scope, book_id)`` against
-        the catalog (S11) — whole-book anchors name the book, node anchors point at ToC entries.
+        walk only when explicitly enabled and a real adapter is configured), project scope first.
+        A hit counts only when it is a sector node (``metadata.sector_code``) sharing at least one
+        query term with its code, title, summary or note body; its anchors are resolved through
+        ``(scope, book_id)`` against the catalog (S11) — whole-book anchors name the book, node
+        anchors point at ToC entries.
         Book bodies are never read. Without ``bm25s`` the sectors are matched by title only and
         the ``hint`` says so.
 
@@ -1195,7 +1202,7 @@ class Bookstore:
                     query,
                     top_k=top_k * 4,
                     use_bm25=True,
-                    use_llm_walk=self.has_llm,
+                    use_llm_walk=None,
                 )
                 node_ids = [str(hit["node_id"]) for hit in hits if hit.get("node_id")]
                 title_only = False
