@@ -148,6 +148,7 @@ def test_serve_guard_requires_identity() -> None:
 
     registry = MagicMock()
     registry.has_agent_policy.return_value = False
+    registry.evaluator = None  # no declaration and no evaluator -> public agent
     guard = make_serve_guard("hr", registry)
     assert guard(_query(pctx=None)) == "not available"
     assert guard(_query(pctx=object())) == "not available"
