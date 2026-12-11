@@ -55,7 +55,7 @@ from ..memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
-from .base import AbstractClient
+from .base import request_scoped_tools, AbstractClient
 from .budget_scope import current_budget_scope, TOKEN_BUDGET_STATE_KEY
 
 # The OpenAI SDK speaks httpx2/httpcore2, which trace every request phase at
@@ -81,6 +81,9 @@ class OpenAIBaseClient(AbstractClient):
     directly, so they never inherit OpenAI-the-provider defaults (OpenAI-only
     model ids, Responses-API routing, Sora, etc.).
     """
+
+    # Per-call ``tools=`` are bound by @request_scoped_tools, never registered.
+    supports_enforced_request_tools: bool = True
 
     tool_format: ToolFormat = ToolFormat.OPENAI
     # Intentionally NO _default_model / _fallback_model / _lightweight_model
@@ -802,6 +805,7 @@ class OpenAIBaseClient(AbstractClient):
 
         return result, response, all_tool_calls, accumulated_usage, round_number
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -900,9 +904,6 @@ class OpenAIBaseClient(AbstractClient):
 
         output_config = self._get_structured_config(structured_output)
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         active_tool_names = set()
         prepared_tools = None
@@ -1253,6 +1254,7 @@ class OpenAIBaseClient(AbstractClient):
             "image_url": {"url": f"data:{mime_type};base64,{encoded_data}", "detail": "low" if low_quality else "auto"},
         }
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1310,7 +1312,7 @@ class OpenAIBaseClient(AbstractClient):
             model=model_str,
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=system_prompt,
-            has_tools=bool(self.tools) and use_tools,
+            has_tools=bool(self.tools or self._current_request_tools()) and use_tools,
             parent_trace=None,
         )
         _lc_t0 = time.perf_counter()
@@ -1336,12 +1338,9 @@ class OpenAIBaseClient(AbstractClient):
                 system_prompt = "\n\n".join(s.text for s in system_prompt)
             messages.insert(0, {"role": "system", "content": system_prompt})
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         tools_payload = None
-        if use_tools and self.tools:
+        if use_tools and (self.tools or self._current_request_tools()):
             if lazy_loading:
                 tools_payload = self._prepare_lazy_tools()
             else:
@@ -1600,6 +1599,7 @@ class OpenAIBaseClient(AbstractClient):
         # FEAT-524: no memory write — AbstractBot.save_conversation_turn is
         # the single writer; the `if assistant_content:` guard went with it.
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,

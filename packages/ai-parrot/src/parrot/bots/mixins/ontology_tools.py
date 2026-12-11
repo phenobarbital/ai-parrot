@@ -140,7 +140,7 @@ class OntologyTurnToolsMixin:
         if not getattr(client, "supports_enforced_request_tools", False):
             raise ValueError(
                 f"{type(self).__name__}: ontology tools require an LLM client with enforced request tools; "
-                f"{type(client).__name__} does not support them. Use a Google client."
+                f"{type(client).__name__} does not support them."
             )
 
     def _fallback_client(self) -> Any:

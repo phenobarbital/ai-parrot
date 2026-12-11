@@ -158,7 +158,7 @@ class CompanyOntologyAgent(OntologyAgent):
 
 ## Gotchas
 
-- **Google clients only, for now.** Per-turn tools need a client with `supports_enforced_request_tools`. Other clients register per-call tools in the shared `ToolManager`, where a later caller would inherit them, so a turn that has tools raises `ValueError` on them.
+- **The LLM client must keep per-call tools request-scoped.** Per-turn tools need a client with `supports_enforced_request_tools`: Google, OpenAI and OpenAI-compatible, Anthropic, Bedrock Converse, Groq, Meta and Z.ai. On any other client a turn that has tools raises `ValueError`.
 - **Row cap on an unset value.** When `max_rows_argument` is unset, the guard sends the policy cap instead; zero and negative values are denied.
 - **Model-written queries need parsing, not pattern checks.** The company example confines SQL with `catalog_confined` table sources (one table, tenant filter enforced), rejects `fetch_dataset(conditions=...)`, and requires a top-level `project = X` / `project in (...)` clause with no top-level `OR` in JQL. Keep the database role read-only as well.
 - **Two enforcement layers.** The YAML declares what tools an operation grants and with what guards; the graph policy stores who may use the operation and with what scope. Both must authorize a call for the tool to be available.

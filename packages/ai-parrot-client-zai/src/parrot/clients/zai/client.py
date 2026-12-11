@@ -23,6 +23,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 
@@ -174,7 +175,7 @@ class ZaiClient(OpenAIBaseClient):
 
     def _prepare_zai_tools(self) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = []
-        for tool in self.tool_manager.all_tools():
+        for tool in self._visible_tools():
             tool_name = tool.name if hasattr(tool, "name") else tool.__class__.__name__
             if hasattr(tool, "input_schema") and tool.input_schema:
                 parameters = tool.input_schema
@@ -428,6 +429,7 @@ class ZaiClient(OpenAIBaseClient):
             result = response.choices[0].message
         return response, all_tool_calls
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -485,9 +487,6 @@ class ZaiClient(OpenAIBaseClient):
         )
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
-        if tools:
-            for tool in tools:
-                self.register_tool(tool)
 
         output_config = self._get_structured_config(structured_output)
         request_args: Dict[str, Any] = {
@@ -633,6 +632,7 @@ class ZaiClient(OpenAIBaseClient):
         for chunk in chunks:
             yield chunk
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -691,9 +691,6 @@ class ZaiClient(OpenAIBaseClient):
         )
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
-        if tools:
-            for tool in tools:
-                self.register_tool(tool)
 
         request_args: Dict[str, Any] = {
             "model": resolved_model,
@@ -993,6 +990,7 @@ class ZaiClient(OpenAIBaseClient):
             tool_calls=all_tool_calls,
         )
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,
@@ -1042,9 +1040,6 @@ class ZaiClient(OpenAIBaseClient):
             resolved_model = self._resolve_invoke_model(model)
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)
 
-            if tools:
-                for tool_def in tools:
-                    self.register_tool(tool_def)
 
             messages: List[Dict[str, Any]] = [
                 {"role": "system", "content": resolved_system},
