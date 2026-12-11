@@ -150,8 +150,7 @@ class TestMergeWithOverlayPlanes:
 
         # A second YAML layer extending the same entity (extend: true) is still accepted by merge().
         extension_yaml = tmp_path / "domain.ontology.yaml"
-        extension_yaml.write_text(
-            textwrap.dedent("""
+        extension_yaml.write_text(textwrap.dedent("""
             name: domain
             version: "1.0"
             entities:
@@ -160,8 +159,7 @@ class TestMergeWithOverlayPlanes:
                 properties:
                   - title:
                       type: string
-            """)
-        )
+            """))
         merged = merger.merge([*base_yaml_paths, extension_yaml])
         assert "title" in merged.entities["Employee"].get_property_names()
 

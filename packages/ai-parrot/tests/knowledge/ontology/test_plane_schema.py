@@ -187,8 +187,7 @@ def test_planes_survive_all_merge_entry_points(tmp_path: Path) -> None:
     """AC2: planes survive merge (YAML), merge_definitions and merge_with_overlay."""
     merger = OntologyMerger()
     base_yaml = tmp_path / "base.ontology.yaml"
-    base_yaml.write_text(
-        textwrap.dedent("""
+    base_yaml.write_text(textwrap.dedent("""
         name: base
         version: "1.0"
         planes:
@@ -196,11 +195,9 @@ def test_planes_survive_all_merge_entry_points(tmp_path: Path) -> None:
             kind: graph
             owner: platform
             tenant: shared
-        """)
-    )
+        """))
     domain_yaml = tmp_path / "domain.ontology.yaml"
-    domain_yaml.write_text(
-        textwrap.dedent("""
+    domain_yaml.write_text(textwrap.dedent("""
         name: domain
         version: "1.0"
         planes:
@@ -209,8 +206,7 @@ def test_planes_survive_all_merge_entry_points(tmp_path: Path) -> None:
             owner: people-team
             wiki:
               store: /var/parrot/planes/handbook
-        """)
-    )
+        """))
 
     # Entry point 1: merge(yaml_paths)
     merged_yaml = merger.merge([base_yaml, domain_yaml])
