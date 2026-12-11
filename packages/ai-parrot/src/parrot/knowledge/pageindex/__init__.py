@@ -17,6 +17,7 @@ from .content_store import NodeContentStore
 from .pdf_to_markdown import extract_markdown_per_page
 from .tree_ops import splice_subtree, delete_node, reindex_node_ids
 from .hybrid_search import HybridPageIndexSearch
+from .llm_walk import LLMWalkSettings, llm_tree_walk
 from .ingest import TwoStepIngester, IngestedMarkdown
 from .toolkit import PageIndexToolkit, PageIndexWriteDenied
 from .loader import PageIndexLoader
@@ -46,6 +47,8 @@ __all__ = [
     "delete_node",
     "reindex_node_ids",
     "HybridPageIndexSearch",
+    "LLMWalkSettings",
+    "llm_tree_walk",
     "TwoStepIngester",
     "IngestedMarkdown",
     "PageIndexToolkit",
