@@ -50,6 +50,14 @@ def make_serve_guard(agent_name: str, registry: "AgentRegistry") -> ServeGuard:
     """
 
     def guard(msg: RoostMessage) -> Optional[str]:
+        """Authorize an inbound Roost wake with the caller's identity.
+
+        Args:
+            msg: Inbound message whose resolved authority is evaluated.
+
+        Returns:
+            ``None`` when serving is allowed, otherwise the fixed unavailable detail.
+        """
         authority = squawk_bridge.resolve_authority(msg)
         if not isinstance(authority, PermissionContext):
             return _NOT_AVAILABLE
@@ -90,6 +98,15 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
     """
 
     async def wake(msg: RoostMessage, dispatch: Dispatch) -> Optional[RoostMessage]:
+        """Run an addressed query as the resolved caller and build its reply.
+
+        Args:
+            msg: Inbound Roost message to serve.
+            dispatch: Gating decision associated with the message.
+
+        Returns:
+            An inform or typed failure reply, or ``None`` for an unsupported message.
+        """
         if msg.performative is not Performative.QUERY or not msg.receivers:
             return None
         question = msg.content if isinstance(msg.content, str) else json.dumps(msg.content, default=str)

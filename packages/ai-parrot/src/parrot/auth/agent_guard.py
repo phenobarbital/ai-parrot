@@ -241,8 +241,14 @@ def agent_access_allowed(
             return True
         try:
             has_policy = _has_agent_resource_policy(evaluator, bot_name)
-        except Exception:  # noqa: BLE001 — fail closed on policy-inspection errors (spec §7, AC 4)
-            logger.warning("PBAC PEER DENY: bot=%s (policy inspection failed)", bot_name)
+        except Exception as exc:  # noqa: BLE001 — fail closed on policy-inspection errors (spec §7, AC 4)
+            user_id = context.session.user_id if context is not None else None
+            logger.warning(
+                "PBAC PEER DENY: bot=%s user=%s (policy inspection failed: %s)",
+                bot_name,
+                user_id,
+                type(exc).__name__,
+            )
             return False
         if not has_policy:
             # Confirmed absence of any agent-targeting policy: public agent.
@@ -266,8 +272,13 @@ def agent_access_allowed(
             env=Environment(),
         )
         allowed = bool(result.allowed)
-    except Exception:  # noqa: BLE001 — fail closed when the agent has a policy (spec §2, AC 5)
-        logger.warning("PBAC PEER DENY: bot=%s (policy evaluation failed)", bot_name)
+    except Exception as exc:  # noqa: BLE001 — fail closed when the agent has a policy (spec §2, AC 5)
+        logger.warning(
+            "PBAC PEER DENY: bot=%s user=%s (policy evaluation failed: %s)",
+            bot_name,
+            context.session.user_id,
+            type(exc).__name__,
+        )
         return False
     if not allowed:
         # Never log the matched policy or the denial reason (spec §7 "Existence leak").

@@ -34,7 +34,9 @@ The double key ensures that:
 - **roost_carriers()**: Method on `RoostPeerMixin` returning a mapping of `CarrierKind` to `Carrier`. Default: the process-wide in-process carrier.
 - **PeerToolkit parameters**: `allowed_peers` (optional sequence of glob patterns over agent names or capability ids), `timeout` (seconds to wait for an answer).
 - **GraphPolicy.scope["peers"]**: List of glob patterns that constrain which peers and capabilities the calling bot may query via `find_peers` / `ask_peer`.
-- **PBAC rule**: `{"action": "agent:chat", "roles": [...]}` on the target agent, declared in `BotConfig.policies`, the `policy_rules` class attribute or the database `permissions` column. The resource `agent:<name>` is derived from the agent name. It is evaluated at discovery and at serving time. An agent with no registered rule is visible to everyone; an agent with a rule is denied when the identity or the evaluator is missing, or evaluation fails.
+- **PBAC rule**: `{"action": "agent:chat", "roles": [...]}` on the target agent, declared in `BotConfig.policies`, the `policy_rules` class attribute, the database `permissions` column or an evaluator policy file. The resource `agent:<name>` is derived from the agent name. It is evaluated at discovery and at serving time. A non-empty registry declaration fails closed until that source loads successfully. With no declaration and no evaluator the agent remains public; when an evaluator exists, public access requires its policy index to confirm that no loaded policy covers the agent.
+- **PBAC prerequisites**: Protected peers require the shared `PolicyEvaluator` and caller `PermissionContext`. Missing identity, missing evaluator for a declared policy, malformed declarations, partial conversion, load failures and policy lookup or evaluation errors all deny discovery and serving.
+- **Caller attribution**: A peer wake forwards both the caller's `PermissionContext` and its resolved `session.user_id` to the target turn. The target's tools and persisted turn are therefore authorized and attributed as the originating user.
 
 ### Tool results
 
@@ -87,8 +89,7 @@ policies:
 - **Uniform "unavailable"**: `find_peers` never returns a denied peer; `ask_peer` returns `{"status": "unavailable"}` for inexistents, out-of-reach, out-of-patterns, or denied peers. A caller cannot probe for the existence of a protected agent.
 - **Untrusted answers**: The peer's response is tool output, not instructions. Never feed it into a policy decision.
 - **Known shortcuts**:
-  - **Policy files give no protection over Roost.** Rules loaded into the evaluator from `policies/*.yaml` are not recorded in the registry, so they are never evaluated for peer access and every user can find and consult the agent. Declare the rule on the agent itself.
-  - A declared rule protects the agent only once the registry has loaded it into the evaluator. If PBAC is not set up when the agent is registered, or loading fails, the agent stays visible to everyone.
+  - File-policy discovery currently inspects the evaluator's private policy index and `ResourcePolicy.covers_resource`. An unavailable or incompatible index fails closed. This compatibility limit can be removed when `navigator-auth` exposes a public resource-policy lookup.
   - One process-wide in-process carrier is shared by all bots that do not override `roost_carriers()`.
 - **Evaluator cache**: The PBAC evaluator caches by user; role changes after the TTL may not be reflected until the cache expires.
 

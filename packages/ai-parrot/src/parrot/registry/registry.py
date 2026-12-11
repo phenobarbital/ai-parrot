@@ -1834,6 +1834,8 @@ class AgentRegistry:
     def clear_registry(self) -> None:
         """Clear all registered bots. Useful for testing."""
         self._registered_agents.clear()
+        self._agents_with_policy.clear()
+        self._policy_source_failures.clear()
         self.logger.info("Registry cleared")
 
     def get_registration_info(self) -> Dict[str, Any]:
