@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 
+from parrot.registry.capabilities.models import RoutingDecision, RoutingType
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.ontology import OntologyAgent
 from parrot.clients.base import AbstractClient
@@ -905,4 +907,39 @@ async def test_blocked_input_is_refused_before_routing(
     assert response.metadata == {"error": "security_block"}
     assert recording_toolkit.instances == []
     assert client.ask_calls == []
+    await agent.shutdown()
+
+
+async def test_graph_timeout_never_cascades_to_other_retrieval(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With governed_only=False, a graph lookup that times out still ends the cascade."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    agent.governed_only = False
+    agent._router_config.strategy_timeout_s = 0.01
+    vector_calls: list[str] = []
+
+    async def _slow_graph(*_: Any, **__: Any) -> Any:
+        await asyncio.sleep(5)
+
+    async def _vector(prompt: str, candidates: Any) -> str:
+        vector_calls.append(prompt)
+        return "vector context"
+
+    monkeypatch.setattr(agent, "ontology_process", _slow_graph)
+    monkeypatch.setattr(agent, "_run_vector_search", _vector)
+    decision = RoutingDecision(
+        routing_type=RoutingType.GRAPH_PAGEINDEX,
+        confidence=1.0,
+        reasoning="test",
+        candidates=[],
+        cascades=[RoutingType.VECTOR_SEARCH],
+    )
+
+    context, trace = await agent._execute_with_cascade(decision, "read my records")
+
+    assert vector_calls == []
+    assert context and "vector context" not in context
+    assert [entry.routing_type for entry in trace.entries] == [RoutingType.GRAPH_PAGEINDEX]
     await agent.shutdown()

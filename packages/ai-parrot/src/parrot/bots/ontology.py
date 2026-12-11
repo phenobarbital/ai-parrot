@@ -244,6 +244,20 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
             cascades=[],
         )
 
+    async def _execute_strategy(
+        self, strategy: RoutingType, prompt: str, candidates: list[RouterCandidate]
+    ) -> Optional[str]:
+        """Make a graph strategy that produced nothing (it timed out) terminal.
+
+        The base router returns None on timeout and then cascades, which would answer a governed
+        failure from vector or PageIndex retrieval.
+        """
+        context = await super()._execute_strategy(strategy, prompt, candidates)
+        if strategy is RoutingType.GRAPH_PAGEINDEX and not context:
+            await self._drop_turn_bundle()
+            return _UNAVAILABLE
+        return context
+
     async def _build_fallback_prompt(self, prompt: str, trace: RoutingTrace) -> str:
         """Return a terminal ontology availability message for governed-only routing."""
         if not self.governed_only:
