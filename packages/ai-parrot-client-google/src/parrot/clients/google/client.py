@@ -59,6 +59,7 @@ def _require_google_sdk() -> None:
 
 import pandas as pd
 from ..base import AbstractClient, ToolDefinition, StreamingRetryConfig
+from ..tool_loop_guard import ToolGuardDecision, ToolLoopGuard
 from ...memory.render import HistoryMessage
 
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
@@ -2378,6 +2379,28 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         """
         return None
 
+    @staticmethod
+    def _relax_any_tool_mode(config: Any) -> None:
+        """Relax ``FunctionCallingConfigMode.ANY`` to ``AUTO``; no-op without a function-calling config."""
+        fcc = getattr(getattr(config, "tool_config", None), "function_calling_config", None)
+        if fcc is not None and getattr(fcc, "mode", None) == types.FunctionCallingConfigMode.ANY:
+            fcc.mode = types.FunctionCallingConfigMode.AUTO
+
+    @staticmethod
+    def _disable_tool_calling_on_config(config: Any) -> None:
+        """Disable further tool calling on ``config`` (``mode = NONE``, else ``tools = None``); ``None`` is a no-op."""
+        if config is None:
+            return
+        fcc = getattr(getattr(config, "tool_config", None), "function_calling_config", None)
+        if fcc is not None:
+            fcc.mode = types.FunctionCallingConfigMode.NONE
+        else:
+            config.tools = None
+
+    def _has_pandas_repl_tool(self) -> bool:
+        """Return ``True`` if ``python_repl_pandas`` is visible in this request's tools or the ToolManager."""
+        return self._has_registered_tool("python_repl_pandas")
+
     def _has_registered_tool(self, tool_name: str) -> bool:
         """Return True if ``tool_name`` is visible in this request's tool scope."""
         if tool_name in self._current_request_tools():
@@ -2613,6 +2636,14 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model = model or self.model
         self.logger.info("Starting simple multi-turn function calling loop")
 
+        # FEAT-1013: the guard bound by tool_loop_guard_entry for this ask() (None for resume(), which is unguarded).
+        guard = self._current_tool_loop_guard()
+        if guard is not None and self._computer_use_enabled(model):
+            guard.suspend()  # computer-use calls go through _execute_tool (line 2484) and repeat legitimately
+        note_guard = guard if guard is not None else ToolLoopGuard(getattr(self, "_tool_loop_guard_config", None))
+        include_pandas_hint = self._has_pandas_repl_tool()
+        round_decisions: List[ToolGuardDecision] = []
+
         while iteration < max_iterations:
             iteration += 1
 
@@ -2796,6 +2827,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             all_tool_calls.extend(tool_call_objects)
 
+            # FEAT-1013 spiral circuit breaker: every call of this round was refused or exhausted.
+            round_decisions = guard.drain_round_decisions() if guard is not None else []
+            if guard is not None and guard.should_halt_tools(round_decisions):
+                self.logger.warning(
+                    "Tool-loop guard: every call of round %d was refused or exhausted; disabling tool calls.", iteration
+                )
+                self._disable_tool_calling_on_config(current_config)
+            name_map = getattr(self, "_sanitized_name_map", None) or {}
+
             # After the first tool round, relax function-calling to AUTO so the
             # model can synthesize a final text answer. ANY was only used on
             # the initial turn to guarantee the model started calling tools.
@@ -2846,24 +2886,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         part = self._build_computer_use_function_response_part(tool_id, fc.name, result)
                     else:
                         response_content = self._process_tool_result_for_api(result, tool_name=fc.name)
-                        # In-band loop nudge (from round 2 onward): long
-                        # prompts dilute the "be direct" system rules, so the
-                        # reminder rides INSIDE the tool response payload —
-                        # the part of context the model actually attends to.
-                        # (A separate text part is NOT safe here: Gemini can
-                        # echo it verbatim — see _create_tool_summary_part.)
-                        if iteration >= 2 and isinstance(response_content, dict):
-                            response_content = {
-                                **response_content,
-                                "loop_note": (
-                                    f"[{iteration}/{max_iterations} tool calls used this turn] "
-                                    "If the requested result is already computed, STOP "
-                                    "calling tools and write your final answer now. If your "
-                                    "response format includes data_variable, set it to the "
-                                    "exact variable name your executed code assigned the "
-                                    "result to."
-                                ),
-                            }
+                        decision = next(
+                            (d for d in reversed(round_decisions) if d.tool_name == name_map.get(fc.name, fc.name)),
+                            None,
+                        )
+                        note = note_guard.build_loop_note(
+                            iteration, max_iterations, decision, include_data_variable_hint=include_pandas_hint
+                        )
+                        if note and isinstance(response_content, dict):
+                            response_content = {**response_content, "loop_note": note}
                         part = Part(
                             function_response=types.FunctionResponse(
                                 id=tool_id,
@@ -3083,18 +3114,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     fcc.mode = types.FunctionCallingConfigMode.NONE
                 else:
                     current_config.tools = None
-                synthesis_prompt = (
-                    "You have reached the maximum number of tool calls allowed "
-                    "for this turn. Do NOT request any more tools. Using ONLY "
-                    "the information already gathered from the tool outputs "
-                    "above, write your final answer to the user's original "
-                    "question now. If your Python code already ASSIGNED the "
-                    "result to a variable, set data_variable (or data_variables) "
-                    "to that exact variable name — the system will attach the "
-                    "full DataFrame for you; do NOT re-print or inline the "
-                    "table. Only declare variables your executed code actually "
-                    "created. If what you gathered is not enough to fully "
-                    "answer, say so explicitly and summarize what you did find."
+                synthesis_prompt = note_guard.build_forced_synthesis_prompt(
+                    reason="max_iterations", include_data_variable_hint=include_pandas_hint
                 )
                 if generation_budget is not None:
                     await self._reserve_generation_budget(
