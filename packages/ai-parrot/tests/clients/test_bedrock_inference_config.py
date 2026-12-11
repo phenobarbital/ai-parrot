@@ -32,6 +32,10 @@ ERGO_IDS = [
 ]
 
 NO_SAMPLING_IDS = [
+    "anthropic.claude-haiku-5-5",
+    "global.anthropic.claude-haiku-5-5",
+    "us.anthropic.claude-haiku-5-5-v1:0",
+    "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-haiku-5-5",
     "us.anthropic.claude-opus-5",
     "global.anthropic.claude-fable-5",
     "anthropic.claude-opus-4-8",
@@ -123,9 +127,16 @@ def test_nova_preserves_explicit_temperature() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-async def test_ergo_request_omits_temperature(stream: bool) -> None:
+@pytest.mark.parametrize(
+    ("model", "resolved_model"),
+    [("ergo-1.0", "us.amazon.ergo-1.0"), ("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5")],
+)
+@pytest.mark.parametrize("temperature", [None, 0.0, 0.7])
+async def test_request_omits_temperature(
+    stream: bool, model: str, resolved_model: str, temperature: float | None
+) -> None:
     """Both public chat routes must drop temperature after translating an alias."""
-    client = BedrockConverseClient(model="ergo-1.0", region_prefix="us", fallback_model=None)
+    client = BedrockConverseClient(model=model, region_prefix="us", fallback_model=None)
     captured: list[dict[str, Any]] = []
 
     async def create(payload: dict[str, Any], handle: Any = None) -> dict[str, Any]:
@@ -152,12 +163,12 @@ async def test_ergo_request_omits_temperature(stream: bool) -> None:
         patch.object(client, "_sdk_stream", side_effect=create_stream),
     ):
         if stream:
-            async for _ in client.ask_stream("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False):
+            async for _ in client.ask_stream("Reply PONG", max_tokens=256, temperature=temperature, use_tools=False):
                 pass
         else:
-            response = await client.ask("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False)
+            response = await client.ask("Reply PONG", max_tokens=256, temperature=temperature, use_tools=False)
             assert response.output == "PONG"
 
     assert len(captured) == 1
-    assert captured[0]["modelId"] == "us.amazon.ergo-1.0"
+    assert captured[0]["modelId"] == resolved_model
     assert captured[0]["inferenceConfig"] == {"maxTokens": 256}
