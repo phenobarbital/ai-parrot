@@ -12,9 +12,7 @@ from parrot.roost.peers import PeerToolkit
 PEER_SCOPE_KEY = "peers"
 
 
-def peer_toolkit_factory(
-    endpoint: Callable[[], Optional[RoostEndpoint]], *, timeout: float = 60.0
-) -> ToolkitFactory:
+def peer_toolkit_factory(endpoint: Callable[[], Optional[RoostEndpoint]], *, timeout: float = 60.0) -> ToolkitFactory:
     """ToolkitFactory for the toolkit name "Roost": a per-turn PeerToolkit over the shared endpoint.
 
     Args:
@@ -30,11 +28,7 @@ def peer_toolkit_factory(
         if current is None or current.registry is None:
             raise SourceUnavailable("peer consultation is not available")
         allowed = sorted(
-            {
-                pattern
-                for policy in request.policies.values()
-                for pattern in policy.scope.get(PEER_SCOPE_KEY, [])
-            }
+            {pattern for policy in request.policies.values() for pattern in policy.scope.get(PEER_SCOPE_KEY, [])}
         )
         return PeerToolkit(current, allowed_peers=allowed, timeout=timeout)
 
