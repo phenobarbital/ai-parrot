@@ -505,6 +505,7 @@ examples/planogram/e2e/*
 examples/clients/bestbuy_catalog/
 examples/planogram/pipelines/
 sdd/state/FEAT-585/
+sdd/state/FEAT-1015/
 benchmarks/gemini_flash_ttft/
 benchmarks/google_roundtrip_verify/
 # >>> parrot sdd (managed) >>>
