@@ -240,7 +240,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -250,10 +250,11 @@
       "parallelism_notes": "Consumes the end-to-end fixture from TASK-6351; its dependency chain includes TASK-6345, which creates the guard and directory tests modified here.",
       "assigned_to": null,
       "started_at": "2026-12-11T22:57:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6369-roost-file-policy-enforcement.md",
+      "completed_at": "2026-12-11T23:05:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6369-roost-file-policy-enforcement.md",
       "ledger_issue": "issue:329fdc3d8486",
-      "claim_actor": "agent:sdd-fix:02a9042b"
+      "claim_actor": "agent:sdd-fix:02a9042b",
+      "verification": "verified"
     },
     {
       "id": "TASK-6370",
@@ -325,4 +326,3 @@
     }
   ]
 }
-
