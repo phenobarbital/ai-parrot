@@ -703,3 +703,180 @@ def test_seed_allows_nav_and_not_finance_for_jira() -> None:
         assert "NAV" in policy["projects"] and "FINANCE" not in policy["projects"]
     source = next(src for src in seed["sources"] if src["_key"] == "jira")
     assert "NAV" in source["projects"]
+
+
+@pytest.mark.asyncio
+async def test_company_toolkit_factories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Demo: datasets and workforce build request-owned toolkits; Jira raises SourceUnavailable without side effects."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.models import CompanyAgentConfig
+    from ontology_agent_support.tools import company_toolkit_factories
+    import parrot_tools.jiratoolkit as jira_module
+
+    from parrot.knowledge.ontology.guarded_tools import SourceUnavailable, ToolBuildRequest
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.tools.dataset_manager import DatasetManager
+    from parrot.tools.manager import ToolManager
+    from parrot.tools.toolkit import AbstractToolkit
+    from parrot_tools.demo_workforce import DemoWorkforceToolkit
+
+    assets_dir = _repo_root() / "agents" / "ontology_agent"
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader"])
+
+    demo_config = CompanyAgentConfig(
+        graph_root=tmp_path / "graph",
+        tenant_id="demo-company",
+        mode="demo",
+        llm="stub",
+    )
+    demo_factories = company_toolkit_factories(demo_config, assets_dir)
+    assert set(demo_factories) == {"DatasetManager", "DemoWorkforceToolkit", "JiraToolkit"}
+
+    demo_request = ToolBuildRequest(principal=principal, policies={}, local_managers=[])
+    datasets_a = await demo_factories["DatasetManager"](demo_request)
+    datasets_b = await demo_factories["DatasetManager"](demo_request)
+    assert isinstance(datasets_a, DatasetManager)
+    assert isinstance(datasets_b, DatasetManager)
+    assert datasets_a is not datasets_b
+    assert {"finance_actuals", "finance_budget"} <= set(datasets_a._datasets)
+
+    workforce_a = await demo_factories["DemoWorkforceToolkit"](demo_request)
+    workforce_b = await demo_factories["DemoWorkforceToolkit"](demo_request)
+    assert isinstance(workforce_a, DemoWorkforceToolkit)
+    assert isinstance(workforce_b, DemoWorkforceToolkit)
+    assert workforce_a is not workforce_b
+
+    with pytest.raises(SourceUnavailable) as exc_info:
+        await demo_factories["JiraToolkit"](demo_request)
+    assert str(exc_info.value) == "Jira is not connected in demo mode."
+    assert demo_request.local_managers == []
+
+    connected_config = CompanyAgentConfig(
+        graph_root=tmp_path / "connected-graph",
+        tenant_id="demo-company",
+        mode="connected",
+        llm="stub",
+    )
+    connected_factories = company_toolkit_factories(connected_config, assets_dir)
+    connected_request = ToolBuildRequest(principal=principal, policies={}, local_managers=[])
+    managers_seen_during_init: list[int] = []
+
+    class _JiraDouble(AbstractToolkit):
+        def __init__(self, *, verify_credentials: bool = True) -> None:
+            super().__init__()
+            self.verify_credentials = verify_credentials
+            self.attached_manager: ToolManager | None = None
+            managers_seen_during_init.append(len(connected_request.local_managers))
+
+        def set_tool_manager(self, manager: ToolManager) -> None:
+            self.attached_manager = manager
+
+    monkeypatch.setattr(jira_module, "JiraToolkit", _JiraDouble)
+    jira_a = await connected_factories["JiraToolkit"](connected_request)
+    assert isinstance(jira_a, _JiraDouble)
+    assert jira_a.verify_credentials is False
+    assert managers_seen_during_init == [1]
+    assert len(connected_request.local_managers) == 1
+    assert isinstance(connected_request.local_managers[0], ToolManager)
+    assert jira_a.attached_manager is connected_request.local_managers[0]
+
+    second_request = ToolBuildRequest(principal=principal, policies={}, local_managers=[])
+    jira_b = await connected_factories["JiraToolkit"](second_request)
+    assert jira_b is not jira_a
+    assert jira_b.attached_manager is second_request.local_managers[0]
+    assert jira_b.attached_manager is not jira_a.attached_manager
+
+
+def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """readonly_sql and jql_projects deny mutating SQL, multi-statements, negated/unauthorized projects."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.policy import GraphPolicy
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import AuthorizationRule, AuthorizationSpec, ToolGrant
+
+    factories = company_guard_factories()
+    assert set(factories) == {"readonly_sql", "jql_projects"}
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader", "operations_reader"])
+    auth = AuthorizationSpec(rules=[AuthorizationRule(rule="always")], default_deny=True)
+
+    finance_policy = GraphPolicy(
+        policy_id="policy-finance",
+        operation_id="finance_monthly_summary",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["finance-guide"],
+        authorization=auth,
+        scope={"datasets": ["finance_actuals"]},
+        max_rows=100,
+    )
+    sql_grant = ToolGrant(toolkit="DatasetManager", method="fetch_dataset", guards=["readonly_sql"])
+    readonly_sql = factories["readonly_sql"](sql_grant, [finance_policy], principal)
+
+    # Allowed SQL shapes (including absent/None)
+    readonly_sql({})
+    readonly_sql({"sql": None})
+    readonly_sql({"sql": "SELECT period_start, amount FROM finance_actuals LIMIT 5"})
+    readonly_sql({"sql": "WITH totals AS (SELECT 1 AS n) SELECT * FROM totals;"})
+
+    # Malformed / empty SQL -> ValueError
+    for bad_value in (123, "", "   ", " ; "):
+        with pytest.raises(ValueError):
+            readonly_sql({"sql": bad_value})
+
+    # Mutating SQL, multiple statements, and non-SELECT -> PermissionError
+    for denied_sql in (
+        "DELETE FROM finance_actuals",
+        "WITH x AS (SELECT 1) UPDATE finance_actuals SET amount = 0",
+        "DROP TABLE finance_actuals",
+        "SELECT 1; SELECT 2",
+        "EXPLAIN SELECT * FROM finance_actuals",
+        "SHOW TABLES",
+    ):
+        with pytest.raises(PermissionError, match="Access denied"):
+            readonly_sql({"sql": denied_sql})
+
+    nav_policy = GraphPolicy(
+        policy_id="policy-jira-nav",
+        operation_id="jira_search",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["jira-guide"],
+        authorization=auth,
+        scope={"projects": ["nav"]},
+        max_rows=50,
+    )
+    demo_policy = GraphPolicy(
+        policy_id="policy-jira-demo",
+        operation_id="jira_count",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["jira-guide"],
+        authorization=auth,
+        scope={"projects": ["DEMO"]},
+        max_rows=100,
+    )
+    jira_grant = ToolGrant(toolkit="JiraToolkit", method="jira_search_issues", guards=["jql_projects"])
+    jql_projects = factories["jql_projects"](jira_grant, [nav_policy, demo_policy], principal)
+
+    # Allowed JQL (case-insensitive project keys, union across policies; max_results not enforced here)
+    jql_projects({"jql": "project = NAV AND updated >= -7d"})
+    jql_projects({"jql": "project = 'demo' ORDER BY updated DESC"})
+    jql_projects({"jql": "project in (NAV, DEMO)", "max_results": 99999})
+
+    # Missing, non-string, or blank JQL -> ValueError
+    for bad_kwargs in ({}, {"jql": None}, {"jql": 42}, {"jql": ""}, {"jql": "   "}):
+        with pytest.raises(ValueError, match="jql must be a non-empty string"):
+            jql_projects(bad_kwargs)
+
+    # Negated project filter -> PermissionError
+    for negated_jql in ("project != NAV", "project NOT IN (FINANCE)"):
+        with pytest.raises(PermissionError, match=r"negated Jira project filters.*DEMO, NAV"):
+            jql_projects({"jql": negated_jql})
+
+    # Project outside scope or missing project filter -> PermissionError
+    for unauthorized_jql in ("project = FINANCE", "project in (NAV, FINANCE)", "status = Open"):
+        with pytest.raises(PermissionError, match=r"strictly to authorized projects \(DEMO, NAV\)"):
+            jql_projects({"jql": unauthorized_jql})
