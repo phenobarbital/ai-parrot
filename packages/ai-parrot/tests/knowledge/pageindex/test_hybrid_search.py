@@ -81,8 +81,10 @@ async def test_bm25_and_embedding_see_key_items():
 
 @pytest.mark.asyncio
 async def test_llm_only_returns_walk_order(monkeypatch):
+
     async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0002", "0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -130,13 +132,16 @@ async def test_hybrid_walk_seeded_from_bm25_and_vec(monkeypatch: pytest.MonkeyPa
         return TreeSearchResult(thinking="", node_list=["0001"])
 
     monkeypatch.setattr(
-        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._bm25_rank", fake_bm25,
+        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._bm25_rank",
+        fake_bm25,
     )
     monkeypatch.setattr(
-        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._vec_rank", fake_vec,
+        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._vec_rank",
+        fake_vec,
     )
     monkeypatch.setattr(
-        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
+        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search",
+        fake_search,
     )
 
     engine = HybridPageIndexSearch(
@@ -145,7 +150,11 @@ async def test_hybrid_walk_seeded_from_bm25_and_vec(monkeypatch: pytest.MonkeyPa
         walk_settings=LLMWalkSettings(max_seed_nodes=3),
     )
     results = await engine.search(
-        "anything", top_k=5, use_bm25=True, use_vec=True, use_llm_walk=True,
+        "anything",
+        top_k=5,
+        use_bm25=True,
+        use_vec=True,
+        use_llm_walk=True,
     )
 
     # Both candidate signals run before the walk; the duplicate "0002" is
@@ -172,7 +181,8 @@ async def test_hybrid_walk_uses_walk_adapter(monkeypatch: pytest.MonkeyPatch) ->
         return TreeSearchResult(thinking="", node_list=["0002"])
 
     monkeypatch.setattr(
-        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
+        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search",
+        fake_search,
     )
 
     engine = HybridPageIndexSearch(
@@ -196,8 +206,10 @@ async def test_hybrid_walk_uses_walk_adapter(monkeypatch: pytest.MonkeyPatch) ->
 
 @pytest.mark.asyncio
 async def test_fused_combines_both_signals(monkeypatch):
+
     async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0003", "0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -366,6 +378,7 @@ async def test_hybrid_search_content_loader_enriches_reranker(monkeypatch):
 
     async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -399,8 +412,10 @@ async def test_hybrid_search_content_loader_enriches_reranker(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reranker_invoked_when_requested(monkeypatch):
+
     async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0001", "0002"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
