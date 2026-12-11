@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from parrot.auth.context import _pctx_var
-from parrot.auth.permission import build_principal_context
+from parrot.auth.permission import PermissionContext, build_principal_context
 from parrot.bots.mixins.roost import RoostPeerMixin
 from parrot.roost.carriers.inprocess import InProcessCarrier
 from parrot.roost.directory import InterAgentGrant, RoostAgentConfig
@@ -76,7 +76,7 @@ async def test_wake_runs_as_caller() -> None:
     hops_seen: list[int] = []
     ambient_seen: list[object] = []
 
-    async def ask(prompt: str, permission_context: object = None) -> object:
+    async def ask(prompt: str, permission_context: object = None, user_id: object = None) -> object:
         hops_seen.append(current_roost_hops.get())
         ambient_seen.append(_pctx_var.get())
         return SimpleNamespace(to_text=lambda: "answer", usage=SimpleNamespace(total_tokens=7))
@@ -100,9 +100,50 @@ async def test_wake_runs_as_caller() -> None:
     agent.ask.assert_awaited_once()
     _, kwargs = agent.ask.await_args
     assert kwargs["permission_context"] is pctx
+    assert kwargs["user_id"] == "caller-user"
+    assert kwargs["user_id"] == pctx.session.user_id
+    assert "persist_turn" not in kwargs
     assert "caller" in agent.ask.await_args.args[0]
     assert hops_seen == [2]
     assert current_roost_hops.get() == 0
+
+
+@pytest.mark.asyncio
+async def test_wake_never_attributes_boot_or_sender_identity() -> None:
+    """The endpoint boot user and the sender agent name are never used as the user ID (AC 2)."""
+    pctx = build_principal_context("caller-user", channel="roost")
+    agent = _agent(AsyncMock(return_value=SimpleNamespace(to_text=lambda: "ok", usage=None)))
+    wake = make_bot_wake(agent)
+
+    booter = build_principal_context("who-started-the-endpoint", channel="roost")
+    token = _pctx_var.set(booter)
+    try:
+        reply = await wake(_query(pctx=pctx), MagicMock())
+    finally:
+        _pctx_var.reset(token)
+
+    assert reply is not None
+    _, kwargs = agent.ask.await_args
+    assert kwargs["user_id"] == "caller-user"
+    assert kwargs["user_id"] != "who-started-the-endpoint"
+    assert kwargs["user_id"] != "caller"  # sender agent name, not a user id
+    assert kwargs["permission_context"] is pctx
+
+
+@pytest.mark.asyncio
+async def test_wake_opaque_authority_omits_user_id() -> None:
+    """Missing/opaque authority keeps the legacy unguarded callback behavior: no user_id kwarg (AC 3)."""
+    for opaque in (None, object(), "a-plain-string"):
+        agent = _agent(AsyncMock(return_value=SimpleNamespace(to_text=lambda: "ok", usage=None)))
+        wake = make_bot_wake(agent)
+        reply = await wake(_query(pctx=opaque), MagicMock())
+        assert reply is not None
+        assert reply.performative is Performative.INFORM
+        _, kwargs = agent.ask.await_args
+        assert kwargs["permission_context"] is opaque
+        assert "user_id" not in kwargs
+        assert "persist_turn" not in kwargs
+        assert current_roost_hops.get() == 0
 
 
 @pytest.mark.asyncio
@@ -117,7 +158,7 @@ async def test_wake_typed_failures() -> None:
     assert reply.failure.code is FailureCode.INTERNAL
     assert reply.failure.detail == "RuntimeError"
 
-    async def slow(prompt: str, permission_context: object = None) -> object:
+    async def slow(prompt: str, permission_context: object = None, user_id: object = None) -> object:
         await asyncio.sleep(1)
         return SimpleNamespace(to_text=lambda: "late", usage=SimpleNamespace(total_tokens=1))
 
@@ -140,6 +181,70 @@ async def test_wake_typed_failures() -> None:
         content="fyi",
     )
     assert await make_bot_wake(_agent(AsyncMock()))(inform, MagicMock()) is None
+
+
+@pytest.mark.asyncio
+async def test_wake_restores_contextvars_on_success_error_and_timeout() -> None:
+    """_pctx_var and current_roost_hops are restored after success, error and timeout turns (AC 4)."""
+    pctx = build_principal_context("caller-user", channel="roost")
+    booter = build_principal_context("who-started-the-endpoint", channel="roost")
+
+    ok_agent = _agent(AsyncMock(return_value=SimpleNamespace(to_text=lambda: "ok", usage=None)))
+    failing_agent = _agent(AsyncMock(side_effect=RuntimeError("boom")))
+
+    async def slow(prompt: str, permission_context: object = None, user_id: object = None) -> object:
+        await asyncio.sleep(1)
+        return SimpleNamespace(to_text=lambda: "late", usage=None)
+
+    slow_agent = _agent(AsyncMock(wraps=slow))
+
+    token = _pctx_var.set(booter)
+    hops_token = current_roost_hops.set(5)
+    try:
+        await make_bot_wake(ok_agent)(_query(pctx=pctx, hops=2), MagicMock())
+        assert _pctx_var.get() is booter
+        assert current_roost_hops.get() == 5
+
+        await make_bot_wake(failing_agent)(_query(pctx=pctx, hops=3), MagicMock())
+        assert _pctx_var.get() is booter
+        assert current_roost_hops.get() == 5
+
+        await make_bot_wake(slow_agent, timeout=0.01)(_query(pctx=pctx, hops=4), MagicMock())
+        assert _pctx_var.get() is booter
+        assert current_roost_hops.get() == 5
+    finally:
+        current_roost_hops.reset(hops_token)
+        _pctx_var.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_wake_restores_contextvars_on_cancellation() -> None:
+    """Cancelling the turn task still restores _pctx_var and current_roost_hops (AC 4)."""
+    pctx = build_principal_context("caller-user", channel="roost")
+    booter = build_principal_context("who-started-the-endpoint", channel="roost")
+    entered = asyncio.Event()
+
+    async def hanging(prompt: str, permission_context: object = None, user_id: object = None) -> object:
+        entered.set()
+        await asyncio.Event().wait()
+        return SimpleNamespace(to_text=lambda: "never", usage=None)
+
+    agent = _agent(AsyncMock(wraps=hanging))
+    wake = make_bot_wake(agent)
+
+    token = _pctx_var.set(booter)
+    hops_token = current_roost_hops.set(5)
+    try:
+        task = asyncio.create_task(wake(_query(pctx=pctx, hops=2), MagicMock()))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert _pctx_var.get() is booter
+        assert current_roost_hops.get() == 5
+    finally:
+        current_roost_hops.reset(hops_token)
+        _pctx_var.reset(token)
 
 
 def test_serve_guard_requires_identity() -> None:
