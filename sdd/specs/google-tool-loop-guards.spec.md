@@ -2,6 +2,7 @@
 type: feature
 base_branch: dev
 projects:
+  - ai-parrot
   - ai-parrot-client-google
 tags:
   - clients
@@ -12,18 +13,20 @@ tags:
 docs:
   policy: required
   pages:
-    - wiki/clients/google-tool-loop-guards.md
+    - wiki/clients/tool-loop-guards.md
+    - wiki/clients/abstract-client.md
   api_modules:
-    - parrot.clients.google.tool_loop_guard
+    - parrot.clients.tool_loop_guard
+    - parrot.clients.base
     - parrot.clients.google.client
 ---
 
-# Feature Specification: GoogleGenAIClient Tool-Loop Spiral Guards & Streaming Parity
+# Feature Specification: Client Tool-Loop Spiral Guards (core) & GoogleGenAIClient Streaming Parity
 
 **Feature ID**: FEAT-1013
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: approved
+**Status**: draft
 **Target version**: 0.26.0
 
 ---
@@ -31,88 +34,118 @@ docs:
 ## 1. Motivation & Business Requirements
 
 ### Problem Statement
-Multi-step agent workflows on `GoogleGenAIClient` (such as a 3-step `entity_card -> search_docs -> read_doc` retrieval chain) degrade severely whenever an intermediate tool call fails or returns empty results. Live verification across 4 Gemini tiers (`gemini-3.1-pro-preview`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`) on 2026-12-11 (`benchmarks/google_roundtrip_verify/results/latest.md`) confirmed four concrete defects in `packages/ai-parrot-client-google/src/parrot/clients/google/client.py`:
+Multi-step agent workflows (such as a 3-step `entity_card -> search_docs -> read_doc` retrieval chain) degrade severely whenever an intermediate tool call fails or returns empty results: the model keeps guessing arguments until something outside it stops the loop.
 
-1. **No duplicate-failure blocking or retry-spiral circuit breaker**: when `search_docs` fails or returns `{"hits": [], "total": 0}`, `GoogleGenAIClient` forwards the raw error/empty payload back to the model with no tracking of repeated failures. Under strict filters (`hard_trap`), 0/4 models completed the task — every tier burned its entire `max_iterations=5` budget guessing filters (`policy -> Policy -> policies`; `gemini-4-hydrogen` emitted 9 tool calls / 8 failed `search_docs` calls).
-2. **`ask_stream()` lacks forced synthesis on `max_iterations`**: unlike `ask()` (`_handle_multiturn_function_calls`, `client.py:2922-2960`), `ask_stream()` (`client.py:5013-5260`) exits the streaming `while` loop when `iteration >= max_iterations` without a tool-free synthesis turn and falls back to `_create_simple_summary()` (`client.py:5258-5260`), returning the opaque `LLM_NO_FINAL_ANSWER` sentinel on 4/4 models instead of explaining what was gathered and what blocked completion.
-3. **`ask_stream()` never relaxes `FunctionCallingConfigMode.ANY -> AUTO`**: while `ask()` relaxes `ANY` to `AUTO` after the first tool round (`client.py:2655-2657`), `ask_stream()` leaves `ANY` pinned on `chat._config`, risking unnecessary follow-up tool calls when `tool_choice="required"` / `ANY` was set.
-4. **Hardcoded pandas-specific `loop_note` and synthesis prompt**: the in-band `loop_note` (`client.py:2708-2719`) and forced synthesis prompt (`client.py:2939-2951`) instruct every agent about `data_variable` / DataFrames, are absent from `ask_stream()`, and do not scale urgency as remaining tool rounds shrink or when a tool enters a failure spiral.
+Revision 0.2 of this spec treated that as a `GoogleGenAIClient` defect, on the evidence of one Gemini-only run (`benchmarks/google_roundtrip_verify/results/latest.md`). A second, cross-provider run on 2026-12-11 (`benchmarks/tool_surface_xclient/results/latest.md`: 224 cells, 8 models over OpenAI, Anthropic, Google and Amazon Nova, 3 repetitions per trap cell) shows it is a property of the tool loop, not of one provider:
+
+| Provider | Unrecoverable search (`hard_trap`, atomic tools) — tool calls per run | Tokens per run | Runs cancelled at the harness cap (15 calls) |
+|---|---|---|---|
+| Google | 14.0 | 26.9K | 2/6 |
+| Anthropic | 11.5 | 26.3K | 1/6 |
+| Amazon Nova | 8.2 | 19.6K | 0/6 |
+| OpenAI | 5.7 | 6.5K | 0/6 |
+
+Concrete defects:
+
+1. **No duplicate-failure blocking or retry-spiral circuit breaker in any client.** A failing or empty tool result is forwarded to the model with no memory of earlier failures in the same request. All 24 `hard_trap` atomic runs failed; they spent 9.8 tool calls and 18.9K tokens on average doing so.
+2. **Outside `GoogleGenAIClient`, text `ask()` has no round limit at all.** `AnthropicClient.ask()` and `BedrockConverseBase.ask()` loop on `while True`, `OpenAIBaseClient` loops on `while getattr(result, "tool_calls", None)`; only their `ask_stream()` paths carry a 25-round safety cap. The benchmark had to impose its own call cap to bound those runs.
+3. **`GoogleGenAIClient.ask_stream()` lacks forced synthesis on `max_iterations`**: unlike `ask()` (`_handle_multiturn_function_calls`), `ask_stream()` (`_ask_stream_with_request_tools`) leaves its streaming `while` loop when `iteration >= max_iterations` without a tool-free synthesis turn and falls back to `_create_simple_summary()`, returning the opaque `LLM_NO_FINAL_ANSWER` sentinel on 4/4 Gemini models.
+4. **`GoogleGenAIClient.ask_stream()` never relaxes `FunctionCallingConfigMode.ANY -> AUTO`**, while `ask()` does after the first tool round.
+5. **Hardcoded pandas-specific `loop_note` and synthesis prompt in `GoogleGenAIClient`**: both instruct every agent about `data_variable` / DataFrames, are absent from `ask_stream()`, and do not scale urgency as remaining tool rounds shrink.
+
+### What the cross-provider run says about a guard
+
+The run included a tool-level prototype of this guard (duplicate-failure block + exhaustion after 3 consecutive failed or empty calls, refusal returned in-band; it could not disable tools):
+
+| Scenario | Without guard | With prototype guard (threshold 3) |
+|---|---|---|
+| `hard_trap` (unrecoverable) | 0/24 pass · 9.8 calls · 18.9K tokens · 3 runs at the cap | 0/24 pass · 4.9 calls · 9.8K tokens · 0 runs at the cap |
+| `trap` (recoverable) | 16/24 pass | 9/24 pass |
+
+Two conclusions drive this revision:
+
+- **A guard limits damage; it does not raise the pass rate.** It turned every spiral into a short, honest failure on all four providers, so it belongs in core. Raising the pass rate takes guided tool errors or a composite tool (56/56 each in the same run), which are separate features (see Non-Goals).
+- **A threshold of 3 cuts real recoveries.** In the 64 runs that recovered from a failing search, the longest failure streak before the recovery was 1 (30 runs), 2 (24), 3 (8) or 4 (2). A threshold of 3 would have cut 10 of them, 4 would have cut 2, 5 none. At 5 the guard still removes about 45% of the wasted searches in `hard_trap` (4.8 executed instead of 8.8). The default therefore moves from 3 to 5 (see §8).
 
 ### Goals
-- Add a per-request `ToolLoopGuard` and Pydantic v2 `ToolLoopGuardConfig` in `parrot.clients.google.tool_loop_guard` that:
-  - Short-circuits exact duplicate `(tool_name, canonical_args)` calls **only when an identical prior call in the same request failed or returned an empty result** (preserving legitimate polling tools like `plan_status` or `computer_screenshot` whose prior call succeeded).
-  - Tracks consecutive `error` / `empty` outcomes per tool (resetting to `0` on any non-error, non-empty success) and flags the tool as exhausted once `consecutive_failures >= max_consecutive_tool_failures` (default `3`).
-  - Halts further tool calling (setting `FunctionCallingConfigMode.NONE` / `tools = None`) when every call in a round is blocked or exhausted (`force_synthesis_on_spiral=True`), forcing a grounded final text answer on the next turn instead of burning remaining rounds.
-  - Produces a concise, domain-neutral, budget-aware in-band `loop_note` (appending the `data_variable` sentence only when pandas tools are active or `extra_loop_hint` is supplied) and a shared forced-synthesis prompt.
-- Wire `ToolLoopGuard` identically into both `_handle_multiturn_function_calls()` (`ask()`) and `_ask_stream_with_request_tools()` (`ask_stream()`) on `GoogleGenAIClient` (bypassed when `_computer_use_enabled(model)` is `True`).
-- Bring `ask_stream()` to full loop parity with `ask()`: relax `FunctionCallingConfigMode.ANY -> AUTO` after the first tool round, inject in-band `loop_note`, apply spiral halt, and stream one tool-free forced synthesis turn when `max_iterations` is reached while the model is still requesting tools.
-- Preserve 100% backwards compatibility: `tool_loop_guard: Optional[ToolLoopGuardConfig] = None` is optional on `GoogleGenAIClient.__init__` (defaults to enabled with conservative thresholds) and supports `ToolLoopGuardConfig(enabled=False)` as an explicit kill switch.
+- **G1 — Core guard.** Add a per-request `ToolLoopGuard` and Pydantic v2 `ToolLoopGuardConfig` in `parrot.clients.tool_loop_guard` that:
+  - Short-circuits exact duplicate `(tool_name, canonical_args)` calls **only when an identical prior call in the same request failed or returned an empty result** (polling tools such as `plan_status` or `computer_screenshot`, whose prior call succeeded, are unaffected).
+  - Tracks consecutive `error` / `empty` outcomes per tool (reset to `0` on any non-error, non-empty result) and marks the tool exhausted once `consecutive_failures >= max_consecutive_tool_failures` (default `5`); an exhausted tool is not executed again in that request and the model receives an in-band refusal telling it to answer with what it has.
+  - Builds a concise, domain-neutral, budget-aware in-band `loop_note` and a shared forced-synthesis prompt.
+- **G2 — One wiring point for every provider.** `AbstractClient` owns the guard: the config is a constructor keyword, a fresh guard is bound per `ask()` / `ask_stream()` call by an entry adapter installed in `AbstractClient.__init_subclass__` (next to the existing `budget_entry` adapter), and `AbstractClient._execute_tool()` applies the duplicate-failure and exhaustion gates. No provider package is edited to obtain G1's blocking behaviour.
+- **G3 — `GoogleGenAIClient` spiral halt.** When every call of a round is blocked or exhausted (`force_synthesis_on_spiral=True`), `GoogleGenAIClient` disables tool calling (`FunctionCallingConfigMode.NONE` / `tools = None`) so the next turn is a grounded text answer, in both `ask()` and `ask_stream()`. Bypassed when `_computer_use_enabled(model)` is `True`.
+- **G4 — `GoogleGenAIClient.ask_stream()` parity with `ask()`**: relax `ANY -> AUTO` after the first tool round, inject the in-band `loop_note`, and stream one tool-free forced synthesis turn when `max_iterations` is reached while the model is still requesting tools.
+- **G5 — Domain-neutral notes.** The `data_variable` sentence is appended only when pandas tools are active or `extra_loop_hint` is supplied.
+- **G6 — Backwards compatibility.** `tool_loop_guard: Optional[ToolLoopGuardConfig] = None` defaults to enabled with the thresholds above; `ToolLoopGuardConfig(enabled=False)` is the kill switch and restores today's behaviour exactly.
+- **G7 — Live evidence.** `benchmarks/tool_surface_xclient` gains a switch for the core guard, and the feature is accepted only with a cross-provider run that reproduces the damage limit without the recovery loss (see §5).
 
 ### Non-Goals (explicitly out of scope)
-- Modifying `AbstractClient` (`packages/ai-parrot/src/parrot/clients/base.py`) or other provider clients (`GeminiClient` v4 Interactions API, OpenAI, Anthropic, Bedrock).
-- Adding composite facade tools or modifying `ExecutionPlanToolkit` — those remain toolkit-authoring patterns complementary to client-level loop guards.
-- Blocking or deduplicating successful identical tool calls (polling tools such as `plan_status` must remain unaffected).
-- Deferred: `stop_tools` parameter forwarding on `ask_stream()` — no Goal or criterion requires `stop_tools` in streaming mode; revisit when `DataAgent.ask_stream()` requires `stop_tools={"to_json"}`.
-- Deferred: cross-client shared `ToolLoopGuard` base in `parrot/clients/base.py` — only `GoogleGenAIClient` is in scope for this spec; extract to core only when OpenAI/Anthropic/Gemini4 adopt identical loop-guard semantics.
+- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.** They get G1/G2 (blocking and in-band refusals) but not G3. A tools-disabled final attempt exists in `OpenAIBaseClient` and `BedrockConverseBase` only as part of the FEAT-550 token-budget path, and `AnthropicClient` has none; reusing or generalising that path needs its own research. Recorded as a follow-up, not designed here.
+- **Guided tool errors as an `AbstractTool` contract** (an error envelope carrying valid values and a hint) and **composite / plan-as-tool facades**. The cross-provider run shows they are what raises the pass rate; they are toolkit-authoring features, complementary to loop guards.
+- Modifying `GeminiClient` (v4 Interactions API) loops; it inherits G1/G2 through `AbstractClient` and nothing else.
+- Blocking or deduplicating successful identical tool calls.
+- Deferred: `stop_tools` forwarding on `GoogleGenAIClient.ask_stream()` — no Goal or criterion requires it.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:d9c948ad7f065e8d3d0e8c2e100d173d8e2b04a5562b8095bee0116366331f9c evaluation_digest=sha256:640baa29e1922be0aee042444cee43a221295c7b5cdba9f5479f714798898fc6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4 evaluation_digest=sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
-A single pure-Python state-machine module (`parrot.clients.google.tool_loop_guard`) encapsulates all loop-guard classification, duplicate-failure caching, consecutive-failure circuit breaking, in-band `loop_note` formatting, and forced-synthesis prompt generation.
+A single pure-Python state-machine module in core (`parrot.clients.tool_loop_guard`) encapsulates outcome classification, duplicate-failure caching, consecutive-failure circuit breaking, in-band `loop_note` formatting and forced-synthesis prompt generation. It imports nothing provider-specific.
 
-Both `GoogleGenAIClient._handle_multiturn_function_calls()` (`ask()`) and `GoogleGenAIClient._ask_stream_with_request_tools()` (`ask_stream()`) instantiate a fresh `ToolLoopGuard(self._tool_loop_guard_config)` per request (never stored as shared mutable state on `self`, guaranteeing zero cross-request leakage under concurrent coroutines).
+**Per-request binding (core).** `AbstractClient.__init_subclass__` already wraps each concrete `ask` / `ask_stream` / `resume` / `invoke` with `budget_entry`. This feature wraps `ask` and `ask_stream` with a second adapter, `tool_loop_guard_entry`, which creates one `ToolLoopGuard(self._tool_loop_guard_config)` per call and binds it in a client-owned `ContextVar`, following the request-tools overlay (`request_scoped_tools` / `bind_request_tools`): a coroutine is bound for its whole duration; an async generator is bound around each `__anext__()` step, never across a `yield`. When a guard is already bound (a nested call), the adapter reuses it. The guard is never stored on `self`.
 
-During each tool-calling round (when `guard.enabled` is `True` and `not self._computer_use_enabled(model)`):
-1. **Pre-dispatch duplicate-failure gate**: for each `fc` in `function_calls`, `guard.check_duplicate_failure(fc.name, args)` checks whether `(fc.name, canonical_args)` already returned an `error` or `empty` result earlier in this request. If so, `_execute_tool()` is **not** called; the call receives a synthetic blocked dict payload immediately.
-2. **Parallel dispatch of non-blocked calls**: remaining calls run via `asyncio.gather(..., return_exceptions=True)` unchanged.
-3. **Post-dispatch outcome recording**: each call is recorded via `guard.record_outcome(fc.name, args, result, was_duplicate=...)`, returning a `ToolGuardDecision`. Any non-error, non-empty result resets that tool's consecutive failure counter to `0`.
-4. **Spiral circuit breaker**: if `guard.should_halt_tools(round_decisions)` returns `True` (every call in the round was blocked as a duplicate failure or pushed its tool to `consecutive_failures >= max_consecutive_tool_failures`), tool calling is disabled on the active config (`FunctionCallingConfigMode.NONE` if `fcc` exists, else `config.tools = None`) — reusing the exact disable mechanism already used for `stop_tools` (`client.py:2673-2681`). The model receives the tool responses + circuit-breaker `loop_note` and must answer in text on the next round.
-5. **Domain-neutral, budget-aware `loop_note`**: injected in-band inside dict `FunctionResponse` payloads in both `ask()` and `ask_stream()`, escalating urgency when remaining tool rounds `<= 1` or when a tool hits its failure limit, and appending the legacy `data_variable` hint only when pandas execution tools (`python_repl_pandas`) are registered/active or `extra_loop_hint` is configured.
-6. **`ask_stream()` parity**:
-   - After round 1 executes tools, relax `chat._config.tool_config.function_calling_config.mode` from `ANY` to `AUTO`.
-   - Track `last_round_had_function_calls`. When the streaming `while` loop exits because `iteration >= max_iterations` with `last_round_had_function_calls=True` and no assistant text emitted yet, disable tools on `chat._config` and stream one final synthesis turn via `chat.send_message_stream(synthesis_prompt)` (accumulating usage and yielding chunks) before falling back to `_create_simple_summary()`.
+**Gate (core).** `AbstractClient._execute_tool()` reads the bound guard:
+1. *Before dispatch*: `guard.check_blocked(tool_name, parameters)` returns a refusal payload when the tool is exhausted or the identical call already failed or returned empty. The tool is not executed and the payload is returned as the tool result.
+2. *After dispatch*: `guard.record_outcome(tool_name, parameters, result)`; when the tool raises, the exception is recorded as an error and re-raised unchanged.
+3. Interrupt-type exceptions that client loops already propagate (`HumanInteractionInterrupt`, `HitlAuditUnavailable`) are re-raised without being recorded as failures.
+
+With no guard bound, or with `enabled=False`, `_execute_tool()` behaves exactly as today. `GoogleGenAIClient._execute_tool()` translates tool names and delegates to `super()._execute_tool()`, so it is covered; provider loops that dispatch tool calls from child tasks (`asyncio.gather`) see the same guard, because a task copies its creator's context and the guard is shared by reference.
+
+**Spiral halt and streaming parity (`GoogleGenAIClient`).** The Google loops add no gate of their own. After each tool round they call `guard.drain_round_decisions()` and:
+1. **Spiral circuit breaker**: if `guard.should_halt_tools(round_decisions)` is `True`, tool calling is disabled on the active config (`FunctionCallingConfigMode.NONE` if a function-calling config exists, else `config.tools = None`) — the mechanism `ask()` already uses for `stop_tools`. The model receives the tool responses plus the circuit-breaker `loop_note` and must answer in text on the next round.
+2. **Domain-neutral, budget-aware `loop_note`**: injected in-band inside dict `FunctionResponse` payloads in both `ask()` and `ask_stream()`, escalating when remaining tool rounds `<= 1` or when a tool is exhausted.
+3. **`ask_stream()` parity**: after round 1 relax `ANY` to `AUTO` on `chat._config`; when the streaming `while` loop exits at `max_iterations` with the last round still requesting tools and no assistant text emitted, disable tools on `chat._config` and stream one final synthesis turn via `chat.send_message_stream(synthesis_prompt)` before falling back to `_create_simple_summary()`.
+4. **Computer use**: when `_computer_use_enabled(model)` is `True` the loop calls `guard.suspend()`, which turns the bound guard into a no-op for that request.
 
 ### Component Diagram
 ```
-GoogleGenAIClient.ask() / ask_stream()
-        │
-        ├── instantiates per-request ToolLoopGuard(config)
-        │
-        ├── Pre-dispatch:  guard.check_duplicate_failure(name, args)
-        │       ├── HIT  ──→ synthetic blocked payload (skip _execute_tool)
-        │       └── MISS ──→ asyncio.gather(_execute_tool(...))
-        │
-        ├── Post-dispatch: guard.record_outcome(name, args, result) ──→ ToolGuardDecision
-        │
-        ├── Spiral check:  guard.should_halt_tools(decisions)
-        │       └── True ──→ set FunctionCallingConfigMode.NONE / tools = None
-        │
-        ├── Response prep: guard.build_loop_note(iteration, max_iterations, decision)
-        │       └── attached in-band to FunctionResponse.response["loop_note"]
-        │
-        └── Cap reached (ask & ask_stream):
-                └── disable tools + guard.build_forced_synthesis_prompt(...)
+AbstractClient.__init_subclass__
+        └── ask / ask_stream  ──wrapped by──▶  tool_loop_guard_entry  (binds one ToolLoopGuard per call)
+
+<any provider>.ask() / ask_stream()
+        └── AbstractClient._execute_tool(name, params)
+                ├── guard.check_blocked(name, params)
+                │       ├── HIT  ──▶ in-band refusal payload (tool NOT executed)
+                │       └── MISS ──▶ ToolManager.execute_tool(...)
+                └── guard.record_outcome(name, params, result | exception)
+
+GoogleGenAIClient loops only
+        ├── guard.drain_round_decisions() ──▶ guard.should_halt_tools(...) ──▶ FunctionCallingConfigMode.NONE / tools = None
+        ├── guard.build_loop_note(...)    ──▶ FunctionResponse.response["loop_note"]
+        └── max_iterations reached        ──▶ disable tools + guard.build_forced_synthesis_prompt(...)
 ```
 
 ### Integration Points
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `GoogleGenAIClient.__init__` | extends | Accepts optional `tool_loop_guard: Optional[ToolLoopGuardConfig] = None`; stores `self._tool_loop_guard_config`. |
-| `GoogleGenAIClient._handle_multiturn_function_calls` | extends | Instantiates per-request `ToolLoopGuard`; gates duplicates pre-dispatch, records outcomes, injects `loop_note`, disables tools on spiral halt, and uses shared forced-synthesis prompt. |
-| `GoogleGenAIClient._ask_stream_with_request_tools` | extends | Full parity with `_handle_multiturn_function_calls`: relaxes `ANY -> AUTO`, applies `ToolLoopGuard`, and runs streamed forced synthesis on `max_iterations`. |
-| `parrot.clients.google.__init__` | exports | Re-exports `ToolLoopGuard` and `ToolLoopGuardConfig` in `__all__`. |
+| `AbstractClient.__init__` | extends | Accepts `tool_loop_guard: Optional[ToolLoopGuardConfig] = None`; stores `self._tool_loop_guard_config`. Every provider receives it through `**kwargs`. |
+| `AbstractClient.__init_subclass__` | extends | Wraps concrete `ask` / `ask_stream` with `tool_loop_guard_entry` before `budget_entry`. |
+| `AbstractClient._execute_tool` | extends | Applies the pre-dispatch gate and records the outcome on the bound guard. |
+| `parrot.clients.__init__` | exports | Re-exports `ToolLoopGuard` and `ToolLoopGuardConfig`. |
+| `GoogleGenAIClient._handle_multiturn_function_calls` | extends | Reads round decisions, injects `loop_note`, disables tools on spiral halt, uses the shared forced-synthesis prompt. |
+| `GoogleGenAIClient._ask_stream_with_request_tools` | extends | Same as above, plus `ANY -> AUTO` and the streamed forced synthesis turn. |
+| `benchmarks/tool_surface_xclient` | extends | `--client-guard {on,off}` builds each client with the core guard enabled or disabled. |
 
 ### Data Models
 ```python
 class ToolLoopGuardConfig(BaseModel):
-    """Configuration for per-request GoogleGenAIClient tool-loop spiral guards."""
+    """Configuration for per-request tool-loop spiral guards."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -122,14 +155,14 @@ class ToolLoopGuardConfig(BaseModel):
         description="Block re-execution of identical (tool_name, args) calls that already failed or returned empty.",
     )
     max_consecutive_tool_failures: int = Field(
-        default=3,
+        default=5,
         ge=1,
         le=20,
-        description="Consecutive error/empty outcomes on one tool before marking it exhausted.",
+        description="Consecutive error/empty outcomes on one tool before it is exhausted for the request.",
     )
     force_synthesis_on_spiral: bool = Field(
         default=True,
-        description="Disable further tool calls when every call in a round is blocked or exhausted.",
+        description="Disable further tool calls when every call in a round is blocked or exhausted (clients that support it).",
     )
     nudge_from_iteration: int = Field(
         default=2,
@@ -145,7 +178,7 @@ class ToolLoopGuardConfig(BaseModel):
 
 @dataclass(frozen=True)
 class ToolGuardDecision:
-    """Per-call evaluation returned by ToolLoopGuard.record_outcome()."""
+    """Per-call evaluation recorded by ToolLoopGuard."""
 
     tool_name: str
     is_error: bool
@@ -158,37 +191,27 @@ class ToolGuardDecision:
 
 ### New Public Interfaces
 ```python
-# parrot.clients.google.tool_loop_guard (re-exported from parrot.clients.google)
+# parrot.clients.tool_loop_guard (re-exported from parrot.clients)
 class ToolLoopGuardConfig(BaseModel): ...
 class ToolGuardDecision: ...
 class ToolLoopGuard:
     def __init__(self, config: Optional[ToolLoopGuardConfig] = None) -> None: ...
     @property
     def enabled(self) -> bool: ...
-    def check_duplicate_failure(self, tool_name: str, args: Mapping[str, Any]) -> Optional[Dict[str, Any]]: ...
-    def record_outcome(
-        self,
-        tool_name: str,
-        args: Mapping[str, Any],
-        result: Any,
-        *,
-        was_duplicate: bool = False,
-    ) -> ToolGuardDecision: ...
+    def suspend(self) -> None: ...
+    def check_blocked(self, tool_name: str, args: Mapping[str, Any]) -> Optional[Dict[str, Any]]: ...
+    def record_outcome(self, tool_name: str, args: Mapping[str, Any], result: Any, *, was_blocked: bool = False) -> ToolGuardDecision: ...
+    def drain_round_decisions(self) -> List[ToolGuardDecision]: ...
     def should_halt_tools(self, round_decisions: Sequence[ToolGuardDecision]) -> bool: ...
-    def build_loop_note(
-        self,
-        iteration: int,
-        max_iterations: int,
-        decision: Optional[ToolGuardDecision] = None,
-        *,
-        include_data_variable_hint: bool = False,
-    ) -> Optional[str]: ...
-    def build_forced_synthesis_prompt(
-        self,
-        *,
-        reason: Literal["max_iterations", "spiral_guard"] = "max_iterations",
-        include_data_variable_hint: bool = False,
-    ) -> str: ...
+    def build_loop_note(self, iteration: int, max_iterations: int, decision: Optional[ToolGuardDecision] = None, *, include_data_variable_hint: bool = False) -> Optional[str]: ...
+    def build_forced_synthesis_prompt(self, *, reason: Literal["max_iterations", "spiral_guard"] = "max_iterations", include_data_variable_hint: bool = False) -> str: ...
+
+def tool_loop_guard_entry(method: Callable) -> Callable: ...
+
+# parrot.clients.base.AbstractClient
+def bind_tool_loop_guard(self, guard: Optional[ToolLoopGuard]) -> Token: ...
+def reset_tool_loop_guard(self, token: Token) -> None: ...
+def _current_tool_loop_guard(self) -> Optional[ToolLoopGuard]: ...
 ```
 
 ---
@@ -199,29 +222,33 @@ class ToolLoopGuard:
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: `ToolLoopGuard` & `ToolLoopGuardConfig` | R7 | `pydantic.BaseModel` — `packages/ai-parrot/pyproject.toml:54`; `ToolResult` — verified: `packages/ai-parrot/src/parrot/tools/abstract.py:392`; stdlib `dataclasses`, `json`. Nothing covers per-request tool-call failure dedup or spiral circuit breaking: Does NOT Exist `parrot.clients.google.tool_loop_guard.ToolLoopGuard` (query: `rg -n "ToolLoopGuard\|tool_loop_guard\|duplicate.*tool" packages/`) | Goals 1, 4; ACs 1–4 | 1 new module (`ToolLoopGuardConfig`, `ToolGuardDecision`, `ToolLoopGuard`) | ~170 |
-| M2: `GoogleGenAIClient` loop-guard wiring & `ask_stream` parity | R6 | `GoogleGenAIClient._handle_multiturn_function_calls` — verified: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:2399`; `GoogleGenAIClient._ask_stream_with_request_tools` — verified: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:4782`; `types.FunctionCallingConfigMode` — verified: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:2656`; `M1: ToolLoopGuard` | Goals 2, 3, 4; ACs 5–9 | Modify `__init__`, `_handle_multiturn_function_calls`, `_ask_stream_with_request_tools`, helper `_disable_tool_calling_on_config`, `_has_pandas_repl_tool`, and `__init__.py` exports | ~110 |
+| M1: `ToolLoopGuard`, `ToolLoopGuardConfig`, `tool_loop_guard_entry` | R7 | `pydantic.BaseModel` — `packages/ai-parrot/pyproject.toml:54`; `ToolResult` — verified: `packages/ai-parrot/src/parrot/tools/abstract.py:392`; adapter shape copied from `request_scoped_tools` — verified: `packages/ai-parrot/src/parrot/clients/base.py:306`; stdlib `dataclasses`, `json`, `functools`, `inspect`. Nothing covers per-request tool-call failure dedup or spiral circuit breaking: Does NOT Exist `ToolLoopGuard` (query: `grep -rn "ToolLoopGuard\|tool_loop_guard" packages/*/src`) | G1; ACs 1, 3, 4 | 1 new module | ~210 |
+| M2: `AbstractClient` guard wiring | R6 | `AbstractClient.__init_subclass__` + `budget_entry` — verified: `packages/ai-parrot/src/parrot/clients/base.py:391-398`; `AbstractClient._execute_tool` — verified: `base.py:1834`; per-client `ContextVar` pattern `_request_tools_contextvar` — verified: `base.py:1897`; `M1` | G2, G6; ACs 3, 4, 7, 8 | Modify `__init__`, `__init_subclass__`, `_execute_tool`; add 3 small methods; exports in `parrot/clients/__init__.py` | ~70 |
+| M3: `GoogleGenAIClient` spiral halt & `ask_stream` parity | R6 | `GoogleGenAIClient._handle_multiturn_function_calls` — verified: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:2546`; `GoogleGenAIClient._ask_stream_with_request_tools` — verified: `client.py:4923`; `GoogleGenAIClient._computer_use_enabled` — verified: `client.py:510`; `M1`, `M2` | G3, G4, G5; ACs 5, 6, 7 | Modify the two loops; helpers `_relax_any_tool_mode`, `_disable_tool_calling_on_config`, `_has_pandas_repl_tool` | ~100 |
+| M4: live validation switch in `benchmarks/tool_surface_xclient` | R6 | `run_cell` / `LLMFactory.create(spec)` — verified: `benchmarks/tool_surface_xclient/runner.py`; `M2` | G7; AC 9 | `--client-guard {on,off}` flag threaded to client construction | ~20 |
 
-Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 1 · deferred 2 · est. new LOC ~280
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 1 · deferred 5 · est. new LOC ~400
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
-| M1: `ToolLoopGuard` & `ToolLoopGuardConfig` | yes | Exact Pydantic schema, `ToolGuardDecision` fields, canonical JSON signature normalization, empty/error classifier rules, and exact method signatures fixed below | — |
-| M2: `GoogleGenAIClient` loop-guard wiring & `ask_stream` parity | yes | Exact anchor lines in `client.py` and `__init__.py`, computer-use bypass rule, `ANY -> AUTO` relaxation, spiral-halt disable path, and `ask_stream` forced synthesis flow fixed below | — |
+| M1 | yes | Exact Pydantic schema, `ToolGuardDecision` fields, canonical JSON signature, empty/error classifier rules, adapter binding rules and method signatures fixed below | — |
+| M2 | no | — | Edits `parrot/clients/base.py`, the foundation every provider inherits; the `__init_subclass__` wrapping order and the exception paths of `_execute_tool` need a reviewer-grade implementer |
+| M3 | yes | Exact anchor lines in `client.py`, computer-use bypass, `ANY -> AUTO` relaxation, spiral-halt disable path and `ask_stream` forced synthesis flow fixed below | — |
+| M4 | yes | One CLI flag, one constructor keyword | — |
 
-### Module 1: `ToolLoopGuard` & `ToolLoopGuardConfig`
-- **Path**: `packages/ai-parrot-client-google/src/parrot/clients/google/tool_loop_guard.py`
-- **Responsibility**: Pure, synchronous, per-request tool-loop guard state machine: classifies `error`/`empty` tool outputs, caches failing/empty `(tool_name, canonical_args)` signatures to block duplicate retries, tracks consecutive failures per tool, decides when to halt tool calling on a spiral, and formats budget-aware `loop_note` and forced-synthesis prompts.
-- **Depends on**: `pydantic` (`BaseModel`, `ConfigDict`, `Field`), `parrot.tools.abstract.ToolResult`, Python stdlib (`dataclasses`, `json`).
+### Module 1: `ToolLoopGuard`, `ToolLoopGuardConfig`, `tool_loop_guard_entry`
+- **Path**: `packages/ai-parrot/src/parrot/clients/tool_loop_guard.py`
+- **Responsibility**: Pure, synchronous, per-request guard state machine plus the entry adapter that binds one guard per call. Classifies `error` / `empty` tool outputs, caches failing `(tool_name, canonical_args)` signatures, tracks consecutive failures per tool, refuses blocked calls, records the decisions of the current round, decides when a client should halt tool calling, and formats `loop_note` and forced-synthesis prompts.
+- **Depends on**: `pydantic` (`BaseModel`, `ConfigDict`, `Field`), `parrot.tools.abstract.ToolResult`, Python stdlib (`dataclasses`, `json`, `functools`, `inspect`). It must not import `parrot.clients.base` at module level (`base.py` imports this module).
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
-  # packages/ai-parrot-client-google/src/parrot/clients/google/tool_loop_guard.py  (new)
+  # packages/ai-parrot/src/parrot/clients/tool_loop_guard.py  (new)
   from __future__ import annotations
 
   from dataclasses import dataclass
-  from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple
+  from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
   from pydantic import BaseModel, ConfigDict, Field
 
@@ -229,7 +256,7 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 
   class ToolLoopGuardConfig(BaseModel):
-      """Validated configuration for per-request GoogleGenAIClient tool-loop guards.
+      """Validated configuration for per-request tool-loop guards.
 
       Rejects unknown fields (``extra="forbid"``) and enforces positive bounds on
       ``max_consecutive_tool_failures`` (1..20) and ``nudge_from_iteration`` (1..50).
@@ -239,7 +266,7 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       enabled: bool = Field(default=True)
       dedup_identical_failures: bool = Field(default=True)
-      max_consecutive_tool_failures: int = Field(default=3, ge=1, le=20)
+      max_consecutive_tool_failures: int = Field(default=5, ge=1, le=20)
       force_synthesis_on_spiral: bool = Field(default=True)
       nudge_from_iteration: int = Field(default=2, ge=1, le=50)
       extra_loop_hint: Optional[str] = Field(default=None)
@@ -247,7 +274,7 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   @dataclass(frozen=True)
   class ToolGuardDecision:
-      """Immutable per-tool-call guard verdict produced after each tool execution."""
+      """Immutable per-tool-call guard verdict."""
 
       tool_name: str
       is_error: bool
@@ -280,10 +307,10 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 
   class ToolLoopGuard:
-      """Per-request stateful tool-loop spiral guard for GoogleGenAIClient.
+      """Per-request stateful tool-loop spiral guard.
 
-      Must be instantiated fresh per ``ask()`` / ``ask_stream()`` call so concurrent
-      requests sharing one client never cross-contaminate state.
+      One instance per ``ask()`` / ``ask_stream()`` call, bound by ``tool_loop_guard_entry``;
+      concurrent requests sharing one client never share an instance.
       """
 
       def __init__(self, config: Optional[ToolLoopGuardConfig] = None) -> None:
@@ -291,22 +318,24 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       @property
       def enabled(self) -> bool:
-          """Return ``True`` when the guard is active."""
+          """Return ``True`` when the guard is active (config enabled and not suspended)."""
 
       @property
       def config(self) -> ToolLoopGuardConfig:
           """Return the active ``ToolLoopGuardConfig``."""
 
-      def check_duplicate_failure(
-          self,
-          tool_name: str,
-          args: Mapping[str, Any],
-      ) -> Optional[Dict[str, Any]]:
-          """Return a synthetic blocked response dict if an identical call already failed or returned empty.
+      def suspend(self) -> None:
+          """Turn this instance into a no-op for the rest of the request (computer-use loops)."""
 
-          Returns ``None`` when the guard or ``dedup_identical_failures`` is disabled,
-          or when no prior failing/empty call matches ``(tool_name, args)``. Never blocks
-          repeats of previously successful non-empty calls (e.g. polling tools).
+      def check_blocked(self, tool_name: str, args: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+          """Return an in-band refusal dict when the call must not execute, else ``None``.
+
+          Refuses when ``tool_name`` is exhausted, or when ``dedup_identical_failures`` is on
+          and an identical ``(tool_name, args)`` call already failed or returned empty in this
+          request. The dict carries ``status`` (``"tool_exhausted"`` | ``"duplicate_blocked"``)
+          and a ``message`` telling the model to change arguments or answer with what it has.
+          A refusal is itself recorded as a decision (``duplicate_blocked=True``). Returns
+          ``None`` when the guard is disabled. Never refuses a repeat of a successful call.
           """
 
       def record_outcome(
@@ -315,22 +344,24 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           args: Mapping[str, Any],
           result: Any,
           *,
-          was_duplicate: bool = False,
+          was_blocked: bool = False,
       ) -> ToolGuardDecision:
-          """Update consecutive failure state and duplicate cache for one tool call.
+          """Update consecutive-failure state and the failure cache for one executed call.
 
-          Resets ``tool_name``'s consecutive failure counter to ``0`` on any non-error,
-          non-empty result. Increments the counter and records the signature on ``error``,
-          ``empty``, or ``was_duplicate=True``. Marks ``exhausted=True`` when
-          ``consecutive_failures >= config.max_consecutive_tool_failures``.
+          Resets ``tool_name``'s counter to ``0`` on any non-error, non-empty result.
+          Increments it and records the signature on ``error`` or ``empty``. Marks
+          ``exhausted=True`` when ``consecutive_failures >= config.max_consecutive_tool_failures``.
+          Appends the decision to the current round.
           """
+
+      def drain_round_decisions(self) -> List[ToolGuardDecision]:
+          """Return the decisions recorded since the last drain and start a new round."""
 
       def should_halt_tools(self, round_decisions: Sequence[ToolGuardDecision]) -> bool:
           """Return ``True`` when further tool calling should be disabled for synthesis.
 
-          Holds when ``config.enabled`` and ``config.force_synthesis_on_spiral`` are ``True``,
-          ``round_decisions`` is non-empty, and every decision in the round is either
-          ``duplicate_blocked`` or ``exhausted``.
+          Holds when the guard is enabled, ``config.force_synthesis_on_spiral`` is ``True``,
+          ``round_decisions`` is non-empty, and every decision is ``duplicate_blocked`` or ``exhausted``.
           """
 
       def build_loop_note(
@@ -341,13 +372,13 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           *,
           include_data_variable_hint: bool = False,
       ) -> Optional[str]:
-          """Build an in-band ``loop_note`` string for a dict ``FunctionResponse`` payload.
+          """Build an in-band ``loop_note`` string for a dict tool-response payload.
 
-          Returns ``None`` when no nudge applies (e.g. ``iteration < nudge_from_iteration``
-          and no failure/exhaustion decision). Escalates wording when ``decision.exhausted``
-          or ``decision.duplicate_blocked`` or when ``max_iterations - iteration <= 1``.
-          Appends the ``data_variable`` sentence only when ``include_data_variable_hint=True``,
-          and appends ``config.extra_loop_hint`` when configured.
+          Returns ``None`` when no nudge applies (``iteration < nudge_from_iteration`` and no
+          failure/exhaustion decision). Escalates when ``decision.exhausted`` or
+          ``decision.duplicate_blocked`` or when ``max_iterations - iteration <= 1``. Appends the
+          ``data_variable`` sentence only when ``include_data_variable_hint=True``, and
+          ``config.extra_loop_hint`` when configured.
           """
 
       def build_forced_synthesis_prompt(
@@ -356,41 +387,87 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           reason: Literal["max_iterations", "spiral_guard"] = "max_iterations",
           include_data_variable_hint: bool = False,
       ) -> str:
-          """Return a tool-free final synthesis prompt shared by ``ask()`` and ``ask_stream()``.
+          """Return a tool-free final synthesis prompt shared by ``ask()`` and ``ask_stream()``."""
 
-          Omits pandas ``data_variable`` instructions unless ``include_data_variable_hint=True``.
-          """
+
+  def tool_loop_guard_entry(method: Callable) -> Callable:
+      """Bind one fresh ``ToolLoopGuard`` for the duration of a client ``ask()`` / ``ask_stream()`` call.
+
+      Mirrors ``request_scoped_tools``: a coroutine is bound for its whole duration; an async
+      generator is bound around each ``__anext__()`` step and around ``aclose()``, never across
+      a ``yield``. Builds the guard from ``self._tool_loop_guard_config``. When a guard is
+      already bound in the current context (a nested call) it is reused and not reset. Marks
+      the wrapper with ``__tool_loop_guarded__ = True`` so it is never applied twice.
+      """
   ```
 
-### Module 2: `GoogleGenAIClient` Tool-Loop Guard Wiring & Streaming Parity
-- **Path**: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` (and exports in `packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py`)
-- **Responsibility**: Wire `ToolLoopGuard` into `GoogleGenAIClient.__init__`, `_handle_multiturn_function_calls()` (`ask()`), and `_ask_stream_with_request_tools()` (`ask_stream()`); relax `ANY -> AUTO` after turn 1 in `ask_stream()`; and stream a tool-free forced synthesis turn in `ask_stream()` when `max_iterations` is exhausted while tool calls remain pending.
-- **Depends on**: Module 1 (`parrot.clients.google.tool_loop_guard`).
+### Module 2: `AbstractClient` guard wiring
+- **Path**: `packages/ai-parrot/src/parrot/clients/base.py` (and exports in `packages/ai-parrot/src/parrot/clients/__init__.py`)
+- **Responsibility**: Own the guard configuration and its per-request binding for every provider, and apply the gates in the single tool-dispatch method.
+- **Depends on**: Module 1.
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
-  # packages/ai-parrot-client-google/src/parrot/clients/google/client.py
-  # (modifies __init__:193, _handle_multiturn_function_calls:2399, _ask_stream_with_request_tools:4782)
+  # packages/ai-parrot/src/parrot/clients/base.py
+  # (modifies __init__:523, __init_subclass__:391, _execute_tool:1834)
 
-  class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):  # verified: packages/ai-parrot-client-google/src/parrot/clients/google/client.py:110
+  _GUARDED_METHODS: tuple[str, ...] = ("ask", "ask_stream")
+
+  class AbstractClient(EventEmitterMixin, ABC):  # verified: packages/ai-parrot/src/parrot/clients/base.py:352
+      def __init_subclass__(cls, **kwargs: Any) -> None:
+          """Install the entry adapters on each concrete public text method.
+
+          For a name in ``_GUARDED_METHODS`` the method is wrapped with ``tool_loop_guard_entry``
+          first and ``budget_entry`` second, so the budget adapter stays outermost.
+          """
+
       def __init__(
           self,
-          vertexai: bool = False,
-          model_garden: bool = False,
-          reformat_model: Optional[Union[str, GoogleModel]] = None,
-          combined_call_prefixes: Optional[tuple[str, ...]] = None,
-          prompt_schema_prefixes: Optional[tuple[str, ...]] = None,
-          generation_budget: Optional[GenerationBudget] = None,
-          thinking_level: Optional[Union[str, Any]] = None,
+          preset: Optional[str] = None,
+          tools: Optional[List[Union[str, AbstractTool]]] = None,
+          use_tools: bool = False,
+          debug: bool = True,
+          tool_manager: Optional[ToolManager] = None,
           tool_loop_guard: Optional[ToolLoopGuardConfig] = None,  # NEW
           **kwargs,
       ):
-          """Initialize GoogleGenAIClient with optional ``tool_loop_guard`` configuration.
+          """Store ``self._tool_loop_guard_config = tool_loop_guard or ToolLoopGuardConfig()``.
 
-          Stores ``self._tool_loop_guard_config = tool_loop_guard or ToolLoopGuardConfig()``.
-          Validates ``tool_loop_guard`` type (raises ``TypeError`` if neither ``None`` nor
-          ``ToolLoopGuardConfig``).
+          Raises ``TypeError`` when ``tool_loop_guard`` is neither ``None`` nor a ``ToolLoopGuardConfig``.
           """
 
+      def bind_tool_loop_guard(self, guard: Optional[ToolLoopGuard]) -> "Token":
+          """Bind ``guard`` in this client's ContextVar for the current context and return the token."""
+
+      def reset_tool_loop_guard(self, token: "Token") -> None:
+          """Restore the guard that was bound before ``bind_tool_loop_guard``."""
+
+      def _current_tool_loop_guard(self) -> Optional[ToolLoopGuard]:
+          """Return the guard bound for the current call, or ``None`` outside a guarded call."""
+
+      async def _execute_tool(
+          self,
+          tool_name: str,
+          parameters: Dict[str, Any],
+          tool_context: Optional[Dict[str, Any]] = None,
+      ) -> Any:
+          """Execute a registered tool, applying the bound tool-loop guard.
+
+          Returns the guard's refusal payload without executing when ``check_blocked`` refuses.
+          Records the result, or the raised exception, on the guard. ``HumanInteractionInterrupt``
+          and ``HitlAuditUnavailable`` are re-raised without being recorded.
+          """
+  ```
+
+### Module 3: `GoogleGenAIClient` spiral halt & streaming parity
+- **Path**: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py`
+- **Responsibility**: Use the guard bound by core inside `_handle_multiturn_function_calls()` (`ask()`) and `_ask_stream_with_request_tools()` (`ask_stream()`): halt tool calling on a spiral, inject the neutral `loop_note`, relax `ANY -> AUTO` after turn 1 in `ask_stream()`, and stream a tool-free forced synthesis turn in `ask_stream()` when `max_iterations` is exhausted while tool calls remain pending. `GoogleGenAIClient.__init__` is not modified: `tool_loop_guard` reaches `AbstractClient.__init__` through `**kwargs`.
+- **Depends on**: Module 1, Module 2.
+- **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
+  ```python
+  # packages/ai-parrot-client-google/src/parrot/clients/google/client.py
+  # (modifies _handle_multiturn_function_calls:2546, _ask_stream_with_request_tools:4923)
+
+  class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):  # verified: client.py:110
       @staticmethod
       def _relax_any_tool_mode(config: Any) -> None:
           """Relax ``FunctionCallingConfigMode.ANY`` to ``AUTO`` on ``config`` after turn 1.
@@ -406,6 +483,11 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """Return ``True`` if ``python_repl_pandas`` is registered in active request or manager tools."""
   ```
 
+### Module 4: live validation switch
+- **Path**: `benchmarks/tool_surface_xclient/__main__.py`, `benchmarks/tool_surface_xclient/runner.py`
+- **Responsibility**: `--client-guard {on,off}` (default `on`) passes `tool_loop_guard=ToolLoopGuardConfig(enabled=...)` to `LLMFactory.create(...)` for every cell, so the `atomic` variant measures the core guard on each provider. The existing `atomic_guarded` variant (tool-level prototype) stays as the reference the 0.3 numbers came from.
+- **Depends on**: Module 2.
+
 ---
 
 ## 4. Test Specification
@@ -413,29 +495,40 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 ### Unit Tests
 | Test | Module | Description |
 |---|---|---|
-| `test_config_validation_bounds_and_extra_forbid` | Module 1 | Validates `ToolLoopGuardConfig` defaults, `extra="forbid"`, and bounds on `max_consecutive_tool_failures` / `nudge_from_iteration`. |
+| `test_config_validation_bounds_and_extra_forbid` | Module 1 | Validates `ToolLoopGuardConfig` defaults (`max_consecutive_tool_failures == 5`), `extra="forbid"`, and bounds. |
 | `test_canonical_signature_key_order_invariant` | Module 1 | Confirms `canonical_call_signature` normalizes nested key order and non-JSON primitives deterministically. |
 | `test_classify_outcome_errors_empties_and_ok` | Module 1 | Covers `Exception`, `ToolResult(status="error")`, dict `{"error": True}`, `None`, `""`, `[]`, `{}`, `{"hits": [], "total": 0}`, and non-empty payloads. |
-| `test_duplicate_failure_blocked_but_successful_poll_allowed` | Module 1 | Confirms repeated failing/empty `(tool, args)` is blocked while repeated successful polling calls (e.g. `plan_status`) return `None` (allowed). |
-| `test_consecutive_failure_counter_resets_on_success` | Module 1 | Confirms 2 failures + 1 success resets consecutive failures to 0; 3 consecutive failures sets `exhausted=True`. |
-| `test_should_halt_tools_all_exhausted_or_blocked` | Module 1 | Confirms `should_halt_tools` returns `True` only when every call in the round is `duplicate_blocked` or `exhausted` and `force_synthesis_on_spiral=True`. |
-| `test_build_loop_note_escalation_and_pandas_hint_gating` | Module 1 | Confirms domain-neutral wording omits `data_variable` by default, includes it when `include_data_variable_hint=True`, escalates on last turn, and emits circuit-breaker text when exhausted. |
-| `test_ask_blocks_duplicate_failing_tool_without_reexecuting` | Module 2 | Fake async chat invokes the same failing tool twice; asserts `_execute_tool` is called once and the second round receives the synthetic `duplicate_call` payload. |
-| `test_ask_spiral_halt_disables_tools_before_max_iterations` | Module 2 | Fake async chat repeats failing `search_docs` 3 times with `max_iterations=8`; asserts `fcc.mode == NONE` (or `tools is None`) fires on round 3 and model synthesizes on round 4 without burning rounds 5–8. |
-| `test_ask_kill_switch_disables_guard` | Module 2 | With `ToolLoopGuardConfig(enabled=False)`, duplicate failing calls are re-executed and spiral halt does not trigger. |
-| `test_ask_computer_use_bypasses_guard` | Module 2 | When `_computer_use_enabled(model)` is `True`, guard does not block repeated computer-use calls. |
-| `test_ask_stream_relaxes_any_to_auto_after_round_one` | Module 2 | Fake streaming chat starts with `ANY`; after round 1 tool execution, `chat._config.tool_config.function_calling_config.mode` becomes `AUTO`. |
-| `test_ask_stream_forced_synthesis_on_max_iterations` | Module 2 | Fake streaming chat requests tools for `max_iterations=3` rounds; asserts tools are disabled and a 4th streamed synthesis turn runs, yielding real model text instead of `LLM_NO_FINAL_ANSWER` and accumulating usage. |
-| `test_ask_stream_spiral_halt_and_inband_loop_note` | Module 2 | Fake streaming chat triggers 3 consecutive empty searches; asserts `loop_note` is injected in `FunctionResponse` and tool calling is disabled for the synthesis turn. |
+| `test_duplicate_failure_blocked_but_successful_poll_allowed` | Module 1 | A repeated failing/empty `(tool, args)` is refused; a repeated successful call is not. |
+| `test_consecutive_failure_counter_resets_on_success` | Module 1 | Failures followed by a success reset the counter; `max_consecutive_tool_failures` consecutive failures set `exhausted=True` and later calls to that tool are refused with `tool_exhausted`. |
+| `test_should_halt_tools_all_exhausted_or_blocked` | Module 1 | `should_halt_tools` is `True` only when every decision of the round is `duplicate_blocked` or `exhausted` and `force_synthesis_on_spiral=True`. |
+| `test_drain_round_decisions_starts_new_round` | Module 1 | Decisions are returned once and the next drain starts empty. |
+| `test_suspend_makes_guard_noop` | Module 1 | After `suspend()`, `check_blocked` returns `None` and nothing is refused. |
+| `test_build_loop_note_escalation_and_pandas_hint_gating` | Module 1 | Neutral wording omits `data_variable` by default, includes it on request, escalates on the last round and on exhaustion. |
+| `test_entry_binds_fresh_guard_per_call` | Module 2 | Two sequential `ask()` calls on a fake `AbstractClient` subclass see different guard instances; outside a call `_current_tool_loop_guard()` is `None`. |
+| `test_entry_stream_binds_per_step` | Module 2 | An async-generator `ask_stream()` on a fake subclass sees its guard inside each step and none between consumer steps of another interleaved stream. |
+| `test_execute_tool_refuses_duplicate_failure_without_dispatch` | Module 2 | The same failing call twice: `ToolManager.execute_tool` runs once, the second call returns the `duplicate_blocked` payload. |
+| `test_execute_tool_exhausts_tool` | Module 2 | After the configured number of distinct failing calls, the next call returns `tool_exhausted` without dispatch. |
+| `test_execute_tool_reraises_and_records_errors` | Module 2 | A raising tool still raises the same exception; the guard counts it. `HumanInteractionInterrupt` is re-raised and not counted. |
+| `test_kill_switch_restores_legacy_behaviour` | Module 2 | With `ToolLoopGuardConfig(enabled=False)` duplicate failing calls are dispatched every time. |
+| `test_concurrent_calls_do_not_share_guard` | Module 2 | Two concurrent `ask()` tasks on one client: a spiral in task A does not refuse the same tool in task B. |
+| `test_subclass_methods_wrapped_once_budget_outermost` | Module 2 | A concrete subclass's `ask` carries both adapter markers and re-subclassing does not double-wrap. |
+| `test_ask_spiral_halt_disables_tools_before_max_iterations` | Module 3 | Fake async chat keeps failing `search_docs` with `max_iterations=10`; `fcc.mode == NONE` (or `tools is None`) is set once the round is fully blocked/exhausted and the model synthesizes on the next round. |
+| `test_ask_computer_use_bypasses_guard` | Module 3 | When `_computer_use_enabled(model)` is `True`, repeated computer-use calls are never refused. |
+| `test_ask_stream_relaxes_any_to_auto_after_round_one` | Module 3 | Fake streaming chat starts with `ANY`; after round 1 the mode is `AUTO`. |
+| `test_ask_stream_forced_synthesis_on_max_iterations` | Module 3 | Fake streaming chat requests tools for `max_iterations=3` rounds; tools are disabled and a 4th streamed synthesis turn yields real model text instead of `LLM_NO_FINAL_ANSWER`, with usage accumulated. |
+| `test_ask_stream_spiral_halt_and_inband_loop_note` | Module 3 | Fake streaming chat triggers a spiral; `loop_note` is present in the `FunctionResponse` and tool calling is disabled for the synthesis turn. |
 
 ### Integration Tests
 | Test | Description |
 |---|---|
-| `test_multiturn_ask_and_stream_concurrent_guard_isolation` | Runs two concurrent `ask()` / `ask_stream()` tasks sharing one `GoogleGenAIClient` instance where task A triggers a spiral on `search_docs` and task B calls `search_docs` successfully — verifies zero cross-request state leakage. |
+| `test_multiturn_ask_and_stream_concurrent_guard_isolation` | Two concurrent `ask()` / `ask_stream()` tasks sharing one `GoogleGenAIClient`: task A spirals on `search_docs`, task B calls it successfully — no cross-request state. |
 
 ### Validation Contract
 
 tests:
+- packages/ai-parrot/tests/clients/test_tool_loop_guard.py
+- packages/ai-parrot/tests/clients/test_tool_loop_guard_wiring.py
+- packages/ai-parrot/tests/clients/test_tool_loop_capability.py
 - packages/ai-parrot-client-google/tests/unit/test_google_tool_loop_guard.py
 - packages/ai-parrot-client-google/tests/unit/test_google_stream_tool_activity_guard.py
 - packages/ai-parrot-client-google/tests/unit/test_gemini_multiround_usage.py
@@ -443,7 +536,7 @@ markers: none
 
 ### Test Data / Fixtures
 ```python
-# Reuse the _FakeAsyncChat pattern from
+# Google tests reuse the _FakeAsyncChat pattern from
 # packages/ai-parrot-client-google/tests/unit/test_google_stream_tool_activity_guard.py:26
 @pytest.fixture
 def strict_guard_config() -> ToolLoopGuardConfig:
@@ -460,134 +553,145 @@ def strict_guard_config() -> ToolLoopGuardConfig:
 
 ## 5. Acceptance Criteria
 
-- [ ] All unit tests in the Validation Contract pass (`pytest packages/ai-parrot-client-google/tests/unit/test_google_tool_loop_guard.py packages/ai-parrot-client-google/tests/unit/test_google_stream_tool_activity_guard.py packages/ai-parrot-client-google/tests/unit/test_gemini_multiround_usage.py -v`).
-- [ ] `ruff check packages/ai-parrot-client-google/src/parrot/clients/google/tool_loop_guard.py packages/ai-parrot-client-google/src/parrot/clients/google/client.py packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py packages/ai-parrot-client-google/tests/unit/test_google_tool_loop_guard.py` exits `0`.
-- [ ] Exact duplicate failing/empty `(tool_name, args)` calls are blocked before `_execute_tool()` in both `ask()` and `ask_stream()`, while repeated successful calls (e.g., polling tools) continue executing normally.
-- [ ] After `max_consecutive_tool_failures` (default `3`) consecutive `error`/`empty` results on one tool, the guard flags the tool exhausted and disables further tool calls when all calls in the round are blocked/exhausted (`force_synthesis_on_spiral=True`).
-- [ ] `ask_stream()` relaxes `FunctionCallingConfigMode.ANY -> AUTO` after the first tool round and runs a streamed tool-free forced synthesis turn when `max_iterations` is reached with pending tool calls (eliminating the 4/4 `LLM_NO_FINAL_ANSWER` failure observed in `benchmarks/google_roundtrip_verify/results/latest.md`).
-- [ ] In-band `loop_note` and forced synthesis prompts omit pandas `data_variable` wording when `python_repl_pandas` is not active and preserve it when `python_repl_pandas` is active.
-- [ ] `ToolLoopGuardConfig(enabled=False)` cleanly disables all spiral/dedup blocking; computer-use models bypass the guard.
-- [ ] Concurrent `ask()` / `ask_stream()` calls on a shared `GoogleGenAIClient` never share guard state.
-- [ ] Documentation page declared in §10 exists under `wiki/clients/google-tool-loop-guards.md`.
-- [ ] No public symbol, file, or dependency beyond §3 Interface Skeletons, §6 Edit Sites, and §7 External Dependencies (the §3 Necessity Ladder holds).
+- [ ] 1. All tests in the Validation Contract pass.
+- [ ] 2. `ruff check` exits `0` on every file listed in §6 Edit Sites.
+- [ ] 3. On any provider, an exact duplicate of a failed or empty `(tool_name, args)` call is refused inside `AbstractClient._execute_tool()` without dispatch, while a repeated successful call executes normally.
+- [ ] 4. After `max_consecutive_tool_failures` (default `5`) consecutive `error` / `empty` results on one tool, further calls to that tool in the same request are refused with `tool_exhausted`.
+- [ ] 5. `GoogleGenAIClient` disables further tool calls when every call of a round is blocked or exhausted (`force_synthesis_on_spiral=True`), in `ask()` and `ask_stream()`; computer-use models bypass the guard.
+- [ ] 6. `GoogleGenAIClient.ask_stream()` relaxes `ANY -> AUTO` after the first tool round and runs a streamed tool-free forced synthesis turn when `max_iterations` is reached with pending tool calls (eliminating the 4/4 `LLM_NO_FINAL_ANSWER` failure in `benchmarks/google_roundtrip_verify/results/latest.md`).
+- [ ] 7. In-band `loop_note` and forced synthesis prompts omit pandas `data_variable` wording when `python_repl_pandas` is not active and keep it when it is.
+- [ ] 8. `ToolLoopGuardConfig(enabled=False)` restores today's behaviour on every provider; concurrent calls on a shared client never share guard state.
+- [ ] 9. **Live cross-provider evidence**, attached to the feature under `artifacts/logs/`: `python -m benchmarks.tool_surface_xclient --variants atomic --scenarios trap hard_trap --reps 3` run with `--client-guard off` and with `--client-guard on`. With the guard on, compared with off: (a) in `hard_trap`, mean tool calls per run fall on each of the four providers and no run reaches the harness call cap; (b) in `trap`, the pass count over all models is not lower by more than 2 of 24.
+- [ ] 10. Documentation pages declared in §10 exist.
+- [ ] 11. No public symbol, file, or dependency beyond §3 Interface Skeletons, §6 Edit Sites, and §7 External Dependencies (the §3 Necessity Ladder holds).
 
 ---
 
 ## 6. Codebase Contract
 
 > **CRITICAL — Anti-Hallucination Anchor**
-> Every path, signature, and line number below was verified against `origin/dev` (`3eb5c28c5a`).
+> Every path, signature, and line number below was verified against `origin/dev` (`8beeacba9d`).
 
 ### Verified Imports
 ```python
-from google.genai import types  # verified: packages/ai-parrot-client-google/src/parrot/clients/google/client.py:36
-from google.genai.types import GenerateContentConfig, Part  # verified: packages/ai-parrot-client-google/src/parrot/clients/google/client.py:27-34
+from google.genai import types  # verified: packages/ai-parrot-client-google/src/parrot/clients/google/client.py
 from pydantic import BaseModel, ConfigDict, Field  # verified: packages/ai-parrot/pyproject.toml:54
 from parrot.tools.abstract import ToolResult  # verified: packages/ai-parrot/src/parrot/tools/abstract.py:392
+from parrot.clients.base import AbstractClient  # verified: packages/ai-parrot/src/parrot/clients/__init__.py
+from parrot.clients.factory import LLMFactory  # verified: benchmarks/tool_surface_xclient/runner.py
 from parrot.clients.google.client import GoogleGenAIClient  # verified: packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py:1
-from parrot.models.responses import AIMessage  # verified: packages/ai-parrot-client-google/tests/unit/test_google_stream_tool_activity_guard.py:11
+from parrot.core.exceptions import HumanInteractionInterrupt  # verified: packages/ai-parrot-client-anthropic/src/parrot/clients/anthropic/client.py (tool loop of ask())
+from parrot.human.journal import HitlAuditUnavailable  # verified: packages/ai-parrot/src/parrot/clients/base.py:2009
 ```
 
 ### Existing Class Signatures
 ```python
-# packages/ai-parrot-client-google/src/parrot/clients/google/client.py (origin/dev @ 3eb5c28c5a)
-class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):  # line 110
-    def __init__(  # line 193
+# packages/ai-parrot/src/parrot/clients/base.py (origin/dev @ 8beeacba9d)
+_BUDGETED_METHODS: tuple[str, ...] = ("ask", "ask_stream", "resume", "invoke")  # line 101
+def request_scoped_tools(method: Callable) -> Callable: ...  # line 306
+class AbstractClient(EventEmitterMixin, ABC):  # line 352
+    supports_tool_loop: bool = True  # line 383
+    def __init_subclass__(cls, **kwargs: Any) -> None: ...  # line 391 — setattr(cls, _name, budget_entry(_fn, method_name=_name)) at line 398
+    def __init__(  # line 523
         self,
-        vertexai: bool = False,
-        model_garden: bool = False,
-        reformat_model: Optional[Union[str, GoogleModel]] = None,
-        combined_call_prefixes: Optional[tuple[str, ...]] = None,
-        prompt_schema_prefixes: Optional[tuple[str, ...]] = None,
-        generation_budget: Optional[GenerationBudget] = None,
-        thinking_level: Optional[Union[str, Any]] = None,
+        preset: Optional[str] = None,
+        tools: Optional[List[Union[str, AbstractTool]]] = None,
+        use_tools: bool = False,
+        debug: bool = True,
+        tool_manager: Optional[ToolManager] = None,
         **kwargs,
     ): ...
-    def _process_tool_result_for_api(self, result, tool_name: Optional[str] = None) -> dict: ...  # line 2048
-    def _has_registered_tool(self, tool_name: str) -> bool: ...  # line 2234
-    async def _execute_tool(  # line 2374
+    async def _execute_tool(  # line 1834
         self,
         tool_name: str,
         parameters: Dict[str, Any],
         tool_context: Optional[Dict[str, Any]] = None,
     ) -> Any: ...
-    async def _handle_multiturn_function_calls(  # line 2399
-        self,
-        chat,
-        initial_response,
-        all_tool_calls: List[ToolCall],
-        original_prompt: Optional[str] = None,
-        model: str = None,
-        max_iterations: int = 15,
-        config: GenerateContentConfig = None,
-        max_retries: int = 3,
-        lazy_loading: bool = False,
-        active_tool_names: Optional[set] = None,
-        session_id: Optional[str] = None,
-        messages: Optional[List[Dict[str, Any]]] = None,
-        stop_tools: Optional[set] = None,
-        round_tc: Optional[Any] = None,
-        initial_round_usage: Optional[CompletionUsage] = None,
-        initial_round_raw_usage: Optional[dict] = None,
-        initial_round_duration_ms: float = 0.0,
-        usage_state: Optional[Dict[str, Any]] = None,
-        generation_budget: Optional[GenerationBudget] = None,
-        history: Optional[Sequence[Any]] = None,
-    ) -> Any: ...
-    def _create_simple_summary(self, all_tool_calls: List[ToolCall]) -> str: ...  # line 4590
-    async def ask_stream(self, prompt: str, ..., max_iterations: int = 15, **kwargs) -> AsyncIterator[Union[str, AIMessage]]: ...  # line 4698
-    async def _ask_stream_with_request_tools(self, ..., max_iterations: int = 15, **kwargs) -> AsyncIterator[Union[str, AIMessage]]: ...  # line 4782
+    def _request_tools_contextvar(self) -> "ContextVar[Optional[Dict[str, Any]]]": ...  # line 1897
+    def bind_request_tools(self, tools: Optional[Iterable[Any]]) -> "Token": ...  # line 1905
+    def reset_request_tools(self, token: "Token") -> None: ...  # line 1910
+
+# packages/ai-parrot/src/parrot/clients/budget_scope.py
+def budget_entry(fn: Callable, *, method_name: str) -> Callable: ...  # line 474
+
+# packages/ai-parrot-client-google/src/parrot/clients/google/client.py (origin/dev @ 8beeacba9d)
+class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):  # line 110
+    def _computer_use_enabled(self, model: str) -> bool: ...  # line 510
+    def _process_tool_result_for_api(self, result, tool_name: Optional[str] = None) -> dict: ...  # line 2195
+    def _has_registered_tool(self, tool_name: str) -> bool: ...  # line 2381
+    async def _execute_tool(self, tool_name, parameters, tool_context=None) -> Any: ...  # line 2521 — translates names, then `return await super()._execute_tool(...)` (line 2544)
+    async def _handle_multiturn_function_calls(self, chat, initial_response, all_tool_calls, ..., max_iterations: int = 15, ...) -> Any: ...  # line 2546
+    def _create_simple_summary(self, all_tool_calls: List[ToolCall]) -> str: ...  # line 4729
+    async def ask_stream(self, prompt: str, ..., max_iterations: int = 15, **kwargs): ...  # line 4837
+    async def _ask_stream_with_request_tools(self, ..., max_iterations: int = 15, **kwargs): ...  # line 4923
 ```
 
 ### Integration Points
 
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
-| `ToolLoopGuardConfig` | `GoogleGenAIClient.__init__()` | optional kwarg stored on `self._tool_loop_guard_config` | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:193-256` |
-| `ToolLoopGuard` | `GoogleGenAIClient._handle_multiturn_function_calls()` | per-request instance guarding tool dispatch, `loop_note`, spiral halt, and forced synthesis | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:2399-2960` |
-| `ToolLoopGuard` | `GoogleGenAIClient._ask_stream_with_request_tools()` | per-request instance guarding streaming tool dispatch, `ANY->AUTO`, `loop_note`, spiral halt, and streamed forced synthesis | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:5013-5260` |
-| `ToolLoopGuard` / `ToolLoopGuardConfig` | `parrot.clients.google.__init__` | re-export in `__all__` | `packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py:1-29` |
+| `ToolLoopGuardConfig` | `AbstractClient.__init__()` | keyword stored on `self._tool_loop_guard_config` | `packages/ai-parrot/src/parrot/clients/base.py:523-531` |
+| `tool_loop_guard_entry` | `AbstractClient.__init_subclass__()` | wraps concrete `ask` / `ask_stream` before `budget_entry` | `base.py:391-398` |
+| `ToolLoopGuard` | `AbstractClient._execute_tool()` | pre-dispatch gate + outcome recording | `base.py:1834-1895` |
+| `ToolLoopGuard` | `GoogleGenAIClient._handle_multiturn_function_calls()` | round decisions, `loop_note`, spiral halt, forced synthesis | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:2546-3069` |
+| `ToolLoopGuard` | `GoogleGenAIClient._ask_stream_with_request_tools()` | round decisions, `ANY->AUTO`, `loop_note`, spiral halt, streamed forced synthesis | `client.py:5157-5402` |
+| `ToolLoopGuard` / `ToolLoopGuardConfig` | `parrot.clients.__init__` | re-export in `__all__` | `packages/ai-parrot/src/parrot/clients/__init__.py` |
 
 ### Does NOT Exist (Anti-Hallucination)
-- ~~`parrot.clients.google.tool_loop_guard`~~ — does not exist yet (verified via `rg -n "tool_loop_guard|ToolLoopGuard" packages/`).
-- ~~`parrot.clients.base.ToolLoopGuard`~~ — does not exist; `AbstractClient` has no tool-loop guard base class.
-- ~~`GoogleGenAIClient._stream_forced_synthesis()`~~ — does not exist; `ask_stream()` currently falls through directly to `_create_simple_summary()`.
-- ~~`GoogleGenAIClient.stop_tools` on `ask_stream()`~~ — `ask_stream()` does not accept `stop_tools` (only `ask()` does at line `3725`).
+- ~~`parrot.clients.tool_loop_guard`~~, ~~`parrot.clients.google.tool_loop_guard`~~ — neither exists (verified: `grep -rn "ToolLoopGuard\|tool_loop_guard" packages/*/src` returns nothing).
+- ~~`AbstractClient.tool_loop_guard_scope()`~~ — there is no context-manager form; binding is done by `tool_loop_guard_entry` through `bind_tool_loop_guard` / `reset_tool_loop_guard`.
+- ~~`max_iterations` on `OpenAIBaseClient.ask()` / `AnthropicClient.ask()` / `BedrockConverseBase.ask()`~~ — only `GoogleGenAIClient` (and the Gemini v4 modules) take it; this spec adds none.
+- ~~A tools-disabled final turn in `AnthropicClient`~~ — `BudgetExhausted` handling exists in `openai_base.py` and `amazon/bedrock.py` only.
+- ~~`GoogleGenAIClient._stream_forced_synthesis()`~~ — does not exist; `ask_stream()` currently falls through to `_create_simple_summary()`.
+- ~~`stop_tools` on `GoogleGenAIClient.ask_stream()`~~ — only `ask()` accepts it.
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against: `3eb5c28c5a` (`origin/dev`)
+Verified against: `8beeacba9d` (`origin/dev`)
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
-| `packages/ai-parrot-client-google/src/parrot/clients/google/tool_loop_guard.py` | CREATE | — | — | — |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `self._echo_threshold: float = 0.85` | `client.py:256` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def _handle_multiturn_function_calls(` | `client.py:2399` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if iteration >= 2 and isinstance(response_content, dict):` | `client.py:2708` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if iteration >= max_iterations and self._get_function_calls_from_response(current_response):` | `client.py:2922` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `while keep_looping and retry_count <= retry_config.max_retries and iteration < max_iterations:` | `client.py:5013` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `all_tool_calls_history.extend(tool_call_objects)` | `client.py:5213` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if not final_text and all_tool_calls_history:` | `client.py:5258` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py` | MODIFY | `from .client import GoogleGenAIClient` | `__init__.py:1` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/__init__.py` | MODIFY | `"GoogleGenAIClient",` | `__init__.py:12` | 1 |
+| `packages/ai-parrot/src/parrot/clients/tool_loop_guard.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/clients/base.py` | MODIFY | `_BUDGETED_METHODS: tuple[str, ...] = ("ask", "ask_stream", "resume", "invoke")` | `base.py:101` | 1 |
+| `packages/ai-parrot/src/parrot/clients/base.py` | MODIFY | `setattr(cls, _name, budget_entry(_fn, method_name=_name))` | `base.py:398` | 1 |
+| `packages/ai-parrot/src/parrot/clients/base.py` | MODIFY | `tool_manager: Optional[ToolManager] = None,` | `base.py:529` | 1 |
+| `packages/ai-parrot/src/parrot/clients/base.py` | MODIFY | `async def _execute_tool(` | `base.py:1834` | 1 |
+| `packages/ai-parrot/src/parrot/clients/base.py` | MODIFY | `def _request_tools_contextvar(self) -> "ContextVar[Optional[Dict[str, Any]]]":` | `base.py:1897` | 1 |
+| `packages/ai-parrot/src/parrot/clients/__init__.py` | MODIFY | `from .base import LLM_PRESETS, AbstractClient, StreamingRetryConfig  # noqa: E402` | `__init__.py:14` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def _handle_multiturn_function_calls(` | `client.py:2546` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if iteration >= 2 and isinstance(response_content, dict):` | `client.py:2855` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if iteration >= max_iterations and self._get_function_calls_from_response(current_response):` | `client.py:3069` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `while keep_looping and retry_count <= retry_config.max_retries and iteration < max_iterations:` | `client.py:5157` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `all_tool_calls_history.extend(tool_call_objects)` | `client.py:5357` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if not final_text and all_tool_calls_history:` | `client.py:5402` | 1 |
+| `benchmarks/tool_surface_xclient/__main__.py` | MODIFY | `parser.add_argument("--out", type=Path, default=RESULTS_DIR)` | `__main__.py:27` | 1 |
+| `benchmarks/tool_surface_xclient/runner.py` | MODIFY | `client = LLMFactory.create(spec)` | `runner.py` | 1 |
+| `packages/ai-parrot/tests/clients/test_tool_loop_guard.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/clients/test_tool_loop_guard_wiring.py` | CREATE | — | — | — |
 | `packages/ai-parrot-client-google/tests/unit/test_google_tool_loop_guard.py` | CREATE | — | — | — |
-| `wiki/clients/google-tool-loop-guards.md` | CREATE | — | — | — |
+| `wiki/clients/tool-loop-guards.md` | CREATE | — | — | — |
+| `wiki/clients/abstract-client.md` | MODIFY | — | — | — |
 
 ---
 
 ## 7. Implementation Notes & Constraints
 
 ### Patterns to Follow
-- Follow the per-request isolation convention established by FEAT-181 (`client.py:671-675`) and FEAT-931 (`bind_request_tools`): `ToolLoopGuard` MUST be instantiated as a local variable inside `_handle_multiturn_function_calls()` and `_ask_stream_with_request_tools()`, never stored as mutable per-call state on `self`.
-- Keep `loop_note` strictly in-band inside `FunctionResponse.response` (never as an extra text `Part`, which older Gemini Pro models echo verbatim — see `_create_tool_summary_part`, `client.py:2211-2232`).
-- Preserve `HumanInteractionInterrupt`, `CredentialRequired`, and `HitlAuditUnavailable` propagation unchanged: blocked duplicate calls never suppress or alter those exception paths.
+- **Per-request isolation**: the guard lives in a client-owned `ContextVar`, bound by the entry adapter exactly as `request_scoped_tools` binds the tools overlay; never store it on `self`. For async generators bind around each step, not across a `yield` — a `ContextVar` set inside a generator belongs to whichever task pulls the chunk.
+- **Wrapping order** in `__init_subclass__`: `budget_entry(tool_loop_guard_entry(fn))`. The budget adapter may refuse a call before the implementation runs; the guard must not exist for a call that never starts.
+- **`base.py` is the foundation** (`.agent/CONTEXT.md`: "Never modify `parrot/clients/base.py` without discussing first"). This spec is that discussion; M2 is the only module allowed to edit it, and only at the anchors in §6.
+- Keep `loop_note` strictly in-band inside `FunctionResponse.response` (never as an extra text `Part`, which older Gemini Pro models echo verbatim).
+- A refusal returned by `_execute_tool()` is a normal tool result: provider loops forward it to the model with no code change, which is what makes G2 provider-independent.
 - Use `self.logger` (never `print`), Pydantic v2 (`ConfigDict(extra="forbid")`), strict type hints, Google-style docstrings, and `black` 120-column formatting.
 
 ### Known Risks / Gotchas
-- **False-positive duplicate blocking on polling tools**: blocking all identical calls would break `ExecutionPlanToolkit.plan_status(run_id)` or status-polling tools. Mitigation: `check_duplicate_failure()` ONLY blocks signatures previously recorded with `is_error=True` or `is_empty=True`; successful non-empty results are never added to the failure cache and reset the tool's consecutive failure counter.
-- **Batched parallel invalid calls in one round**: as observed on `gemini-4-hydrogen` (`benchmarks/google_roundtrip_verify/results/latest.md:253-263`), a model may emit 4 failing calls to the same tool in a single turn. Mitigation: `record_outcome()` iterates through every call in the round in order so 4 consecutive failures in one round immediately trip `max_consecutive_tool_failures=3` and `should_halt_tools()` halts further tool calls on the very next turn.
-- **`ask_stream()` forced synthesis with `chat._config`**: in `google-genai`, `chat.send_message_stream(synthesis_prompt)` reads `chat._config` (which is mutated in place for `max_output_tokens` and `tools` at `client.py:5018, 5184`). Disable tools on `chat._config` using `_disable_tool_calling_on_config(chat._config)` before the forced synthesis call, and guard against `chat._config` being `None` or missing `tool_config`.
-- **Conflict with in-flight `client.py` work**: `google-thinking-budget-policy.spec.md` (FEAT-1012) also edits `GoogleGenAIClient.__init__` in `client.py`; keep the `__init__` kwarg addition cleanly isolated at the end of the explicit parameter list.
+- **A low threshold cuts recoveries** (§1): the default is `5` on evidence; agents with strict search tools can lower it per client.
+- **Empty is not always failure.** A search that legitimately returns nothing still counts toward the streak. `classify_tool_outcome` only treats the listed envelope shapes as empty, and a single non-empty result resets the counter; a toolkit whose normal answer is an empty list should return a non-empty envelope or raise the threshold.
+- **False-positive duplicate blocking on polling tools**: only signatures previously recorded as `error` or `empty` are refused; successful results are never cached.
+- **Batched parallel invalid calls in one round**: a model may emit several failing calls to one tool in a single turn (observed on `gemini-4-hydrogen`). Outcomes are recorded as each call completes, so the streak can reach the threshold inside one round; calls of that round already dispatched still run, later rounds are refused.
+- **Refusals reach providers that cannot halt.** On OpenAI, Anthropic and Bedrock clients a model can keep calling an exhausted tool and keep receiving refusals (cheap: no dispatch, but still a round each). Their loops have no round limit today (§1, defect 2); that is the follow-up named in Non-Goals.
+- **`ask_stream()` forced synthesis with `chat._config`**: `chat.send_message_stream(synthesis_prompt)` reads `chat._config`, which the loop mutates in place. Disable tools on it with `_disable_tool_calling_on_config(chat._config)` before the forced synthesis call, and guard against `chat._config` being `None` or missing `tool_config`.
+- **Line numbers move fast in `client.py`**: the 0.2 anchors (verified at `3eb5c28c5a`) were already ~150 lines off at `8beeacba9d`. Match on the verbatim anchor lines, not the numbers.
 
 ### External Dependencies
 | Package | Version | Reason |
@@ -599,22 +703,23 @@ Verified against: `3eb5c28c5a` (`origin/dev`)
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
 | M1 | Structural empty-dict detection checks a fixed set of common result keys (`hits`, `results`, `items`, `documents`, `rows`, `total`) | Covers standard search/list toolkits without inspecting tool schemas | A toolkit returns a bespoke empty envelope key that repeatedly evades empty detection |
+| M2 | Only `ask` and `ask_stream` are guarded; `resume` and `invoke` are not | `invoke` runs no tool loop; a resumed HITL call starts a fresh streak | A resumed call is shown to re-enter a spiral |
 
 ---
 
 ## Worktree Strategy
 
-- **Isolation**: ONE feature worktree per spec (`parrot sdd worktree ensure --slug google-tool-loop-guards --feature-id FEAT-1013`), branched from `origin/dev`; `sdd-coder` gives each task its own sub-worktree inside it.
-- **Module dependency graph**: `M2 -> M1` because `client.py` and `__init__.py` import `ToolLoopGuard` and `ToolLoopGuardConfig` from `parrot.clients.google.tool_loop_guard`.
-- **Shared files**: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` is modified only by M2 (no intra-spec file contention).
-- **Exclusive resources**: none (pure Python package; no extension rebuild, migration, or lockfile changes).
-- **Cross-feature dependencies**: none blocking; note `sdd/specs/google-thinking-budget-policy.spec.md` (FEAT-1012) also touches `GoogleGenAIClient.__init__` in `client.py` — merge/rebase cleanly if both are active concurrently.
+- **Isolation**: ONE feature worktree per spec (`parrot sdd worktree ensure --slug google-tool-loop-guards --feature-id FEAT-1013`), branched from `origin/dev`; `sdd-coder` gives each task its own sub-worktree inside it. The slug keeps its 0.1 name although the scope now starts in core.
+- **Module dependency graph**: `M2 -> M1`, `M3 -> M2`, `M4 -> M2`.
+- **Shared files**: `packages/ai-parrot/src/parrot/clients/base.py` is modified only by M2; `google/client.py` only by M3 (no intra-spec file contention).
+- **Exclusive resources**: none (pure Python; no extension rebuild, migration, or lockfile changes). AC 9 needs live provider keys and runs on the host, not in a worker sandbox.
+- **Cross-feature dependencies**: `sdd/specs/google-thinking-budget-policy.spec.md` (FEAT-1012) also edits `google/client.py`; this revision no longer touches `GoogleGenAIClient.__init__`, which removes the overlap 0.2 had there.
 
 ---
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:d9c948ad7f065e8d3d0e8c2e100d173d8e2b04a5562b8095bee0116366331f9c evaluation_digest=sha256:640baa29e1922be0aee042444cee43a221295c7b5cdba9f5479f714798898fc6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4 evaluation_digest=sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -625,7 +730,7 @@ Diagnostics:
 - `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/google-tool-loop-guards.spec.md; message: no fenced yaml block under '## Decisions'
 
 Coverage:
-- Subsystems: clients
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
 - Unmapped tags: gemini, google, guards, tool-loop
 - Targets resolved: 0/0
 - Impact complete: true
@@ -639,7 +744,17 @@ Coverage:
     "inventory_complete": true,
     "omitted_ids": [],
     "subsystems": [
-      "clients"
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "outputs",
+      "skills",
+      "tools"
     ],
     "targets_resolved": 0,
     "targets_total": 0,
@@ -658,10 +773,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/google-tool-loop-guards.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:640baa29e1922be0aee042444cee43a221295c7b5cdba9f5479f714798898fc6",
+  "evaluation_digest": "sha256:d31b3ff8b49151d93acfba31d62de03671df77fc12f2016e51695df480e44169",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:d9c948ad7f065e8d3d0e8c2e100d173d8e2b04a5562b8095bee0116366331f9c",
+  "input_digest": "sha256:cc8afa7ed2b595a8da3f150a19e03fba30aff6dd6daf872a4f49cc8f55e76cc4",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -686,14 +801,15 @@ Coverage:
 
 ## 8. Open Questions
 
-- [x] Confirm whether `max_consecutive_tool_failures` default should stay `3` (allows 2 retries after an initial mistake before halting) or tighten to `2` for strict search agents — *Resolved by Jesus Lara (2026-12-11)*: keep `3`; strict search agents tighten it to `2` per client via `ToolLoopGuardConfig(max_consecutive_tool_failures=2)`.
+- [ ] **Default of `max_consecutive_tool_failures`: `5` (this revision) or `3` (decision of revision 0.2)?** Revision 0.2 resolved "keep `3`" before the cross-provider run existed. That run shows `3` would have cut 10 of 64 real recoveries, `4` would have cut 2 and `5` none, while `5` still removes about 45% of the wasted searches in the unrecoverable case (§1). This revision writes `5` throughout; confirming it, or restoring `3`, is the author's call and gates re-approval.
+- [ ] **Follow-up for the non-Google clients** (round limit + tools-disabled final turn in `OpenAIBaseClient`, `AnthropicClient`, `BedrockConverseBase`): own spec, or an extension of this one once M1/M2 land?
 
 ---
 
 ## 9. Design Research Cross-Check
 
 > Independent design opinion from the `codex` seat over the accepted exploration doc.
-> Status: skipped (no prior accepted brainstorm/proposal; spec directly derived from live 52-run verification harness `benchmarks/google_roundtrip_verify/results/latest.md`)
+> Status: skipped (no prior accepted brainstorm/proposal; spec derived from two live verification harnesses: `benchmarks/google_roundtrip_verify/results/latest.md` and `benchmarks/tool_surface_xclient/results/latest.md`)
 
 | # | Suggestion (kind) | Disposition | Reason | Landed in |
 |---|---|---|---|---|
@@ -706,9 +822,11 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/clients/google-tool-loop-guards.md` — create: architecture, configuration (`ToolLoopGuardConfig`), duplicate-failure blocking vs. polling preservation, spiral halt semantics, and `ask_stream()` parity behavior.
+  - `wiki/clients/tool-loop-guards.md` — create: architecture (core guard, per-request binding, the `_execute_tool` gate), configuration (`ToolLoopGuardConfig`), duplicate-failure blocking vs. polling preservation, what each provider gets (blocking everywhere; spiral halt and `ask_stream()` parity on `GoogleGenAIClient` only), and the benchmark evidence behind the default threshold.
+  - `wiki/clients/abstract-client.md` — update: the `tool_loop_guard` constructor keyword and the second entry adapter.
 - **API modules**:
-  - `parrot.clients.google.tool_loop_guard`
+  - `parrot.clients.tool_loop_guard`
+  - `parrot.clients.base`
   - `parrot.clients.google.client`
 
 ---
@@ -719,3 +837,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft grounded in 52-run live Gemini verification (`benchmarks/google_roundtrip_verify/results/latest.md`) |
 | 0.2 | 2026-12-11 | Jesus Lara | Assigned FEAT-1013; resolved the open question (`max_consecutive_tool_failures` default stays `3`); status → approved |
+| 0.3 | 2026-12-11 | Jesus Lara | Re-scoped after the 224-cell cross-provider run (`benchmarks/tool_surface_xclient/results/latest.md`): guard and its wiring move to core (`parrot.clients.tool_loop_guard`, `AbstractClient`), Google keeps spiral halt and `ask_stream()` parity, non-Google halting deferred; default threshold `3` → `5` and the question reopened; anchors re-verified at `8beeacba9d`; live validation criterion added; status → draft pending re-approval |
