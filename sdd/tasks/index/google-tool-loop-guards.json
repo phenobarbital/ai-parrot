@@ -102,7 +102,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "TASK-6362: the Google ask() loop calls AbstractClient._current_tool_loop_guard() and bind_tool_loop_guard() and reads _tool_loop_guard_config (added to base.py by TASK-6362); build_loop_note / build_forced_synthesis_prompt come from TASK-6361 (transitive).",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6363-google-ask-spiral-halt.md"
+      "completed_at": "2026-12-11T20:06:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6363-google-ask-spiral-halt.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6364",
