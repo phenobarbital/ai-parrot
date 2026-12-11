@@ -1,6 +1,6 @@
 {
-  "next_task_id": 6379,
+  "next_task_id": 6385,
   "next_feature_id": 1017,
-  "updated_at": "2026-12-11T22:35:45+00:00",
-  "updated_by": "amazon-bedrock-fixes"
+  "updated_at": "2026-12-11T22:35:52+00:00",
+  "updated_by": "multirepo-git-toolkit-agent"
 }
