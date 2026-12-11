@@ -263,7 +263,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -274,10 +274,11 @@
       "parallelism_notes": "TASK-6369 modifies registry/registry.py and test_peer_policy_directory.py; TASK-6349 modifies test_hosting.py and follows TASK-6348, which creates hosting.py. Serialize those writers.",
       "assigned_to": null,
       "started_at": "2026-12-11T22:57:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6370-roost-declared-policy-readiness.md",
+      "completed_at": "2026-12-11T23:15:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6370-roost-declared-policy-readiness.md",
       "ledger_issue": "issue:bea03a81438e",
-      "claim_actor": "agent:sdd-fix:02a9042b"
+      "claim_actor": "agent:sdd-fix:02a9042b",
+      "verification": "verified"
     },
     {
       "id": "TASK-6371",
