@@ -78,7 +78,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -86,11 +86,12 @@
       "parallelism_notes": "Wave 1. Edits contracts.py (new ExternalEndpointEdgeStore ABC) and sqlite_store.py create_edges; imports nothing new from this feature, so it runs beside TASK-6334.",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6335-external-endpoint-edge-writer.md",
+      "completed_at": "2026-12-11T15:16:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6335-external-endpoint-edge-writer.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6336",
