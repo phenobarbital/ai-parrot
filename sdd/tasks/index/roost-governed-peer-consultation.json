@@ -49,14 +49,14 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: creates agent_access_allowed/PEER_ACTION in auth/agent_guard.py and has_agent_policy + find_capability(viewer, enforce_agent_policy) in registry/registry.py; only task touching those files",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6345-agent-policy-by-identity.md"
     },
@@ -67,14 +67,14 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only task touching roost/codec.py (JsonEnvelopeCodec encode/decode of PermissionContext); runs alongside TASK-6345 and TASK-6347",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6346-codec-identity-roundtrip.md"
     },
@@ -85,14 +85,14 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: only task touching roost/endpoint.py (ServeGuard, serve_guard ctor param, query(capability=))",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6347-endpoint-serve-guard-capability-grant.md"
     },
@@ -103,7 +103,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -113,7 +113,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6345: make_serve_guard calls agent_access_allowed and AgentRegistry.has_agent_policy; TASK-6347: build_bot_endpoint passes serve_guard= and imports ServeGuard from roost/endpoint.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6348-roost-bot-hosting.md"
     },
@@ -124,7 +124,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -133,7 +133,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6348: imports build_bot_endpoint from roost/hosting.py and appends to tests/roost/test_hosting.py, which TASK-6348 creates",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6349-roost-peer-mixin.md"
     },
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -155,7 +155,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6345: calls find_capability(viewer=, enforce_agent_policy=); TASK-6347: calls RoostEndpoint.query(capability=); TASK-6348: imports current_roost_hops from roost/hosting.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6350-peer-toolkit.md"
     },
@@ -166,7 +166,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -177,7 +177,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6346: bus-carrier test needs the JsonEnvelopeCodec PermissionContext round trip; TASK-6348: uses build_bot_endpoint; TASK-6350: drives PeerToolkit.find_peers/ask_peer",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6351-peer-consultation-flow-tests.md"
     },
@@ -188,7 +188,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -197,7 +197,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6350: peer_toolkit_factory returns PeerToolkit from roost/peers.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6352-ontology-peer-toolkit-factory.md"
     },
@@ -208,7 +208,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -219,7 +219,7 @@
       "parallel": true,
       "parallelism_notes": "documents RoostPeerMixin (TASK-6349, which follows the TASK-6348 hosting module), PeerToolkit (TASK-6350) and peer_toolkit_factory (TASK-6352); last in the graph",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T16:04:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6353-documentation-governed-peer-consultation.md"
     }
