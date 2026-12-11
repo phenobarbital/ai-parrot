@@ -37,14 +37,14 @@
       "feature_id": "FEAT-1017",
       "feature": "sdd-coder-complexity-collectors-fixes-2",
       "spec": "sdd/specs/sdd-coder-complexity-collectors-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Only code task of the feature; owns complexity_collectors.py and its test file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T23:29:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6385-scoped-cyclomatic-measurement.md"
     },
@@ -55,7 +55,7 @@
       "feature_id": "FEAT-1017",
       "feature": "sdd-coder-complexity-collectors-fixes-2",
       "spec": "sdd/specs/sdd-coder-complexity-collectors-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -64,9 +64,10 @@
       "parallel": false,
       "parallelism_notes": "Documents the behaviour TASK-6385 lands; writes only the wiki page.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T23:29:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6386-document-scoped-cyclomatic-metric.md"
     }
   ]
 }
+
