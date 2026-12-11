@@ -1921,7 +1921,11 @@ $backstory
         except Exception as e:
             from ..human.journal import HitlAuditUnavailable
 
-            if guard is not None and not recorded and not isinstance(e, (HumanInteractionInterrupt, HitlAuditUnavailable)):
+            if (
+                guard is not None
+                and not recorded
+                and not isinstance(e, (HumanInteractionInterrupt, HitlAuditUnavailable))
+            ):
                 guard.record_outcome(tool_name, parameters, e)
             self.logger.error(f"Error executing tool {tool_name}: {e}")
             raise
