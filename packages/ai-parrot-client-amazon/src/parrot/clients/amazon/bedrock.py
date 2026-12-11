@@ -87,6 +87,8 @@ NO_SAMPLING_MODEL_FAMILIES: tuple[str, ...] = (
     *ADAPTIVE_THINKING_MODEL_FAMILIES,
     # Ergo Converse rejects temperature, but does not use Claude adaptive thinking.
     "amazon.ergo-1.0",
+    # Kimi K3 rejects temperature and topP on Converse only; bedrock-runtime's OpenAI route accepts temperature.
+    "moonshotai.kimi-k3",
 )
 
 
