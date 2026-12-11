@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1009 — Consulta gobernada a agentes peer vía Roost
 **Spec**: `sdd/specs/roost-governed-peer-consultation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-6371, TASK-6353
@@ -235,3 +235,17 @@ caller authorization. Stub only failures that cannot be induced reliably with th
 Run the SDD worker implementation/review workflow, preserve the actor above, and do not close this
 issue merely because the task was filed. Handoff is to `$sdd-done FEAT-1009`; closure requires the
 verified task and changed-file evidence. Do not acknowledge critical issues automatically.
+
+## Completion Note
+
+- Task: TASK-6372
+- Feature: roost-governed-peer-consultation
+- Implementation SHA: b7c04186350f0a2c21aff71fc1245a72f85f1926
+- Closed at (UTC): 2026-12-11T23:26:34+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 332.3s · Tokens: n/a |

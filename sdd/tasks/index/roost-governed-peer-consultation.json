@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T15:47:23+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-11T23:26:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -310,7 +310,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -321,10 +321,11 @@
       "parallelism_notes": "TASK-6371 follows the guard/registry repair chain and modifies hosting.py; TASK-6353 creates the governed-peer-consultation wiki page updated here. This task clears new readiness state and documents the completed repairs.",
       "assigned_to": null,
       "started_at": "2026-12-11T22:57:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6372-roost-policy-diagnostics-documentation.md",
+      "completed_at": "2026-12-11T23:26:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6372-roost-policy-diagnostics-documentation.md",
       "ledger_issue": "issue:7f010d616e7c",
-      "claim_actor": "agent:sdd-fix:02a9042b"
+      "claim_actor": "agent:sdd-fix:02a9042b",
+      "verification": "verified"
     }
   ]
 }
