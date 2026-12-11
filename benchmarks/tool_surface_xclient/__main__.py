@@ -25,6 +25,12 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=240.0, help="Seconds per cell.")
     parser.add_argument("--per-provider", type=int, default=3, help="Concurrent cells per provider.")
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
+    parser.add_argument(
+        "--client-guard",
+        choices=("on", "off"),
+        default="on",
+        help="Build every client with the core FEAT-1013 tool-loop guard enabled (on) or disabled (off).",
+    )
     return parser.parse_args()
 
 
@@ -44,6 +50,7 @@ async def _async_main(args: argparse.Namespace) -> str:
         timeout=args.timeout,
         per_provider=args.per_provider,
         out_dir=args.out,
+        client_guard=args.client_guard == "on",
     )
     report = render_report(cells, cap=args.cap)
     sys.stdout.write(f"\n{report}\n")
