@@ -173,7 +173,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -184,11 +184,12 @@
       "parallelism_notes": "Reads MergedOntology.planes / PlaneDef / plane_ref from TASK-6334 and raises PlaneUnavailableError from TASK-6337 (federated_store.py).",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6339-plane-page-resolver.md",
+      "completed_at": "2026-12-11T15:40:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6339-plane-page-resolver.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     },
     {
       "id": "TASK-6340",
