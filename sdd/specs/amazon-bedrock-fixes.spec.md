@@ -161,13 +161,37 @@ accepts this shape (live check, 2026-12-11, `openai.gpt-oss-120b`, us-east-2:
 `finish_reason="stop"`, no tool calls). When the request carries no `tools`, only the instruction
 message is added.
 
+The OpenAI synthesis request uses the **existing next-completion dispatch block**, including
+`_BUDGET_CALL_CTX` advancement, `BudgetExhausted` handling, duration measurement and usage
+accumulation. Before dispatch, its context has the same `call_id`, `round_number=N + 2` and
+`phase="work"`. With usage tracking enabled, totals include every response: the executed tool
+rounds, the discarded response on request N + 1 and the synthesis response on request N + 2.
+The discarded response remains absent from `messages`; discarding its content does not discard
+its billed usage. Do not add a direct completion-and-break branch that bypasses these steps.
+
+**Budget precedence on both wires.** If admission denies the round-limit synthesis request, use
+the existing owner-only budget finalization path (`_finalize_budgeted` on Converse,
+`_finalize_budgeted_chat` on OpenAI), retaining its single-finalization claim, reserved allowance,
+child-scope propagation and partial-answer error behavior. A successful budget finalization sets
+`stop_reason="budget_exhausted"` and the existing forced-answer state. It is not a successful
+round-limit synthesis response: omit `max_iterations_reached`. If finalization is unavailable or
+fails, propagate `BudgetExhausted` as today; never execute tools from a terminal response.
+
 **A synthesis turn that still asks for tools.** Its tool calls are not executed. The loop ends and
-the text of that response, possibly empty, is returned.
+the text of that response, possibly empty, is returned. When a token-budget scope exists, call
+`scope.ledger.set_answer_complete(False)` before building its report, in both `ask()` and
+`resume()`. On Converse, detect either `stopReason == "tool_use"` or any `toolUse` content block;
+on the OpenAI wire, detect non-empty `result.tool_calls`. The returned
+`metadata["token_budget"]["answer_complete"]` must be `False` even if some text was returned.
+Never reset an already-incomplete ledger to `True`; no budget report is introduced for a call
+without a budget scope.
 
 **Marker (G4).** `AIMessage.metadata["max_iterations_reached"] = True` on an answer produced by the
 synthesis turn, set by `BedrockConverseBase.ask/resume` and `OpenAIBaseClient.ask/resume`. The key
 is absent otherwise, including when the model answered on the request after the last allowed
-round. `stop_reason` keeps the provider's value. A warning is logged with the limit.
+round or budget finalization replaced a denied synthesis request. `stop_reason` keeps the
+provider's value for ordinary round-limit synthesis; budget termination takes precedence as
+specified above. A warning is logged with the limit.
 
 **Token provider (G5).** `load_token` takes `**kwargs` and ignores them.
 
@@ -186,7 +210,7 @@ AbstractBot.ask ── forwards max_iterations when the client's ask() names it 
         └─▶ OpenAIBaseClient.ask / resume ─▶ _run_tool_call_loop
                 (BedrockMantleClient: default 15 · other subclasses: no limit unless they opt in)
                 request N+1 still has tool_calls ──▶ _round_limit_request()  (instruction + tool_choice="none")
-                                                 ──▶ call_completion         (existing funnel)
+                                                 ──▶ existing dispatch + budget handling + usage accumulation
 
 ask_stream() of both clients: unchanged.
 
