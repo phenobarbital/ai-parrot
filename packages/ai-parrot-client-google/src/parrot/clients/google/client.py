@@ -5449,7 +5449,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             # FEAT-1013 G4: stopped at max_iterations while the model still wanted tools -> one tool-free streamed
             # turn instead of falling through to _create_simple_summary() (LLM_NO_FINAL_ANSWER).
-            if iteration >= max_iterations and last_round_requested_tools and not "".join(all_assistant_text).strip():
+            if iteration >= max_iterations and last_round_requested_tools:
                 self.logger.warning(
                     "Reached max_iterations (%d) with the model still requesting tools; streaming a tool-free "
                     "synthesis turn.",

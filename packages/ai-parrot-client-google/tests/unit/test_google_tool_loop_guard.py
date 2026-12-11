@@ -387,6 +387,33 @@ async def test_ask_stream_forced_synthesis_on_max_iterations() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ask_stream_forced_synthesis_runs_after_earlier_preamble_text() -> None:
+    """Preamble text streamed in an earlier round must not suppress the tool-free synthesis turn."""
+    client, _ = _client_with_search_results()
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_text_chunk("Let me search."), _stream_fc_chunk("search_docs", {"q": "one"})],
+            [_stream_fc_chunk("search_docs", {"q": "two"})],
+            [_stream_fc_chunk("search_docs", {"q": "three"})],
+            [_stream_text_chunk("Synthesized answer.")],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.ANY),
+    )
+    _wire_stream_chat(client, chat)
+
+    items = [
+        item
+        async for item in client.ask_stream(
+            prompt="synthesize", model="gemini-3.6-flash", use_tools=False, max_iterations=3
+        )
+    ]
+
+    text_chunks = [item for item in items if isinstance(item, str)]
+    assert chat.config_modes[-1] == types.FunctionCallingConfigMode.NONE
+    assert "Synthesized answer." in text_chunks
+
+
+@pytest.mark.asyncio
 async def test_ask_stream_spiral_halt_and_inband_loop_note() -> None:
     """A refused repeated empty search carries a note and disables tools for the next streaming round."""
     client, dispatches = _client_with_search_results()
