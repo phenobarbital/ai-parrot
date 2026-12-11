@@ -113,6 +113,14 @@ class TreeSearchResult(BaseModel):
     )
 
 
+class WalkStep(BaseModel):
+    """Structured answer of one LLM walk step."""
+
+    thinking: str = Field(description="Reasoning about the nodes shown")
+    select: list[str] = Field(default_factory=list, description="node_id values that answer the query")
+    expand: list[str] = Field(default_factory=list, description="node_id values whose children to inspect next")
+
+
 # --- PageIndex Tree Node (for serialization) ---
 
 class PageIndexNode(BaseModel):
