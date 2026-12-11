@@ -19,9 +19,10 @@ from parrot.knowledge.ontology.contracts import GraphDocumentStore, create_ontol
 from parrot.knowledge.ontology.governed import build_governed_context
 from parrot.knowledge.ontology.guarded_tools import GuardFactory, OntologyToolBuilder, ToolkitFactory
 from parrot.knowledge.ontology.mixin import OntologyRAGMixin
+from parrot.knowledge.ontology.pages import PlanePageResolver
 from parrot.knowledge.ontology.policy import PolicyCatalog
 from parrot.knowledge.ontology.principal import Principal, PrincipalResolver, principal_from_ambient
-from parrot.knowledge.ontology.schema import ContextEnvelope, TenantContext
+from parrot.knowledge.ontology.schema import ContextEnvelope, MergedOntology, TenantContext
 from parrot.knowledge.ontology.seed import GraphSeedLoader
 from parrot.knowledge.ontology.tenant import TenantOntologyManager
 from parrot.models import AIMessage
@@ -85,8 +86,9 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         """Idempotently load identity, ontology, graph seed, skills, tool builder and router.
 
         Raises:
-            ValueError: No governance or no operations; an unknown/rejected operation skill; a grant
-                naming an unregistered toolkit or guard (from OntologyToolBuilder).
+            ValueError: No governance or no operations; graph options combined with declared graph planes;
+                an unknown/rejected operation skill; or a grant naming an unregistered toolkit or guard
+                (from OntologyToolBuilder).
         """
         await super().configure(app)
         if self._ontology_configured:
@@ -102,7 +104,7 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         ontology = tenant_ctx.ontology
         if ontology.governance is None or not ontology.operations:
             raise ValueError("OntologyAgent requires an ontology with governance and operations")
-        store = create_ontology_graph_store(self.graph_backend, **self._graph_options)
+        store = self._build_graph_store(ontology, manager)
         await self.seed_graph(store, tenant_ctx)
 
         skill_registry = SkillFileRegistry(self.skills_dir)
@@ -119,8 +121,11 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
                 raise ValueError(f"Operation {operation_name!r} names unknown or rejected skill {operation.skill!r}")
         skill_toolkit = SkillFileToolkit(skill_registry, learned_dir=None)
 
+        if any(plane.kind in ("wiki", "schema") for plane in ontology.planes.values()) and self._ont_pages is None:
+            self._ont_pages = PlanePageResolver(ontology, base_dir=self.assets_dir)
+
         principal_resolver = PrincipalResolver(store, tenant_ctx)
-        policy_catalog = PolicyCatalog(store, tenant_ctx)
+        policy_catalog = PolicyCatalog(store, tenant_ctx, pages=self._ont_pages)
         tool_builder = OntologyToolBuilder(
             ontology,
             policy_catalog,
@@ -175,6 +180,27 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         )
         self._ontology_tenant_ctx = tenant_ctx
         self._ontology_configured = True
+
+    def _build_graph_store(self, merged: MergedOntology, manager: TenantOntologyManager) -> GraphDocumentStore:
+        """Build the legacy single store or the federation declared by graph planes."""
+        graph_planes = {name: plane for name, plane in merged.planes.items() if plane.kind == "graph"}
+        if not graph_planes:
+            return create_ontology_graph_store(self.graph_backend, **dict(self._graph_options or {}))
+        if self._graph_options:
+            raise ValueError("graph_options cannot be combined with graph planes declared in the ontology")
+
+        governance = merged.governance
+        if governance is None:
+            raise ValueError("OntologyAgent requires an ontology with governance and operations")
+        strict_collections = {merged.entities[governance.policy_entity].collection}
+        if governance.principal is not None:
+            strict_collections.add(merged.entities[governance.principal.entity].collection)
+        return create_ontology_graph_store(
+            "federated",
+            planes=merged.planes,
+            strict_collections=strict_collections,
+            database_template=manager._db_template,
+        )
 
     async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
         """Run GraphSeedLoader on ``seed_file`` (under assets_dir) when set; StaleSeedError propagates."""
@@ -491,7 +517,10 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         return loaded
 
     async def shutdown(self, **kwargs: Any) -> None:
-        """Clean the skill toolkit, deactivate routing, and delegate to ``super()``."""
+        """Close page and skill resources, deactivate routing, and delegate to ``super()``."""
+        pages, self._ont_pages = self._ont_pages, None
+        if pages is not None:
+            await pages.close()
         if self._skill_toolkit is not None:
             await self._skill_toolkit.cleanup()
         self._skill_toolkit = None
