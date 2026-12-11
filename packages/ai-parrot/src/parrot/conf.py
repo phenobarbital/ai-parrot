@@ -179,7 +179,7 @@ if ONTOLOGY_REVIEW_DIR is not None:
 # or any key registered in ``parrot.clients.factory.SUPPORTED_CLIENTS``) and
 # which model it uses (``STUDIO_AGENT_MODEL``). When the model is unset the
 # provider's own default applies (``anthropic`` -> ``claude-opus-5``,
-# ``google`` -> ``gemini-flash-latest``) — a Claude model is never sent to
+# ``google`` -> ``gemini-3.6-flash``) — a Claude model is never sent to
 # another provider. Per-user BYOK override (when a stored key for the
 # configured provider exists) takes precedence at instance build time — see
 # parrot/bots/studio/agent.py.
@@ -485,9 +485,9 @@ GOOGLE_CREDENTIALS_FILE = Path(
 # import: parrot.clients.base -> parrot.memory -> parrot.tools ->
 # parrot.plugins -> parrot.conf -> parrot.clients.google.__init__ ->
 # parrot.clients.google.client -> parrot.clients.base (still mid-import).
-# "gemini-flash-latest" is GoogleModel.GEMINI_FLASH_LATEST.value, verified
+# "gemini-3.6-flash" is GoogleModel.GEMINI_FLASH_LATEST.value, verified
 # byte-identical in parrot/clients/google/models.py.
-DEFAULT_LLM_MODEL = config.get("LLM_MODEL", fallback="gemini-flash-latest")
+DEFAULT_LLM_MODEL = config.get("LLM_MODEL", fallback="gemini-3.6-flash")
 DEFAULT_LLM_TEMPERATURE = config.get("LLM_TEMPERATURE", fallback=0.1)
 
 """
