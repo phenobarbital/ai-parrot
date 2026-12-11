@@ -148,7 +148,8 @@ provider (F011). No commit on any ref mentions `signing_name` (F012).
   unbounded on `ask()`.
 - **Live E2E module** over `nova-pro`, `nova-lite`, `nova-micro`, `nova-2-lite`, checking: recovery at
   `max_iterations` with a tool that always fails; key auth on botocore ≥ 1.40.61; `prompt_cache=True`
-  accepted with cache usage reported; tool calls executed the expected number of times.
+  accepted with cache usage reported; tool calls executed the expected number of times. A Mantle leg
+  repeats the `max_iterations` check on `openai.gpt-oss-120b` (Mantle serves no Nova model).
   *If not built*: the consistency the source asks for cannot be shown.
 - **Unit test calling `load_token(signing_name="bedrock")`.** *If not built*: the regression returns
   unnoticed, because the shared venv hides it.
@@ -191,8 +192,12 @@ provider (F011). No commit on any ref mentions `signing_name` (F012).
 - **Lower streaming cap**: default 15 replaces 25 for every OpenAI-compatible client and for Bedrock
   streams; a flow that needs 16-25 rounds now gets a forced answer. Mitigation: per-call and per-client
   override, called out in the changelog. *Evidence*: F003, F005
-- **Mantle live leg**: `AWS_NOVA_API_KEY` is denied on Mantle (project note, 2026-12-07), so that leg may
-  only skip; the Mantle limit would then be proven by unit tests only. *Evidence*: F009
+- **Mantle live leg**: Mantle serves no Nova model, so the four-model matrix covers Converse only. A live
+  probe on 2026-12-11 with `AWS_NOVA_API_KEY` got 200 from `bedrock-mantle.us-east-2` (`/v1/models` lists 50
+  ids, none with `nova`; `openai.gpt-oss-120b` answers; `amazon.nova-2-lite-v1:0` is 404) and 403 from
+  `us-east-1`. The four Nova ids answer 200 on Converse in us-east-2. Mitigation: the Mantle leg of the live
+  test uses a Mantle-native model (`openai.gpt-oss-120b`, the client default) in us-east-2; the earlier note
+  that the key is denied on Mantle (2026-12-07) no longer holds. *Evidence*: F005, F009
 - **Release gap**: installed releases still send `promptCaching`; the fix reaches users only with the next
   release. *Evidence*: F004
 
@@ -215,9 +220,10 @@ provider (F011). No commit on any ref mentions `signing_name` (F012).
 | C11 | FEAT-1013 code is not on `dev` | F013, F015 | high | `tool_loop_guard.py` absent; remote feature branch exists |
 | C12 | A change in `BedrockConverseBase` covers `NovaClient` and `BedrockConverseClient` | F008 | high | no text override in `NovaClient` |
 | C13 | The final turn can reuse the shape of `_finalize_budgeted` | F003 | medium | signature and role read, body not read |
-| C14 | The live Mantle leg will skip with the current key | F009 | medium | project note, not re-tested |
+| C14 | The live Mantle leg can run with the current key in us-east-2, on a Mantle-native model; Mantle has no Nova model | F005, F009 | high | live probe 2026-12-11: `/v1/models` 200 (50 ids, no `nova`), `openai.gpt-oss-120b` 200, us-east-1 403 |
+| C15 | `nova-pro`, `nova-lite`, `nova-micro` and `nova-2-lite` all answer on Converse with the current key | F008 | high | live probe 2026-12-11, `us.*` profiles in us-east-2, 200 each |
 
-Distribution: **10** high, **4** medium, **0** low.
+Distribution: **12** high, **3** medium, **0** low.
 
 ---
 
