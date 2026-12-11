@@ -453,8 +453,12 @@ async def test_guard_max_rows() -> None:
 
     guard({})
     guard({"max_results": 5})
-    with pytest.raises(PermissionError):
-        guard({"max_results": 6})
+    unset = {"max_results": None}
+    guard(unset)
+    assert unset == {"max_results": 5}
+    for outside in (6, 0, -1):
+        with pytest.raises(PermissionError):
+            guard({"max_results": outside})
     with pytest.raises(ValueError):
         guard({"max_results": True})
     with pytest.raises(ValueError):
@@ -465,7 +469,7 @@ async def test_guard_max_rows() -> None:
     over_cap = await bundle.tools[0].execute(max_results=6)
     assert absent.status == "success"
     assert over_cap.status == "error"
-    assert toolkit.calls == [("rows", None)]
+    assert toolkit.calls == [("rows", 5)]
     await bundle.cleanup()
 
 

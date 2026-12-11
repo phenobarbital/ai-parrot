@@ -10,9 +10,11 @@ import sys
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import pandas as pd
 import pytest
 
 from parrot.clients.base import AbstractClient
@@ -22,6 +24,7 @@ from parrot.models.responses import CompletionUsage
 from parrot.registry.capabilities.models import RoutingType
 from parrot.tools.ambient_context import _ambient, bind_ambient_permission_context
 from parrot.tools.dataset_manager import DatasetManager
+
 
 def _repo_root() -> Path:
     """Return the repository root derived from this test module."""
@@ -129,6 +132,20 @@ def _principal(
     }
 
 
+def _use_offline_jira(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the real Jira tool surface while never building a client that talks to a server."""
+    from parrot_tools import jiratoolkit
+
+    class _OfflineJira(jiratoolkit.JiraToolkit):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(server_url="https://jira.invalid", auth_type="token_auth", token="offline", **kwargs)
+
+        def _set_jira_client(self) -> None:
+            self.jira = MagicMock()
+
+    monkeypatch.setattr(jiratoolkit, "JiraToolkit", _OfflineJira)
+
+
 async def _configured_agent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -141,6 +158,8 @@ async def _configured_agent(
     module = _load_agent_module(monkeypatch)
     from ontology_agent_support.models import CompanyAgentConfig
 
+    if mode == "connected":
+        _use_offline_jira(monkeypatch)
     client = _StubOntologyClient()
     config = CompanyAgentConfig(
         graph_root=tmp_path / "graph",
@@ -932,6 +951,12 @@ async def test_finance_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         return name
 
     monkeypatch.setattr(connected_manager, "add_table_source", capture_table)
+    sources: dict[str, SimpleNamespace] = {}
+    monkeypatch.setattr(
+        connected_manager,
+        "get_dataset_entry",
+        lambda name: SimpleNamespace(source=sources.setdefault(name, SimpleNamespace(catalog_confined=False))),
+    )
     monkeypatch.setenv("COMPANY_FINANCE_DSN", "postgresql://readonly.example/company")
     connected_config = models.CompanyAgentConfig(
         graph_root=tmp_path,
@@ -957,6 +982,10 @@ async def test_finance_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         ]
         assert kwargs["no_cache"] is True
         assert kwargs["metadata"]["synthetic"] is False
+    assert {name: source.catalog_confined for name, source in sources.items()} == {
+        "finance_actuals": True,
+        "finance_budget": True,
+    }
 
     monkeypatch.delenv("COMPANY_FINANCE_DSN")
     before = len(registrations)
@@ -1139,3 +1168,52 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     for unauthorized_jql in ("project = FINANCE", "project in (NAV, FINANCE)", "status = Open"):
         with pytest.raises(PermissionError, match=r"strictly to authorized projects \(DEMO, NAV\)"):
             jql_projects({"jql": unauthorized_jql})
+
+    # A project clause that does not restrict every result -> PermissionError
+    for widened_jql in (
+        "project = NAV OR project is not EMPTY",
+        "project = NAV OR assignee is not EMPTY",
+        "project = NAV || assignee is not EMPTY",
+        "key = SECRET-1 OR project = NAV",
+        'text ~ "project = NAV"',
+        "(project = NAV) OR (status = Open)",
+        "status = Open) OR (assignee is not EMPTY AND project = NAV",
+        'project = NAV AND summary ~ "x" ) OR ( key = SECRET-1',
+    ):
+        with pytest.raises(PermissionError, match="authorized projects"):
+            jql_projects({"jql": widened_jql})
+
+    # Alternatives nested under a top-level project restriction stay allowed.
+    jql_projects({"jql": 'project = NAV AND (status = Open OR summary ~ "a or b") ORDER BY created'})
+
+    # `conditions` would replace the checked statement inside fetch_dataset.
+    with pytest.raises(PermissionError, match="conditions"):
+        readonly_sql({"sql": "SELECT amount FROM finance_actuals", "conditions": {"sql": "DELETE FROM x"}})
+
+
+@pytest.mark.asyncio
+async def test_connected_finance_sql_is_confined_to_table_and_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A catalog-confined finance source cannot be steered to other tables or other tenants' rows."""
+    from parrot.datacatalog.models import CatalogAccessDenied
+    from parrot.tools.dataset_manager.sources.table import TableSource
+
+    table = "company_demo.finance_actuals"
+    source = TableSource(table=table, driver="pg", dsn="postgresql://unused", permanent_filter={"tenant_id": "mine"})
+    source.catalog_confined = True
+    run_query = AsyncMock(return_value=pd.DataFrame())
+    monkeypatch.setattr(source, "_run_query", run_query)
+
+    await source.fetch(sql=f"SELECT amount FROM {table} WHERE amount = amount OR 1=1")
+    # The whole model-written clause is parenthesised, so its OR cannot escape the tenant filter.
+    executed = run_query.await_args.args[0]
+    assert " WHERE (amount = amount OR 1 = 1" in executed
+    assert executed.endswith(") AND tenant_id = 'mine'")
+
+    run_query.reset_mock()
+    for escape in (
+        f"SELECT amount FROM {table} WHERE 1=0 UNION SELECT usename FROM pg_user",
+        f"SELECT amount FROM {table} WHERE amount IN (SELECT amount FROM company_demo.finance_budget)",
+    ):
+        with pytest.raises((CatalogAccessDenied, ValueError)):
+            await source.fetch(sql=escape)
+    run_query.assert_not_awaited()

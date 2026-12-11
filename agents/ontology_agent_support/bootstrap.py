@@ -353,6 +353,9 @@ async def configure_finance_datasets(
         description="Read-only connected finance budget.",
         **common,
     )
+    # The SQL is model-written: parse it, allow only the registered table and enforce the tenant filter.
+    for name in ("finance_actuals", "finance_budget"):
+        manager.get_dataset_entry(name).source.catalog_confined = True
 
 
 __all__ = ["_resolve_demo_principal", "bootstrap_company_graph", "configure_finance_datasets"]

@@ -422,14 +422,20 @@ class OntologyToolBuilder:
 
     @staticmethod
     def _max_rows_guard(argument: str, max_rows: int) -> Guard:
-        """Allow an absent row limit or an integer no greater than the policy cap."""
+        """Allow an absent row limit or an integer between 1 and the policy cap."""
 
         def guard(kwargs: dict[str, Any]) -> None:
-            if argument not in kwargs or kwargs[argument] is None:
+            if argument not in kwargs:
                 return
             value = kwargs[argument]
+            if value is None:
+                # Unset reaches here as None, which several tools read as "fetch everything": apply the cap.
+                kwargs[argument] = max_rows
+                return
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"Argument {argument!r} must be an integer")
+            if value < 1:
+                raise PermissionError(f"Argument {argument!r} must be at least 1")
             if value > max_rows:
                 raise PermissionError(f"Argument {argument!r} exceeds the authorized row limit")
 

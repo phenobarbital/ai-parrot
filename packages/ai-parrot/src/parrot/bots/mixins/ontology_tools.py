@@ -102,9 +102,12 @@ class OntologyTurnToolsMixin:
         async with self._ontology_turn_scope():
             return await super().ask(*args, **kwargs)
 
+    @scoped_permission_context
     async def conversation(self, *args: Any, **kwargs: Any) -> Any:
         """Run one conversation turn with request-local ontology tools."""
         async with self._ontology_turn_scope():
+            # Routing resolves the caller before the base conversation runs, so bind it first.
+            bind_ambient_permission_context(kwargs.get("permission_context"))
             return await super().conversation(*args, **kwargs)
 
     async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
@@ -128,12 +131,26 @@ class OntologyTurnToolsMixin:
         """Protected extension point; default reaches BaseBot.invoke inside the open scope."""
         return await super().invoke(*args, **kwargs)
 
+    def _require_request_scoped_tools(self, client: Any) -> None:
+        """Refuse a client that would register this caller's tools in the shared ToolManager.
+
+        Raises:
+            ValueError: If the client does not keep per-call tools request-scoped.
+        """
+        if not getattr(client, "supports_enforced_request_tools", False):
+            raise ValueError(
+                f"{type(self).__name__}: ontology tools require an LLM client with enforced request tools; "
+                f"{type(client).__name__} does not support them. Use a Google client."
+            )
+
     async def execute_llm_call(self, client: Any, method: str = "ask", **llm_kwargs: Any) -> Any:
         """Inside a turn, pass exactly the bundle tools and bind the ambient marker on the client."""
         state = self._current_turn_state()
         if state is not None:
             tools = list(state.bundle.tools) if state.bundle is not None else []
             allow_tools = bool(self.enable_tools and state.use_tools and llm_kwargs.get("use_tools", True) and tools)
+            if allow_tools:
+                self._require_request_scoped_tools(client)
             llm_kwargs["tools"] = tools if allow_tools else []
             llm_kwargs["use_tools"] = allow_tools
             client._permission_context = bind_ambient_permission_context(None)
@@ -164,6 +181,8 @@ class OntologyTurnToolsMixin:
             )
         tools = list(state.bundle.tools) if state.bundle is not None else []
         allow_tools = bool(self.enable_tools and state.use_tools and use_tools and tools)
+        if allow_tools:
+            self._require_request_scoped_tools(llm)
         return RequestToolPreparation(
             use_tools=allow_tools,
             structured_output=structured_output,

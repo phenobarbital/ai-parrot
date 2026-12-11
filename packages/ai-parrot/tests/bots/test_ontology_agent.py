@@ -84,6 +84,7 @@ class _RecordingClient(AbstractClient):
 
     client_type = "ontology-agent-test"
     supported_models = ["stub"]
+    supports_enforced_request_tools = True
 
     def __init__(self) -> None:
         super().__init__(model="stub")

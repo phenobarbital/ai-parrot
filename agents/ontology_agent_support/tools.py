@@ -43,6 +43,63 @@ _JQL_NEGATED_PROJECT = re.compile(
 )
 
 
+_JQL_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
+_JQL_KEY = r"""(?:"[A-Za-z][A-Za-z0-9_]*"|'[A-Za-z][A-Za-z0-9_]*'|[A-Za-z][A-Za-z0-9_]*)"""
+_JQL_PROJECT_CLAUSE = re.compile(
+    rf"\s*project\s*(?:=\s*({_JQL_KEY})|\s+in\s*\(\s*({_JQL_KEY}(?:\s*,\s*{_JQL_KEY})*)\s*\))\s*",
+    re.IGNORECASE,
+)
+_JQL_STRUCTURE = re.compile(r"\(|\)|\b(?:and|or|order\s+by)\b", re.IGNORECASE)
+_JQL_ORDERING = re.compile(r"[\w\s,.\[\]]*")
+
+
+def _jql_conjuncts(jql: str) -> list[str] | None:
+    """Split ``jql`` into its top-level AND clauses; None when it is not a plain conjunction."""
+    # Mask string literals with same-length filler so their content is never read as syntax.
+    masked = _JQL_QUOTED.sub(lambda match: "_" * len(match.group()), jql)
+    if any(character in masked for character in "\"'\\|"):
+        return None
+    conjuncts: list[str] = []
+    depth = start = 0
+    end = len(jql)
+    for match in _JQL_STRUCTURE.finditer(masked):
+        token = match.group().lower()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth:
+            continue
+        elif token == "or":
+            return None
+        elif token == "and":
+            conjuncts.append(jql[start : match.start()])
+            start = match.end()
+        else:
+            if not _JQL_ORDERING.fullmatch(masked[match.end() :]):
+                return None
+            end = match.start()
+            break
+    if depth:
+        return None
+    conjuncts.append(jql[start:end])
+    return conjuncts
+
+
+def _jql_confined_to(jql: str, allowed: frozenset[str]) -> bool:
+    """True when every result of ``jql`` must belong to one of the ``allowed`` projects."""
+    for conjunct in _jql_conjuncts(jql) or []:
+        match = _JQL_PROJECT_CLAUSE.fullmatch(conjunct)
+        if match is None:
+            continue
+        keys = {key.strip().strip("\"'").upper() for key in (match.group(1) or match.group(2)).split(",")}
+        if keys <= allowed:
+            return True
+    return False
+
+
 def _extract_jql_projects(jql: str) -> set[str]:
     """Extract referenced Jira project keys from a JQL filter string."""
     projects: set[str] = set()
@@ -110,7 +167,8 @@ def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> d
 
         local_manager = ToolManager(include_search_tool=False)
         request.local_managers.append(local_manager)
-        jira = JiraToolkit(verify_credentials=False)
+        # The constructor performs synchronous HTTP.
+        jira = await asyncio.to_thread(JiraToolkit, verify_credentials=False)
         jira.set_tool_manager(local_manager)
         return jira
 
@@ -126,6 +184,9 @@ def company_guard_factories() -> dict[str, GuardFactory]:
         del grant, policies, principal
 
         def _check(kwargs: dict[str, Any]) -> None:
+            # fetch_dataset merges `conditions` over `sql`, which would replace the statement checked here.
+            if kwargs.get("conditions"):
+                raise PermissionError("Access denied: 'conditions' is not allowed; put filters in the SQL.")
             sql = kwargs.get("sql")
             if sql is None:
                 return
@@ -151,7 +212,7 @@ def company_guard_factories() -> dict[str, GuardFactory]:
                     f"Access denied: negated Jira project filters are not allowed (allowed projects: {allowed_label})."
                 )
             referenced = _extract_jql_projects(jql)
-            if not referenced or not referenced <= allowed:
+            if not referenced or not referenced <= allowed or not _jql_confined_to(jql, allowed):
                 raise PermissionError(
                     f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
                 )

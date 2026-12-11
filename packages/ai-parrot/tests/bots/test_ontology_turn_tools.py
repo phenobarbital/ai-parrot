@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 import pytest
 
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.base import BaseBot
 from parrot.bots.mixins.ontology_tools import OntologyTurnState, OntologyTurnToolsMixin
 from parrot.clients.base import AbstractClient
@@ -19,6 +20,7 @@ from parrot.tools.ambient_context import (
     AMBIENT_PERMISSION_CONTEXT,
     ambient_permission_context,
     bind_ambient_permission_context,
+    scoped_permission_context,
 )
 
 _CALL_OPTIONS = {
@@ -54,6 +56,7 @@ class _RecordingClient(AbstractClient):
 
     client_type = "stub"
     supported_models = ["stub"]
+    supports_enforced_request_tools = True
 
     def __init__(self) -> None:
         super().__init__(model="stub")
@@ -223,6 +226,38 @@ async def test_turn_scope_releases_when_closed_from_another_task() -> None:
     await asyncio.create_task(generator.aclose())
 
     assert manager.finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_turn_tools_refused_by_client_without_request_scoped_tools() -> None:
+    """A client that would register tools in the shared manager never receives ontology tools."""
+    bot, client = _bot(bot_type=_BundleHookBot)
+    client.supports_enforced_request_tools = False
+    bundle, manager = _bundle(object())
+    bot.bundles = {"question": bundle}
+
+    with pytest.raises(Exception, match="enforced request tools"):
+        await bot.invoke("question", **_CALL_OPTIONS)
+
+    assert client.calls == []
+    assert manager.finished.is_set()
+
+
+@pytest.mark.asyncio
+@scoped_permission_context
+async def test_conversation_runs_as_the_passed_permission_context() -> None:
+    """conversation() binds its permission_context over whatever identity is ambient."""
+    bot, client = _bot()
+    ambient, caller = (
+        PermissionContext(session=UserSession(user_id=user_id, tenant_id="tenant", roles=frozenset()), channel="test")
+        for user_id in ("ambient-user", "caller")
+    )
+    bind_ambient_permission_context(ambient)
+
+    await bot.conversation("question", permission_context=caller, **_CALL_OPTIONS)
+
+    assert client.calls[0]["ambient"] is caller
+    assert ambient_permission_context() is ambient
 
 
 @pytest.mark.asyncio
