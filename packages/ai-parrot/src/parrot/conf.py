@@ -212,6 +212,10 @@ if isinstance(MCP_SERVER_DIR, str):
 if not MCP_SERVER_DIR.exists():
     MCP_SERVER_DIR.mkdir(parents=True, exist_ok=True)
 
+# Prompt caching default (FEAT-181). Bots that do not pass ``prompt_caching`` use this value;
+# set PROMPT_CACHING_ENABLED=false to turn provider-side prompt caching off process-wide.
+PROMPT_CACHING_ENABLED = config.getboolean("PROMPT_CACHING_ENABLED", fallback=True)
+
 # Agent Context Directory (FEAT-181: per-agent context files for prompt caching)
 # Each agent can have a Markdown context file at <AGENT_CONTEXT_DIR>/<agent_id>.md.
 # AgentContextLoader reads and mtime-caches these files for injection into the
