@@ -106,7 +106,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -117,8 +117,9 @@
       "parallelism_notes": "TASK-6345: make_serve_guard calls agent_access_allowed and AgentRegistry.has_agent_policy; TASK-6347: build_bot_endpoint passes serve_guard= and imports ServeGuard from roost/endpoint.py",
       "assigned_to": null,
       "started_at": "2026-12-11T16:04:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6348-roost-bot-hosting.md"
+      "completed_at": "2026-12-11T16:17:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6348-roost-bot-hosting.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6349",
