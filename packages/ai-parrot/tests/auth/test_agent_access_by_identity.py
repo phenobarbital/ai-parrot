@@ -38,9 +38,7 @@ def ctx() -> PermissionContext:
 def _file_evaluator(tmp_path: Path, policies: str) -> PolicyEvaluator:
     """A real PolicyEvaluator loaded only from a YAML policy file (no registry declaration)."""
     policy_file = tmp_path / "policies.yaml"
-    policy_file.write_text(
-        'version: "1.0"\ndefaults:\n  effect: deny\npolicies:\n' + policies
-    )
+    policy_file.write_text('version: "1.0"\ndefaults:\n  effect: deny\npolicies:\n' + policies)
     evaluator = PolicyEvaluator()
     evaluator.load_from_file(policy_file)
     return evaluator
