@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1015",
+  "feature_slug": "amazon-bedrock-fixes",
+  "started_at": "2026-12-11T19:30:12Z",
+  "updated_at": "2026-12-11T19:40:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": null,
+    "raw_path": "sdd/state/FEAT-1015/source.md",
+    "fetched_at": "2026-12-11T19:30:12Z",
+    "summary_oneline": "Amazon Bedrock fixes (Converse + Mantle): tool-loop round limit, botocore 1.41.5 key auth, promptCaching rejected by Nova, live E2E"
+  },
+  "mode": "auto",
+  "detected_mode": null,
+  "wiki_available": true,
+  "phase": "plan_approved",
+  "phases": {
+    "source": {"status": "completed", "started_at": "2026-12-11T19:30:12Z", "completed_at": "2026-12-11T19:30:12Z", "duration_seconds": 0},
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-11T19:30:12Z",
+      "completed_at": "2026-12-11T19:40:00Z",
+      "queries_total": 35,
+      "approved_by_user": false,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-1015/research_plan.json"
+    },
+    "research": {"status": "running", "started_at": "2026-12-11T19:40:00Z"}
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {"files_read": 0, "grep_calls": 0, "git_calls": 0, "wall_seconds": 0},
+  "errors": [],
+  "resume_hint": {"next_phase": "research", "next_action": "dispatch the codebase / git / wiki lanes (§4.0)"}
+}

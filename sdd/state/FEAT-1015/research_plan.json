@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "investigation",
+  "rationale": "Source lists three concrete runtime defects ('falla', 'rechaza', 'bucle') in the Bedrock clients plus one requested deliverable (live E2E test). Named entities: BedrockConverse, Mantle, Nova, GoogleGenAIClient.max_iterations, _StaticBedrockTokenProvider.load_token, signing_name, botocore 1.41.5, additionalModelRequestFields.promptCaching, pageindex_read_segments.",
+  "queries": [
+    {"id": "Q001", "intent": "Orient: locate the Bedrock Converse client and its tool loop.", "type": "wiki_query", "priority": 0, "params": {"question": "Bedrock Converse client tool loop"}},
+    {"id": "Q002", "intent": "Read the Bedrock Mantle wiki page: which base class, which API, how tools loop.", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:wiki/clients/bedrock-mantle.md"}},
+    {"id": "Q003", "intent": "API outline of BedrockMantleClient (base class decides which tool loop Mantle inherits).", "type": "wiki_page", "priority": 0, "params": {"page_id": "sym:packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py#BedrockMantleClient"}},
+    {"id": "Q004", "intent": "FEAT-1013 spec (google-tool-loop-guards): what it already delivers to Bedrock via AbstractClient and what it explicitly defers (round limit, forced final turn).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/specs/google-tool-loop-guards.spec.md"}},
+    {"id": "Q005", "intent": "Locate the Nova Converse client and the Nova model catalog (Nova, Nova 2, Nova Lite ids).", "type": "wiki_query", "priority": 0, "params": {"question": "NovaClient Bedrock Converse Nova model ids"}},
+    {"id": "Q006", "intent": "Find the benchmark that produced the q03 observation (pageindex_read_segments loop, 240 s cut).", "type": "wiki_query", "priority": 0, "params": {"question": "pageindex benchmark q03 promo Nova read_segments"}},
+    {"id": "Q007", "intent": "Find existing wiki docs on Bedrock prompt caching / cachePoint and API-key auth.", "type": "wiki_query", "priority": 0, "params": {"question": "Bedrock prompt cache cachePoint API key bearer token"}},
+
+    {"id": "Q010", "intent": "Read _StaticBedrockTokenProvider and _build_client: the load_token signature and how the provider is registered.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "lines": "195-220,390-460"}},
+    {"id": "Q011", "intent": "Read the tool loop of BedrockConverseBase.ask(): loop condition, any round limit, how tool errors are returned, the FEAT-550 tools-disabled final attempt.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "lines": "1250-1725"}},
+    {"id": "Q012", "intent": "Read the tool loop of BedrockConverseBase.ask_stream(): the 25-round safety cap and what happens when it is reached.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "lines": "1728-2087"}},
+    {"id": "Q013", "intent": "Read prompt-cache code: supports_prompt_cache, _sdk_accepts_cache_point, _apply_cache_hints.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "lines": "130-154,891-1032"}},
+    {"id": "Q014", "intent": "Find every place that writes promptCaching / additionalModelRequestFields (source, tests, benchmarks, examples).", "type": "grep", "priority": 1, "params": {"pattern": "promptCaching|additionalModelRequestFields", "path": ".", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q015", "intent": "How GoogleGenAIClient implements max_iterations and forced synthesis (the behaviour to mirror).", "type": "grep", "priority": 1, "params": {"pattern": "max_iterations", "path": "packages/ai-parrot-client-google/src/parrot/clients/google/client.py", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q016", "intent": "List the amazon client package (nova/, mantle, models) to find the Nova client and its overrides.", "type": "tree", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon", "max_depth": 3}},
+    {"id": "Q017", "intent": "Read the Mantle client: base class, auth, tool-loop inheritance.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py", "lines": null}},
+    {"id": "Q018", "intent": "Find the tool loop in OpenAIBaseClient (what Mantle inherits): loop condition and round cap.", "type": "grep", "priority": 2, "params": {"pattern": "while .*tool_calls|max_tool_rounds|MAX_TOOL|safety|_finalize_budgeted", "path": "packages/ai-parrot/src/parrot/clients/openai_base.py", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q019", "intent": "Round caps and loop conditions across the Bedrock client (resume() included).", "type": "grep", "priority": 2, "params": {"pattern": "while True|max_tool_rounds|_MAX_|round_number|safety", "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "case_sensitive": true, "max_results": 60}},
+    {"id": "Q020", "intent": "AbstractClient._execute_tool and __init_subclass__ (budget_entry adapter): the single wiring point FEAT-1013 uses.", "type": "grep", "priority": 2, "params": {"pattern": "def _execute_tool|__init_subclass__|budget_entry|tool_loop_guard", "path": "packages/ai-parrot/src/parrot/clients", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q021", "intent": "pageindex_read_segments: what it returns for an unknown doc_id (error text the model sees).", "type": "grep", "priority": 2, "params": {"pattern": "read_segments", "path": "packages", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q022", "intent": "Existing Bedrock tests: unit, integration, live markers.", "type": "glob", "priority": 2, "params": {"pattern": "packages/**/tests/**/test_*bedrock*.py"}},
+    {"id": "Q023", "intent": "Read the existing bearer-token test and the cachePoint test that mentions promptCaching.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/tests/clients/test_bedrock_credentials.py", "lines": "130-175"}},
+    {"id": "Q024", "intent": "Read the cachePoint test around the 'models reject an extra promptCaching field' comment.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/tests/clients/test_bedrock_advanced.py", "lines": "70-130"}},
+    {"id": "Q025", "intent": "Declared boto pins: aioboto3 / aiobotocore / botocore / boto3 in every pyproject.", "type": "grep", "priority": 2, "params": {"pattern": "boto", "path": "packages/*/pyproject.toml pyproject.toml", "case_sensitive": false, "max_results": 40}},
+    {"id": "Q026", "intent": "Source report of the observations: find 'q03' / 'load_token' / 'signing_name' in benchmarks and artifacts.", "type": "grep", "priority": 2, "params": {"pattern": "signing_name|canje|pageindex_read_segments", "path": "benchmarks artifacts sdd/proposals docs wiki", "case_sensitive": false, "max_results": 30}},
+    {"id": "Q027", "intent": "Live-test conventions: how existing live tests are marked, skipped and keyed (AWS_NOVA_API_KEY, markers).", "type": "grep", "priority": 3, "params": {"pattern": "AWS_NOVA_API_KEY|AWS_BEARER_TOKEN_BEDROCK|pytest.mark.live|mark.integration", "path": "packages", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q028", "intent": "Read the existing Bedrock integration test class to reuse as the live E2E template.", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot/tests/clients/test_bedrock_integration.py", "lines": null}},
+    {"id": "Q029", "intent": "Read the Nova client (overrides of BedrockConverseBase, prompt-cache gating, model defaults).", "type": "read", "priority": 3, "params": {"path": "<nova converse client path from Q016>", "lines": null}},
+    {"id": "Q030", "intent": "Nova model ids in the Bedrock model catalog (Nova Pro/Premier, Nova 2, Nova Lite) and their cache capability flags.", "type": "grep", "priority": 3, "params": {"pattern": "nova", "path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon", "case_sensitive": false, "max_results": 60}},
+
+    {"id": "Q040", "intent": "Recent history of the Bedrock client: who changed the tool loop, auth and cache code and when.", "type": "git_log", "priority": 1, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py", "since": "60.days.ago", "max_results": 30}},
+    {"id": "Q041", "intent": "Was promptCaching ever written by the client, and when was it removed (pickaxe)?", "type": "git_log", "priority": 1, "params": {"pickaxe": "promptCaching", "path": "packages", "since": null, "max_results": 15, "refs": "--all"}},
+    {"id": "Q042", "intent": "History of load_token / _StaticBedrockTokenProvider (pickaxe) — is a signing_name fix on any branch?", "type": "git_log", "priority": 1, "params": {"pickaxe": "signing_name", "path": "packages", "since": null, "max_results": 15, "refs": "--all"}},
+    {"id": "Q043", "intent": "State of FEAT-1013 (tool loop guards): is any of it merged, on a branch, or only planned?", "type": "git_log", "priority": 2, "params": {"grep": "FEAT-1013|google-tool-loop-guards|tool_loop_guard", "since": "30.days.ago", "max_results": 20, "refs": "--all"}},
+    {"id": "Q044", "intent": "History of boto pins in the amazon client pyproject and uv.lock (which botocore the lock resolves).", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot-client-amazon/pyproject.toml", "since": "120.days.ago", "max_results": 15}},
+    {"id": "Q045", "intent": "History of the Mantle client.", "type": "git_log", "priority": 3, "params": {"path": "packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py", "since": "120.days.ago", "max_results": 15}},
+    {"id": "Q046", "intent": "History of the 25-round cap in ask_stream (pickaxe on the cap constant found by Q019).", "type": "git_log", "priority": 3, "params": {"pickaxe": "<cap symbol from Q019>", "path": "packages/ai-parrot-client-amazon", "since": null, "max_results": 10}}
+  ],
+  "expected_findings": [
+    "Loop conditions and round caps of BedrockConverseBase.ask / ask_stream / resume and of the loop Mantle inherits",
+    "What FEAT-1013 already gives Bedrock and what it defers",
+    "load_token signature vs the botocore 1.41.5 call site",
+    "Whether promptCaching is still written anywhere on dev",
+    "Nova model ids and cache capability gating",
+    "Existing live/integration test conventions to reuse",
+    "Origin of the q03 observation"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": ["Bedrock", "Mantle", "Converse", "Nova", "Nova 2", "Nova Lite", "GoogleGenAIClient", "max_iterations", "_StaticBedrockTokenProvider.load_token", "signing_name", "botocore 1.41.5", "additionalModelRequestFields.promptCaching", "pageindex_read_segments"],
+      "verbs": ["falla", "rechaza", "entró en un bucle", "implementar"],
+      "polarity": "negative"
+    },
+    "estimated_budget_use": {"wiki_queries": 7, "files_read": 9, "grep_calls": 12, "git_calls": 7}
+  }
+}
