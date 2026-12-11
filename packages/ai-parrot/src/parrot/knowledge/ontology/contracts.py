@@ -171,6 +171,31 @@ class OntologyTraversalStore(ABC):
         """Execute a dialect-bound dynamic query."""
 
 
+class ExternalEndpointEdgeStore(ABC):
+    """Opt-in writer capability for edges whose external endpoints a federation verified (FEAT-1008).
+
+    Not part of GraphDocumentStore or OntologyTraversalStore: existing backends need not implement it
+    for local-edge writes.
+    """
+
+    @abstractmethod
+    async def create_edges_with_external_endpoints(
+        self,
+        ctx: TenantContext,
+        edge_collection: str,
+        edges: list[dict[str, Any]],
+        *,
+        external_endpoint_ids: frozenset[str],
+    ) -> int:
+        """Atomically create edges, accepting the explicitly verified external endpoints.
+
+        The caller has resolved these ids through the federation. Every endpoint not in this set must
+        pass the backend's ordinary local-existence check. No placeholder vertices are inserted.
+        Collection, shape, duplicate and rollback rules remain those of create_edges. This is a
+        trusted writer capability, not a YAML bypass.
+        """
+
+
 _ONTOLOGY_BACKENDS: dict[str, Callable[..., GraphDocumentStore]] = {}
 
 
