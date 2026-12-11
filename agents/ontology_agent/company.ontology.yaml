@@ -1,6 +1,20 @@
 name: company-demo
 version: "1.0"
 description: Cuatro capítulos con conocimiento y políticas ejecutables de solo lectura.
+# Planos de grafo (FEAT-1008). La raíz de cada plano SQLite la inyecta CompanyOntologyAgent desde
+# COMPANY_ONTOLOGY_ROOT: ``shared`` (<root>/shared) guarda la semilla de solo lectura y ``tenant``
+# (<root>/tenants) es la capa escribible del tenant, que tapa a la compartida documento a documento.
+planes:
+  shared:
+    kind: graph
+    owner: platform
+    tenant: shared
+    precedence: 0
+  tenant:
+    kind: graph
+    owner: demo-company
+    precedence: 10
+    writable: true
 entities:
   Chapter:
     collection: chapters
