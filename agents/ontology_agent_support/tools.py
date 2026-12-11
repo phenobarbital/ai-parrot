@@ -50,13 +50,14 @@ _JQL_PROJECT_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 _JQL_STRUCTURE = re.compile(r"\(|\)|\b(?:and|or|order\s+by)\b", re.IGNORECASE)
-_JQL_ORDERING = re.compile(r"[\w\s,.\[\]]*")
+_JQL_ORDERING = re.compile(r"[\w\s,.\[\]~]*")
 
 
 def _jql_conjuncts(jql: str) -> list[str] | None:
     """Split ``jql`` into its top-level AND clauses; None when it is not a plain conjunction."""
-    # Mask string literals with same-length filler so their content is never read as syntax.
-    masked = _JQL_QUOTED.sub(lambda match: "_" * len(match.group()), jql)
+    # Mask string literals so their content is never read as syntax. Same length keeps offsets valid, and
+    # non-word filler keeps the token boundary a quote creates (`"x"or` holds a real OR).
+    masked = _JQL_QUOTED.sub(lambda match: f" {'~' * (len(match.group()) - 2)} ", jql)
     if any(character in masked for character in "\"'\\|"):
         return None
     conjuncts: list[str] = []
@@ -98,6 +99,14 @@ def _jql_confined_to(jql: str, allowed: frozenset[str]) -> bool:
         if keys <= allowed:
             return True
     return False
+
+
+def _scope_jql(jql: str, allowed: frozenset[str]) -> str:
+    """Wrap a validated conjunction under the allowed projects, so a missed operator cannot widen it."""
+    # Slicing by the joined length separates the filter from a trailing ORDER BY.
+    end = len("and".join(_jql_conjuncts(jql) or []))
+    projects = ", ".join(f'"{key}"' for key in sorted(allowed))
+    return f"project in ({projects}) AND ({jql[:end].strip()}) {jql[end:].strip()}".strip()
 
 
 def _extract_jql_projects(jql: str) -> set[str]:
@@ -216,6 +225,7 @@ def company_guard_factories() -> dict[str, GuardFactory]:
                 raise PermissionError(
                     f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
                 )
+            kwargs["jql"] = _scope_jql(jql, allowed)
 
         return _check
 

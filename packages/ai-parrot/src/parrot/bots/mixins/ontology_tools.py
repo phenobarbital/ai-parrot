@@ -143,6 +143,17 @@ class OntologyTurnToolsMixin:
                 f"{type(client).__name__} does not support them. Use a Google client."
             )
 
+    def _fallback_client(self) -> Any:
+        """Withhold a failover client that cannot keep this turn's tools request-scoped."""
+        secondary = super()._fallback_client()
+        state = self._current_turn_state()
+        if secondary is None or state is None or state.bundle is None or not state.bundle.tools:
+            return secondary
+        if getattr(secondary, "supports_enforced_request_tools", False):
+            return secondary
+        logger.warning("Failover to %s skipped: it cannot keep ontology tools request-scoped", type(secondary).__name__)
+        return None
+
     async def execute_llm_call(self, client: Any, method: str = "ask", **llm_kwargs: Any) -> Any:
         """Inside a turn, pass exactly the bundle tools and bind the ambient marker on the client."""
         state = self._current_turn_state()

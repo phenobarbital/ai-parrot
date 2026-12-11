@@ -244,6 +244,23 @@ async def test_turn_tools_refused_by_client_without_request_scoped_tools() -> No
 
 
 @pytest.mark.asyncio
+async def test_failover_withheld_from_client_without_request_scoped_tools() -> None:
+    """A turn holding tools never fails over to a client that would register them globally."""
+    bot, _ = _bot()
+    unsafe, safe = _RecordingClient(), _RecordingClient()
+    unsafe.supports_enforced_request_tools = False
+    bundle, _manager = _bundle(object())
+
+    bot._secondary_client = unsafe
+    assert bot._fallback_client() is unsafe
+    async with bot._ontology_turn_scope():
+        await bot._set_turn_bundle(bundle)
+        assert bot._fallback_client() is None
+        bot._secondary_client = safe
+        assert bot._fallback_client() is safe
+
+
+@pytest.mark.asyncio
 @scoped_permission_context
 async def test_conversation_runs_as_the_passed_permission_context() -> None:
     """conversation() binds its permission_context over whatever identity is ambient."""

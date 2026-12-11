@@ -1179,12 +1179,22 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         "(project = NAV) OR (status = Open)",
         "status = Open) OR (assignee is not EMPTY AND project = NAV",
         'project = NAV AND summary ~ "x" ) OR ( key = SECRET-1',
+        # An operator glued to a quoted string is still an operator.
+        'project = NAV AND summary ~ "x"or project is not EMPTY',
+        'project = NAV AND summary ~ "x"or assignee is not EMPTY',
+        "project = NAV AND summary ~ 'x'or key = SECRET-1",
+        'project = NAV AND summary ~ x OR"summary" is not EMPTY',
     ):
         with pytest.raises(PermissionError, match="authorized projects"):
             jql_projects({"jql": widened_jql})
 
     # Alternatives nested under a top-level project restriction stay allowed.
-    jql_projects({"jql": 'project = NAV AND (status = Open OR summary ~ "a or b") ORDER BY created'})
+    request = {"jql": 'project = NAV AND (status = Open OR summary ~ "a or b") ORDER BY created'}
+    jql_projects(request)
+    # What reaches Jira is additionally wrapped under the authorized projects.
+    assert request["jql"] == (
+        'project in ("DEMO", "NAV") AND (project = NAV AND (status = Open OR summary ~ "a or b")) ORDER BY created'
+    )
 
     # `conditions` would replace the checked statement inside fetch_dataset.
     with pytest.raises(PermissionError, match="conditions"):
