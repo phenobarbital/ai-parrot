@@ -10,8 +10,8 @@ than pasting it blindly. Commands that need `sudo` or fetch something over the
 network additionally state their blast radius and, where one exists, a
 non-piped alternative you can inspect before running.
 
-<!-- verify: python-range=>=3.11.4,<3.14 -->
-> **Supported Python**: AI-Parrot requires Python 3.11 (3.11.4 or later), 3.12
+<!-- verify: python-range=>=3.11.5,<3.14 -->
+> **Supported Python**: AI-Parrot requires Python 3.11 (3.11.5 or later), 3.12
 > or 3.13. Python 3.14 is not yet supported — the package will refuse to
 > install on it.
 
@@ -530,7 +530,7 @@ Confirm each of these before moving on:
 | `ValueError: Unsupported LLM: '<provider>'` | That provider's satellite isn't installed | `pip install "ai-parrot[<provider>]"` (step 3) |
 | Agent construction or a call raises an auth/401 error | API key not set, or CLI not logged in | Re-check the environment variable, or run `claude auth` / the Codex login flow |
 | A CLI-backed provider "works" during detection but the call itself fails | `detect_coding_agent_llm()` only checks the binary is on `PATH`, not that you're logged in | Check the CLI's own auth status directly |
-| `pip install ai-parrot` fails outright | Unsupported Python version | Confirm `python --version` is 3.11.4 or later, 3.12, or 3.13 |
+| `pip install ai-parrot` fails outright | Unsupported Python version | Confirm `python --version` is 3.11.5 or later, 3.12, or 3.13 |
 
 ---
 

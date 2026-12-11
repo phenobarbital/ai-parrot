@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-parrot-loaders"
 dynamic = ["version"]
-requires-python = ">=3.11.4,<3.14"
+requires-python = ">=3.11.5,<3.14"
 description = "Document loaders for AI-Parrot RAG pipelines"
 readme = "README.md"
 authors = [
@@ -95,13 +95,12 @@ scraping = [
 ]
 
 # Core ML dependencies required by audio/whisperx
-# NOTE: torch/torchaudio/torchvision are capped to match whisperx 3.8.7rc1 pins
-# (torch~=2.8.0, torchaudio~=2.8.0, torchvision~=0.23.0). Bumping requires
-# a newer whisperx release.
+# Security floor: torch 2.10 fixes unsafe checkpoint loading. The workspace
+# overrides WhisperX's older pins and aligns its binary companions.
 ml = [
-    "torch>=2.8.0,<2.9",
-    "torchaudio>=2.8.0,<2.9",
-    "torchvision>=0.23.0,<0.24",
+    "torch>=2.10.0,<2.11",
+    "torchaudio>=2.10.0,<2.11",
+    "torchvision>=0.25.0,<0.26",
     # 2.6.5: fixes CWE-502 insecure checkpoint deserialization (load_from_checkpoint
     # called torch.load without weights_only=True). Affected: <=2.6.0.
     "pytorch-lightning==2.6.5",
@@ -115,8 +114,8 @@ ml = [
 # whisperx is on 3.8.7rc1: 3.8.5/3.8.6 pin huggingface-hub<1.0. Move whisperx to
 # 3.8.7 final once it ships.
 ml-heavy = [
-    "torch>=2.8.0,<2.9",
-    "torchaudio>=2.8.0,<2.9",
+    "torch>=2.10.0,<2.11",
+    "torchaudio>=2.10.0,<2.11",
     "numpy>=2.2.2,<3",
     "accelerate>=1.1.0",
     "bitsandbytes==0.49.2",

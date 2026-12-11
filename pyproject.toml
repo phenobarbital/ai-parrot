@@ -8,7 +8,7 @@
 [project]
 name = "ai-parrot-workspace"
 version = "0.0.0"
-requires-python = ">=3.11.4,<3.14"
+requires-python = ">=3.11.5,<3.14"
 description = "AI-Parrot monorepo workspace"
 dependencies = [
     "ai-parrot",
@@ -121,7 +121,14 @@ override-dependencies = [
     "av>=13.0.0,<14.0.0",
     "watchdog>=6.0.0",
     "selenium==4.36.0",
-    "ortools==9.14.6206",
+    # 9.15 accepts the patched Protobuf 6.33 runtime (9.14 caps it below 6.32).
+    "ortools==9.15.6755",
+    # WhisperX 3.8.7rc1 pins vulnerable torch 2.8 and its binary companions.
+    # Keep one compatible 2.10 family until upstream relaxes those pins.
+    "torch>=2.10.0,<2.11",
+    "torchaudio>=2.10.0,<2.11",
+    "torchvision>=0.25.0,<0.26",
+    "torchcodec>=0.10.0,<0.11",
     "blinker==1.7.0",
     "folium==0.20.0",
     "emoji==1.7.0",
@@ -193,6 +200,8 @@ override-dependencies = [
     # 2 high + 2 medium (Dependabot #175-#178). Same 4.x line; asyncdb's
     # usage (AsyncIOMotorClient via motor 3.7) is unaffected.
     "pymongo>=4.18.2",
+    # querysource pins reportlab 4.1.0; patched svglib requires >=4.4.3.
+    "reportlab>=4.4.3,<5",
 ]
 constraint-dependencies = [
     # Navigator stack floors for every resolution path (incl. transitive pulls
@@ -202,11 +211,16 @@ constraint-dependencies = [
     "asyncdb>=2.16.2",
     "navigator-auth>=0.28.8",
     "navigator-session>=1.0.1",
-    # Keep the shared runtime on the Protobuf 6.31 line. This is required by
-    # the pinned ortools/flowtask path and is supported by the Google SDKs.
-    # LiveKit 1.1.18 still ships stubs generated with Protobuf 5.29.3; remove
-    # this constraint only when LiveKit publishes regenerated compatible stubs.
-    "protobuf>=6.31.1,<6.32",
+    # Security floors: prevent future resolutions from restoring vulnerable
+    # transitive versions. OR-Tools 9.15 supports patched Protobuf 6.33.
+    "protobuf>=6.33.5,<6.34",
+    "filelock>=4.3.0",
+    "lxml-html-clean>=0.4.7",
+    "soupsieve>=4.0.0",
+    "semver>=3.1.3",
+    "svglib>=2.3.1",
+    # xformers 0.0.34 is compiled against torch 2.10.0.
+    "xformers>=0.0.34,<0.0.35",
     # Narrow the otel instrumentation search space. openlit pulls 15+ otel
     # instrumentation sub-packages, each with 59 versions and an exact
     # semantic-conventions pin. Without this, the resolver backtracks hundreds

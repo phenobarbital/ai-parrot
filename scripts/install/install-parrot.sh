@@ -33,7 +33,7 @@
 #   -h, --help               Show this help and exit
 #
 # Contract: idempotent (reuses an existing venv, never deletes one); refuses
-# a Python outside >=3.11.4,<3.14 before installing anything; every sudo or
+# a Python outside >=3.11.5,<3.14 before installing anything; every sudo or
 # network-fetching command is echoed with its purpose before it runs.
 set -euo pipefail
 
@@ -452,21 +452,21 @@ if [ -n "$WITH_COMPONENTS" ] || [ -n "$PARROT_VERSION" ]; then
   exit 1
 fi
 
-# Python guard — refuse anything outside >=3.11.4,<3.14 (AC10; the floor matches
+# Python guard — refuse anything outside >=3.11.5,<3.14 (AC10; the floor matches
 # requires-python). Runs BEFORE any other step (including --dry-run) so an
 # unsupported interpreter is caught immediately, the same way it would fail
-# during a real install. The patch level matters: 3.11.0-3.11.3 are refused.
+# during a real install. The patch level matters: 3.11.0-3.11.4 are refused.
 if ! PYVER="$("$PYTHON" -c 'import sys;print("%d.%d.%d"%sys.version_info[:3])' 2>/dev/null)"; then
   echo "unsupported Python: could not execute '$PYTHON'" >&2
   exit 1
 fi
 PY_SUPPORTED=0
 case "$PYVER" in
-  3.11.[0-3]) ;;
+  3.11.[0-4]) ;;
   3.11.*|3.12.*|3.13.*) PY_SUPPORTED=1 ;;
 esac
 if [ "$PY_SUPPORTED" -ne 1 ]; then
-  echo "unsupported Python $PYVER; AI-Parrot needs >=3.11.4,<3.14" >&2
+  echo "unsupported Python $PYVER; AI-Parrot needs >=3.11.5,<3.14" >&2
   exit 1
 fi
 
