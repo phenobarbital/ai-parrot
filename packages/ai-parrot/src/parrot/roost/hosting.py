@@ -35,6 +35,8 @@ current_roost_hops: ContextVar[int] = ContextVar("current_roost_hops", default=0
 def make_serve_guard(agent_name: str, registry: "AgentRegistry") -> ServeGuard:
     """Refuse a wake when the message carries no identity or ``agent_name``'s policy denies it.
 
+    A declared policy source that never loaded (``registry.agent_policy_ready`` is
+    ``False``) refuses before the PDP guard runs, even when the evaluator would allow.
     The refusal detail is the fixed string ``"not available"`` for every denial — it never
     names the agent or the reason, so a caller cannot probe for the agent's existence
     (spec §2 "Sin fuga de existencia").
@@ -50,6 +52,9 @@ def make_serve_guard(agent_name: str, registry: "AgentRegistry") -> ServeGuard:
     def guard(msg: RoostMessage) -> Optional[str]:
         authority = squawk_bridge.resolve_authority(msg)
         if not isinstance(authority, PermissionContext):
+            return _NOT_AVAILABLE
+        if not registry.agent_policy_ready(agent_name):
+            # A declared policy source never loaded: refuse even when the PDP would allow.
             return _NOT_AVAILABLE
         if not agent_access_allowed(
             registry.evaluator,

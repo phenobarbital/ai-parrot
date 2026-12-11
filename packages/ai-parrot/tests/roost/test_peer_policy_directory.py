@@ -56,6 +56,54 @@ def test_has_agent_policy_recorded_on_registration(tmp_path: Path) -> None:
     assert registry.has_agent_policy("another-agent") is False
 
 
+def test_agent_policy_ready_declaration_lifecycle(tmp_path: Path) -> None:
+    """Declarations restrict before setup; only their own source's success restores readiness."""
+    registry = _registry(tmp_path)
+    # No declarations: ready and public.
+    assert registry.agent_policy_ready("workday-agent") is True
+
+    # Pre-setup declaration (no evaluator): recorded unready, not loaded.
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 0
+    assert registry.agent_policy_ready("workday-agent") is False
+    assert registry.has_agent_policy("workday-agent") is False
+
+    # A successful retry of the failed source restores readiness.
+    registry._evaluator = PolicyEvaluator()
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+    assert registry.agent_policy_ready("workday-agent") is True
+
+    # Empty declarations never mark a source unready.
+    assert registry.register_db_bot_policies("hr-public", None) == 0
+    registry._collect_and_register_policies("hr-public", _DummyBot, None)
+    assert registry.agent_policy_ready("hr-public") is True
+
+
+def test_unready_declaration_denies_despite_allow(tmp_path: Path) -> None:
+    """A permissive evaluator default or another source's load cannot override unready state."""
+    registry = _registry(tmp_path)
+    evaluator = PolicyEvaluator()
+    evaluator._default_effect = "allow"  # permissive default: check_access would allow
+    registry._evaluator = evaluator
+
+    # Conversion failure: every declared rule is skipped, nothing loads.
+    class _BadRuleBot(_DummyBot):
+        policy_rules = ["not-a-rule"]
+
+    registry._collect_and_register_policies("workday-agent", _BadRuleBot, None)
+    assert registry.has_agent_policy("workday-agent") is False
+    assert registry.agent_policy_ready("workday-agent") is False
+
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    matches = registry.find_capability("hr", viewer=viewer, enforce_agent_policy=True)
+    assert [match.agent_name for match in matches] == ["hr-public"]
+
+    # Another source's successful load cannot erase the outstanding class/config failure.
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+    assert registry.agent_policy_ready("workday-agent") is False
+    matches = registry.find_capability("hr", viewer=viewer, enforce_agent_policy=True)
+    assert [match.agent_name for match in matches] == ["hr-public"]
+
+
 def test_find_capability_hides_denied_agent(tmp_path: Path) -> None:
     """A denied agent is filtered before rank/limit and never consumes a slot (AC 3)."""
     registry = _registry(tmp_path)
