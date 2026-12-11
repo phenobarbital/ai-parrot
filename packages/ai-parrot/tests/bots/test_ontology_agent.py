@@ -6,6 +6,7 @@ import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -17,10 +18,16 @@ from parrot.bots.ontology import OntologyAgent
 from parrot.clients.base import AbstractClient
 from parrot.knowledge.ontology.guarded_tools import OntologyToolBundle, ToolBuildRequest
 from parrot.knowledge.ontology.principal import Principal
+from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
 from parrot.registry.capabilities.models import RoutingTrace, RoutingType
-from parrot.tools.ambient_context import _ambient, bind_ambient_permission_context
+from parrot.tools.ambient_context import (
+    AMBIENT_PERMISSION_CONTEXT,
+    _ambient,
+    ambient_permission_context,
+    bind_ambient_permission_context,
+)
 from parrot.tools.toolkit import AbstractToolkit
 
 _ONTOLOGY_YAML = """\
@@ -119,6 +126,16 @@ class _RecordingToolkit(AbstractToolkit):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[tuple[str, str]] = []
+        self.closed = False
+
+    async def _close(self) -> None:
+        """Record lifecycle release by the owning request-local manager."""
+        self.closed = True
+        await super()._close()
+
+    async def cleanup(self) -> None:
+        """Record unconditional toolkit cleanup by the owning request-local manager."""
+        self.closed = True
 
     async def lookup(self, name: str) -> str:
         """Look up a scoped record by name."""
@@ -445,3 +462,304 @@ def test_agent_rejects_core_alias_configuration() -> None:
     """Core identity aliases fail explicitly instead of disappearing into ``**kwargs``."""
     with pytest.raises(ValueError, match="does not support principal_aliases"):
         OntologyAgent(tenant_id="tenant-1", principal_aliases={"host-user": "E-1"})
+
+
+async def test_agent_denies_without_principal_or_tenant(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+) -> None:
+    """Missing and cross-tenant identities are denied before principal resolution."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    resolver = AsyncMock(wraps=agent._resolve_principal)
+    agent._resolve_principal = resolver
+    previous = _ambient.get()
+    try:
+        _ambient.set(None)
+        missing = await agent.ontology_process("records", {}, "tenant-1")
+        bind_ambient_permission_context(
+            PermissionContext(
+                session=UserSession(
+                    user_id="user-1",
+                    tenant_id="tenant-2",
+                    roles=frozenset({"reader"}),
+                ),
+                channel="test",
+            )
+        )
+        mismatch = await agent.ontology_process("records", {}, "tenant-1")
+    finally:
+        _ambient.set(previous)
+
+    assert missing.state == "denied"
+    assert missing.denial_reason == "Authenticated identity is required."
+    assert mismatch.state == "denied"
+    assert mismatch.denial_reason == "Tenant identity is missing or mismatched."
+    assert resolver.await_count == 0
+    assert recording_toolkit.constructions == 0
+    await agent.shutdown()
+
+
+async def test_agent_graph_failures_never_retrieve_elsewhere(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every governed failure is terminal, releases tools, and skips graph/PageIndex fallbacks."""
+    del bound_principal
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    graph_query = AsyncMock(return_value="forbidden graph fallback")
+    page_retrieve = AsyncMock(return_value="forbidden page fallback")
+    agent.graph_store = SimpleNamespace(query=graph_query)
+    agent._pageindex_retriever = SimpleNamespace(retrieve=page_retrieve)
+
+    def raise_guard(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise RuntimeError("guard details must stay private")
+
+    async with agent._ontology_turn_scope() as state:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(agent, "_resolve_principal", AsyncMock(side_effect=RuntimeError("resolver secret")))
+            assert await agent._run_graph_pageindex("records", [])
+            assert state.bundle is None
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                agent,
+                "_load_operation_skills",
+                AsyncMock(side_effect=RuntimeError("skill secret")),
+            )
+            assert await agent._run_graph_pageindex("records", [])
+            assert state.bundle is None
+
+        with monkeypatch.context() as scoped:
+            assert agent._tool_builder is not None
+            scoped.setattr(agent._tool_builder, "_guards_for", raise_guard)
+            assert await agent._run_graph_pageindex("records", [])
+            assert state.bundle is None
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                agent,
+                "_format_envelope_context",
+                lambda envelope: (_ for _ in ()).throw(RuntimeError("render secret")),
+            )
+            assert await agent._run_graph_pageindex("records", [])
+            assert state.bundle is None
+
+        terminal_envelopes: list[Any] = [
+            ContextEnvelope(state="ok", context=EnrichedContext(source="ontology")),
+            ContextEnvelope(state="disabled"),
+            ContextEnvelope(state="not_configured"),
+            object(),
+        ]
+        for envelope in terminal_envelopes:
+            with monkeypatch.context() as scoped:
+                scoped.setattr(agent, "ontology_process", AsyncMock(return_value=envelope))
+                assert await agent._run_graph_pageindex("records", [])
+                assert state.bundle is None
+
+    assert graph_query.await_count == 0
+    assert page_retrieve.await_count == 0
+    assert recording_toolkit.instances
+    assert all(toolkit.closed for toolkit in recording_toolkit.instances)
+    await agent.shutdown()
+
+
+async def test_agent_no_tools_outside_turn(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+) -> None:
+    """Direct context construction reports grants without materializing a toolkit."""
+    del bound_principal
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+
+    envelope = await agent.ontology_process("records", {}, "tenant-1")
+
+    assert envelope.state == "ok"
+    assert envelope.context is not None
+    assert envelope.context.metadata["authorized_tools"] == [
+        "RecordingToolkit.lookup",
+        "RecordingToolkit.self_service",
+    ]
+    assert recording_toolkit.constructions == 0
+    await agent.shutdown()
+
+
+async def test_agent_invoke_routes_and_grants_tools(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+) -> None:
+    """Invoke routes governed context, exposes only bundle tools, and releases their owner."""
+    agent, client = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+
+    response = await agent.invoke(
+        "read my records",
+        permission_context=bound_principal,
+        user_id="user-1",
+        session_id="session-1",
+        use_conversation_history=False,
+    )
+
+    assert response.output == "ok"
+    assert len(client.ask_calls) == 1
+    call = client.ask_calls[0]
+    assert "[Source: ontology]" in call["system_prompt"]
+    assert "RecordingToolkit.lookup" in call["system_prompt"]
+    assert sorted(tool.name for tool in call["tools"]) == ["lookup", "self_service"]
+    assert call["use_tools"] is True
+    assert len(recording_toolkit.instances) == 1
+    assert recording_toolkit.instances[0].closed is True
+    assert agent._current_turn_state() is None
+    await agent.shutdown()
+
+
+async def test_agent_invoke_without_identity_denied(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+) -> None:
+    """Invoke without an authenticated identity renders denial and disables tools."""
+    agent, client = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    previous = _ambient.get()
+    try:
+        _ambient.set(None)
+        response = await agent.invoke(
+            "read records",
+            user_id="anonymous",
+            session_id="session-1",
+            use_conversation_history=False,
+        )
+    finally:
+        _ambient.set(previous)
+
+    assert response.output == "ok"
+    assert len(client.ask_calls) == 1
+    call = client.ask_calls[0]
+    assert "Access denied: Authenticated identity is required." in call["system_prompt"]
+    assert call["tools"] == []
+    assert call["use_tools"] is False
+    assert recording_toolkit.constructions == 0
+    await agent.shutdown()
+
+
+async def test_agent_invoke_restores_ambient_identity(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+) -> None:
+    """The public invoke wrapper restores the ambient caller after governed routing."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    outer = PermissionContext(
+        session=UserSession(
+            user_id="outer-user",
+            tenant_id="tenant-1",
+            roles=frozenset(),
+        ),
+        channel="test",
+    )
+    inner = PermissionContext(
+        session=UserSession(
+            user_id="user-1",
+            tenant_id="tenant-1",
+            roles=frozenset({"reader"}),
+        ),
+        channel="test",
+    )
+    previous = _ambient.get()
+    try:
+        bind_ambient_permission_context(outer)
+        await agent.invoke(
+            "read records",
+            permission_context=inner,
+            user_id="user-1",
+            session_id="session-1",
+            use_conversation_history=False,
+        )
+        assert ambient_permission_context() is outer
+    finally:
+        _ambient.set(previous)
+    await agent.shutdown()
+
+
+async def test_invoke_hook_uses_one_scope(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One public invoke keeps one state from routing through the BaseBot LLM call."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    scope_calls = 0
+    routed_state_ids: list[int] = []
+    llm_state_ids: list[int] = []
+    original_scope = agent._ontology_turn_scope
+    original_resolve = agent._resolve_routed_context
+    original_execute = agent.execute_llm_call
+
+    def counted_scope() -> Any:
+        nonlocal scope_calls
+        scope_calls += 1
+        return original_scope()
+
+    async def resolving(question: str) -> Any:
+        state = agent._current_turn_state()
+        assert state is not None
+        routed_state_ids.append(id(state))
+        return await original_resolve(question)
+
+    async def executing(client: Any, method: str = "ask", **kwargs: Any) -> Any:
+        state = agent._current_turn_state()
+        assert state is not None and state.bundle is not None
+        llm_state_ids.append(id(state))
+        return await original_execute(client, method, **kwargs)
+
+    monkeypatch.setattr(agent, "_ontology_turn_scope", counted_scope)
+    monkeypatch.setattr(agent, "_resolve_routed_context", resolving)
+    monkeypatch.setattr(agent, "execute_llm_call", executing)
+
+    await agent.invoke(
+        "read records",
+        permission_context=bound_principal,
+        user_id="user-1",
+        session_id="session-1",
+        use_conversation_history=False,
+    )
+
+    assert scope_calls == 1
+    assert routed_state_ids == llm_state_ids
+    assert agent._current_turn_state() is None
+    await agent.shutdown()
+
+
+async def test_invoke_disabled_tools_and_ambient_client_marker(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+) -> None:
+    """Invoke preserves use_tools=False and gives the shared client only the ambient marker."""
+    agent, client = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+
+    await agent.invoke(
+        "read records",
+        permission_context=bound_principal,
+        user_id="user-1",
+        session_id="session-1",
+        use_conversation_history=False,
+        use_tools=False,
+    )
+
+    assert len(client.ask_calls) == 1
+    assert client.ask_calls[0]["tools"] == []
+    assert client.ask_calls[0]["use_tools"] is False
+    assert client._permission_context is AMBIENT_PERMISSION_CONTEXT
+    assert recording_toolkit.instances[0].closed is True
+    await agent.shutdown()
