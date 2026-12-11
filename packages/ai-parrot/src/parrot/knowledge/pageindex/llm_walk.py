@@ -1,4 +1,5 @@
 """Bounded LLM-guided descent over a PageIndex tree."""
+
 from __future__ import annotations
 
 import logging

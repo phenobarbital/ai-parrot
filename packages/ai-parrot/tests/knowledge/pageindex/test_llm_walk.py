@@ -1,4 +1,5 @@
 """Offline regression tests for bounded LLM-guided PageIndex descent."""
+
 from __future__ import annotations
 
 from typing import Any
