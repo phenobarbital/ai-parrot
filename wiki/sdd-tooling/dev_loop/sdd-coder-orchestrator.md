@@ -301,7 +301,7 @@ Five signal families, each rated 0–2 points (inclusive at thresholds):
 
 | Signal | 0 points | 1 point | 2 points | Notes |
 |---|---|---|---|---|
-| Max existing cyclomatic complexity (C901) | 0–10 | 11–20 | ≥21 | Ruff C901 from MODIFY files only |
+| Max existing cyclomatic complexity (C901) | 0–10 | 11–20 | ≥21 | Ruff C901 over the functions declared in `contract_symbols`; whole MODIFY file when none is declared |
 | Distinct impacted symbols, depth ≤2 | 0–9 | 10–29 | ≥30 | Static graph estimate; excludes inferred edges |
 | Weighted file scope: CREATE + 2×MODIFY | 0–3 | 4–7 | ≥8 | Module (parent directory) count normalized |
 | Distinct parent directories | 0–1 | 2 | ≥3 | CREATE or MODIFY actions |
@@ -313,6 +313,13 @@ Five signal families, each rated 0–2 points (inclusive at thresholds):
 - Maximum existing cyclomatic complexity ≥21
 - Blast radius (impacted symbols) ≥30
 - Transitive downstream task count ≥5
+
+**What the cyclomatic signal measures.** For each Python `MODIFY` file, only the functions the
+task's Complexity Contract declares in `contract_symbols` are counted: a declared class covers its
+methods and a declared function covers its nested functions. A file with no declared function —
+or one that cannot be read or parsed — is measured as a whole, as before. The evidence details
+record `cyclomatic_values` (the values counted), `cyclomatic_file_max` (the whole-file maximum)
+and `cyclomatic_scope` (`symbols` or `file` per path), so a routing decision can be audited.
 
 **Classification outcomes**:
 - **Complex**: meets any hard trigger OR all measurements are known and total ≥5
