@@ -27,7 +27,7 @@ from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot.interfaces.database import DBInterface
 from ..exceptions import ConfigError, find_public_error
 from ..core.exceptions import BudgetError, BudgetExhausted
-from ..conf import EMBEDDING_DEFAULT_MODEL, KB_DEFAULT_MODEL, REDIS_HISTORY_EXPLICIT
+from ..conf import EMBEDDING_DEFAULT_MODEL, KB_DEFAULT_MODEL, PROMPT_CACHING_ENABLED, REDIS_HISTORY_EXPLICIT
 from ..embeddings import get_model_recommendations
 from .prompts import (
     BASIC_SYSTEM_PROMPT,
@@ -714,7 +714,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             kwargs.get("allow_custom_llm", getattr(type(self), "allow_custom_llm", False)) is True
         )
         # FEAT-181: Provider-Agnostic Prompt Caching
-        self._prompt_caching: bool = kwargs.get("prompt_caching", False)
+        # On by default (PROMPT_CACHING_ENABLED); a client without a cache translator still
+        # receives a plain string — see ``_client_accepts_prompt_segments``.
+        self._prompt_caching: bool = bool(kwargs.get("prompt_caching", PROMPT_CACHING_ENABLED))
         if self._prompt_caching and self._prompt_builder is not None:
             from .prompts.agent_context import AGENT_CONTEXT_LAYER
 
@@ -1648,6 +1650,44 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """
         return self._llm
 
+    @staticmethod
+    def _client_accepts_prompt_segments(client: Any) -> bool:
+        """Whether ``client`` can be handed a segmented system prompt (FEAT-181).
+
+        An :class:`AbstractClient` that keeps the base (no-op) ``_apply_cache_hints`` has no
+        cache translator and expects a plain string — some serialize the system prompt as-is.
+        Anything else (a client that overrides the hook, or an object that is not an
+        ``AbstractClient``) keeps the segments.
+
+        Args:
+            client: The LLM client instance or class.
+
+        Returns:
+            False only for an ``AbstractClient`` without its own ``_apply_cache_hints``.
+        """
+        cls = client if isinstance(client, type) else type(client)
+        if not issubclass(cls, AbstractClient):
+            return True
+        return cls._apply_cache_hints is not AbstractClient._apply_cache_hints
+
+    def _fit_system_prompt(self, client: Any, llm_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Collapse a segmented ``system_prompt`` for a client that cannot consume segments.
+
+        The prompt is built for the primary client; a failover or contrastive call may hand
+        the same kwargs to a client of another provider.
+
+        Args:
+            client: The client about to receive ``llm_kwargs``.
+            llm_kwargs: Keyword arguments for the client call.
+
+        Returns:
+            ``llm_kwargs`` itself, or a copy whose ``system_prompt`` is a plain string.
+        """
+        system_prompt = llm_kwargs.get("system_prompt")
+        if not isinstance(system_prompt, list) or self._client_accepts_prompt_segments(client):
+            return llm_kwargs
+        return {**llm_kwargs, "system_prompt": "\n\n".join(segment.text for segment in system_prompt)}
+
     async def execute_llm_call(
         self,
         client: AbstractClient,
@@ -1730,6 +1770,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             last_call_cost.set(None)
         try:
             async with secondary as entered:
+                llm_kwargs = self._fit_system_prompt(entered, llm_kwargs)
                 response = await self._with_deadline(getattr(entered, method)(**llm_kwargs))
         except (asyncio.CancelledError, BudgetError):
             raise
@@ -1766,6 +1807,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         (first chunk under the deadline again; its failure raises the PRIMARY error). After the first chunk:
         passthrough, no deadline, no retry.
         """
+        llm_kwargs = self._fit_system_prompt(client, llm_kwargs)
         if self.resilience is None:
             async for chunk in client.ask_stream(**llm_kwargs):
                 yield chunk
@@ -1789,6 +1831,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             )
             secondary_kwargs = {k: v for k, v in llm_kwargs.items() if k != "model"}
             async with secondary as entered:
+                secondary_kwargs = self._fit_system_prompt(entered, secondary_kwargs)
                 secondary_stream = entered.ask_stream(**secondary_kwargs)
                 try:
                     first = await self._first_chunk(secondary_stream)
@@ -1914,6 +1957,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         **llm_kwargs: Any,
     ) -> Any:
         """One plain LLM call (the pre-FEAT-968 body of :meth:`execute_llm_call`)."""
+        llm_kwargs = self._fit_system_prompt(client, llm_kwargs)
         from ..clients.budget_scope import current_budget_scope
 
         _scope = current_budget_scope()
@@ -2114,7 +2158,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
 
             agent_ctx = load_agent_context(self.name)
             if not agent_ctx:
-                self.logger.info(
+                self.logger.debug(
                     "prompt_caching is on but no context file found for agent '%s'",
                     self.name,
                 )
@@ -2188,7 +2232,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         # FEAT-181: when prompt_caching is on, return List[CacheableSegment]
         # so the client can apply provider-specific cache_control markers.
         if getattr(self, "_prompt_caching", False):
-            return builder.build_segments(request_context)
+            if self._client_accepts_prompt_segments(getattr(self, "_llm", None)):
+                return builder.build_segments(request_context)
         return builder.build(request_context)
 
     # Layers that only make sense when the request offers function declarations.
