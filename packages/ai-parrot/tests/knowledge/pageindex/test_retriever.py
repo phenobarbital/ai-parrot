@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 
+from parrot.knowledge.pageindex.llm_walk import LLMWalkSettings
 from parrot.knowledge.pageindex.retriever import PageIndexRetriever
-from parrot.knowledge.pageindex.schemas import TreeSearchResult
+from parrot.knowledge.pageindex.schemas import TreeSearchResult, WalkStep
 
 
 SAMPLE_TREE = {
@@ -54,10 +55,12 @@ SAMPLE_TREE = {
 }
 
 
-def _make_mock_adapter(search_result: TreeSearchResult):
-    """Create a mock adapter that returns a given TreeSearchResult."""
+def _make_mock_adapter(search_result: TreeSearchResult) -> MagicMock:
+    """Return a walk-compatible adapter for an expected public result."""
     adapter = MagicMock()
-    adapter.ask_structured = AsyncMock(return_value=search_result)
+    adapter.ask_structured = AsyncMock(return_value=WalkStep(
+        thinking=search_result.thinking, select=search_result.node_list, expand=[]
+    ))
     adapter.ask = AsyncMock(return_value="mocked response")
     return adapter
 
@@ -102,9 +105,9 @@ class TestPageIndexRetriever:
 
         result = await retriever.search("Where is the data?")
         assert result.node_list == ["0001"]
-        # Verify expert knowledge was included in the prompt
+        # Verify expert knowledge was included in the bounded framed prompt
         call_args = adapter.ask_structured.call_args
-        assert "Expert Knowledge" in call_args[0][0]
+        assert "Expert knowledge: Data collection is in Section 2" in call_args[0][0]
 
     @pytest.mark.asyncio
     async def test_retrieve_with_text(self):
@@ -181,3 +184,49 @@ class TestPageIndexRetriever:
         adapter = MagicMock()
         retriever = PageIndexRetriever.from_json(SAMPLE_TREE, adapter)
         assert len(retriever.structure) == 3
+
+    @pytest.mark.asyncio
+    async def test_retriever_search_delegates_to_walk(self):
+        """Forward seeds, settings, adapter and expert knowledge without serializing the tree."""
+        settings = LLMWalkSettings(max_steps=2)
+        adapter = MagicMock()
+        retriever = PageIndexRetriever(
+            tree=SAMPLE_TREE,
+            adapter=adapter,
+            expert_knowledge="Data collection is in Section 2",
+            walk_settings=settings,
+        )
+        expected = TreeSearchResult(thinking="walk thinking", node_list=["0002"])
+
+        with patch(
+            "parrot.knowledge.pageindex.retriever.llm_tree_walk",
+            new=AsyncMock(return_value=expected),
+        ) as mock_walk:
+            # Explicit seeds are forwarded unchanged.
+            result = await retriever.search("How was data collected?", seeds=["0001", "0002"])
+            assert result is expected
+            mock_walk.assert_awaited_once_with(
+                SAMPLE_TREE["structure"],
+                "How was data collected?",
+                adapter,
+                seeds=["0001", "0002"],
+                settings=settings,
+                expert_knowledge="Data collection is in Section 2",
+            )
+
+            # Omitted seeds become an empty sequence; the same settings object is forwarded.
+            mock_walk.reset_mock()
+            result = await retriever.search("legacy query")
+            assert result is expected
+            mock_walk.assert_awaited_once_with(
+                SAMPLE_TREE["structure"],
+                "legacy query",
+                adapter,
+                seeds=(),
+                settings=settings,
+                expert_knowledge="Data collection is in Section 2",
+            )
+            forwarded = mock_walk.await_args
+            assert forwarded.kwargs["settings"] is settings
+            assert forwarded.kwargs["seeds"] == ()
+            assert forwarded.kwargs["expert_knowledge"] == "Data collection is in Section 2"
