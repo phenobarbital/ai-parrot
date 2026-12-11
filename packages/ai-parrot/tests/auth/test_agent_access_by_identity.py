@@ -1,4 +1,5 @@
 """agent_access_allowed — PBAC by identity without an HTTP request (FEAT-1009 M1)."""
+
 from __future__ import annotations
 
 from typing import Any

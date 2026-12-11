@@ -1,4 +1,5 @@
 """has_agent_policy and policy-filtered find_capability (FEAT-1009 M1)."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -67,10 +68,7 @@ def test_find_capability_hides_denied_agent(tmp_path: Path) -> None:
 
     # The privileged viewer still sees the restricted agent.
     admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
-    names = {
-        match.agent_name
-        for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)
-    }
+    names = {match.agent_name for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)}
     assert names == {"workday-agent", "hr-public"}
 
 
