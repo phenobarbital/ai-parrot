@@ -74,13 +74,20 @@ After dispatch, the gate calls
 as an error and re-raised unchanged; `HumanInteractionInterrupt` and
 `HitlAuditUnavailable` are re-raised without being recorded as failures. With
 no guard bound, or with `enabled=False`, `_execute_tool()` follows the legacy
-path exactly.
+path exactly. `_execute_tool()` logs each refusal once, at `info`;
+`check_blocked()` itself does not log.
 
 A provider loop that wants round-level behaviour calls
 `drain_round_decisions()` and then `should_halt_tools(round_decisions)`. The
 latter is true only for a non-empty round whose decisions are all
 `duplicate_blocked` or `exhausted`, and only when `force_synthesis_on_spiral`
 is on.
+
+Parallel calls are recorded in completion order, so a loop that attaches a
+per-call `loop_note` pairs each call with its decision through
+`take_round_decision(pending, tool_name, args)`. It matches on
+`ToolGuardDecision.call_signature` and consumes the match, so two parallel
+calls to one tool each get their own verdict.
 
 ## Public API
 
@@ -89,6 +96,7 @@ is on.
 - [`ToolGuardDecision`](ref:parrot.clients.tool_loop_guard) — immutable outcome and verdict for one tool call.
 - [`tool_loop_guard_entry`](ref:parrot.clients.tool_loop_guard) — the per-call / per-stream-step binding adapter.
 - [`canonical_call_signature`](ref:parrot.clients.tool_loop_guard) — deterministic `(tool_name, arguments)` signature.
+- [`take_round_decision`](ref:parrot.clients.tool_loop_guard) — pairs one call with its round decision by signature.
 - [`classify_tool_outcome`](ref:parrot.clients.tool_loop_guard) — the shared error/empty/ok classifier.
 - [`AbstractClient`](ref:parrot.clients.base) — the `tool_loop_guard=` keyword, binding helpers and `_execute_tool` gate.
 - [`GoogleGenAIClient`](ref:parrot.clients.google.client) — spiral halt, in-band `loop_note`, and `ask_stream()` parity.

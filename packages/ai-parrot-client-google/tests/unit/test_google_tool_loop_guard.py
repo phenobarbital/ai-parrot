@@ -196,6 +196,40 @@ async def test_ask_loop_note_omits_data_variable_without_pandas_tool(
     assert "data_variable" not in synthesis_prompt
 
 
+@pytest.mark.asyncio
+async def test_ask_parallel_same_tool_calls_get_their_own_loop_note(
+    strict_guard_config: ToolLoopGuardConfig,
+) -> None:
+    """Two parallel calls to one tool: only the empty one carries the round-1 failure loop_note."""
+    client, dispatches = _client_with_search_results()
+    first_round = _fc_response("search_docs", {"q": "known"})
+    first_round.candidates[0].content.parts = [
+        first_round.candidates[0].content.parts[0],
+        _fc_response("search_docs", {"q": "missing"}).candidates[0].content.parts[0],
+    ]
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=[_text_response("One document found.")])
+    guard = ToolLoopGuard(strict_guard_config)
+    token = client.bind_tool_loop_guard(guard)
+
+    try:
+        await client._handle_multiturn_function_calls(
+            chat,
+            first_round,
+            [],
+            model="gemini-2.0-flash",
+            max_iterations=5,
+            config=_tool_config(types.FunctionCallingConfigMode.AUTO),
+        )
+    finally:
+        client.reset_tool_loop_guard(token)
+
+    known_part, missing_part = chat.send_message.await_args_list[0].args[0]
+    assert dispatches == {"missing": 1, "known": 1, "other": 0}
+    assert "loop_note" not in known_part.function_response.response
+    assert "loop_note" in missing_part.function_response.response
+
+
 def test_tool_config_helpers_relax_and_disable() -> None:
     """Tool-config helpers handle ANY, AUTO, missing tool config, and None."""
     any_config = _tool_config(types.FunctionCallingConfigMode.ANY)
@@ -447,6 +481,35 @@ async def test_ask_stream_spiral_halt_and_inband_loop_note() -> None:
         types.FunctionCallingConfigMode.NONE,
     ]
     assert any(getattr(item, "output", None) == "No matching documents." for item in items)
+
+
+@pytest.mark.asyncio
+async def test_ask_stream_parallel_same_tool_calls_get_their_own_loop_note() -> None:
+    """Streaming parity: only the empty one of two parallel same-tool calls carries the round-1 loop_note."""
+    client, dispatches = _client_with_search_results()
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_fc_chunk("search_docs", {"q": "known"}), _stream_fc_chunk("search_docs", {"q": "missing"})],
+            [_stream_text_chunk("One document found.")],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.AUTO),
+    )
+    _wire_stream_chat(client, chat)
+
+    [
+        item
+        async for item in client.ask_stream(
+            prompt="find both",
+            model="gemini-3.6-flash",
+            use_tools=False,
+            max_iterations=3,
+        )
+    ]
+
+    known_part, missing_part = chat.sent_messages[1]
+    assert dispatches == {"missing": 1, "known": 1, "other": 0}
+    assert "loop_note" not in known_part.function_response.response
+    assert "loop_note" in missing_part.function_response.response
 
 
 class _ConcurrentChat:

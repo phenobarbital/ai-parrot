@@ -59,7 +59,7 @@ def _require_google_sdk() -> None:
 
 import pandas as pd
 from ..base import AbstractClient, ToolDefinition, StreamingRetryConfig
-from ..tool_loop_guard import ToolGuardDecision, ToolLoopGuard
+from ..tool_loop_guard import ToolGuardDecision, ToolLoopGuard, take_round_decision
 from ...memory.render import HistoryMessage
 
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
@@ -2639,7 +2639,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # FEAT-1013: the guard bound by tool_loop_guard_entry for this ask() (None for resume(), which is unguarded).
         guard = self._current_tool_loop_guard()
         if guard is not None and self._computer_use_enabled(model):
-            guard.suspend()  # computer-use calls go through _execute_tool (line 2484) and repeat legitimately
+            guard.suspend()  # computer-use calls go through _execute_tool and repeat legitimately
         note_guard = guard if guard is not None else ToolLoopGuard(getattr(self, "_tool_loop_guard_config", None))
         include_pandas_hint = self._has_pandas_repl_tool()
         round_decisions: List[ToolGuardDecision] = []
@@ -2869,6 +2869,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
             is_computer_use = self._computer_use_enabled(model)
             function_response_parts = []
+            pending_decisions = list(round_decisions)
             for fc, result in zip(function_calls, tool_results, strict=False):
                 tool_id = fc.id or f"call_{uuid.uuid4().hex[:8]}"
                 self.logger.notice(f"🔍 Tool: {fc.name}")
@@ -2886,9 +2887,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         part = self._build_computer_use_function_response_part(tool_id, fc.name, result)
                     else:
                         response_content = self._process_tool_result_for_api(result, tool_name=fc.name)
-                        decision = next(
-                            (d for d in reversed(round_decisions) if d.tool_name == name_map.get(fc.name, fc.name)),
-                            None,
+                        decision = take_round_decision(
+                            pending_decisions,
+                            name_map.get(fc.name, fc.name),
+                            dict(fc.args) if hasattr(fc.args, "items") else fc.args,
                         )
                         note = note_guard.build_loop_note(
                             iteration, max_iterations, decision, include_data_variable_hint=include_pandas_hint
@@ -5398,11 +5400,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         name_map = getattr(self, "_sanitized_name_map", None) or {}
 
                         function_response_parts = []
+                        pending_decisions = list(round_decisions)
                         for fc, result in zip(collected_function_calls, tool_results, strict=False):
                             response_content = self._process_tool_result_for_api(result, tool_name=fc.name)
-                            decision = next(
-                                (d for d in reversed(round_decisions) if d.tool_name == name_map.get(fc.name, fc.name)),
-                                None,
+                            decision = take_round_decision(
+                                pending_decisions,
+                                name_map.get(fc.name, fc.name),
+                                dict(fc.args) if hasattr(fc.args, "items") else fc.args,
                             )
                             note = note_guard.build_loop_note(
                                 iteration, max_iterations, decision, include_data_variable_hint=include_pandas_hint

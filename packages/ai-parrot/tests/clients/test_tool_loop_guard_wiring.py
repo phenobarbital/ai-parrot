@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -126,6 +127,18 @@ async def test_execute_tool_refuses_duplicate_failure_without_dispatch() -> None
     assert ok_first == {"hits": [{"id": 1}], "total": 1}
     assert ok_second == ok_first
     assert client.dispatches == {"search_docs": 1, "ok_tool": 2, "boom": 0}
+
+
+async def test_execute_tool_logs_refusal_once(caplog: pytest.LogCaptureFixture) -> None:
+    """A refused call produces exactly one log record (``_execute_tool``'s), not one per layer."""
+    client = _client()
+
+    with caplog.at_level(logging.DEBUG):
+        await client.ask(calls=[("search_docs", {"q": "x"}), ("search_docs", {"q": "x"})])
+
+    refusals = [r for r in caplog.records if "refused" in r.getMessage().lower()]
+    assert len(refusals) == 1
+    assert refusals[0].levelno == logging.INFO
 
 
 async def test_execute_tool_exhausts_tool() -> None:

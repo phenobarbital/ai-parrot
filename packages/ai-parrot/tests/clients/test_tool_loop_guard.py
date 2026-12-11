@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextvars import ContextVar, Token
 from datetime import datetime
 from typing import Any, List, Optional
@@ -15,6 +16,7 @@ from parrot.clients.tool_loop_guard import (
     ToolLoopGuardConfig,
     canonical_call_signature,
     classify_tool_outcome,
+    take_round_decision,
     tool_loop_guard_entry,
 )
 from parrot.tools.abstract import ToolResult
@@ -250,6 +252,65 @@ def test_drain_round_decisions_starts_new_round(strict_guard_config: ToolLoopGua
     # A new round accumulates fresh decisions after the drain.
     guard.record_outcome("search_docs", {"q": "b"}, None)
     assert [d.tool_name for d in guard.drain_round_decisions()] == ["search_docs"]
+
+
+def test_check_blocked_leaves_refusal_logging_to_caller(
+    strict_guard_config: ToolLoopGuardConfig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The guard returns the refusal without logging it; ``_execute_tool`` logs it once."""
+    guard = ToolLoopGuard(strict_guard_config)
+    guard.record_outcome("search_docs", {"q": "x"}, None)
+
+    with caplog.at_level(logging.DEBUG, logger="parrot.clients.tool_loop_guard"):
+        refusal = guard.check_blocked("search_docs", {"q": "x"})
+
+    assert refusal is not None and refusal["status"] == "duplicate_blocked"
+    assert not [r for r in caplog.records if "refused" in r.getMessage().lower()]
+
+
+def test_record_outcome_carries_call_signature(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """Every decision carries the canonical signature of the call it was recorded for."""
+    guard = ToolLoopGuard(strict_guard_config)
+    decision = guard.record_outcome("search_docs", {"q": "a", "k": 1}, None)
+    assert decision.call_signature == canonical_call_signature("search_docs", {"k": 1, "q": "a"})
+
+    disabled = ToolLoopGuard(ToolLoopGuardConfig(enabled=False))
+    assert disabled.record_outcome("read_doc", {"id": 2}, {"text": "ok"}).call_signature == (
+        canonical_call_signature("read_doc", {"id": 2})
+    )
+
+
+def test_take_round_decision_matches_each_parallel_call(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """Parallel calls to one tool get their own decision, whatever order the outcomes were recorded in."""
+    guard = ToolLoopGuard(strict_guard_config)
+    # Completion order differs from call order: the empty "missing" search finishes last.
+    guard.record_outcome("search_docs", {"q": "known"}, {"hits": [{"id": 1}], "total": 1})
+    guard.record_outcome("search_docs", {"q": "missing"}, {"hits": [], "total": 0})
+    guard.record_outcome("search_docs", {"q": "known"}, {"hits": [{"id": 1}], "total": 1})
+    pending = guard.drain_round_decisions()
+
+    missing = take_round_decision(pending, "search_docs", {"q": "missing"})
+    first_known = take_round_decision(pending, "search_docs", {"q": "known"})
+    second_known = take_round_decision(pending, "search_docs", {"q": "known"})
+
+    assert missing is not None and missing.is_empty
+    assert first_known is not None and not first_known.is_empty
+    assert second_known is not None and second_known is not first_known
+    assert pending == []
+
+
+def test_take_round_decision_falls_back_to_tool_name(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """Without an exact signature match the tool's latest decision is returned and kept; unknown tools get None."""
+    guard = ToolLoopGuard(strict_guard_config)
+    guard.record_outcome("search_docs", {"q": "a"}, {"hits": [{"id": 1}], "total": 1})
+    guard.record_outcome("search_docs", {"q": "b"}, None)
+    pending = guard.drain_round_decisions()
+
+    fallback = take_round_decision(pending, "search_docs", {"q": "rewritten"})
+
+    assert fallback is pending[-1]
+    assert len(pending) == 2
+    assert take_round_decision(pending, "read_doc", {"id": 1}) is None
 
 
 def test_suspend_makes_guard_noop(strict_guard_config: ToolLoopGuardConfig) -> None:

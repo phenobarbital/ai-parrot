@@ -56,6 +56,7 @@ class ToolGuardDecision:
     consecutive_failures: int
     exhausted: bool
     reason: str
+    call_signature: str = ""
 
 
 def canonical_call_signature(tool_name: str, args: Mapping[str, Any]) -> str:
@@ -174,7 +175,7 @@ class ToolLoopGuard:
             }
         if refusal is None:
             return None
-        self.logger.debug("tool-loop guard refused %s: %s", tool_name, refusal["status"])
+        # AbstractClient._execute_tool logs the refusal (info); logging it here too doubled every refusal.
         self.record_outcome(tool_name, args, refusal, was_blocked=True)
         return refusal
 
@@ -187,6 +188,7 @@ class ToolLoopGuard:
         changes the tool's consecutive-failure streak.
         """
         is_error, is_empty, reason = classify_tool_outcome(result)
+        signature = canonical_call_signature(tool_name, args)
         if was_blocked:
             reason = result.get("status", reason) if isinstance(result, Mapping) else reason
         if not self.enabled:
@@ -198,12 +200,13 @@ class ToolLoopGuard:
                 consecutive_failures=0,
                 exhausted=False,
                 reason=reason,
+                call_signature=signature,
             )
         consecutive = self._consecutive.get(tool_name, 0)
         if is_error or is_empty:
             consecutive += 1
             if self._config.dedup_identical_failures:
-                self._failed_signatures.add(canonical_call_signature(tool_name, args))
+                self._failed_signatures.add(signature)
         elif not was_blocked and reason not in _NEUTRAL_TOOL_STATUSES:
             consecutive = 0
         self._consecutive[tool_name] = consecutive
@@ -218,6 +221,7 @@ class ToolLoopGuard:
             consecutive_failures=consecutive,
             exhausted=exhausted,
             reason=reason,
+            call_signature=signature,
         )
         self._round.append(decision)
         return decision
@@ -308,6 +312,30 @@ class ToolLoopGuard:
         if self._config.extra_loop_hint:
             parts.append(self._config.extra_loop_hint)
         return " ".join(parts)
+
+
+def take_round_decision(pending: List[ToolGuardDecision], tool_name: str, args: Any) -> Optional[ToolGuardDecision]:
+    """Return the round decision recorded for one call, matched on its canonical signature.
+
+    Parallel calls finish (and are recorded) in completion order, so a provider loop cannot pair decisions with its
+    calls by position or by tool name alone. The first decision whose ``call_signature`` equals
+    ``canonical_call_signature(tool_name, args)`` is removed from ``pending`` and returned, so two identical calls
+    consume one decision each.
+
+    Args:
+        pending: The round's not-yet-matched decisions (a copy of ``drain_round_decisions()``); mutated in place.
+        tool_name: The real (unsanitized) tool name the call was dispatched under.
+        args: The arguments the call was dispatched with.
+
+    Returns:
+        The matched decision. Without an exact match (the gate recorded rewritten arguments) the latest decision for
+        ``tool_name`` is returned and left in ``pending``; ``None`` when the tool has no decision this round.
+    """
+    signature = canonical_call_signature(tool_name, args)
+    for index, decision in enumerate(pending):
+        if decision.call_signature == signature:
+            return pending.pop(index)
+    return next((d for d in reversed(pending) if d.tool_name == tool_name), None)
 
 
 def tool_loop_guard_entry(method: Callable) -> Callable:
