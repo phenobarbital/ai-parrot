@@ -95,7 +95,7 @@ Each entry under `planes:<name>` validates as a `PlaneDef` (`extra="forbid"`). S
 
 When `OntologyAgent.configure()` loads a merged ontology:
 
-- If any `graph` plane is declared, it builds `create_ontology_graph_store("federated", planes=merged.planes, strict_collections=strict_collections, database_template=manager._db_template)`. Passing `graph_options` to `OntologyAgent` alongside declared graph planes raises `ValueError`.
+- If any `graph` plane is declared, it builds `create_ontology_graph_store("federated", planes=merged.planes, strict_collections=strict_collections, database_template=manager.db_template)`. Passing `graph_options` to `OntologyAgent` alongside declared graph planes raises `ValueError`.
 - `strict_collections` is derived from `merged.entities[governance.policy_entity].collection` plus `merged.entities[governance.principal.entity].collection` when `governance.principal` is configured — never hardcoded collection names.
 - If any `wiki` or `schema` plane is declared, `OntologyAgent` constructs `PlanePageResolver(merged, base_dir=self.assets_dir)`, stores it on `self._ont_pages`, passes `pages=self._ont_pages` to `PolicyCatalog`, and closes it in `shutdown()`.
 

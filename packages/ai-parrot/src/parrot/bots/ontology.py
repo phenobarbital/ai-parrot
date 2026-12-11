@@ -200,7 +200,7 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
             "federated",
             planes=merged.planes,
             strict_collections=strict_collections,
-            database_template=manager._db_template,
+            database_template=manager.db_template,
         )
 
     async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:

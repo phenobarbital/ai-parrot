@@ -1008,3 +1008,44 @@ async def test_find_and_search_reject_invalid_limit(
         await federation.find_by_field(_make_ctx(), "people", "team", "x", limit=invalid_limit)
     with pytest.raises(ValueError, match="limit"):
         await federation.search_by_name(_make_ctx(), "people", "", limit=invalid_limit)
+
+
+@pytest.mark.asyncio
+async def test_strict_collection_applies_to_pattern_and_query_reads(tmp_path: Path) -> None:
+    """A failing optional plane cannot let a pattern over a strict collection fall through."""
+    planes = {
+        "broken": PlaneDef(kind="graph", owner="optional-owner", precedence=10, required=False),
+        "healthy": PlaneDef(kind="graph", owner="tenant"),
+    }
+    healthy = SQLiteOntologyGraphStore(tmp_path / "healthy")
+    await _seed(healthy, _make_ctx(), "policies", [{"slug": "p1"}])
+    federation = FederatedGraphStore(
+        planes,
+        strict_collections={"policies"},
+        stores={"broken": PatternFailingStore(tmp_path / "broken"), "healthy": healthy},
+    )
+    strict_pattern = _pattern("SELECT document FROM documents WHERE collection = 'policies'")
+    other_pattern = _pattern("SELECT document FROM documents WHERE collection = 'people'")
+
+    with pytest.raises(PlaneUnavailableError):
+        await federation.execute_pattern(_make_ctx(), strict_pattern, {})
+    with pytest.raises(PlaneUnavailableError):
+        await federation.execute_query(_make_ctx(), DynamicQuery(dialect="sqlite", text="SELECT document FROM documents WHERE collection = 'policies'"))
+    assert await federation.execute_pattern(_make_ctx(), other_pattern, {}) == []
+    assert [skip.name for skip in federation.last_skipped] == ["broken"]
+
+
+@pytest.mark.asyncio
+async def test_unbuilt_sqlite_plane_is_reported_unbuilt(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """A plane that was never built is skipped as 'unbuilt' with a hint, and stays a ValueError."""
+    stores = _stores(tmp_path)
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "a"}])
+    planes = {name: plane.model_copy(update={"required": False}) for name, plane in layered_planes.items()}
+    federation = FederatedGraphStore(planes, stores=stores)
+
+    assert [row["_key"] for row in await federation.get_all_nodes(_make_ctx(), "people")] == ["a"]
+    skipped = federation.last_skipped
+    assert [(skip.name, skip.reason) for skip in skipped] == [("shared", "unbuilt")]
+    assert skipped[0].hint
+    with pytest.raises(ValueError, match="not initialized"):
+        await stores["shared"].get_all_nodes(_make_ctx("shared"), "people")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -181,6 +182,29 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
             return plane.writable
         return plane.collections is None or collection in plane.collections
 
+    def _strict_label(
+        self,
+        label: str,
+        texts: Collection[str],
+        binds: Mapping[str, str] | None = None,
+    ) -> str:
+        """Name the strict collection a query reads, else keep ``label``.
+
+        A pattern or dynamic query has no collection argument, so the strict collections it
+        reads are found in its text (a name, or a bind key that resolves to one). Matching is
+        deliberately generous: a false positive only makes the read fail closed.
+        """
+        if not self._strict:
+            return label
+        joined = "\n".join(texts)
+        for collection in sorted(self._strict):
+            if re.search(rf"(?<!\w){re.escape(collection)}(?!\w)", joined):
+                return collection
+        for key, collection in (binds or {}).items():
+            if collection in self._strict and key in joined:
+                return collection
+        return label
+
     def _failure(self, name: str, error: BaseException) -> PlaneSkip:
         """Describe one failed optional plane without exposing document data."""
         if isinstance(error, FileNotFoundError):
@@ -190,7 +214,8 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         else:
             reason = "unreachable"
         plane = self._planes[name]
-        return PlaneSkip(name=name, owner=plane.owner, reason=reason, detail=str(error))
+        hint = f"Ask {plane.owner!r} to build graph plane {name!r} for this tenant." if reason == "unbuilt" else ""
+        return PlaneSkip(name=name, owner=plane.owner, reason=reason, detail=str(error), hint=hint)
 
     def _evaluate_outcomes(
         self,
@@ -674,7 +699,11 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
             for name in names:
                 rows = await self._rows_from_plane(
                     name,
-                    pattern.description,
+                    self._strict_label(
+                        pattern.description,
+                        [pattern.query_template, *pattern.query_templates.values()],
+                        collection_binds,
+                    ),
                     self._stores[name].execute_pattern(self._plane_ctx(name, ctx), pattern, params, collection_binds),
                 )
                 if rows:
@@ -706,7 +735,9 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
             for name in self._order:
                 rows = await self._rows_from_plane(
                     name,
-                    f"dynamic query dialect {query.dialect!r}",
+                    self._strict_label(
+                        f"dynamic query dialect {query.dialect!r}", [query.text], query.collection_binds
+                    ),
                     self._stores[name].execute_query(self._plane_ctx(name, ctx), query),
                 )
                 if rows:

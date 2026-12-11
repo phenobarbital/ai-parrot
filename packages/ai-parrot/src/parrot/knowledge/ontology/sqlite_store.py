@@ -164,6 +164,10 @@ def _json_ready(value: Any) -> Any:
     return value
 
 
+class TenantNotInitializedError(FileNotFoundError, ValueError):
+    """The tenant's SQLite file does not exist; a ValueError for older callers, a FileNotFoundError for planes."""
+
+
 class _QueryDeadline:
     """Progress-handler deadline that aborts long-running read queries.
 
@@ -311,7 +315,7 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore, Exter
         """
         path = self._tenant_path(ctx)
         if not path.exists():
-            raise ValueError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
+            raise TenantNotInitializedError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
         db = await self._connect(path)
         try:
             await self._check_schema_version(db)
@@ -1372,7 +1376,7 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore, Exter
         """
         path = self._tenant_path(ctx)
         if not path.exists():
-            raise ValueError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
+            raise TenantNotInitializedError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
         db = await self._connect(path, readonly=True)
         try:
             await self._check_schema_version(db)
