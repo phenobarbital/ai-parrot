@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1010 — PageIndex LLM Walk as a Bounded Guided Descent
 **Spec**: `sdd/specs/pageindex-llm-walk-guided-descent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6357
@@ -354,4 +354,15 @@ use task-local mocks for opt-in walks. Retain the facade no-LLM filtering and bo
 
 ## Completion Note
 
-Pending; populated by `parrot sdd task finalize` after implementation and validation.
+
+- Task: TASK-6358
+- Feature: pageindex-llm-walk-guided-descent
+- Implementation SHA: 57b4e6dbd199d06b00cee95afb81130f28bcc3a6
+- Closed at (UTC): 2026-12-11T19:30:08+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 784s · Tokens: n/a |

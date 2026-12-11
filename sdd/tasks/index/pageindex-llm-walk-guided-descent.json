@@ -129,7 +129,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -139,8 +139,9 @@
       "parallelism_notes": "Needs PageIndexToolkit(use_llm_walk=...) and search(use_llm_walk=None) inheritance from TASK-6357 (pageindex/toolkit.py); owns both bookstore files and their two tests.",
       "assigned_to": null,
       "started_at": "2026-12-11T17:52:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6358-bookstore-opt-in-llm-walk.md"
+      "completed_at": "2026-12-11T19:30:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6358-bookstore-opt-in-llm-walk.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6359",
