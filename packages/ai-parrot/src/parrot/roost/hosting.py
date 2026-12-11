@@ -75,7 +75,10 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
     duration of the turn and reset afterwards, so the agent's own peer consultations continue
     the chain instead of restarting it at depth 0. The caller's identity
     (``squawk_bridge.resolve_authority``) is passed to ``agent.ask`` as ``permission_context=``,
-    so every tool the woken turn runs is authorized as the caller (AC 7).
+    so every tool the woken turn runs is authorized as the caller (AC 7). When the resolved
+    authority is a real :class:`PermissionContext`, its ``session.user_id`` is also passed as
+    ``user_id=``, so the turn is attributed to the resolved caller — never to the endpoint's
+    boot identity or to the sender agent's name.
 
     Args:
         agent: The bot to wake.
@@ -98,7 +101,10 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
         pctx_token = _pctx_var.set(authority)
         try:
             prompt = f"A peer agent ({msg.sender.name}) asks you: {question}"
-            response = await asyncio.wait_for(agent.ask(prompt, permission_context=authority), turn_timeout)
+            ask_kwargs = {"permission_context": authority}
+            if isinstance(authority, PermissionContext):
+                ask_kwargs["user_id"] = authority.session.user_id
+            response = await asyncio.wait_for(agent.ask(prompt, **ask_kwargs), turn_timeout)
             to_text = getattr(response, "to_text", None)
             text = to_text() if callable(to_text) else str(response)
             usage = getattr(response, "usage", None)
