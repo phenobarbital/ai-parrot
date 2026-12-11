@@ -41,7 +41,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "Root task: creates packages/ai-parrot/src/parrot/clients/tool_loop_guard.py and packages/ai-parrot/tests/clients/test_tool_loop_guard.py; needs nothing from another task.",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6360-tool-loop-guard-state-machine.md"
+      "completed_at": "2026-12-11T19:42:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6360-tool-loop-guard-state-machine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6361",
