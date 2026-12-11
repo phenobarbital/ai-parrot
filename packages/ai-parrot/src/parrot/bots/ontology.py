@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
+from uuid import uuid4
 
 from aiohttp import web
 
@@ -14,13 +16,15 @@ from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.bots.mixins.ontology_tools import OntologyTurnToolsMixin
 from parrot.knowledge.ontology.cache import OntologyCache
 from parrot.knowledge.ontology.contracts import GraphDocumentStore, create_ontology_graph_store
+from parrot.knowledge.ontology.governed import build_governed_context
 from parrot.knowledge.ontology.guarded_tools import GuardFactory, OntologyToolBuilder, ToolkitFactory
 from parrot.knowledge.ontology.mixin import OntologyRAGMixin
 from parrot.knowledge.ontology.policy import PolicyCatalog
 from parrot.knowledge.ontology.principal import Principal, PrincipalResolver, principal_from_ambient
-from parrot.knowledge.ontology.schema import TenantContext
+from parrot.knowledge.ontology.schema import ContextEnvelope, TenantContext
 from parrot.knowledge.ontology.seed import GraphSeedLoader
 from parrot.knowledge.ontology.tenant import TenantOntologyManager
+from parrot.models import AIMessage
 from parrot.registry.capabilities.models import (
     CapabilityEntry,
     IntentRouterConfig,
@@ -33,6 +37,9 @@ from parrot.registry.capabilities.models import (
 from parrot.registry.capabilities.registry import CapabilityRegistry
 from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.tools import SkillFileToolkit
+from parrot.tools.ambient_context import bind_ambient_permission_context
+
+_UNAVAILABLE = "Ontology information is unavailable; no operation was executed."
 
 
 class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, OntologyRAGMixin, BasicAgent):
@@ -241,7 +248,7 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         """Return a terminal ontology availability message for governed-only routing."""
         if not self.governed_only:
             return await super()._build_fallback_prompt(prompt, trace)
-        return "Ontology information is unavailable; no operation was executed."
+        return _UNAVAILABLE
 
     async def _invoke_router_llm(self, prompt: str) -> Any:
         """Run classification through the base LLM call with no tools or history."""
@@ -255,6 +262,167 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
                 tools=[],
                 use_tools=False,
             )
+
+    async def _invoke_in_turn(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
+        """Governed invoke inside the scope opened by OntologyTurnToolsMixin.invoke."""
+        bind_ambient_permission_context(permission_context)
+        kwargs.pop("vector_context", None)
+        routed = await self._resolve_routed_context(question)
+        if routed is not None and routed.direct_reply is not None:
+            reply = self._build_direct_skill_response(
+                question=question,
+                content=routed.direct_reply,
+                user_id=kwargs.get("user_id") or "anonymous",
+                session_id=kwargs.get("session_id") or str(uuid4()),
+                turn_id=kwargs.pop("turn_id", None) or str(uuid4()),
+            )
+            reply.provider = "intent-router"
+            reply.metadata = {}
+            if routed.decision is not None:
+                reply.metadata["routing_decision"] = routed.decision.model_dump()
+            if routed.trace is not None:
+                reply.metadata["routing_trace"] = routed.trace.model_dump()
+            return reply
+
+        context = routed.context if routed is not None and routed.context else _UNAVAILABLE
+        return await super()._invoke_in_turn(question, vector_context=context, **kwargs)
+
+    async def _run_graph_pageindex(self, prompt: str, candidates: list[RouterCandidate]) -> str:
+        """Run the terminal governed graph branch without graph or PageIndex fallback."""
+        del candidates
+        try:
+            envelope = await self.ontology_process(prompt, user_context={}, tenant_id=self._tenant_id)
+            if not isinstance(envelope, ContextEnvelope):
+                await self._drop_turn_bundle()
+                return _UNAVAILABLE
+            if envelope.state == "ok":
+                if envelope.context is None or not envelope.context.graph_context:
+                    await self._drop_turn_bundle()
+                    return _UNAVAILABLE
+                return self._format_envelope_context(envelope) or _UNAVAILABLE
+            if envelope.state in {"disabled", "not_configured"}:
+                await self._drop_turn_bundle()
+                return _UNAVAILABLE
+            await self._drop_turn_bundle()
+            return self._format_non_ok_envelope(envelope) or _UNAVAILABLE
+        except Exception as exc:  # noqa: BLE001 - terminal boundary; cancellation still propagates
+            self.logger.warning("Governed ontology graph branch failed: %s", type(exc).__name__)
+            await self._drop_turn_bundle()
+            return _UNAVAILABLE
+
+    async def ontology_process(
+        self,
+        query: str,
+        user_context: dict[str, Any],
+        tenant_id: str,
+        domain: str | None = None,
+    ) -> ContextEnvelope:
+        """Resolve the caller's authorized operations and build this turn's guarded tools."""
+        del query, user_context, domain
+        state = self._current_turn_state()
+        if state is not None:
+            state.principal = None
+        try:
+            tenant_ctx = self._ontology_tenant_ctx
+            catalog = self._policy_catalog
+            builder = self._tool_builder
+            if (
+                not self._ontology_configured
+                or tenant_ctx is None
+                or catalog is None
+                or builder is None
+                or self._skill_toolkit is None
+            ):
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="tool_failed", error="Ontology information is unavailable.")
+
+            projection = principal_from_ambient()
+            if not projection:
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="denied", denial_reason="Authenticated identity is required.")
+            if tenant_id != self._tenant_id or projection.get("tenant_id") != self._tenant_id:
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="denied", denial_reason="Tenant identity is missing or mismatched.")
+
+            principal = await self._resolve_principal(projection)
+            if principal is None:
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="denied", denial_reason="Authenticated identity is required.")
+            if principal.tenant_id != self._tenant_id:
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="denied", denial_reason="Tenant identity is missing or mismatched.")
+            if state is not None:
+                state.principal = principal
+
+            policies = await catalog.authorized(principal)
+            if not policies:
+                await self._drop_turn_bundle()
+                return ContextEnvelope(state="denied", denial_reason="No operation is authorized.")
+
+            ontology = tenant_ctx.ontology
+            knowledge = await catalog.knowledge(policies.values())
+            groups = await catalog.groups()
+            governance = ontology.governance
+            title_field = governance.group_title_field if governance is not None else "title"
+            group_titles: dict[str, str] = {}
+            for group_name, row in groups.items():
+                raw_title = row.get(title_field)
+                if not isinstance(raw_title, str) or not raw_title.strip():
+                    raw_title = row.get("title")
+                if isinstance(raw_title, str) and raw_title.strip():
+                    group_titles[group_name] = raw_title
+
+            skill_names = sorted(
+                {
+                    skill
+                    for policy in policies.values()
+                    if (skill := ontology.operations[policy.operation_id].skill) is not None
+                }
+            )
+            skills = await self._load_operation_skills(skill_names)
+            bundle = await builder.build(
+                policies,
+                principal,
+                materialize=state is not None and self.enable_tools,
+            )
+            if state is not None:
+                await self._set_turn_bundle(bundle)
+            return build_governed_context(
+                ontology=ontology,
+                tenant_id=self._tenant_id,
+                principal=principal,
+                policies=policies,
+                knowledge=knowledge,
+                group_titles=group_titles,
+                skills=skills,
+                bundle=bundle,
+                today=date.today(),
+                extra=self.context_extra(),
+            )
+        except Exception as exc:  # noqa: BLE001 - terminal boundary; cancellation still propagates
+            self.logger.warning("Governed ontology turn failed: %s", type(exc).__name__)
+            await self._drop_turn_bundle()
+            return ContextEnvelope(state="tool_failed", error="Ontology information is unavailable.")
+
+    async def _drop_turn_bundle(self) -> None:
+        """Release and clear the current turn's bundle, if any."""
+        state = self._current_turn_state()
+        if state is None or state.bundle is None:
+            return
+        bundle, state.bundle = state.bundle, None
+        await bundle.cleanup()
+
+    async def _load_operation_skills(self, names: list[str]) -> dict[str, str]:
+        """Load every named skill, raising when a required body is unavailable."""
+        if self._skill_toolkit is None:
+            raise RuntimeError("Ontology skill toolkit is unavailable")
+        loaded: dict[str, str] = {}
+        for name in names:
+            result = await self._skill_toolkit.load_skill(name)
+            if result.status != "done" or not result.success or not isinstance(result.result, str) or not result.result:
+                raise RuntimeError("Required ontology skill is unavailable")
+            loaded[name] = result.result
+        return loaded
 
     async def shutdown(self, **kwargs: Any) -> None:
         """Clean the skill toolkit, deactivate routing, and delegate to ``super()``."""
