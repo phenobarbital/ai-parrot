@@ -148,6 +148,7 @@ def test_serve_guard_requires_identity() -> None:
 
     registry = MagicMock()
     registry.has_agent_policy.return_value = False
+    registry.agent_policy_ready.return_value = True
     registry.evaluator = None  # no declaration and no evaluator -> public agent
     guard = make_serve_guard("hr", registry)
     assert guard(_query(pctx=None)) == "not available"
@@ -156,9 +157,62 @@ def test_serve_guard_requires_identity() -> None:
 
     denying = MagicMock()
     denying.has_agent_policy.return_value = True
+    denying.agent_policy_ready.return_value = True
     denying.evaluator = None  # policy registered but no evaluator -> fail closed
     denying_guard = make_serve_guard("hr", denying)
     assert denying_guard(_query(pctx=pctx)) == "not available"
+
+
+def test_serve_guard_refuses_unready_declaration(tmp_path) -> None:
+    """An unready declared policy refuses serving even when the evaluator would allow (AC 2)."""
+    from parrot.registry import AgentRegistry
+    from parrot.roost.directory import RoostAgentConfig
+    from parrot.roost.hosting import make_bot_wake
+
+    pctx = build_principal_context("caller-user", channel="roost")
+    registry = AgentRegistry(agents_dir=tmp_path / "agents")
+
+    from parrot.bots.abstract import AbstractBot
+
+    class _HrBot(AbstractBot):
+        """Registration-only bot."""
+
+    registry.register("hr", _HrBot, roost=RoostAgentConfig(capabilities=["hr.people"]))
+
+    # Pre-setup declaration: no evaluator, so the DB source stays unready.
+    assert registry.register_db_bot_policies("hr", {"permissions": [{"action": "agent:chat"}]}) == 0
+    assert registry.agent_policy_ready("hr") is False
+
+    # Even a permissive evaluator default cannot override the unready declaration.
+    from navigator_auth.abac.policies.evaluator import PolicyEvaluator
+
+    evaluator = PolicyEvaluator()
+    evaluator._default_effect = "allow"
+    registry._evaluator = evaluator
+
+    guard = make_serve_guard("hr", registry)
+    assert guard(_query(pctx=pctx)) == "not available"
+
+    # The refusal happens before the PDP guard and never wakes the agent.
+    agent = _agent(AsyncMock())
+    wake = make_bot_wake(agent)
+    assert guard(_query(pctx=pctx)) is not None
+    agent.ask.assert_not_awaited()
+    del wake
+
+    # Another source loading successfully cannot clear the DB failure.
+    class _PolicyBot(_HrBot):
+        policy_rules = [{"action": "agent:chat"}]
+
+    registry._collect_and_register_policies("hr", _PolicyBot, None)
+    assert registry.has_agent_policy("hr") is True
+    assert registry.agent_policy_ready("hr") is False
+    assert guard(_query(pctx=pctx)) == "not available"
+
+    # A successful retry of the failed DB source restores serving.
+    assert registry.register_db_bot_policies("hr", {"permissions": [{"action": "agent:chat"}]}) == 1
+    assert registry.agent_policy_ready("hr") is True
+    assert guard(_query(pctx=pctx)) is None
 
 
 class _BaseBot:

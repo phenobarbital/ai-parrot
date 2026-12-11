@@ -388,6 +388,10 @@ class AgentRegistry:
         self._app: Any = None
         self._evaluator: Any = None
         self._agents_with_policy: set[str] = set()
+        # Per-source declaration failures: source keys are "db" and "class_config".
+        # A non-empty declaration marks its source failed before any parsing or
+        # loading; only a complete successful load of that same source clears it.
+        self._policy_source_failures: Dict[str, set[str]] = {}
 
         # Ensure primary discovery directory exists
         primary_dir = self._prepare_discovery_dir(self.agents_dir)
@@ -476,6 +480,33 @@ class AgentRegistry:
         """
         return name in self._agents_with_policy
 
+    def agent_policy_ready(self, name: str) -> bool:
+        """Whether every declared policy source for this agent loaded successfully.
+
+        An agent with no declarations is ready. A successful load clears only its own
+        source, so a failed class/config declaration cannot be masked by a DB load.
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when no declared policy source for ``name`` is outstanding.
+        """
+        return not self._policy_source_failures.get(name)
+
+    def _mark_policy_source_failed(self, name: str, source: str) -> None:
+        """Record that the ``source`` policy declaration for ``name`` has not loaded."""
+        self._policy_source_failures.setdefault(name, set()).add(source)
+
+    def _clear_policy_source_failure(self, name: str, source: str) -> None:
+        """Clear the ``source`` failure for ``name`` after its complete successful load."""
+        failures = self._policy_source_failures.get(name)
+        if failures is None:
+            return
+        failures.discard(source)
+        if not failures:
+            del self._policy_source_failures[name]
+
     def _collect_and_register_policies(
         self,
         name: str,
@@ -496,6 +527,14 @@ class AgentRegistry:
             factory: The bot class (checked for ``policy_rules`` attribute).
             bot_config: Optional BotConfig with ``policies`` list.
         """
+        # Record a non-empty class/config declaration before any evaluator check,
+        # conversion or loading early exit: the agent is restricted until this
+        # source loads completely (fail closed).
+        class_rules = getattr(factory, "policy_rules", []) or []
+        config_policies = getattr(bot_config, "policies", None) or [] if bot_config is not None else []
+        if class_rules or config_policies:
+            self._mark_policy_source_failed(name, "class_config")
+
         if self._evaluator is None:
             return  # No evaluator, skip silently
 
@@ -506,7 +545,6 @@ class AgentRegistry:
         # cannot be called on the class (factory) at registration time.
         # At registration we only have the class, not an instance, so we read
         # the class-level policy_rules attribute directly.
-        class_rules = getattr(factory, "policy_rules", []) or []
         for rule_data in class_rules:
             try:
                 if isinstance(rule_data, dict):
@@ -530,7 +568,6 @@ class AgentRegistry:
 
         # 2. Collect from BotConfig.policies
         if bot_config is not None:
-            config_policies = getattr(bot_config, "policies", None) or []
             for rule in config_policies:
                 try:
                     if isinstance(rule, dict):
@@ -555,6 +592,7 @@ class AgentRegistry:
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
             self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "class_config")
             self.logger.info(
                 "AgentRegistry: registered %d policy rule(s) for agent '%s'",
                 len(policy_dicts),
@@ -596,6 +634,13 @@ class AgentRegistry:
                 (``BotManager._load_database_bots``) is responsible for catching
                 this, logging a WARNING, and skipping that bot.
         """
+        # Record a non-empty DB declaration before the evaluator check and before
+        # parsing: the agent is restricted until this source loads completely
+        # (fail closed). A malformed declaration keeps the documented ValueError
+        # contract while leaving the source marked failed.
+        if permissions:
+            self._mark_policy_source_failed(name, "db")
+
         if self._evaluator is None:
             return 0
 
@@ -603,6 +648,9 @@ class AgentRegistry:
 
         rules = parse_bot_permissions(permissions)  # may raise ValueError
         if not rules:
+            # The raw declaration was truthy but parses to no rules (e.g.
+            # ``{"permissions": []}``): it is an empty declaration, not a failure.
+            self._clear_policy_source_failure(name, "db")
             return 0
 
         policy_dicts = [rule.to_resource_policy(name) for rule in rules]
@@ -615,6 +663,7 @@ class AgentRegistry:
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
             self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "db")
         except Exception as exc:  # pylint: disable=broad-except
             self.logger.warning(
                 "AgentRegistry: failed to register DB policies for %s: %s",
@@ -1769,7 +1818,11 @@ class AgentRegistry:
             allowed_by_agent: Dict[str, bool] = {}
             for match in matches:
                 if match.agent_name not in allowed_by_agent:
-                    allowed_by_agent[match.agent_name] = agent_access_allowed(
+                    # A declared policy source that never loaded fails closed,
+                    # even when the evaluator would allow the viewer.
+                    allowed_by_agent[match.agent_name] = self.agent_policy_ready(
+                        match.agent_name
+                    ) and agent_access_allowed(
                         self._evaluator,
                         match.agent_name,
                         viewer,
