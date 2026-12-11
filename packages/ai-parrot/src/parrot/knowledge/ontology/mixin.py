@@ -69,13 +69,16 @@ from .authorization import AuthorizationChecker
 from .cache import OntologyCache
 from .contracts import DynamicQuery
 from .entity_resolver import EntityAmbiguityError, EntityNotFoundError, EntityResolver
+from .federated_store import PlaneUnavailableError
 from .intent import OntologyIntentResolver
+from .pages import HydrationResult
 from .schema import ContextEnvelope, EnrichedContext, ResolvedIntent
 from .tenant import TenantOntologyManager
 from .tool_dispatcher import RenderError, ToolCallDispatcher
 
 if TYPE_CHECKING:
     from .contracts import OntologyTraversalStore
+    from .pages import PlanePageResolver
 
 logger = logging.getLogger("Parrot.Ontology.Mixin")
 
@@ -112,6 +115,9 @@ class OntologyRAGMixin:
         llm_client: LLM client for intent resolver's LLM path.
         tool_manager: ToolManager instance for ToolCallDispatcher resolution.
     """
+
+    # FEAT-1008: page resolver set by the agent when the ontology declares wiki/schema planes.
+    _ont_pages: PlanePageResolver | None = None
 
     # Level-3 degradation: doc_type values that qualify as authoritative docs.
     # Coupled to the ontology knowledge.ontology.yaml authority taxonomy.
@@ -578,6 +584,18 @@ class OntologyRAGMixin:
             ContextEnvelope with state="ok" on success, or an error envelope
             (auth_required, render_error, tool_failed) if tool dispatch fails.
         """
+        # FEAT-1008: snapshot graph degradation, then hydrate plane references.
+        skipped = getattr(self._ont_graph_store, "last_skipped", None)
+        graph_degraded = isinstance(skipped, list) and bool(skipped)
+        hydration = HydrationResult(rows=list(graph_result or []))
+        if self._ont_pages is not None and graph_result:
+            try:
+                hydration = await self._ont_pages.hydrate(graph_result)
+            except PlaneUnavailableError as exc:
+                logger.warning("Ontology: page hydration failed tenant=%s: %s", tenant_id, type(exc).__name__)
+                hydration = HydrationResult(rows=list(graph_result), degraded=True)
+        graph_result = hydration.rows
+
         # Post-action routing
         vector_result = None
         tool_hint = None
@@ -651,8 +669,12 @@ class OntologyRAGMixin:
                     logger.warning("Ontology: tool_failed tenant=%s: %s", tenant_id, exc)
                     return ContextEnvelope(state="tool_failed", error=str(exc))
 
-        # Cache the enriched context
-        await self._ont_cache.set(cache_key, enriched)
+        # Cache the enriched context — never a degraded read (FEAT-1008, AC23)
+        page_unavailable = any(isinstance(row, dict) and row.get("page_unavailable") for row in graph_result)
+        if graph_degraded or hydration.degraded or page_unavailable:
+            logger.info("Ontology: degraded read not cached tenant=%s pattern=%s", tenant_id, intent.pattern)
+        else:
+            await self._ont_cache.set(cache_key, enriched)
 
         logger.info(
             "Ontology pipeline complete: tenant='%s', pattern='%s', " "graph_results=%d, source='%s', tool_result=%s",
