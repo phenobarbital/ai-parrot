@@ -1,0 +1,224 @@
+"""Per-request tool-loop spiral guards shared by every LLM client (FEAT-1013).
+
+Pure, synchronous state machine: classifies tool outcomes, refuses exact repeats of failed or empty calls,
+exhausts a tool after N consecutive failures and tells a client when every call of a round was refused.
+Never import ``parrot.clients.base`` here: ``base`` imports this module.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from parrot.tools.abstract import ToolResult
+
+_COLLECTION_KEYS: Tuple[str, ...] = ("hits", "results", "items", "documents", "rows")
+
+
+class ToolLoopGuardConfig(BaseModel):
+    """Validated configuration for per-request tool-loop guards (``extra="forbid"``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Master toggle for tool-loop spiral guards.")
+    dedup_identical_failures: bool = Field(
+        default=True, description="Block re-execution of identical (tool_name, args) calls that failed or were empty."
+    )
+    max_consecutive_tool_failures: int = Field(
+        default=5, ge=1, le=20, description="Consecutive error/empty outcomes on one tool before it is exhausted."
+    )
+    force_synthesis_on_spiral: bool = Field(
+        default=True, description="Disable tool calls when every call of a round is blocked or exhausted."
+    )
+    nudge_from_iteration: int = Field(
+        default=2, ge=1, le=50, description="1-based tool round from which the budget loop_note is attached."
+    )
+    extra_loop_hint: Optional[str] = Field(default=None, description="Domain-specific suffix for notes and prompts.")
+
+
+@dataclass(frozen=True)
+class ToolGuardDecision:
+    """Immutable per-tool-call guard verdict."""
+
+    tool_name: str
+    is_error: bool
+    is_empty: bool
+    duplicate_blocked: bool
+    consecutive_failures: int
+    exhausted: bool
+    reason: str
+
+
+def canonical_call_signature(tool_name: str, args: Mapping[str, Any]) -> str:
+    """Return a deterministic key for ``(tool_name, args)``; nested key order never changes it."""
+    payload: Any = dict(args) if isinstance(args, Mapping) else {"__args__": args}
+    return f"{tool_name}:{json.dumps(payload, sort_keys=True, default=str, separators=(',', ':'))}"
+
+
+def classify_tool_outcome(result: Any) -> Tuple[bool, bool, str]:
+    """Classify a raw tool result as ``(is_error, is_empty, reason)``.
+
+    Error: an ``Exception``, ``ToolResult(status="error")`` or a dict with a truthy ``error``.
+    ``ToolResult`` with any other status is unwrapped to ``.result`` before the empty checks.
+    Empty: ``None``, a whitespace-only ``str``, an empty ``list``/``dict``/``tuple``, or a dict envelope where at
+    least one of ``_COLLECTION_KEYS`` / ``total`` is present, every present collection key is empty and ``total``
+    (when present) is ``0``. Anything else is ``(False, False, "ok")``.
+    """
+    if isinstance(result, Exception):
+        return True, False, f"exception: {type(result).__name__}"
+    if isinstance(result, ToolResult):
+        if result.status == "error":
+            return True, False, "tool_result_error"
+        result = result.result
+    if isinstance(result, Mapping):
+        if result.get("error"):
+            return True, False, "error_key"
+        if not result or _is_empty_envelope(result):
+            return False, True, "empty"
+        return False, False, "ok"
+    if result is None:
+        return False, True, "empty"
+    if isinstance(result, str):
+        if not result.strip():
+            return False, True, "empty"
+        return False, False, "ok"
+    if isinstance(result, (list, tuple)) and not result:
+        return False, True, "empty"
+    return False, False, "ok"
+
+
+def _is_empty_envelope(payload: Mapping[str, Any]) -> bool:
+    """Return ``True`` for an empty collection envelope (``{"hits": [], "total": 0}`` and friends).
+
+    Holds when at least one of ``_COLLECTION_KEYS`` / ``total`` is present, every present collection key is
+    empty and ``total`` (when present) is ``0``.
+    """
+    present_collections = [key for key in _COLLECTION_KEYS if key in payload]
+    has_total = "total" in payload
+    if not present_collections and not has_total:
+        return False
+    if any(payload[key] for key in present_collections):
+        return False
+    if has_total and payload["total"] != 0:
+        return False
+    return True
+
+
+class ToolLoopGuard:
+    """Per-request stateful tool-loop spiral guard (one instance per ``ask()`` / ``ask_stream()`` call)."""
+
+    def __init__(self, config: Optional[ToolLoopGuardConfig] = None) -> None:
+        """Initialize empty request state from ``config`` (defaults to ``ToolLoopGuardConfig()``)."""
+        self.logger = logging.getLogger(__name__)
+        self._config: ToolLoopGuardConfig = config if config is not None else ToolLoopGuardConfig()
+        self._suspended: bool = False
+        self._failed_signatures: Set[str] = set()
+        self._consecutive: Dict[str, int] = {}
+        self._exhausted: Set[str] = set()
+        self._round: List[ToolGuardDecision] = []
+
+    @property
+    def enabled(self) -> bool:
+        """Return ``True`` when the config is enabled and the guard was not suspended."""
+        return self._config.enabled and not self._suspended
+
+    @property
+    def config(self) -> ToolLoopGuardConfig:
+        """Return the active ``ToolLoopGuardConfig``."""
+        return self._config
+
+    def suspend(self) -> None:
+        """Turn this instance into a no-op for the rest of the request (computer-use loops)."""
+        self._suspended = True
+
+    def check_blocked(self, tool_name: str, args: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """Return an in-band refusal dict when the call must not run, else ``None`` (see Implementation Notes)."""
+        if not self.enabled:
+            return None
+        refusal: Optional[Dict[str, Any]] = None
+        if tool_name in self._exhausted:
+            refusal = {
+                "status": "tool_exhausted",
+                "tool": tool_name,
+                "message": (
+                    f"'{tool_name}' failed or returned no results {self._consecutive.get(tool_name, 0)} times in a "
+                    "row and is disabled for the rest of this request. Do not call it again: answer with the "
+                    "information you already have and say what is missing."
+                ),
+            }
+        elif (
+            self._config.dedup_identical_failures
+            and canonical_call_signature(tool_name, args) in self._failed_signatures
+        ):
+            refusal = {
+                "status": "duplicate_blocked",
+                "tool": tool_name,
+                "message": (
+                    "This exact call already failed or returned no results in this request, so it was not run "
+                    "again. Change the arguments, try a different tool, or answer with the information you "
+                    "already have."
+                ),
+            }
+        if refusal is None:
+            return None
+        self.logger.debug("tool-loop guard refused %s: %s", tool_name, refusal["status"])
+        self.record_outcome(tool_name, args, refusal, was_blocked=True)
+        return refusal
+
+    def record_outcome(
+        self, tool_name: str, args: Mapping[str, Any], result: Any, *, was_blocked: bool = False
+    ) -> ToolGuardDecision:
+        """Update streak, failure cache and exhaustion for one call; append the decision to the current round."""
+        is_error, is_empty, reason = classify_tool_outcome(result)
+        if was_blocked:
+            reason = result.get("status", reason) if isinstance(result, Mapping) else reason
+        if not self.enabled:
+            return ToolGuardDecision(
+                tool_name=tool_name,
+                is_error=is_error,
+                is_empty=is_empty,
+                duplicate_blocked=was_blocked,
+                consecutive_failures=0,
+                exhausted=False,
+                reason=reason,
+            )
+        consecutive = self._consecutive.get(tool_name, 0)
+        if is_error or is_empty:
+            consecutive += 1
+            if self._config.dedup_identical_failures:
+                self._failed_signatures.add(canonical_call_signature(tool_name, args))
+        elif not was_blocked:
+            consecutive = 0
+        self._consecutive[tool_name] = consecutive
+        exhausted = consecutive >= self._config.max_consecutive_tool_failures
+        if exhausted:
+            self._exhausted.add(tool_name)
+        decision = ToolGuardDecision(
+            tool_name=tool_name,
+            is_error=is_error,
+            is_empty=is_empty,
+            duplicate_blocked=was_blocked,
+            consecutive_failures=consecutive,
+            exhausted=exhausted,
+            reason=reason,
+        )
+        self._round.append(decision)
+        return decision
+
+    def drain_round_decisions(self) -> List[ToolGuardDecision]:
+        """Return the decisions recorded since the last drain and start a new round."""
+        decisions, self._round = self._round, []
+        return decisions
+
+    def should_halt_tools(self, round_decisions: Sequence[ToolGuardDecision]) -> bool:
+        """Return ``True`` when every decision of a non-empty round was refused or exhausted."""
+        return (
+            self.enabled
+            and self._config.force_synthesis_on_spiral
+            and bool(round_decisions)
+            and all(d.duplicate_blocked or d.exhausted for d in round_decisions)
+        )
