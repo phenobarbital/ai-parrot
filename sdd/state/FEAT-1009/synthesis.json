@@ -747,7 +747,8 @@
         "visible",
         "hidden (fail-closed)"
       ],
-      "ask_user": true
+      "ask_user": true,
+      "user_answer": "un agente sin policy es visible by default"
     },
     {
       "id": "U6",
@@ -759,7 +760,8 @@
         "per agent in the first cut",
         "per capability from the start"
       ],
-      "ask_user": true
+      "ask_user": true,
+      "user_answer": "por agente"
     }
   ],
   "recommended_next_command": {

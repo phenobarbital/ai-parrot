@@ -269,9 +269,9 @@ operations:
 - **FEAT-1007 puede cambiar mientras se implementa** (se reescribió y aprobó el 2026-12-10): las
   firmas de fábricas y guardas pueden moverse; escribir el spec contra el de FEAT-1007 y re-verificar
   el contrato cuando cierren sus tareas. *Evidence*: F009, F010
-- **Defaults del PBAC**: las rutas HTTP permiten cuando no hay evaluador, no hay policy registrada o
-  el evaluador falla. Para la consulta entre agentes eso deja expuesto a un agente sin policy; el spec
-  debe fijar el default (ver §5). *Evidence*: F015
+- **Defaults del PBAC**: un agente sin policy registrada es visible por defecto (decisión del usuario,
+  §5), así que restringir un agente exige declarar su policy. Queda por fijar en el spec qué ocurre
+  cuando el evaluador falla: las rutas HTTP permiten (fail-open). *Evidence*: F015
 - **Fuga de existencia**: un agente denegado debe desaparecer del resultado de búsqueda, no devolver
   "denegado", y el mensaje de rechazo del receptor no debe confirmar que el agente existe.
   *Evidence*: F015, F003
@@ -321,15 +321,15 @@ Distribution: **7** high, **6** medium, **0** low.
   *Resolved*: sí, como requisito de esta feature: la política PBAC del agente destino se evalúa con la
   identidad del usuario en el descubrimiento y en el servicio (doble llave). *Resolves claims*: C7, C12
 
+- [x] **¿Qué pasa con un agente anunciado en Roost que no tiene policy PBAC registrada?** —
+  *Resolved*: "un agente sin policy es visible by default" (igual que en HTTP: bot público); sigue
+  sujeto a la llave del llamante. *Resolves claims*: C7
+- [x] **¿La restricción del destino es por agente completo o por capacidad individual?** —
+  *Resolved*: por agente. *Resolves claims*: C12
+
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **¿Qué pasa con un agente anunciado en Roost que no tiene policy PBAC registrada?** — *Owner*: tbd
-  *Blocks claims*: C7
-  *Plausible answers*: a) visible para todos los que la policy ontológica permita (igual que HTTP:
-  "bot público") · b) oculto hasta que declare una policy (fail-closed para la consulta entre agentes)
-- [ ] **¿La restricción del destino es por agente completo o también por capacidad individual?** —
-  *Owner*: tbd · *Blocks claims*: C12
-  *Plausible answers*: a) por agente en el primer corte (propuesto) · b) por capacidad desde el inicio
+Ninguna.
 
 ---
 
