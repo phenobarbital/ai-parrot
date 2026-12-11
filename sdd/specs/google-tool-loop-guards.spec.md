@@ -23,7 +23,7 @@ docs:
 **Feature ID**: FEAT-1013
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 0.26.0
 
 ---
@@ -686,7 +686,7 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Confirm whether `max_consecutive_tool_failures` default should stay `3` (allows 2 retries after an initial mistake before halting) or tighten to `2` for strict search agents — *Owner: Jesus Lara*
+- [x] Confirm whether `max_consecutive_tool_failures` default should stay `3` (allows 2 retries after an initial mistake before halting) or tighten to `2` for strict search agents — *Resolved by Jesus Lara (2026-12-11)*: keep `3`; strict search agents tighten it to `2` per client via `ToolLoopGuardConfig(max_consecutive_tool_failures=2)`.
 
 ---
 
@@ -718,3 +718,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft grounded in 52-run live Gemini verification (`benchmarks/google_roundtrip_verify/results/latest.md`) |
+| 0.2 | 2026-12-11 | Jesus Lara | Assigned FEAT-1013; resolved the open question (`max_consecutive_tool_failures` default stays `3`); status → approved |
