@@ -300,7 +300,7 @@ operations:
 | C10 | Una tool de mensajería local no viola el Non-Goal "sin ejecutores remotos" | F006, F011 | medium | interpretación; el spec no trata la consulta entre agentes |
 | C11 | Los peers same-host y de red son alcanzables si la tool resuelve el carrier y el endpoint se arma con esos carriers | F001, F004 | medium | los carriers existen; ningún ensamblado ni test de toolkit los usa |
 | C12 | `to_eval_context` permite evaluar la política del agente destino con la identidad que viaja por Roost | F015, F002 | medium | el puente existe; no se probó contra el evaluador en una ruta sin request |
-| C14 | No existe propuesta ni spec previo sobre un bot que monte su endpoint o consulte peers de forma gobernada | F014 | medium | búsqueda en la wiki; ausencia de evidencia |
+| C13 | No existe propuesta ni spec previo sobre un bot que monte su endpoint o consulte peers de forma gobernada | F014 | medium | búsqueda en la wiki; ausencia de evidencia |
 
 Distribution: **7** high, **6** medium, **0** low.
 

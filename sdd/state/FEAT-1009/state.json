@@ -14,7 +14,7 @@
     "summary_oneline": "Integrar el resolutor de capacidades de Roost en OntologyAgent (FEAT-1007) para delegar consultas a agentes locales y remotos"
   },
   "mode": "auto",
-  "phase": "proposal_drafted",
+  "phase": "committed",
   "phases": {
     "source": {
       "status": "completed",
@@ -105,7 +105,7 @@
     "output": {
       "status": "completed",
       "proposal_path": "sdd/proposals/roost-governed-peer-consultation.proposal.md",
-      "commit_sha": null,
+      "commit_sha": "9550da0d9f",
       "next_command_recommended": "sdd-spec",
       "next_command_rationale": "High-confidence localization; scope decisions resolved; FEAT-1007 pinned as a dependency."
     }
@@ -126,8 +126,8 @@
   },
   "errors": [],
   "resume_hint": {
-    "next_phase": "committed",
-    "next_action": "Commit the proposal and state; then /sdd-spec FEAT-1009."
+    "next_phase": "done",
+    "next_action": "Run /sdd-spec FEAT-1009."
   },
   "detected_mode": "enrichment"
 }
