@@ -24,6 +24,17 @@ def peer_toolkit_factory(endpoint: Callable[[], Optional[RoostEndpoint]], *, tim
     """
 
     async def factory(request: ToolBuildRequest) -> PeerToolkit:
+        """Build the turn-scoped toolkit from graph-policy peer scopes.
+
+        Args:
+            request: Tool build request whose policy scopes constrain peer names and capabilities.
+
+        Returns:
+            A peer toolkit bound to the currently hosted endpoint.
+
+        Raises:
+            SourceUnavailable: When the agent has no hosted endpoint or registry.
+        """
         current = endpoint()
         if current is None or current.registry is None:
             raise SourceUnavailable("peer consultation is not available")

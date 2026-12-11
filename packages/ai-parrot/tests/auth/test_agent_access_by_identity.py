@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -75,11 +76,19 @@ def test_policy_denies_without_identity_or_evaluator(ctx: PermissionContext) -> 
     assert agent_access_allowed(None, "hr", ctx, has_policy=True) is False
 
 
-def test_policy_denies_when_evaluator_raises(ctx: PermissionContext) -> None:
-    """An evaluation error denies and never escapes the helper (AC 5)."""
-    evaluator = FakeEvaluator(error=RuntimeError("boom"))
-    assert agent_access_allowed(evaluator, "hr", ctx, has_policy=True) is False
+def test_policy_denies_when_evaluator_raises(
+    ctx: PermissionContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An evaluation error denies and logs only its class, not sensitive details (AC 5)."""
+    evaluator = FakeEvaluator(error=RuntimeError("secret-policy-name: confidential contents"))
+    with caplog.at_level(logging.WARNING, logger="parrot.auth.agent_guard"):
+        assert agent_access_allowed(evaluator, "hr", ctx, has_policy=True) is False
+
     assert len(evaluator.calls) == 1
+    assert "policy evaluation failed: RuntimeError" in caplog.text
+    assert "secret-policy-name" not in caplog.text
+    assert "confidential contents" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 def test_policy_follows_evaluator_result(ctx: PermissionContext) -> None:
@@ -222,20 +231,28 @@ def test_explicit_deny_overrides_allow(tmp_path: Path) -> None:
     assert agent_access_allowed(evaluator, "workday-agent", bob, has_policy=False) is True
 
 
-def test_policy_inspection_error_fails_closed(ctx: PermissionContext) -> None:
-    """A broken policy index denies instead of silently allowing (AC 4)."""
+def test_policy_inspection_error_fails_closed(
+    ctx: PermissionContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A broken policy index denies and logs only the exception class (AC 4)."""
 
     class _BrokenIndex:
         def all(self) -> Any:
-            raise RuntimeError("index unavailable")
+            raise RuntimeError("secret-policy-name: index unavailable")
 
     class _BrokenEvaluator(FakeEvaluator):
         _index = _BrokenIndex()
 
     evaluator = _BrokenEvaluator(allowed=True)
-    assert agent_access_allowed(evaluator, "hr", ctx, has_policy=False) is False
+    with caplog.at_level(logging.WARNING, logger="parrot.auth.agent_guard"):
+        assert agent_access_allowed(evaluator, "hr", ctx, has_policy=False) is False
+
     # The failure happened before any access evaluation.
     assert evaluator.calls == []
+    assert "policy inspection failed: RuntimeError" in caplog.text
+    assert "secret-policy-name" not in caplog.text
+    assert "index unavailable" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 def test_missing_policy_index_fails_closed(ctx: PermissionContext) -> None:

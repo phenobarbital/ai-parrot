@@ -78,6 +78,31 @@ def test_agent_policy_ready_declaration_lifecycle(tmp_path: Path) -> None:
     assert registry.agent_policy_ready("hr-public") is True
 
 
+def test_clear_registry_resets_owned_policy_state(tmp_path: Path) -> None:
+    """Clearing drops declaration and readiness records before same-name registration."""
+    registry = _registry(tmp_path)
+    registry._evaluator = MagicMock()
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 1
+
+    registry._evaluator = None
+    assert registry.register_db_bot_policies("hr-public", RULES) == 0
+    assert registry.has_agent_policy("workday-agent") is True
+    assert registry.agent_policy_ready("hr-public") is False
+
+    registry.clear_registry()
+
+    assert registry.has_agent_policy("workday-agent") is False
+    assert registry.agent_policy_ready("hr-public") is True
+    registry.register(
+        "hr-public",
+        _DummyBot,
+        roost=RoostAgentConfig(capabilities=["hr.hr-public"], keywords=["hr"]),
+    )
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    matches = registry.find_capability("hr", viewer=viewer, enforce_agent_policy=True)
+    assert "hr-public" in {match.agent_name for match in matches}
+
+
 def test_unready_declaration_denies_despite_allow(tmp_path: Path) -> None:
     """A permissive evaluator default or another source's load cannot override unready state."""
     registry = _registry(tmp_path)
@@ -155,6 +180,32 @@ def test_find_capability_file_only_policy(tmp_path: Path) -> None:
     assert [match.agent_name for match in matches] == ["hr-public"]
 
     # The authorized identity still discovers the protected agent.
+    admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
+    names = {match.agent_name for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)}
+    assert names == {"workday-agent", "hr-public"}
+
+
+def test_clear_registry_preserves_evaluator_owned_file_policy(tmp_path: Path) -> None:
+    """Clearing registry state does not erase file policies owned by the shared evaluator."""
+    registry = _registry(tmp_path)
+    evaluator = PolicyEvaluator()
+    policy_file = tmp_path / "policies.yaml"
+    policy_file.write_text(_FILE_ONLY_POLICY)
+    evaluator.load_from_file(policy_file)
+    registry._evaluator = evaluator
+
+    registry.clear_registry()
+    for name in ("workday-agent", "hr-public"):
+        registry.register(
+            name,
+            _DummyBot,
+            roost=RoostAgentConfig(capabilities=[f"hr.{name}"], keywords=["hr"]),
+        )
+
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    matches = registry.find_capability("hr", viewer=viewer, enforce_agent_policy=True)
+    assert [match.agent_name for match in matches] == ["hr-public"]
+
     admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
     names = {match.agent_name for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)}
     assert names == {"workday-agent", "hr-public"}
