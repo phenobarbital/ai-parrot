@@ -7,7 +7,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from typing import Any
+from unittest.mock import AsyncMock
+
 from parrot.knowledge.ontology.merger import OntologyMerger
+from parrot.knowledge.ontology.pages import HydrationResult, PlanePageResolver
 from parrot.knowledge.ontology.policy import GraphPolicy, PolicyCatalog, PolicyGraphError
 from parrot.knowledge.ontology.principal import Principal
 from parrot.knowledge.ontology.schema import (
@@ -287,3 +291,127 @@ async def test_catalog_knowledge_reduces_and_omits_missing() -> None:
     empty = GraphPolicy.model_validate(_policy_row(knowledge_ids=[]))
     assert await catalog.knowledge([empty]) == {}
     assert documents.collections_read == []
+
+
+async def test_catalog_knowledge_is_hydrated() -> None:
+    """Knowledge documents are hydrated when a pages resolver is provided."""
+    documents = _FakeDocuments(
+        {
+            "knowledge": [
+                {
+                    "knowledge_id": "kn-1",
+                    "id": "kn-1",
+                    "title": "Handbook",
+                    "body": "",
+                    "source": "hr",
+                    "plane_ref": "wiki:handbook",
+                },
+            ]
+        }
+    )
+    resolver = AsyncMock(spec=PlanePageResolver)
+    resolver.hydrate.return_value = HydrationResult(
+        rows=[
+            {
+                "knowledge_id": "kn-1",
+                "id": "kn-1",
+                "title": "Handbook",
+                "body": "Hydrated content",
+                "source": "wiki:handbook",
+            }
+        ],
+        degraded=False,
+    )
+    catalog = PolicyCatalog(documents, _tenant_ctx(), pages=resolver)
+    policy = GraphPolicy.model_validate(_policy_row(knowledge_ids=["kn-1"]))
+
+    knowledge = await catalog.knowledge([policy])
+    assert knowledge == {"kn-1": {"id": "kn-1", "title": "Handbook", "body": "Hydrated content", "source": "wiki:handbook"}}
+    resolver.hydrate.assert_awaited_once()
+
+
+async def test_catalog_knowledge_fails_closed_on_missing_page() -> None:
+    """A missing page raises PolicyGraphError."""
+    from parrot.knowledge.ontology.federated_store import PlaneUnavailableError
+
+    documents = _FakeDocuments(
+        {
+            "knowledge": [
+                {
+                    "knowledge_id": "kn-1",
+                    "id": "kn-1",
+                    "title": "Handbook",
+                    "body": "",
+                    "source": "hr",
+                    "plane_ref": "wiki:handbook",
+                },
+            ]
+        }
+    )
+    resolver = AsyncMock(spec=PlanePageResolver)
+    resolver.hydrate.side_effect = PlaneUnavailableError("page not found")
+    catalog = PolicyCatalog(documents, _tenant_ctx(), pages=resolver)
+    policy = GraphPolicy.model_validate(_policy_row(knowledge_ids=["kn-1"]))
+
+    with pytest.raises(PolicyGraphError, match="knowledge page unavailable for a governed operation"):
+        await catalog.knowledge([policy])
+
+
+async def test_catalog_rejects_optional_hydration_degradation() -> None:
+    """Degraded hydration or page_unavailable rows raise PolicyGraphError."""
+    documents = _FakeDocuments(
+        {
+            "knowledge": [
+                {
+                    "knowledge_id": "kn-1",
+                    "id": "kn-1",
+                    "title": "Handbook",
+                    "body": "",
+                    "source": "hr",
+                    "plane_ref": "wiki:handbook",
+                },
+            ]
+        }
+    )
+    resolver = AsyncMock(spec=PlanePageResolver)
+    resolver.hydrate.return_value = HydrationResult(
+        rows=[
+            {
+                "knowledge_id": "kn-1",
+                "id": "kn-1",
+                "title": "Handbook",
+                "body": "",
+                "source": "hr",
+                "page_unavailable": True,
+            }
+        ],
+        degraded=True,
+    )
+    catalog = PolicyCatalog(documents, _tenant_ctx(), pages=resolver)
+    policy = GraphPolicy.model_validate(_policy_row(knowledge_ids=["kn-1"]))
+
+    with pytest.raises(PolicyGraphError, match="knowledge page unavailable for a governed operation"):
+        await catalog.knowledge([policy])
+
+
+async def test_catalog_without_pages_unchanged() -> None:
+    """Without a pages resolver, behavior is unchanged from FEAT-1007."""
+    documents = _FakeDocuments(
+        {
+            "knowledge": [
+                {
+                    "knowledge_id": "kn-1",
+                    "id": "kn-1",
+                    "title": "Handbook",
+                    "body": "All the rules",
+                    "source": "hr",
+                },
+            ]
+        }
+    )
+    catalog = PolicyCatalog(documents, _tenant_ctx(), pages=None)
+    policy = GraphPolicy.model_validate(_policy_row(knowledge_ids=["kn-1"]))
+
+    knowledge = await catalog.knowledge([policy])
+    assert knowledge == {"kn-1": {"id": "kn-1", "title": "Handbook", "body": "All the rules", "source": "hr"}}
+    assert documents.collections_read == ["knowledge"]
