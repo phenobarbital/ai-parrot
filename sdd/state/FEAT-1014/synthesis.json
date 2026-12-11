@@ -420,7 +420,7 @@
         ]
       }
     ],
-    "scope_confidence": "medium"
+    "scope_confidence": "high"
   },
   "confidence_map": [
     {
@@ -498,10 +498,10 @@
       "statement": "`tool_prefix` is a class attribute and cannot be set per instance through the constructor.",
       "evidence": [
         "F008",
-        "F009"
+        "F016"
       ],
-      "confidence": "low",
-      "reasoning": "Only lines 366-390 of `AbstractToolkit.__init__` were read; a later line or an instance attribute assignment could still set it."
+      "confidence": "high",
+      "reasoning": "Full AbstractToolkit.__init__ body read; no tool_prefix in it."
     },
     {
       "id": "C9",
@@ -514,13 +514,13 @@
     },
     {
       "id": "C10",
-      "statement": "The webhook-driven tool-assisted review relies on the toolkit default repository for its three context tools.",
+      "statement": "The webhook review and /review_pr hand the model the unpinned toolkit, so a context-tool call without `repository` reads the default repository.",
       "evidence": [
         "F008",
-        "F009"
+        "F016"
       ],
-      "confidence": "low",
-      "reasoning": "Inferred from `_SYSTEM_PROMPT` documenting the tools without a `repository` argument; the binding itself was not traced."
+      "confidence": "high",
+      "reasoning": "_ask_llm_for_review read: plain self.ask(...), no pin."
     },
     {
       "id": "C11",
@@ -560,6 +560,16 @@
       ],
       "confidence": "medium",
       "reasoning": "Remote-tracking refs other than origin/dev were not re-fetched; local worktree branches not inspected."
+    },
+    {
+      "id": "C15",
+      "statement": "The wiki cache handles several repositories as is: per-slug locks, optional clone branch, LRU eviction under one total cap.",
+      "evidence": [
+        "F016",
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "Constructor, ensure_fresh and _evict_if_needed read."
     }
   ],
   "unknowns": [
@@ -615,14 +625,27 @@
         "one report per repository"
       ],
       "ask_user": true,
-      "user_answer": null
+      "user_answer": "One message per repo"
+    },
+    {
+      "id": "U5",
+      "question": "Once the reviewer has a watched list, should /review_pr and /pr_review be limited to it?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "plausible_answers": [
+        "limit to the watched list",
+        "keep open to any reachable repository"
+      ],
+      "ask_user": true,
+      "user_answer": "Limit to watched list (Recommended)"
     }
   ],
   "recommended_next_command": {
     "command": "sdd-spec",
     "rationale": "The architectural fork (one toolkit with per-call repository vs one toolkit instance per repository) is settled by the evidence, and the change sites in GitHubReviewer are localized with line numbers; the remaining items are product choices that U1-U4 answer."
   },
-  "overall_confidence": "medium",
+  "overall_confidence": "high",
   "meta": {
     "findings_used": [
       "F001",
@@ -639,9 +662,10 @@
       "F012",
       "F013",
       "F014",
-      "F015"
+      "F015",
+      "F016"
     ],
     "findings_unused": [],
-    "notes": "Follow-ups for the spec, answerable by reading code: (1) trace how the webhook-driven tool-assisted review binds get_file_content_at_ref / compare_pr_versions / search_repo_code to a repository (C10); (2) read AbstractToolkit.__init__ past line 390 for tool_prefix (C8); (3) read RepoWikiCache.ensure_fresh and eviction bodies; (4) confirm whether agents/backup/git.py is the live deployment definition. Citation probe: 40/40 checks verified, none stale or missing."
+    "notes": "All four code follow-ups were resolved by F016 (read from origin/dev). Citation probe on F001-F015: 40/40 verified. F016 citations were read directly and not probed."
   }
 }

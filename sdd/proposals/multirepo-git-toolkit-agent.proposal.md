@@ -4,14 +4,14 @@ title: GitHubReviewer watches several repositories through its single multi-repo
 slug: multirepo-git-toolkit-agent
 type: feature
 mode: enrichment
-status: discussion
+status: review
 source:
   kind: inline
   jira_key: null
   jira_url: null
   fetched_at: 2026-12-11
   summary_oneline: Evaluate whether GitHubReviewer + GitToolkit can work multi-repo, or run one GitToolkit instance per repository
-overall_confidence: medium
+overall_confidence: high
 base_branch: dev
 projects: [ai-parrot, ai-parrot-tools]
 tags: [github-reviewer, gittoolkit, multi-repo, webhooks, code-review]
@@ -23,7 +23,7 @@ updated: 2026-12-11
 # FEAT-1014 — GitHubReviewer watches several repositories through its single multi-repo GitToolkit
 
 > **Mode**: enrichment
-> **Confidence**: medium
+> **Confidence**: high
 > **Source**: `inline`
 > **Audit**: [`sdd/state/FEAT-1014/`](../state/FEAT-1014/)
 
@@ -113,10 +113,27 @@ already does for full reviews.
   here: all target repositories are under the same org / installation (§5).
   *Evidence*: F014, F001
 
-- **The wiki cache takes slugs and global limits.** `RepoWikiCache.paths_for` rejects registry aliases; one
-  clone branch name and one size cap (5 GiB) apply to all repositories.
-  *Implication*: the reviewer hands the cache canonical `owner/name` slugs; N clones share one cap.
-  *Evidence*: F007, F015
+- **The wiki cache takes slugs and one total size cap.** `RepoWikiCache.paths_for` rejects registry aliases.
+  `clone_branch` is optional and unset by default, so each clone follows its own repository; above the cap
+  (5 GiB) `RepoWikiCache._evict_if_needed` drops the least recently used unlocked entry and keeps the one
+  just refreshed.
+  *Implication*: the reviewer hands the cache canonical `owner/name` slugs; if `GITHUB_REVIEW_CLONE_BRANCH`
+  is set, every watched repository needs a branch of that name; the cap is sized for the whole set.
+  *Evidence*: F007, F015, F016
+
+- **The review model call is unpinned.** `GitHubReviewer._ask_llm_for_review` calls `self.ask(...)` with the
+  agent's own tool manager, and the prompt documents the three context tools without a `repository`
+  argument. Both the webhook review and `/review_pr` go through it.
+  *Implication*: a tool call that omits `repository` reads the toolkit's default repository. This is
+  already wrong today for a `/review_pr` of a foreign repository, and becomes the normal case with a
+  watched list.
+  *Evidence*: F016, F008
+
+- **The deployment subclass is not in the repository.** `/agents/*` is gitignored, so `ParrotReviewer` in
+  `agents/backup/git.py` is local deployment code.
+  *Implication*: the feature ships as base-class behaviour, a setting and docs; each deployment updates its
+  own subclass.
+  *Evidence*: F016, F004
 
 - **One webhook route, many listeners.** Every delivery fans out to all registered reviewer listeners, and
   tests assert the foreign-repository refusals.
@@ -155,7 +172,8 @@ The registry landed outside SDD (no FEAT id) six months ago and was never wired 
 ### What's New
 
 - **A watched-repositories setting on `GitHubReviewer`** — the primary `repository` plus further
-  `owner/name` slugs; a plain list, since Jira project and chats are shared.
+  `owner/name` slugs; a plain list, since Jira project and chats are shared. The same list bounds the
+  `/review_pr` and `/pr_review` commands (§5).
   *If not built*: the agent cannot work with several repositories at the same time; coverage stays at one
   agent subclass, one bot and one LLM client per repository.
 - **A list-shaped setting beside `GITHUB_REVIEW_REPOSITORY`** in `packages/ai-parrot/src/parrot/conf.py`.
@@ -172,10 +190,14 @@ The registry landed outside SDD (no FEAT id) six months ago and was never wired 
 - **`packages/ai-parrot/src/parrot/bots/github_reviewer.py`::`GitHubReviewer._refresh_wiki_context`** —
   refresh the cache for any watched repository, passing the canonical slug.  *Evidence*: F006, F007
 - **`packages/ai-parrot/src/parrot/bots/github_reviewer.py`::`GitHubReviewer.today_pr`** and the other
-  scheduled reports — iterate the watched set.  *Evidence*: F006
-- **`packages/ai-parrot/src/parrot/bots/github_reviewer.py`::`_SYSTEM_PROMPT`** and the webhook-review tool
-  binding — state the PR's repository and pin `repository` the way the full-review path does.
-  *Evidence*: F008, F009
+  scheduled reports — iterate the watched set and send one message per repository, same layout as today
+  (§5).  *Evidence*: F006
+- **`packages/ai-parrot/src/parrot/bots/github_reviewer.py`::`GitHubReviewer.allowed_repositories`** —
+  when a watched list is configured, the queued PR commands accept only repositories in it; with no list,
+  today's behaviour is kept.  *Evidence*: F006
+- **`packages/ai-parrot/src/parrot/bots/github_reviewer.py`::`GitHubReviewer._ask_llm_for_review`** and
+  `_SYSTEM_PROMPT` — bind the review's context tools to the PR's repository the way the full-review path
+  does, instead of the unpinned `self.ask(...)`.  *Evidence*: F016, F008, F009
 - **`wiki/integrations/github-reviewer.md`** — document the multi-repository mode beside "one subclass per
   watched repository".  *Evidence*: F006
 
@@ -192,8 +214,10 @@ The registry landed outside SDD (no FEAT id) six months ago and was never wired 
   by a watched repository outside the reach of the reviewer's single token or App installation.
 - Deferred: GitHub App installation auto-discovery by repository — justified when listing installation ids
   by hand becomes an operational cost.
-- Deferred: per-repository clone branch and size cap for the wiki cache — justified by watched repositories
-  whose default branch differs from `GITHUB_REVIEW_CLONE_BRANCH`, or by eviction thrash.
+- Deferred: per-repository clone branch and size cap for the wiki cache — justified only if
+  `GITHUB_REVIEW_CLONE_BRANCH` must be set and the watched repositories do not share that branch name, or
+  by eviction thrash.
+- The deployment's own `ParrotReviewer` subclass under the gitignored `agents/` directory.
 
 ### Patterns to Follow
 
@@ -211,11 +235,15 @@ The registry landed outside SDD (no FEAT id) six months ago and was never wired 
 - **Double reviews**: two reviewer instances that both watch the same repository would each review a
   delivery, because the route fans out to every listener. Mitigation: reject overlapping watched sets at
   attach time, or dedupe per (repository, PR, sha) across listeners.  *Evidence*: F007
-- **Wrong repository in model tool calls**: the webhook-driven tool-assisted review may rely on the toolkit
-  default repository for its three context tools. Mitigation: trace that binding in the spec and pin
-  `repository`.  *Evidence*: F008, F009
-- **Cache pressure**: N clones under one 5 GiB cap; eviction behaviour was not read. Mitigation: read
-  `RepoWikiCache.ensure_fresh` and eviction in the spec; raise the cap if needed.  *Evidence*: F007, F015
+- **Wrong repository in model tool calls**: `GitHubReviewer._ask_llm_for_review` hands the model the
+  unpinned toolkit, so a context-tool call without `repository` reads the default repository. Mitigation:
+  pin `repository` per review; this also fixes today's `/review_pr` on a foreign repository.
+  *Evidence*: F016, F008, F009
+- **Cache pressure**: N clones share one 5 GiB cap, and an evicted repository is re-cloned and rebuilt on
+  its next review. Mitigation: size `GITHUB_REVIEW_CACHE_MAX_BYTES` for the watched set.
+  *Evidence*: F016, F007
+- **Message volume**: one report message per repository multiplies scheduled messages in the shared chat
+  by the size of the watched set.  *Evidence*: F006
 
 ---
 
@@ -230,18 +258,18 @@ The registry landed outside SDD (no FEAT id) six months ago and was never wired 
 | C5 | The hard single-repository sites are four: webhook guard, webhook subscription, wiki-cache wrappers, scheduled reports | F006, F007 | high | each read with line numbers; report headers and retry task names follow the reports |
 | C6 | The review pipelines and `/review_pr` / `/pr_review` already work on a foreign repository | F006, F009 | medium | 26 `repository=repo` call sites seen, not every downstream call read; runs without wiki enrichment |
 | C7 | A second `GitToolkit` in one `ToolManager` is a no-op unless it has a different `tool_prefix` | F008 | high | `register_toolkit` docstring and `_match_registered_toolkit` read |
-| C8 | `tool_prefix` is a class attribute and cannot be set per instance through the constructor | F008, F009 | low | only lines 366-390 of `AbstractToolkit.__init__` read |
+| C8 | `tool_prefix` is a class attribute and cannot be set per instance through the constructor | F008, F016 | high | full `AbstractToolkit.__init__` body read; no `tool_prefix` in it |
 | C9 | The full-review path tells the model which repository to use by pinning it into the tool binding | F009 | high | `pins={"repository": context.repository}` read and probe-verified |
-| C10 | The webhook-driven tool-assisted review relies on the toolkit default repository for its three context tools | F008, F009 | low | inferred from `_SYSTEM_PROMPT`; binding not traced |
+| C10 | The webhook review and `/review_pr` hand the model the unpinned toolkit, so a context-tool call without `repository` reads the default repository | F008, F016 | high | `_ask_llm_for_review` read: plain `self.ask(...)`, no pin |
 | C11 | The wiki cache is keyed per repository slug; the reviewer wrapper is what restricts it | F007, F015 | high | spec decision plus signatures and the wrapper's guard |
+| C15 | The wiki cache handles several repositories as is: per-slug locks, optional clone branch, LRU eviction under one total cap | F016, F007 | high | constructor, `ensure_fresh` and `_evict_if_needed` read |
 | C12 | A repository under another org or installation needs its own registry entry | F001, F014 | medium | follows from installation-scoped tokens; not exercised against GitHub |
 | C13 | Several reviewer subclasses (one per repository) on one webhook route work today | F007, F004 | medium | route docstring says so; no two-subclass deployment observed |
 | C14 | No in-flight work touches the reviewer or the toolkit | F013 | medium | remote refs other than `origin/dev` not re-fetched |
 
-Distribution: **7** high, **5** medium, **2** low.
+Distribution: **10** high, **5** medium, **0** low.
 
-Neither low claim changes the recommendation: C8 only affects the deferred per-instance option, and C10
-names a change site the spec must trace.
+C8 and C10 were low in the first draft and were raised to high by the follow-up reads in F016.
 
 ---
 
@@ -258,19 +286,26 @@ names a change site the spec must trace.
 - [x] **Do the repositories share one Jira project and one Telegram chat?** — *Resolved*: All shared
   *Resolves claims*: C6
 
+- [x] **Should the scheduled reports come as one combined message or one message per repository?** —
+  *Resolved*: One message per repo
+  *Resolves claims*: C5
+- [x] **Once the reviewer has a watched list, should `/review_pr` and `/pr_review` be limited to it?** —
+  *Resolved*: Limit to watched list (Recommended)
+  *Resolves claims*: C6
+- [x] **How does the webhook-driven review bind its context tools to a repository?** — *Resolved by
+  reading* (F016): it does not; `GitHubReviewer._ask_llm_for_review` uses the unpinned toolkit.
+  *Resolves claims*: C10
+- [x] **Can `tool_prefix` be set per instance?** — *Resolved by reading* (F016): no, class attribute only.
+  *Resolves claims*: C8
+- [x] **How does the wiki cache behave with several repositories?** — *Resolved by reading* (F016):
+  per-slug locks, optional clone branch, LRU eviction under one total cap.
+  *Resolves claims*: C15
+- [x] **Is `agents/backup/git.py` the live deployment definition?** — *Resolved by reading* (F016): the
+  `agents/` directory is gitignored, so the deployment subclass is outside the repository and out of scope.
+
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **Should the scheduled reports (stale PRs, today's PRs, weekly activity) come as one combined message
-  or one message per repository?** — *Owner*: tbd
-  *Blocks claims*: C5
-  *Plausible answers*: a) one combined report grouped by repository · b) one report per repository
-
-Code questions for the spec (answerable by reading, not by the user):
-- How the webhook-driven tool-assisted review binds `get_file_content_at_ref`, `compare_pr_versions` and
-  `search_repo_code` to a repository (C10).
-- Whether `AbstractToolkit.__init__` accepts `tool_prefix` past line 390 (C8).
-- The bodies of `RepoWikiCache.ensure_fresh` and eviction under several large repositories.
-- Whether `agents/backup/git.py` is the live deployment definition.
+None.
 
 ---
 
@@ -278,13 +313,12 @@ Code questions for the spec (answerable by reading, not by the user):
 
 **`/sdd-spec FEAT-1014`** — *Rationale*: the architectural fork (one toolkit with per-call repository vs one
 toolkit instance per repository) is settled by the evidence, the change sites in `GitHubReviewer` are
-localized with line numbers, and three of the four product questions are answered.
+localized with line numbers, and every open question is resolved.
 
 ### Alternatives
 
 - **`/sdd-brainstorm FEAT-1014`** — to weigh the watched-set design against keeping one agent per
   repository as a supported second mode.
-- **Manual review** — to read the four code questions in §5 before specifying.
 
 ---
 
@@ -295,13 +329,13 @@ localized with line numbers, and three of the four product questions are answere
 | State checkpoints | `sdd/state/FEAT-1014/state.json` |
 | Source (raw) | `sdd/state/FEAT-1014/source.md` |
 | Research plan | `sdd/state/FEAT-1014/research_plan.json` |
-| Findings (digests) | `sdd/state/FEAT-1014/findings/F001-*.md` … `F015-*.md` |
+| Findings (digests) | `sdd/state/FEAT-1014/findings/F001-*.md` … `F016-*.md` |
 | Lane originals | `sdd/state/FEAT-1014/findings/.audit/` (19 files) |
 | Synthesis (JSON) | `sdd/state/FEAT-1014/synthesis.json` |
 
 **Budget consumed** (profile `default`):
-- Files read: 15 / 40
-- Grep calls: 20 / 25
+- Files read: 18 / 40 (3 follow-up reads for F016)
+- Grep calls: 23 / 25
 - Git calls: 8 / 10
 - Truncated: **no** (the codebase lane ran past its 255 s lane allowance but completed all 17 queries)
 

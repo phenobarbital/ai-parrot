@@ -3,7 +3,7 @@
   "feat_id": "FEAT-1014",
   "feature_slug": "multirepo-git-toolkit-agent",
   "started_at": "2026-12-11T18:45:18Z",
-  "updated_at": "2026-12-11T19:40:00Z",
+  "updated_at": "2026-12-11T20:40:00Z",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -15,9 +15,14 @@
   },
   "mode": "auto",
   "detected_mode": "enrichment",
-  "phase": "proposal_drafted",
+  "phase": "committed",
   "phases": {
-    "source": {"status": "completed", "started_at": "2026-12-11T18:45:18Z", "completed_at": "2026-12-11T18:45:18Z", "duration_seconds": 0},
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-11T18:45:18Z",
+      "completed_at": "2026-12-11T18:45:18Z",
+      "duration_seconds": 0
+    },
     "plan": {
       "status": "completed",
       "started_at": "2026-12-11T18:45:18Z",
@@ -30,11 +35,11 @@
     },
     "research": {
       "status": "completed",
-      "queries_executed": 29,
+      "queries_executed": 30,
       "queries_skipped": 0,
       "depth_reached": 2,
-      "files_read": 15,
-      "grep_calls": 20,
+      "files_read": 18,
+      "grep_calls": 23,
       "git_calls": 8,
       "truncated": false,
       "truncation_reason": null,
@@ -42,33 +47,64 @@
         "enabled": true,
         "fallback_reason": null,
         "lanes": {
-          "codebase": {"status": "completed", "duration_seconds": 175, "findings_count": 9, "queries_executed": 18, "queries_skipped": 0, "error": null},
-          "git": {"status": "completed", "duration_seconds": 66, "findings_count": 4, "queries_executed": 4, "queries_skipped": 0, "error": null},
-          "wiki": {"status": "completed", "duration_seconds": 156, "findings_count": 6, "queries_executed": 7, "queries_skipped": 0, "error": null}
+          "codebase": {
+            "status": "completed",
+            "duration_seconds": 175,
+            "findings_count": 9,
+            "queries_executed": 18,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "duration_seconds": 66,
+            "findings_count": 4,
+            "queries_executed": 4,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "duration_seconds": 156,
+            "findings_count": 6,
+            "queries_executed": 7,
+            "queries_skipped": 0,
+            "error": null
+          }
         },
-        "merge": {"input_count": 19, "output_count": 15, "merged_count": 4, "audit_dir": "findings/.audit"}
+        "merge": {
+          "input_count": 19,
+          "output_count": 15,
+          "merged_count": 4,
+          "audit_dir": "findings/.audit"
+        }
       }
     },
     "synthesis": {
       "status": "completed",
       "synthesis_path": "sdd/state/FEAT-1014/synthesis.json",
       "thinking_path": null,
-      "overall_confidence": "medium",
-      "claims_total": 14,
-      "claims_high_conf": 7,
+      "overall_confidence": "high",
+      "claims_total": 15,
+      "claims_high_conf": 10,
       "claims_medium_conf": 5,
-      "claims_low_conf": 2,
-      "unknowns_count": 4,
+      "claims_low_conf": 0,
+      "unknowns_count": 5,
       "lint_passed": true,
       "lint_iterations": 1
     },
-    "qa": {"status": "completed", "questions_total": 4, "questions_answered": 3, "skipped_reason": null},
+    "qa": {
+      "status": "completed",
+      "questions_total": 5,
+      "questions_answered": 5,
+      "skipped_reason": null
+    },
     "output": {
       "status": "completed",
       "proposal_path": "sdd/proposals/multirepo-git-toolkit-agent.proposal.md",
-      "commit_sha": null,
+      "commit_sha": "993581202c",
       "next_command_recommended": "sdd-spec",
-      "next_command_rationale": "The architectural fork is settled by the evidence, the change sites in GitHubReviewer are localized, and three of four product questions are answered."
+      "next_command_rationale": "The architectural fork is settled by the evidence, the change sites in GitHubReviewer are localized, and every open question is resolved."
     }
   },
   "budget": {
@@ -79,7 +115,15 @@
     "max_depth": 2,
     "max_wall_seconds": 300
   },
-  "consumed": {"files_read": 15, "grep_calls": 20, "git_calls": 8, "wall_seconds": 400},
+  "consumed": {
+    "files_read": 18,
+    "grep_calls": 23,
+    "git_calls": 8,
+    "wall_seconds": 400
+  },
   "errors": [],
-  "resume_hint": {"next_phase": "committed", "next_action": "Commit sdd/proposals/multirepo-git-toolkit-agent.proposal.md and sdd/state/FEAT-1014/ on dev"}
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-1014"
+  }
 }
