@@ -1568,7 +1568,10 @@ class GitHubReviewer(Agent):
         """Build a :class:`GitToolkit` for this reviewer.
 
         Reads ``GITHUB_AUTH_TYPE`` (default ``"pat"``) from configuration and
-        routes to the appropriate constructor kwargs. Fails closed — returns
+        routes to the appropriate constructor kwargs. PAT mode uses
+        ``GITHUB_TOKEN``. The toolkit
+        supplies that credential to its ``gh`` subprocesses without a login
+        or persistent CLI configuration. Fails closed — returns
         ``None`` and emits an error log — when required configuration for the
         selected mode is absent or when ``GitToolkit.__init__`` raises.
 

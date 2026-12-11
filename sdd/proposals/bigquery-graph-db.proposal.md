@@ -19,6 +19,7 @@ tags: [bigquery, graph-backend, knowledge-plane, refactor, asyncdb, duckdb]
 research_state: sdd/state/FEAT-1016/
 created: 2026-12-11
 updated: 2026-12-11
+review_status: revised-after-code-review
 ---
 
 # FEAT-1016 — BigQuery as an optional GCP knowledge backend, built on a shared layer and the asyncdb driver
@@ -87,13 +88,13 @@ directly in about 20 places.
 | 13 | `packages/ai-parrot/src/parrot/knowledge/wiki/postgres_store.py` | `PostgresWikiStore` | 1-50 | U1 precedent and its documented gaps | F003 |
 | 14 | `packages/ai-parrot/src/parrot/knowledge/wiki/sources_backend.py` | `register_source_backend` | 87-116 | source manifest registry | F003 |
 | 15 | `packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py` | `BigQueryStore.add_documents` | 518-545 | streaming inserts with a sleep/poll loop | F006 |
-| 16 | `packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py` | `BigQueryStore.similarity_search` | 612-632 | embedding and filters interpolated into SQL | F006 |
-| 17 | `.venv/lib/python3.12/site-packages/asyncdb/drivers/bigquery.py` | `bigquery.write` | 297-336 | existing DataFrame load-job path, with defects | F008 |
-| 18 | `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py` | `BigQueryGraphAdapter` | 667-706 | existing async REST client with dry-run and bytes-billed limit | F007 |
+| 16 | `packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py` | `BigQueryStore.similarity_search` (also `_fetch_embeddings_for_mmr`, `delete_*`, `count_*`) | 612-658, 790-811, 1018-1295 | interpolated embedding/keys/identifiers, broken MMR decode, blocking delete/count calls | F006 |
+| 17 | `.venv/lib/python3.12/site-packages/asyncdb/drivers/bigquery.py` | `bigquery` driver (`__init__`, `connection`, `execute`, `query`, `fetch`, `fetch_one`, `create_dataset`, `drop_dataset`, `create_table`, `write`) | 33-398 | existing DataFrame load-job and DDL paths, with ten blocking/API defects | F008 |
+| 18 | `packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py` | `BigQueryGraphAdapter` | 667-706 | existing async REST client with dry-run and mandatory `maximum_bytes_billed` guardrail | F007 |
 | 19 | `packages/ai-parrot/src/parrot/interfaces/database.py` | `get_default_credentials` | 560-572 | existing BigQuery credential resolution | F007 |
-| 20 | `packages/ai-parrot/src/parrot/tools/databasequery/sources/bigquery.py` | `_validate_bq_resource` | 20 | existing project/dataset identifier validation | F003, F007 |
-| 21 | `packages/ai-parrot/src/parrot/interfaces/duckdb_engine.py` | `DuckDBEngine.register` | 94-138 | Arrow snapshot engine, reusable unchanged | F009 |
-| 22 | `packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py` | `resolve_pg_settings` | 31-110 | framework-free settings pattern | F003 |
+| 20 | `packages/ai-parrot/src/parrot/tools/databasequery/sources/bigquery.py` | `_validate_bq_resource` | 17-41 | project-ID validator in `parrot.tools` (unimportable from knowledge tree; allows hyphens/dots, invalid for BQ dataset IDs) | F003, F007 |
+| 21 | `packages/ai-parrot/src/parrot/interfaces/duckdb_engine.py` | `DuckDBEngine.register` / `execute` | 94-194 | Arrow snapshot engine; flat `_tables` dict, per-call `frames=`, positional-only `parameters` | F009 |
+| 22 | `packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py` | `PgSettings` / `resolve_pg_settings` | 69-105 | framework-free settings pattern | F003 |
 | 23 | `packages/ai-parrot/tests/knowledge/graphindex/persistence_conformance.py` | `ALL_CASES` | 37-147 | the only reusable backend conformance kit | F010 |
 | 24 | `packages/ai-parrot/src/parrot/knowledge/pageindex/toolkit.py` | `PageIndexToolkit.__init__` | 356-358 | one of about 20 direct store constructions | F005, F014 |
 
@@ -111,24 +112,45 @@ directly in about 20 places.
   *Implication*: `BigQueryClientManager` and `BulkLoadWriter` are not written; the driver is fixed.
   *Evidence*: F006, F007, F008
 - **The knowledge tree is framework-free.** FEAT-540 removed the `parrot.conf` fallback
-  and set import ceilings. The brainstorm's "Verified Imports" lists
-  `from parrot.conf import BIGQUERY_*` for the kernel.
-  *Implication*: settings come from a resolver in the `resolve_pg_settings` style; BigQuery modules load only through lazy factories.
+  and set import ceilings; `tests/knowledge/test_graph_tree_imports.py` forbids importing
+  `parrot.tools` (among other framework prefixes) from `wiki/**`, `graphindex/**`, and
+  `ontology/{contracts,schema,validators}.py`. The brainstorm's "Verified Imports" lists
+  `from parrot.conf import BIGQUERY_*` for the kernel, and `_validate_bq_resource` lives
+  under `parrot.tools` (and permits hyphens/dots, which BigQuery rejects in dataset IDs).
+  *Implication*: settings and separate project vs. dataset (`^[A-Za-z0-9_]{1,1024}$`)
+  validators live in a stdlib/Pydantic-only module inside `parrot/knowledge/` (imported
+  by `parrot.tools.databasequery.sources.bigquery`, not the reverse); BigQuery modules
+  load only through lazy factories.
   *Evidence*: F003, F010
-- **One dialect per federation, real subclasses only.** `FederatedGraphStore` raises
-  unless all planes share a `dialect` and each store is an instance of both ABCs; plane
-  options are plain values resolved from `options` / `options_env`.
-  *Implication*: a `bqsql` plane federates only with `bqsql` planes; the constructor takes no client objects.
+- **One dialect per federation, real subclasses only, `FileNotFoundError` for unbuilt planes.**
+  `FederatedGraphStore` raises unless all planes share a `dialect` and each store is an
+  instance of both ABCs; plane options are plain values resolved from `options` /
+  `options_env`; `_failure()` maps `FileNotFoundError` to `reason="unbuilt"` and any
+  other error to `"unreachable"`.
+  *Implication*: a `bqsql` plane federates only with `bqsql` planes, takes no client
+  objects in its constructor, and translates missing tenant datasets into a
+  `TenantNotInitializedError(FileNotFoundError, ValueError)`.
   *Evidence*: F003
-- **The SQLite validator rejects recursive CTEs.** The brainstorm asks for
-  "depth-bounded recursive CTEs, mirroring `sqlite_validation.py`"; that file deletes
-  `max_depth` and rejects recursion. Its expression allowlist also has no window,
-  `QUALIFY`, `UNNEST` or array nodes.
-  *Implication*: `bqsql` v1 rejects recursion; multi-hop goes through `is_reachable`.
+- **The SQLite validator rejects recursive CTEs and qualified table names.** The
+  brainstorm asks for "depth-bounded recursive CTEs, mirroring `sqlite_validation.py`";
+  that file deletes `max_depth` and rejects recursion, and `_validate_table` rejects any
+  `table.db`/`table.catalog`. Its expression allowlist also has no window, `QUALIFY`,
+  `UNNEST` or array nodes. Furthermore, SQLite uses `:param` / double-quoted identifiers
+  and `LIKE ... ESCAPE '\\'`, whereas BigQuery uses `@param` / backtick identifiers,
+  `CONTAINS_SUBSTR`/`REGEXP_CONTAINS`, and `JSON_VALUE` (string-typed).
+  *Implication*: `bqsql` v1 rejects recursion and qualified tables, enforcing tenant
+  isolation via mandatory `QueryJobConfig(default_dataset=tenant_dataset)`; multi-hop
+  goes through `is_reachable`; shared SQL helpers parameterize bind prefix and quoting.
   *Evidence*: F004
-- **`DuckDBEngine` has no write path.** Tables are Arrow objects held in Python and
-  registered per call; no indexes or FTS can be built on them.
-  *Implication*: the cache is a generation-keyed snapshot; a write replaces the affected table.
+- **`DuckDBEngine` has no write path, a flat table namespace, and positional-only parameters.**
+  Tables are Arrow objects held in one flat `_tables` dict and re-registered per cursor;
+  multi-table `register()` calls are not atomic across tables, and `execute()` takes
+  positional `Sequence[Any]` parameters (not BigQuery `@named` parameters) in DuckDB SQL.
+  *Implication*: the cache holds an immutable per-tenant `{generation, tables}` snapshot
+  passed via per-call `frames=` on `DuckDBEngine.execute(...)` (tenant-isolated and
+  atomic across `documents` + `edges`); fixed-API reads run on DuckDB while dynamic
+  `bqsql` queries (`execute_query`/`execute_pattern`) execute directly on BigQuery with
+  `default_dataset` + `maximum_bytes_billed` (no silent dialect mismatch).
   *Evidence*: F009
 - **Only GraphIndex has a conformance kit.** `ontology/test_contracts.py` tests the
   registry, and wiki has no store contract suite.
@@ -164,62 +186,106 @@ FEAT-824** (spec line 14), FEAT-824 and FEAT-891 are complete (F016, F018).
 
 **Wave 0 — shared layer (behaviour-preserving, sequential)**
 
-- **Shared graph primitives module** — `_now_iso`, edge key, assertion JSON, row→model
-  mappers with a column map, and the temporal/hybrid result models moved out of
-  `persist_postgres.py`. *If not built*: BigQuery adds a fourth copy of each helper and
+- **Shared graph primitives module** — `_now_iso`, `_assertion_json`, row→model mappers
+  with a column map, and the temporal/hybrid result models (`NodeVersionRow`,
+  `TemporalDiff`, `HybridCandidate`) moved out of `persist_postgres.py` (which sits behind
+  `import asyncpg`). `edge_key` already lives in `graphindex/protocols.py` — `persist_postgres.py`
+  simply imports it. *If not built*: BigQuery adds a fourth copy of each helper and
   cannot return temporal or hybrid results without importing asyncpg.
-- **Document-store persistence** — `ArangoPersistence` generalized (alias kept) and
-  registered per `GraphDocumentStore` backend. *If not built*: `persist_bigquery.py`
-  re-implements a commit protocol that existing tests already cover.
+- **Document-store persistence hardened and generalized** — `ArangoPersistence` generalized
+  (alias kept) over `GraphDocumentStore`, fixing its conformance defects first:
+  propagate store errors instead of swallowing them (`case_errors_propagate`), align
+  `revert_commit` signature (`agent_id`/`run_id`) with `GraphPersistence`, and add an
+  optional batch seam (`insert_documents` / `get_documents`) so `apply_update` writes
+  commit items in one batch rather than one load job per item. *If not built*: wrapping
+  BigQuery hits BigQuery's daily load-job quota, fails `case_errors_propagate`, and
+  re-implements the commit protocol.
 - **`make_sql_validator(read=, label=, relations=, functions=, expression_types=)`** —
-  `validate_sqlite_query` becomes one call to it. *If not built*: a second 270-line AST
-  walker drifts from the first.
+  `validate_sqlite_query` becomes one call to it; keeps the unqualified-table invariant
+  so BigQuery tenant isolation is enforced via `QueryJobConfig(default_dataset=...)`.
+  *If not built*: a second 270-line AST walker drifts from the first.
 - **Shared SQL ontology store helpers** — identifier and limit validation, JSON
-  prepare/decode, collection-bind rewrite, pattern/dialect dispatch. *If not built*:
-  each SQL ontology store re-implements them (FEAT-824 phase 4 as well).
+  prepare/decode, dialect-parameterized collection-bind rewrite (prefix `:` vs `@`,
+  quoting `"` vs `` ` ``), pattern/dialect dispatch, and `TenantNotInitializedError(FileNotFoundError, ValueError)`.
+  *If not built*: each SQL ontology store re-implements them (FEAT-824 phase 4 as well).
 - **Ontology store and wiki store conformance kits** — `case_*` coroutines in the style
   of `persistence_conformance.py`. *If not built*: parity of two planes is unverifiable.
-- **Tenant physical-name helper and `BigQuerySettings` resolver** — one naming rule next
-  to `_validate_bq_resource`; settings without `parrot.conf`. *If not built*: a fifth
-  tenant-naming rule and an import the FEAT-540 ceilings forbid.
+- **Framework-free BigQuery naming & `BigQuerySettings` module** — placed inside
+  `parrot/knowledge/` (never `parrot/tools`, which `test_graph_tree_imports.py` forbids),
+  with separate project-ID and dataset-ID (`^[A-Za-z0-9_]{1,1024}$`) validators,
+  `resolve_setting`-backed `BigQuerySettings` (project, dataset prefix, location,
+  `maximum_bytes_billed` cost guardrail, cache mode), and `parrot.tools.databasequery.sources.bigquery`
+  reusing its project validator. *If not built*: violates the FEAT-540 G2 import gate,
+  accepts invalid dataset IDs, and leaves BigQuery queries without a byte-billing cap.
 
 **Prerequisite outside this repository**
 
-- **asyncdb `bigquery` driver fixes** — run `execute`/`query` off the event loop, fix the
-  `'WRITE_APPEND',` tuple, await the DataFrame load job, accept pure ADC, add Arrow fetch
-  and `pyarrow.Table` write. *If not built*: load jobs and Arrow hydration cannot be used
-  from async code and a wrapper in parrot becomes necessary after all.
+- **asyncdb `bigquery` driver fixes** (PR in `/home/jesuslara/proyectos/asyncdb` off `dev`,
+  pinned as minimum `asyncdb` version in `pyproject.toml`):
+  1. Offload blocking SDK calls in `execute`, `execute_many`, `query`, `fetch`,
+     `create_dataset`, `drop_dataset`, `create_table`, `truncate_table`, and
+     `load_table_from_uri` via `_thread_func`.
+  2. Remove `return` inside `finally:` in `query()` and `fetch()` (preserves `CancelledError`).
+  3. Fix `fetch_one()` to unpack `(result, error)` from `execute()`.
+  4. Accept pure ADC / workload identity in `__init__` and `connection()`, set
+     `self._connected = True` on the ADC branch, and resolve project via
+     `self._project_id or self._connection.project`.
+  5. Add lazy connect plus `location` / `default_table_expiration_ms` to `create_dataset`,
+     lazy connect to `drop_dataset`, and `clustering_fields` / `time_partitioning` /
+     `expires` to `create_table`.
+  6. Fix all three trailing-comma disposition tuples (`WRITE_TRUNCATE`, `WRITE_APPEND`,
+     `WRITE_EMPTY`) in `write()`, await `job.result()` off-loop in the DataFrame branch,
+     and honor `use_schema` / `if_exists` in the `list` (`load_table_from_json`) branch.
+  7. Add `fetch_arrow()` (`to_arrow()` via Storage Read API when available) and
+     `pyarrow.Table` support in `write()` (Parquet buffer via `load_table_from_file`).
+  *If not built*: load jobs, dataset provisioning, ADC, and Arrow hydration cannot be
+  used safely from async code and a wrapper in parrot becomes necessary after all.
 
 **Wave 1 — BigQuery planes (parallel after wave 0)**
 
-- **`BigQueryOntologyGraphStore`** (`dialect = "bqsql"`, three ABCs, per-plane tables,
-  current-state views) and the `bqsql` validator instance. *If not built*: no BigQuery
+- **`BigQueryOntologyGraphStore`** (`dialect = "bqsql"`, `GraphDocumentStore`,
+  `OntologyTraversalStore`, `ExternalEndpointEdgeStore`, per-plane append-only clustered
+  tables, tombstone-filtering current-state views, `TenantNotInitializedError` on missing
+  dataset, `default_dataset` + `maximum_bytes_billed` on all queries, `CONTAINS_SUBSTR`
+  for `search_by_name`) and the `bqsql` validator instance. *If not built*: no BigQuery
   ontology plane, and nothing for GraphIndex to wrap.
-- **GraphIndex `bigquery` backend spec** — base contract through document-store
-  persistence over that store. *If not built*: GraphIndex has no BigQuery option.
-- **`BigQueryWikiStore` + synchronous BigQuery source manifest backend** — own tables,
-  including sources and symbols. *If not built*: the wiki plane has no BigQuery option.
-- **Generation-keyed snapshot wrapper over `DuckDBEngine`** — `{generation, tables}` per
-  tenant, TTL plus a one-row generation check, `cache="duckdb"|"none"`. *If not built*:
-  an agent loop pays one BigQuery round trip per call.
-- **PageIndex export/hydrate** — one-way sync of a tree directory to BigQuery and
-  hydrate-to-disk on a cold worker. *If not built*: trees have no durable cloud copy.
-- **ADR-0010 amendment** — BigQuery as an opt-in GCP backend. *If not built*: the feature
+- **GraphIndex `bigquery` backend spec** — base contract through the hardened, batched
+  document-store persistence over `BigQueryOntologyGraphStore`, with explicit
+  single-writer-per-tenant documentation (or optimistic `seq` check if multi-worker writes
+  are needed in v1). *If not built*: GraphIndex has no BigQuery option.
+- **`BigQueryWikiStore` + `BigQuerySourceBackend` (`AsyncSourceManifestBackend` wrapped in
+  `AsyncSourceBackendBridge`)** — own tables (`wiki_pages`, `wiki_edges`, `wiki_sources`,
+  `wiki_symbols`, `wiki_embeddings`, optional `wiki_page_attrs`), explicit `resolve_options`
+  on `WikiBackendSpec`, `search_fts` via BigQuery `SEARCH()` + token/BM25 re-ranking (or
+  DuckDB snapshot), `rank_by_cosine` below the vector-index row threshold, and explicit
+  `supports_attrs` decision. *If not built*: the wiki plane has no BigQuery option.
+- **Generation-keyed snapshot wrapper over `DuckDBEngine`** — immutable per-tenant
+  `{generation, tables}` snapshot passed via per-call `frames=` on `DuckDBEngine.execute`,
+  TTL plus one-row generation check, `cache="duckdb"|"none"` (graceful fallback or clear
+  `ImportError` when `ai-parrot[duckdb]` is absent; dynamic `bqsql` queries hit BigQuery
+  directly). *If not built*: an agent loop pays one BigQuery round trip per call.
+- **PageIndex export/hydrate** — one-way sync of a tree directory (`JSONTreeStore`,
+  `NodeContentStore`, `SegmentStore`, and optional `NodeEmbeddingStore`) to BigQuery and
+  staged/atomic hydrate-to-disk on a cold worker (rejecting non-empty target unless
+  `overwrite=True`). *If not built*: trees have no durable cloud copy.
+- **ADR-0010 amendment** — BigQuery as an opt-in GCP backend in
+  `docs/decisions/graph-backends-postgres-surrealdb.md`. *If not built*: the feature
   contradicts an accepted decision.
 
 ### What Changes
 
-- **`graphindex/persist_arango.py`::`ArangoPersistence`** — generalized, alias kept. *Evidence*: F002
-- **`graphindex/persist_postgres.py`, `persist_sqlite.py`** — import the shared helpers and models. *Evidence*: F001
+- **`graphindex/persist_arango.py`::`ArangoPersistence`** — generalized (alias kept), error propagation & `revert_commit` fixed, batch seam added. *Evidence*: F002
+- **`graphindex/persist_postgres.py`, `persist_sqlite.py`** — import shared helpers/models (`edge_key` from `protocols.py`). *Evidence*: F001
 - **`graphindex/backends.py`** — lazy `bigquery` spec. *Evidence*: F003
+- **`ontology/contracts.py`** — lazy `bigquery` dispatch in `create_ontology_graph_store`. *Evidence*: F003
+- **`ontology/validators.py`** — lazy built-in dialect resolution for `sqlite` and `bqsql` in `validate_query`. *Evidence*: F003, F004
 - **`ontology/sqlite_validation.py`, `ontology/sqlite_store.py`** — consume the shared validator and helpers. *Evidence*: F003, F004
-- **`wiki/store.py`::`_BUILTIN_WIKI_BACKENDS`** — lazy `bigquery` entry. *Evidence*: F003
-- **`wiki/sources_backend.py`::`AsyncSourceBackendBridge._run`** — error text no longer names `arangodb`. *Evidence*: F003
-- **`stores/bigquery.py`::`BigQueryStore`** — connection, dataset DDL and writes through
-  asyncdb; load jobs replace `insert_rows_json`; the embedding **and** `metadata_filters`
-  become query parameters; vector and search index helpers. *Evidence*: F006, F008
+- **`tools/databasequery/sources/bigquery.py`** — delegate `_validate_bq_resource` to the framework-free validator module. *Evidence*: F003, F007
+- **`wiki/store.py`::`_BUILTIN_WIKI_BACKENDS`** — lazy `bigquery` entry with explicit `resolve_options`. *Evidence*: F003
+- **`wiki/sources_backend.py`** — register lazy `bigquery` source backend (`AsyncSourceManifestBackend` + `AsyncSourceBackendBridge`) and remove hardcoded `arangodb` from `AsyncSourceBackendBridge._run` error text. *Evidence*: F003
+- **`stores/bigquery.py`::`BigQueryStore`** — connection, dataset DDL, deletes, counts and writes through asyncdb (off-loop); load jobs replace `insert_rows_json`; validate all table/column/metadata filter keys; parameterize query embedding (`ArrayQueryParameter`) and `candidate_ids` in `_fetch_embeddings_for_mmr` (fixing the L809 float-subscript crash); `VECTOR_SEARCH` with `ML.DISTANCE` fallback below the 5,000-row index threshold and search index helpers. *Evidence*: F006, F008
 - **`packages/ai-parrot/pyproject.toml`, `packages/ai-parrot-embeddings/pyproject.toml`** —
-  `[bigquery]` gains `asyncdb[bigquery]`, `google-cloud-bigquery-storage`, `db-dtypes`. *Evidence*: F003
+  `[bigquery]` gains pinned `asyncdb[bigquery]>=<fixed-version>`, `google-cloud-bigquery-storage`, `db-dtypes` (verified compatible with `google-cloud-storage<=3.1.0` used by `navigator-api[google]`). *Evidence*: F003
 
 ### What's Untouched (Non-Goals)
 
@@ -245,11 +311,12 @@ FEAT-824** (spec line 14), FEAT-824 and FEAT-891 are complete (F016, F018).
 
 ### Integration Risks
 
-- **asyncdb release is a hard prerequisite**: wave 1 cannot start before a fixed driver is published and pinned. The write-disposition defect is read from source, not reproduced. *Evidence*: F008
-- **Per-document persistence**: document-store persistence issues one `get_document` per item and allocates `seq` by read-max-plus-one; over BigQuery that needs batching or the snapshot, or it will be slow and costly. *Evidence*: F002
+- **asyncdb release is a hard prerequisite**: wave 1 cannot start before a fixed driver is published and pinned. All ten identified driver defects (including DDL off-loop/location/clustering, all three trailing-comma disposition tuples, `finally:` return, `fetch_one`, ADC `_connected`) are tracked in the upstream asyncdb PR. *Evidence*: F008
+- **Per-document persistence & multi-worker `seq` contention**: `ArangoPersistence` issues one `get_document` / `insert_document` per item, swallows store errors, omits `agent_id`/`run_id` on `revert_commit`, and guards `MAX(seq)+1` only with an in-process `asyncio.Lock`. Over BigQuery, Wave 0 must add batch read/write seams and fix error propagation/signatures, and v1 must explicitly define single-writer-per-tenant or cross-worker `seq` coordination. *Evidence*: F002
 - **Refactor overlap with FEAT-824**: wave 0 edits `sqlite_store.py`, `sqlite_validation.py` and the persistence files that later SurrealDB phases will also read from; land wave 0 early and in small commits. *Evidence*: F012, F017
 - **No offline BigQuery fake**: conformance needs the live project or an emulator; an in-memory `GraphDocumentStore` covers the persistence logic offline. *Evidence*: F010
-- **Latent bug on the existing insert path**: `interfaces/database.py` passes `table=` to a driver expecting `table_id=`; fix it with the driver work or record it in the ledger. *Evidence*: F007
+- **Latent bug on the existing insert path**: `interfaces/database.py:306` passes `table=` to a driver expecting `table_id=`; fix it in a follow-up or record it in the ledger. *Evidence*: F007
+- **Resolver check for `google-cloud-storage`**: `asyncdb` declares `google-cloud-storage>=2.17.0` while `navigator-api[google]` caps `<=3.1.0`; verify `uv lock` resolution when updating `[bigquery]` extras. *Evidence*: F003, F008
 
 ---
 
@@ -260,20 +327,20 @@ FEAT-824** (spec line 14), FEAT-824 and FEAT-891 are complete (F016, F018).
 | C1 | ADR-0010 is accepted and its criteria exclude a paid SaaS backend | F017 | high | ADR read directly |
 | C2 | `ArangoPersistence` depends only on `GraphDocumentStore` | F002 | high | constructor and store calls read |
 | C3 | GraphIndex helpers are duplicated and no shared module exists | F001, F011 | high | line-cited copies; no extraction commit in history |
-| C4 | The SQLite validator is dialect-neutral apart from the parse dialect, labels and allowlists, and rejects recursion | F004 | high | file read in full |
+| C4 | The SQLite validator core is reusable for `bqsql` when `default_dataset` enforces tenant isolation, bind-prefix/quoting is parameterized, and recursion stays disabled | F004 | high | file read in full; SQLite vs BQ differences accounted for |
 | C5 | Three BigQuery client stacks exist; only `BigQueryStore` uses the raw client | F006, F007 | high | grep plus reads |
-| C6 | The asyncdb driver has the five listed defects | F008 | medium | read from source, not executed |
-| C7 | `BigQueryStore` interpolates embedding and filters and uses streaming inserts | F006 | high | lines re-read during the citation check |
+| C6 | The asyncdb driver has the ten listed defects (expanded during code review) | F008 | high | verified line-by-line in `/home/jesuslara/proyectos/asyncdb/asyncdb/drivers/bigquery.py` |
+| C7 | `BigQueryStore` interpolates embedding, filter keys/identifiers, and MMR `candidate_ids`, blocks on delete/count, and uses streaming inserts | F006 | high | full file verified during code review |
 | C8 | PageIndex stores are constructed directly in about 20 non-test sites | F005 | high | grep over packages |
-| C9 | `DuckDBEngine` needs no change for a snapshot cache | F009 | medium | API fits; hydration cost at real sizes unmeasured |
-| C10 | Document-store persistence over BigQuery is fast enough for the base contract | F002 | low | per-document today; batching is an assumption |
+| C9 | `DuckDBEngine` needs no change when snapshots are passed per-call via `frames=` and dynamic `bqsql` bypasses DuckDB | F009 | medium | API fits; hydration cost at real sizes unmeasured |
+| C10 | Hardened, batched document-store persistence over BigQuery is fast enough for the base contract | F002 | low | batch seam and multi-worker `seq` semantics remain to be validated in spec |
 | C11 | Separate per-plane tables are safer than shared U1 on BigQuery | F003 | medium | inferred from the Postgres U1 gaps |
 | C12 | FEAT-1010 is the only live collision | F014, F016 | medium | PR #1288 overlap not measured |
 | C13 | FEAT-824 SurrealDB phases will consume the same shared layer | F012, F017 | medium | programme page dated 2026-11-07 |
 | C14 | Ontology and wiki have no store conformance kit | F010 | high | glob plus reads |
 
-Distribution: **8** high, **5** medium, **1** low. C10 is the low claim the design
-leans on; the spec must settle it with a measurement or a batching design.
+Distribution: **9** high, **4** medium, **1** low. C10 is the low claim the design
+leans on; the spec must settle batching and multi-worker `seq` coordination.
 
 ---
 
@@ -299,6 +366,13 @@ leans on; the spec must settle it with a measurement or a batching design.
   *Plausible answers*: a) `parrot_test_<uuid>` dropped in teardown, plus a default table expiration as a backstop
 - [ ] **`BigQueryStore` backward compatibility** (brainstorm Q5) — *Owner*: Jesus Lara
   *Plausible answers*: a) switch unconditionally · b) keep a `legacy_streaming` flag for one release
+- [ ] **Default cache behavior when `ai-parrot[duckdb]` is not installed** — *Owner*: Jesus Lara
+  *Plausible answers*: a) `cache="auto"` (use DuckDB if installed, else `"none"`), explicit `cache="duckdb"` raises `ImportError` · b) default `cache="none"`
+- [ ] **`BigQueryWikiStore` `supports_attrs` and `search_fts` ranking in v1** — *Owner*: Jesus Lara
+  *Plausible answers*: a) `supports_attrs=True` (`wiki_page_attrs` table) + `SEARCH()` with token/BM25 re-rank · b) `supports_attrs=False` in v1 + `SEARCH()` boolean match
+- [ ] **Multi-worker `seq` coordination for GraphIndex on BigQuery** — *Owner*: Jesus Lara
+  *Blocks claims*: C10
+  *Plausible answers*: a) document single-writer-per-tenant in v1 · b) BigQuery scripting transaction / optimistic version check
 
 The brainstorm's Q3 (shared U1 or separate tables) is answered by evidence: separate
 per-plane tables (C11).

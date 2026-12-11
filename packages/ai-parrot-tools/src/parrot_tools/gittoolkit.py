@@ -1705,6 +1705,12 @@ class GitToolkit(AbstractToolkit):
         env: Optional[Dict[str, str]] = None
 
         if private and prefer_gh and self._gh_available():
+            token = await asyncio.to_thread(self._resolve_token)
+            env = {
+                "GH_TOKEN": token,
+                "GH_PROMPT_DISABLED": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+            }
             argv = ["gh", "repo", "clone", display, dest_dir]
             if branch:
                 argv += ["--", "--branch", branch]

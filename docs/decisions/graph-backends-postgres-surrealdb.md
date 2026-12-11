@@ -36,6 +36,16 @@ Removal of ArangoDB is planned as the last phase (D-P7). The research note's adv
 
 FEAT-670 (HelixDB provider) is superseded by this decision.
 
+## Amendment (2026-12-11 — FEAT-1016: Optional GCP BigQuery Backend)
+
+PostgreSQL + SurrealDB remains the primary, default, open-source graph and wiki backend for self-hosted and AWS deployments; none of decisions `d1`–`d6` are relaxed or replaced.
+
+For GCP-native deployments that standardize on serverless managed analytics storage and accept GCP billing, **Google BigQuery** (paired with an optional in-process DuckDB Arrow snapshot cache) is permitted as an **opt-in** backend across the FEAT-540 knowledge registries (`GraphIndex`, `Ontology`, `LLM Wiki`, plus PageIndex export/hydrate and `BigQueryStore`):
+
+1. **Opt-in only**: BigQuery dependencies live exclusively behind the optional `[bigquery]` extra and lazy `"module:callable"` factories; default installs and FEAT-540 import ceilings remain unaffected.
+2. **Shared-layer reuse**: BigQuery rides on the existing `asyncdb` driver and shared GraphIndex/Ontology SQL abstractions rather than maintaining an isolated bespoke client stack.
+3. **No deprecation of PostgreSQL + SurrealDB**: PostgreSQL + SurrealDB remains the reference implementation and primary supported deployment target.
+
 ## Decision Metadata
 
 ```yaml
@@ -83,4 +93,11 @@ entries:
     about: [knowledge-graphindex, knowledge-wiki]
     targets: [dir:packages]
     rationale: No JOIN between engines; expansion returns dozens of IRIs, filter is cheap
+
+  - id: d7
+    statement: Google BigQuery is allowed as an opt-in GCP-only knowledge backend behind lazy FEAT-540 factories and the asyncdb driver; PostgreSQL + SurrealDB remains the primary default backend
+    relation: permits
+    about: [knowledge-graphindex, knowledge-wiki, knowledge-ontology]
+    targets: [dir:packages]
+    rationale: Serves serverless GCP deployments without violating AWS/open-source defaults or adding core dependencies (FEAT-1016)
 ```
