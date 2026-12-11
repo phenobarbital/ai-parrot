@@ -78,6 +78,35 @@ def test_agent_policy_ready_declaration_lifecycle(tmp_path: Path) -> None:
     assert registry.agent_policy_ready("hr-public") is True
 
 
+def test_setup_replays_declarations_registered_before_evaluator(tmp_path: Path) -> None:
+    """Declarations that could not load pre-setup are retried once the evaluator is attached."""
+    registry = _registry(tmp_path)
+    registry._collect_and_register_policies("hr-public", _PolicyBot, None)
+    assert registry.register_db_bot_policies("workday-agent", RULES) == 0
+    registry._registered_agents["hr-public"].factory = _PolicyBot
+    assert registry.agent_policy_ready("hr-public") is False
+    assert registry.agent_policy_ready("workday-agent") is False
+
+    pdp = MagicMock()
+    pdp._evaluator = PolicyEvaluator()
+    registry.setup({"abac": pdp})
+
+    assert registry.agent_policy_ready("hr-public") is True
+    assert registry.agent_policy_ready("workday-agent") is True
+    assert registry.has_agent_policy("workday-agent") is True
+
+
+def test_setup_replay_failure_stays_restricted(tmp_path: Path) -> None:
+    """A replay that fails again leaves the agent unready."""
+    registry = _registry(tmp_path)
+    registry._mark_policy_source_failed("workday-agent", "db")
+    registry._pending_db_permissions["workday-agent"] = "not-valid"
+    pdp = MagicMock()
+    pdp._evaluator = PolicyEvaluator()
+    registry.setup({"abac": pdp})
+    assert registry.agent_policy_ready("workday-agent") is False
+
+
 def test_partially_converted_declaration_stays_unready(tmp_path: Path) -> None:
     """A declaration with a dropped rule is not 'loaded': nothing loads and the agent stays restricted."""
     registry = _registry(tmp_path)

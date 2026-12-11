@@ -392,6 +392,8 @@ class AgentRegistry:
         # A non-empty declaration marks its source failed before any parsing or
         # loading; only a complete successful load of that same source clears it.
         self._policy_source_failures: Dict[str, set[str]] = {}
+        # Raw DB ``permissions`` of agents whose DB source has not loaded, replayed by ``setup``.
+        self._pending_db_permissions: Dict[str, Any] = {}
 
         # Ensure primary discovery directory exists
         primary_dir = self._prepare_discovery_dir(self.agents_dir)
@@ -457,8 +459,26 @@ class AgentRegistry:
         self._evaluator = getattr(pdp, "_evaluator", None) if pdp is not None else None
         if self._evaluator is not None:
             self.logger.info("AgentRegistry: PDP evaluator available for policy registration")
+            self._replay_unloaded_policies()
         else:
             self.logger.info("AgentRegistry: No PDP evaluator — bot policies will not be auto-registered")
+
+    def _replay_unloaded_policies(self) -> None:
+        """Retry declarations that could not load because the evaluator did not exist yet.
+
+        Only sources still marked failed are retried; a retry that fails again leaves the
+        agent restricted (fail closed).
+        """
+        for name, failures in list(self._policy_source_failures.items()):
+            if "class_config" in failures:
+                meta = self._registered_agents.get(name)
+                if meta is not None:
+                    self._collect_and_register_policies(name, meta.factory, meta.bot_config)
+            if "db" in failures and name in self._pending_db_permissions:
+                try:
+                    self.register_db_bot_policies(name, self._pending_db_permissions[name])
+                except ValueError as exc:
+                    self.logger.warning("AgentRegistry: DB policy replay failed for %s: %s", name, exc)
 
     def has_agent_policy(self, name: str) -> bool:
         """Whether policy rules were loaded into the PDP for agent ``name`` by this registry.
@@ -504,6 +524,8 @@ class AgentRegistry:
         if failures is None:
             return
         failures.discard(source)
+        if source == "db":
+            self._pending_db_permissions.pop(name, None)
         if not failures:
             del self._policy_source_failures[name]
 
@@ -649,6 +671,7 @@ class AgentRegistry:
         # contract while leaving the source marked failed.
         if permissions:
             self._mark_policy_source_failed(name, "db")
+            self._pending_db_permissions[name] = permissions
 
         if self._evaluator is None:
             return 0
@@ -1845,6 +1868,7 @@ class AgentRegistry:
         self._registered_agents.clear()
         self._agents_with_policy.clear()
         self._policy_source_failures.clear()
+        self._pending_db_permissions.clear()
         self.logger.info("Registry cleared")
 
     def get_registration_info(self) -> Dict[str, Any]:
