@@ -92,7 +92,7 @@ async def test_ask_refusal_sets_metadata() -> None:
     assert result.metadata["refusal"] == {"category": "cyber", "explanation": "declined"}
     assert sdk_client.messages.create.await_count == 1
     assert client.logger.warning.call_count == 1
-    assert client.logger.warning.call_args.args[1:] == ("claude-sonnet-4-5", "cyber")
+    assert client.logger.warning.call_args.args[1:] == ("claude-sonnet-5-5", "cyber")
 
     normal_response = _response(
         {
@@ -121,7 +121,7 @@ async def test_ask_structured_refusal_raises() -> None:
     assert isinstance(raised.value, InvokeError)
     assert raised.value.category == "cyber"
     assert raised.value.explanation == "declined"
-    assert raised.value.model == "claude-sonnet-4-5"
+    assert raised.value.model == "claude-sonnet-5-5"
     client._parse_structured_output.assert_not_awaited()
 
 

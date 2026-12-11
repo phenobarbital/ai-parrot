@@ -6,7 +6,7 @@ import pytest
 @pytest.fixture
 def upstream_current_models() -> set:
     """Snapshot of https://developers.openai.com/api/docs/models/all
-    as fetched on 2026-08-20. Update when upstream changes."""
+    as fetched on 2026-08-20, excluding retirements through 2026-12-11."""
     return {
         "gpt-5.6",
         "gpt-5.6-sol",
@@ -22,16 +22,10 @@ def upstream_current_models() -> set:
         "gpt-5.2",
         "gpt-5.2-pro",
         "gpt-5.1",
-        "gpt-5",
-        "gpt-5-pro",
-        "gpt-5-mini",
-        "gpt-5-nano",
         "chat-latest",
         "gpt-4.1",
         "gpt-4.1-mini",
         "gpt-4o-mini",
-        "o3",
-        "o3-pro",
         "gpt-realtime-2.1",
         "gpt-realtime-2.1-mini",
         "gpt-realtime-2",

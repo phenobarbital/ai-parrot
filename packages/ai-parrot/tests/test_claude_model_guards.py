@@ -220,7 +220,7 @@ def test_sanitize_rewrites_budget_to_adaptive(client: AnthropicClient) -> None:
 
 def test_fallback_model_is_a_valid_model_id() -> None:
     """The capacity fallback is an existing priced and translatable id."""
-    assert AnthropicClient._fallback_model == "claude-sonnet-4-5"
+    assert AnthropicClient._fallback_model == "claude-sonnet-5-5"
     assert AnthropicClient._fallback_model in PUBLIC_TO_BEDROCK
     assert (
         CostCalculator().cost_usd(
