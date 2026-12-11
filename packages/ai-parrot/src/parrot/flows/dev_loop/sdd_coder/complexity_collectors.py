@@ -808,10 +808,14 @@ async def _collect_wiki_blast(
 
                     # Parse output
                     try:
-                        blast_output = json.loads(result.stdout)
+                        # The CLI's stdout may open with log/banner lines
+                        # (navconfig prints them on import), so the JSON
+                        # document is located first (issue:ef570a9cba6e).
+                        blast_output, blast_json = _extract_json_object(result.stdout)
 
-                        # Hash the evidence
-                        evidence_hash = hashlib.sha256(result.stdout.encode()).hexdigest()
+                        # Hash the evidence: the JSON document only, so a
+                        # timestamped banner never changes the hash.
+                        evidence_hash = hashlib.sha256(blast_json.encode()).hexdigest()
                         wiki_hashes[symbol] = evidence_hash
 
                         # Extract impacted symbol IDs (deduplicated union, not a
@@ -1211,6 +1215,46 @@ async def _read_bounded(stream: asyncio.StreamReader, max_bytes: int) -> bytes:
             return bytes(buf)
         if len(buf) < max_bytes:
             buf.extend(chunk[: max_bytes - len(buf)])
+
+
+def _extract_json_object(stdout: str) -> Tuple[Dict[str, object], str]:
+    """Return the JSON object printed in `stdout` and its exact source text.
+
+    A CLI that imports `parrot` may print log or banner lines on stdout before
+    its `--json` document. The whole text is tried first; otherwise the first
+    line-initial `{` that starts a decodable JSON object is used, and anything
+    after that object is ignored.
+
+    Args:
+        stdout: Captured standard output of the command.
+
+    Returns:
+        The decoded object and the substring of `stdout` it was decoded from.
+
+    Raises:
+        json.JSONDecodeError: When `stdout` holds no JSON object.
+    """
+    decoder = json.JSONDecoder()
+    first_error: Optional[json.JSONDecodeError] = None
+    position = 0
+    while position < len(stdout):
+        if stdout[position] == "{":
+            try:
+                value, end = decoder.raw_decode(stdout, position)
+            except json.JSONDecodeError as exc:
+                first_error = first_error or exc
+            else:
+                if isinstance(value, dict):
+                    return value, stdout[position:end]
+        newline = stdout.find("\n", position)
+        if newline == -1:
+            break
+        position = newline + 1
+        while position < len(stdout) and stdout[position] in " \t\r":
+            position += 1
+    if first_error is not None:
+        raise first_error
+    raise json.JSONDecodeError("no JSON object in output", stdout, 0)
 
 
 async def _run_subprocess(cmd: List[str], cwd: Path, timeout_seconds: int, max_output_bytes: int) -> SubprocessResult:
