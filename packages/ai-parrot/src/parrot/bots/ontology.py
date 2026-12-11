@@ -29,6 +29,7 @@ from parrot.registry.capabilities.models import (
     CapabilityEntry,
     IntentRouterConfig,
     ResourceType,
+    RoutedContext,
     RouterCandidate,
     RoutingDecision,
     RoutingTrace,
@@ -37,7 +38,6 @@ from parrot.registry.capabilities.models import (
 from parrot.registry.capabilities.registry import CapabilityRegistry
 from parrot.skills.file_registry import SkillFileRegistry
 from parrot.skills.tools import SkillFileToolkit
-from parrot.tools.ambient_context import bind_ambient_permission_context
 
 _UNAVAILABLE = "Ontology information is unavailable; no operation was executed."
 
@@ -323,32 +323,34 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         reply.metadata = {"error": "security_block"}
         return reply
 
-    async def _invoke_in_turn(self, question: str, *, permission_context: Any = None, **kwargs: Any) -> AIMessage:
-        """Governed invoke inside the scope opened by OntologyTurnToolsMixin.invoke."""
-        bind_ambient_permission_context(permission_context)
-        refusal = await self._refuse_blocked_input(question, "invoke", kwargs)
-        if refusal is not None:
-            return refusal
-        kwargs.pop("vector_context", None)
-        routed = await self._resolve_routed_context(question)
-        if routed is not None and routed.direct_reply is not None:
-            reply = self._build_direct_skill_response(
-                question=question,
-                content=routed.direct_reply,
-                user_id=kwargs.get("user_id") or "anonymous",
-                session_id=kwargs.get("session_id") or str(uuid4()),
-                turn_id=kwargs.pop("turn_id", None) or str(uuid4()),
-            )
-            reply.provider = "intent-router"
-            reply.metadata = {}
-            if routed.decision is not None:
-                reply.metadata["routing_decision"] = routed.decision.model_dump()
-            if routed.trace is not None:
-                reply.metadata["routing_trace"] = routed.trace.model_dump()
-            return reply
+    async def _invoke_in_turn(self, question: str, **kwargs: Any) -> AIMessage:
+        """Governed invoke inside the scope opened by OntologyTurnToolsMixin.invoke.
 
-        context = routed.context if routed is not None and routed.context else _UNAVAILABLE
-        return await super()._invoke_in_turn(question, vector_context=context, **kwargs)
+        ``BaseBot.invoke`` delegates to ``ask()``, which applies the input guardrail, binds the
+        caller identity and routes exactly once. A caller-supplied ``vector_context`` is dropped:
+        the only context of a governed turn is the routed one.
+        """
+        kwargs.pop("vector_context", None)
+        return await super()._invoke_in_turn(question, **kwargs)
+
+    async def _resolve_routed_context(self, question: str) -> Optional[RoutedContext]:
+        """Route the turn and make an empty outcome terminal.
+
+        ``ask()`` falls back to ordinary retrieval when routing yields no context; a governed turn
+        gets the unavailable message instead. A clarification (``direct_reply``) passes unchanged.
+
+        Args:
+            question: The user question with any ``/trigger`` command already stripped.
+
+        Returns:
+            The routing outcome, never ``None`` and never without context or direct reply.
+        """
+        routed = await super()._resolve_routed_context(question)
+        if routed is None:
+            return RoutedContext(context=_UNAVAILABLE)
+        if routed.direct_reply is None and not routed.context:
+            return routed.model_copy(update={"context": _UNAVAILABLE})
+        return routed
 
     async def _run_graph_pageindex(self, prompt: str, candidates: list[RouterCandidate]) -> str:
         """Run the terminal governed graph branch without graph or PageIndex fallback."""
