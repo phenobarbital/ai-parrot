@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 import numpy as np
 
 from parrot._imports import lazy_import
 from .llm_adapter import PageIndexLLMAdapter
+from .llm_walk import LLMWalkSettings
 from .retriever import PageIndexRetriever
 from .utils import find_node_by_id, get_nodes, structure_to_list
 
@@ -74,6 +75,11 @@ class HybridPageIndexSearch:
         use_vec_rank: Default value of the ``use_vec`` flag in :meth:`search`.
         use_embedding_walk: Reserved for Phase B (beam walk).  Stored but
             unused in this implementation.
+        walk_adapter: Optional dedicated LLM adapter for the tree walk.  When
+            supplied it takes precedence over ``adapter`` for the LLM walk and
+            its own ``model`` is never mutated by the retriever.
+        walk_settings: Optional :class:`LLMWalkSettings` budgets for the walk;
+            defaults to the spec's fixed budgets when ``None``.
     """
 
     def __init__(
@@ -91,7 +97,9 @@ class HybridPageIndexSearch:
         *,
         tree_name: Optional[str] = None,
         generation_id: int = 0,
-    ):
+        walk_adapter: Optional[PageIndexLLMAdapter] = None,
+        walk_settings: Optional[LLMWalkSettings] = None,
+    ) -> None:
         self._tree = tree
         self._adapter = adapter
         self._reranker = reranker
@@ -104,6 +112,8 @@ class HybridPageIndexSearch:
         self._use_embedding_walk = use_embedding_walk
         self._tree_name = tree_name
         self._generation_id = generation_id
+        self._walk_adapter = walk_adapter
+        self._walk_settings = walk_settings or LLMWalkSettings()
 
         self._bm25_index = None
         self._corpus_node_ids: list[str] = []
@@ -283,15 +293,24 @@ class HybridPageIndexSearch:
 
     # ---- LLM walk ------------------------------------------------------
 
-    async def _llm_rank(self, query: str) -> list[str]:
-        if self._adapter is None:
+    async def _llm_rank(self, query: str, seeds: Sequence[str] = ()) -> list[str]:
+        """Use the walk adapter or main adapter; require one to be configured.
+
+        A dedicated ``walk_adapter`` takes precedence over the main adapter and
+        is passed ``model=None`` so the retriever never overwrites its model.
+        ``seeds`` are ordered candidate node ids (BM25 first, then vector)
+        shown to the walk before the tree roots.
+        """
+        adapter = self._walk_adapter if self._walk_adapter is not None else self._adapter
+        if adapter is None:
             raise ValueError("LLM walk requested but no LLM is configured for this toolkit")
         retriever = PageIndexRetriever(
             tree=self._tree,
-            adapter=self._adapter,
-            model=self._model or self._adapter.model,
+            adapter=adapter,
+            model=None if self._walk_adapter is not None else self._model or adapter.model,
+            walk_settings=self._walk_settings,
         )
-        result = await retriever.search(query)
+        result = await retriever.search(query, seeds=seeds)
         return list(result.node_list or [])
 
     # ---- RRF -----------------------------------------------------------
@@ -313,7 +332,7 @@ class HybridPageIndexSearch:
         query: str,
         top_k: int = 10,
         use_bm25: bool = True,
-        use_llm_walk: bool = True,
+        use_llm_walk: bool = False,
         use_vec: Optional[bool] = None,
         use_embedding_walk: Optional[bool] = None,
         rerank: bool = False,
@@ -331,7 +350,10 @@ class HybridPageIndexSearch:
             query: Query string.
             top_k: Maximum number of results to return.
             use_bm25: Include BM25 lexical ranking signal.
-            use_llm_walk: Include LLM tree-walk ranking signal.
+            use_llm_walk: Include the opt-in LLM tree-walk ranking signal
+                (off by default).  When enabled, the walk is seeded with the
+                deduplicated BM25-then-vector candidate ids, capped by
+                ``walk_settings.max_seed_nodes``.
             use_vec: Include dense cosine-similarity ranking signal (Phase A).
                 Requires ``embedding_store`` and ``embed_fn`` to be set.
             use_embedding_walk: Override Phase B beam walk flag.  When
@@ -358,11 +380,14 @@ class HybridPageIndexSearch:
 
         if use_bm25:
             bm25_ranking = self._bm25_rank(query, self._default_bm25_k)
-        if use_llm_walk:
-            llm_ranking = await self._llm_rank(query)
         if use_vec:
             # Run synchronous _vec_rank in a thread to avoid blocking the loop.
             vec_ranking = await asyncio.to_thread(self._vec_rank, query, top_k)
+        if use_llm_walk:
+            # Seed the walk with deduplicated BM25-then-vector candidates so
+            # nodes found by independent signals are shown first.
+            seeds = list(dict.fromkeys([*bm25_ranking, *vec_ranking]))[: self._walk_settings.max_seed_nodes]
+            llm_ranking = await self._llm_rank(query, seeds=seeds)
         if _use_beam and self._embedding_store is not None and self._embed_fn is not None:
             from .vector_walk import embedding_tree_walk
 
