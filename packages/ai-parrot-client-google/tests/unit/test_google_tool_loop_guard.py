@@ -136,9 +136,7 @@ async def test_ask_computer_use_bypasses_guard(strict_guard_config: ToolLoopGuar
     client._build_computer_use_function_response_part = MagicMock(return_value=MagicMock())
     repeated = _fc_response("search_docs", {"q": "missing"})
     chat = MagicMock()
-    chat.send_message = AsyncMock(
-        side_effect=[repeated, repeated, _text_response("Computer-use sequence complete.")]
-    )
+    chat.send_message = AsyncMock(side_effect=[repeated, repeated, _text_response("Computer-use sequence complete.")])
     config = _tool_config(types.FunctionCallingConfigMode.ANY)
     guard = ToolLoopGuard(strict_guard_config)
     token = client.bind_tool_loop_guard(guard)
