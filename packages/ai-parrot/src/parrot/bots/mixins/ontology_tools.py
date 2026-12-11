@@ -104,6 +104,9 @@ class OntologyTurnToolsMixin:
 
         The ``ask()`` that ``BaseBot.invoke`` delegates to joins the scope ``invoke`` opened; any
         other ``ask()``, a nested public one included, gets a fresh scope.
+
+        Invariant: this mixin comes first in the MRO, and an ``ask()`` override placed ahead of it
+        must not call ``self.ask()`` before ``super().ask()``, or that nested call joins the turn.
         """
         state = self._current_turn_state()
         if state is not None and state.ask_joins:

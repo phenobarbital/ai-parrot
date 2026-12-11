@@ -298,8 +298,9 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
     async def _refuse_blocked_input(self, question: str, method: str, kwargs: dict[str, Any]) -> Optional[AIMessage]:
         """Return the security refusal when the INPUT guardrail blocks ``question``, else None.
 
-        ``ask()`` applies the guardrail before routing; ``invoke()`` and ``conversation()`` route
-        first, so a rejected prompt would still read the graph and materialize tools.
+        ``ask()`` (and ``invoke()``, which delegates to it) applies the guardrail before routing;
+        ``conversation()`` routes first, so a rejected prompt would still read the graph and
+        materialize tools.
         """
         user_id = kwargs.get("user_id") or "anonymous"
         session_id = kwargs.get("session_id") or str(uuid4())
