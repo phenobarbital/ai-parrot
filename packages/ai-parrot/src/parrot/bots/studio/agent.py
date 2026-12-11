@@ -54,7 +54,7 @@ for the conventions each artifact type must follow.
 
 #: Model used when ``STUDIO_AGENT_MODEL`` is unset, per provider key. A provider
 #: missing here omits the model, so the client constructor's own default applies.
-_PROVIDER_DEFAULT_MODELS: dict[str, str] = {"anthropic": "claude-opus-5", "google": "gemini-flash-latest"}
+_PROVIDER_DEFAULT_MODELS: dict[str, str] = {"anthropic": "claude-opus-5", "google": "gemini-3.6-flash"}
 
 
 def studio_agent_provider() -> str:

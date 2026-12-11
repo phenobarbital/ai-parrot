@@ -79,7 +79,7 @@ from ...models.google import (
     ALL_VOICE_PROFILES,
     VoiceRegistry,
 )
-from .models import GoogleModel
+from .models import DEPRECATED_MODEL_WARNINGS, GoogleModel, resolve_model_alias
 from ...tools.abstract import AbstractTool, ToolResult
 from ...core.exceptions import HumanInteractionInterrupt
 from ...auth.credentials import CredentialRequired  # FEAT-264 — per-user cred gate
@@ -185,6 +185,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
     # ``combined_call_prefixes``) bypass this reformat step — see
     # ``_supports_combined_tools_and_schema``.
     _default_reformat_model: str = GoogleModel.GEMINI_3_6_FLASH.value
+    # Default upper bound for reasoning tokens on Gemini 2.5/3.x when thinking
+    # is enabled (use_thinking=True, computer_use=True, or thinking-only Pro).
+    _default_thinking_budget: int = 8192
     # FEAT-181: Gemini requires ≥4096 tokens for CachedContent resources
     _min_cache_tokens: int = 4096
     # Default TTL for CachedContent resources (5 minutes)
@@ -199,6 +202,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         prompt_schema_prefixes: Optional[tuple[str, ...]] = None,
         generation_budget: Optional[GenerationBudget] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
         **kwargs,
     ):
         _require_google_sdk()
@@ -242,7 +246,16 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         self.generation_budget = generation_budget
         # Default reasoning depth for Gemini 4.x (and ThinkingLevel-capable models).
         # Accepts a ThinkingLevel enum or string ("low" / "medium" / "high" / "xhigh").
+        if thinking_level is not None and thinking_budget is not None:
+            raise ValueError("Cannot specify both thinking_level and thinking_budget.")
+        if thinking_budget is not None:
+            if isinstance(thinking_budget, bool) or not isinstance(thinking_budget, int) or thinking_budget < 0:
+                raise ValueError(f"Invalid thinking_budget={thinking_budget!r}: expected a non-negative integer.")
         self.thinking_level: Optional[Union[str, Any]] = thinking_level
+        self.thinking_budget: Optional[int] = thinking_budget
+        # Tracks model IDs for which an obsolete/deprecated warning has already
+        # been logged on this client instance.
+        self._warned_model_aliases: set[str] = set()
         #  Create a single instance of the Voice registry
         self.voice_db = VoiceRegistry(profiles=ALL_VOICE_PROFILES)
         # FEAT-252 (TASK-1613): single chokepoint scrubber for all response text.
@@ -271,19 +284,55 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
     @staticmethod
     def _allowed_thinking_levels(model: Any) -> tuple[str, ...]:
-        """Return the supported ``ThinkingLevel`` names for a Gemini 4.x model.
+        """Return the supported ``ThinkingLevel`` names for a Gemini model.
 
-        Verified live against ``google-genai==3.6.1`` and Gemini 4 release notes:
+        Verified live against ``google-genai==3.6.1`` (2026-12-11):
         - ``gemini-4-neon`` and ``gemini-4-hydrogen`` accept ``LOW``, ``MEDIUM``, ``HIGH``, ``XHIGH``.
         - ``gemini-4-argon`` and ``gemini-4-carbon`` accept ``LOW``, ``MEDIUM``, ``HIGH``.
-        - ``MINIMAL`` returns ``400 INVALID_ARGUMENT`` on Gemini 4.x.
+        - ``gemini-3.8-flash`` and ``gemini-3.7-flash`` accept ``LOW``, ``MEDIUM``, ``HIGH``
+          (both ``MINIMAL`` and ``XHIGH`` return ``400 INVALID_ARGUMENT``).
+        - Earlier Gemini 3.x models (e.g. ``gemini-3.6-flash``, ``gemini-3.5-flash-lite``,
+          ``gemini-3.1-flash-lite``) accept ``MINIMAL`` as well.
         """
         model_str = GoogleGenAIClient._as_model_str(model).lower()
         if model_str.startswith(("gemini-4-neon", "gemini-4-hydrogen")):
             return ("LOW", "MEDIUM", "HIGH", "XHIGH")
-        if model_str.startswith("gemini-4"):
+        if model_str.startswith(("gemini-4", "gemini-3.8-flash", "gemini-3.7-flash")):
             return ("LOW", "MEDIUM", "HIGH")
         return ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
+
+    @classmethod
+    def _validate_thinking_budget(cls, model: Any, budget: Any) -> int:
+        """Validate ``thinking_budget`` against model capabilities.
+
+        Args:
+            model: Resolved model identifier.
+            budget: Candidate reasoning token budget.
+
+        Returns:
+            Validated non-negative integer budget.
+
+        Raises:
+            ValueError: If ``budget`` is not a non-negative integer, if used on
+                Gemini 4.x (which only accepts ``thinking_level``), or if ``0``
+                is passed to a model in :meth:`_rejects_zero_thinking_budget`.
+        """
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+            raise ValueError(f"Invalid thinking_budget={budget!r}: expected a non-negative integer.")
+        model_str = cls._as_model_str(model)
+        if cls._is_gemini4_model(model_str):
+            raise ValueError(
+                f"thinking_budget is not supported for Gemini 4.x model {model_str!r}; "
+                "use thinking_level instead."
+            )
+        if budget == 0 and cls._rejects_zero_thinking_budget(model_str):
+            hint = (
+                " Use thinking_level='MINIMAL' instead."
+                if model_str.lower().startswith("gemini-3.5-flash-lite")
+                else ""
+            )
+            raise ValueError(f"thinking_budget=0 is rejected by model {model_str!r}.{hint}")
+        return budget
 
     @classmethod
     def _normalize_thinking_level(cls, model: Any, level: Union[str, Any]) -> Any:
@@ -313,6 +362,24 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return types.ThinkingLevel[name]
         return name
 
+    def _resolve_thinking_overrides(
+        self,
+        thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
+    ) -> tuple[Optional[Union[str, Any]], Optional[int]]:
+        """Resolve effective ``(thinking_level, thinking_budget)`` with mutual-exclusion checks."""
+        if thinking_level is not None and thinking_budget is not None:
+            raise ValueError("Cannot specify both thinking_level and thinking_budget on the same call.")
+        if thinking_level is not None:
+            return (thinking_level, None)
+        if thinking_budget is not None:
+            return (None, thinking_budget)
+        inst_level = getattr(self, "thinking_level", None)
+        inst_budget = getattr(self, "thinking_budget", None)
+        if inst_level is not None and inst_budget is not None:
+            raise ValueError("Cannot configure both thinking_level and thinking_budget.")
+        return (inst_level, inst_budget)
+
     def _build_thinking_config(
         self,
         model: Any,
@@ -320,16 +387,24 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_thinking: Optional[bool] = None,
         use_tools: bool = False,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> "Optional[ThinkingConfig]":
-        """Build a valid ``ThinkingConfig`` for ``ask()`` / ``ask_stream()``.
+        """Build a valid, bounded ``ThinkingConfig`` for ``ask()`` / ``ask_stream()``.
 
         Gemini 4.x models use ``thinking_level`` and must never receive legacy
         ``thinking_budget`` values (which are ignored on Developer API and
-        rejected with 400 on Vertex/Enterprise). Older Gemini 2.5 / 3.x models
-        keep their existing ``thinking_budget`` policy.
+        rejected with 400 on Vertex/Enterprise). Gemini 2.5 / 3.x models use
+        bounded ``thinking_budget`` when thinking is enabled (default cap
+        :attr:`_default_thinking_budget`), and disable/minimize reasoning via
+        :meth:`_thinking_off` on Flash/tool turns unless explicitly overridden.
         """
-        effective_level = thinking_level if thinking_level is not None else getattr(self, "thinking_level", None)
+        effective_level, effective_budget = self._resolve_thinking_overrides(
+            thinking_level=thinking_level,
+            thinking_budget=thinking_budget,
+        )
         model_str = self._as_model_str(model)
+        if effective_budget is not None:
+            effective_budget = self._validate_thinking_budget(model_str, effective_budget)
 
         if self._computer_use_enabled(model_str):
             if effective_level is not None:
@@ -337,7 +412,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     thinking_level=self._normalize_thinking_level(model_str, effective_level),
                     include_thoughts=True,
                 )
-            return ThinkingConfig(include_thoughts=True)
+            if self._is_gemini4_model(model_str):
+                return ThinkingConfig(include_thoughts=True)
+            budget = effective_budget if effective_budget is not None else self._default_thinking_budget
+            return ThinkingConfig(thinking_budget=budget, include_thoughts=True)
 
         if self._is_gemini4_model(model_str):
             if effective_level is not None:
@@ -355,13 +433,21 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 thinking_level=self._normalize_thinking_level(model_str, effective_level),
                 include_thoughts=bool(use_thinking),
             )
+        if effective_budget is not None:
+            return ThinkingConfig(
+                thinking_budget=effective_budget,
+                include_thoughts=bool(use_thinking),
+            )
         if use_thinking:
-            return ThinkingConfig(include_thoughts=True)
+            return ThinkingConfig(
+                thinking_budget=self._default_thinking_budget,
+                include_thoughts=True,
+            )
         if self._requires_thinking(model_str):
-            return ThinkingConfig(thinking_budget=8192, include_thoughts=False)
+            return ThinkingConfig(thinking_budget=self._default_thinking_budget, include_thoughts=False)
         if "flash" in model_str.lower() or use_tools:
             return self._thinking_off(model_str, include_thoughts=False)
-        return ThinkingConfig(thinking_budget=8192, include_thoughts=False)
+        return ThinkingConfig(thinking_budget=self._default_thinking_budget, include_thoughts=False)
 
     @staticmethod
     def _is_modern_gemini_model(model: str) -> bool:
@@ -482,21 +568,34 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
     @classmethod
     def _thinking_off(cls, model: str, **kwargs) -> "Optional[ThinkingConfig]":
-        """Return a ThinkingConfig disabling reasoning, or ``None`` if unsupported.
+        """Return a ThinkingConfig disabling/minimizing reasoning, or ``None`` if unsupported.
 
-        Every site that wants "no reasoning for this call" must go through
-        here: a model in :meth:`_rejects_zero_thinking_budget` answers 400 to
-        an explicit zero, so for those the budget is omitted entirely and the
-        provider default stands.
+        Policy (verified live 2026-12-11 against Developer API):
+        - Gemini 4.x models never receive legacy ``thinking_budget=0``; they
+          receive ``ThinkingLevel.LOW`` (their lowest valid level).
+        - Thinking-only models (:meth:`_requires_thinking`, e.g. Pro / computer-use)
+          return ``None`` so the provider default stands.
+        - Models rejecting ``thinking_budget=0`` that accept ``MINIMAL`` (such as
+          ``gemini-3.5-flash-lite``, verified 200 OK / 0.36s TTFT / 0 thought tokens)
+          receive ``ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL, **kwargs)``.
+        - All other Gemini 2.5 / 3.x models receive ``ThinkingConfig(thinking_budget=0, **kwargs)``
+          (including ``gemini-3.8-flash``, where ``budget=0`` still outperforms
+          ``none`` and ``LOW`` by avoiding hidden thoughts on ~20% of calls).
 
         Args:
             model: The resolved model identifier for this call.
             **kwargs: Extra ThinkingConfig fields (e.g. ``include_thoughts``).
 
         Returns:
-            ``ThinkingConfig(thinking_budget=0, **kwargs)``, or ``None``.
+            A ``ThinkingConfig`` disabling/minimizing reasoning, or ``None``.
         """
+        if cls._is_gemini4_model(model):
+            return ThinkingConfig(thinking_level=cls._normalize_thinking_level(model, "LOW"), **kwargs)
+        if cls._requires_thinking(model):
+            return None
         if cls._rejects_zero_thinking_budget(model):
+            if "MINIMAL" in cls._allowed_thinking_levels(model):
+                return ThinkingConfig(thinking_level=cls._normalize_thinking_level(model, "MINIMAL"), **kwargs)
             return None
         return ThinkingConfig(thinking_budget=0, **kwargs)
 
@@ -506,6 +605,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         *,
         structured: bool,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> "Optional[ThinkingConfig]":
         """Return a ThinkingConfig for ``invoke()``, or ``None`` to leave it default.
 
@@ -513,19 +613,27 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         ``thinking_budget``): an explicit ``thinking_level`` is honoured, and
         structured extraction defaults to ``LOW`` for low latency.
 
-        For Gemini 2.5 / 3.x models, reasoning is switched off
-        (``thinking_budget=0``) for structured extraction and flash-lite tiers,
-        while thinking-only / zero-rejecting models return ``None``.
+        For Gemini 2.5 / 3.x models, explicit ``thinking_level`` or
+        ``thinking_budget`` overrides are honoured; otherwise structured
+        extraction and Flash tiers disable/minimize reasoning via
+        :meth:`_thinking_off` (preventing ~4.5s unbounded thinking pauses on
+        non-structured Flash invokes).
 
         Args:
             model: The resolved model identifier for this call.
             structured: Whether the call requests structured output.
             thinking_level: Optional per-call thinking level override.
+            thinking_budget: Optional per-call thinking token budget (2.5/3.x only).
 
         Returns:
             A ``ThinkingConfig`` or ``None`` to leave the provider default in place.
         """
-        effective_level = thinking_level if thinking_level is not None else getattr(self, "thinking_level", None)
+        effective_level, effective_budget = self._resolve_thinking_overrides(
+            thinking_level=thinking_level,
+            thinking_budget=thinking_budget,
+        )
+        if effective_budget is not None:
+            effective_budget = self._validate_thinking_budget(model, effective_budget)
         if self._is_gemini4_model(model):
             if effective_level is not None:
                 return ThinkingConfig(thinking_level=self._normalize_thinking_level(model, effective_level))
@@ -534,11 +642,11 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return None
         if effective_level is not None:
             return ThinkingConfig(thinking_level=self._normalize_thinking_level(model, effective_level))
-        if self._rejects_zero_thinking_budget(model):
-            return None
+        if effective_budget is not None:
+            return ThinkingConfig(thinking_budget=effective_budget)
         normalised = (self._as_model_str(model) or "").lower()
-        if structured or "flash-lite" in normalised:
-            return ThinkingConfig(thinking_budget=0)
+        if structured or "flash" in normalised:
+            return self._thinking_off(model)
         return None
 
     @staticmethod
@@ -622,6 +730,45 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             return ""
         value = getattr(model, "value", model)
         return value if isinstance(value, str) else str(value)
+
+    def _resolve_model_alias(self, model: Any) -> str:
+        """Resolve obsolete model aliases and emit one-time deprecation warnings.
+
+        Rewrites retired / 404 model identifiers listed in
+        :data:`OBSOLETE_MODEL_ALIASES` to their active GA replacements and logs
+        a one-time warning per client instance. Models listed in
+        :data:`DEPRECATED_MODEL_WARNINGS` remain unchanged with a one-time
+        migration warning.
+
+        Args:
+            model: Model identifier string, ``GoogleModel`` enum, or ``None``.
+
+        Returns:
+            Resolved model string ready for API dispatch.
+        """
+        resolved, original = resolve_model_alias(model)
+        warned = getattr(self, "_warned_model_aliases", None)
+        if warned is None:
+            warned = set()
+            self._warned_model_aliases = warned
+        if original is not None:
+            key = f"obsolete:{original.lower()}"
+            if key not in warned:
+                warned.add(key)
+                self.logger.warning(
+                    "Model '%s' is obsolete/retired; routing transparently to '%s'.",
+                    original,
+                    resolved,
+                )
+            return resolved
+        canonical_key = resolved.removeprefix("models/").lower()
+        notice = DEPRECATED_MODEL_WARNINGS.get(canonical_key)
+        if notice is not None:
+            key = f"deprecated:{canonical_key}"
+            if key not in warned:
+                warned.add(key)
+                self.logger.warning("Model '%s': %s", resolved, notice)
+        return resolved
 
     def _model_class_key(self, model: str) -> str:
         """Return a key representing the client configuration a model needs.
@@ -1617,9 +1764,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # has no structural decisions to make.
         # `_requires_thinking` is False for flash-preview, so
         # budget=0 is accepted. Do NOT remove this.
-        reformat_model = self._reformat_model
-        if not self._rejects_zero_thinking_budget(reformat_model):
-            structured_config["thinking_config"] = ThinkingConfig(thinking_budget=0)
+        reformat_model = self._resolve_model_alias(self._reformat_model)
+        if (reformat_thinking := self._thinking_off(reformat_model)) is not None:
+            structured_config["thinking_config"] = reformat_thinking
 
         # Create a new client call without tools for structured output
         format_prompt = (
@@ -3718,6 +3865,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
         deep_research: bool = False,
         file_search_store_names: Optional[List[str]] = None,
         lazy_loading: bool = False,
@@ -3741,6 +3889,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 use_tools=use_tools,
                 use_thinking=use_thinking,
                 thinking_level=thinking_level,
+                thinking_budget=thinking_budget,
                 deep_research=deep_research,
                 file_search_store_names=file_search_store_names,
                 lazy_loading=lazy_loading,
@@ -3765,6 +3914,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
         deep_research: bool = False,
         file_search_store_names: Optional[List[str]] = None,
         lazy_loading: bool = False,
@@ -3833,10 +3983,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if isinstance(model, (list, tuple)):
             model = model[0]
 
-        # Normalize enum → string regardless of which GoogleModel path the
-        # caller came from (covers stale build-dir duplicates that make
-        # `isinstance` return False for the "right" enum class).
-        model = self._as_model_str(model) or model
+        # Normalize enum → string and rewrite any obsolete/retired aliases.
+        model = self._resolve_model_alias(model) or model
 
         # Generate unique turn ID for tracking
         turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
@@ -4003,12 +4151,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         await self._ensure_client(model=model)
         # Configure thinking config for Gemini (uses thinking_level for Gemini 4.x
-        # and thinking_budget for Gemini 2.5/3.x).
+        # and bounded thinking_budget for Gemini 2.5/3.x).
         thinking_config = self._build_thinking_config(
             model,
             use_thinking=use_thinking,
-            use_tools=bool(use_tools),
+            use_tools=bool(_use_tools),
             thinking_level=thinking_level,
+            thinking_budget=thinking_budget,
         )
         # Use AUTO: let Gemini decide whether a tool call is needed.
         # Previous default was ANY (forced tool use on the first turn),
@@ -4355,19 +4504,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     # constructor kwarg. DO NOT downgrade to flash-lite:
                     # small models hallucinate rows when extracting tabular
                     # data from a shape-annotated preview.
-                    reformat_model = self._reformat_model
-                    # CRITICAL: disable thinking for the reformat call.
-                    # Gemini 3 Flash defaults to thinking ON, which turns a
-                    # trivial string→JSON conversion into a multi-minute
-                    # reasoning exercise (observed: 10s–4min latency for
-                    # ~600 chars of input). Reformat is pure mechanical
-                    # schema-filling — we already pass `response_schema`
-                    # via `_apply_structured_output_schema`, so the model
-                    # has no structural decisions to make.
-                    # `_requires_thinking` is False for flash-preview, so
-                    # budget=0 is accepted. Do NOT remove this.
-                    if not self._rejects_zero_thinking_budget(reformat_model):
-                        structured_config["thinking_config"] = ThinkingConfig(thinking_budget=0)
+                    reformat_model = self._resolve_model_alias(self._reformat_model)
+                    if (reformat_thinking := self._thinking_off(reformat_model)) is not None:
+                        structured_config["thinking_config"] = reformat_thinking
                     # Create a new client call without tools for structured output
                     format_prompt = (
                         "Convert the following response into the requested JSON structure.\n\n"
@@ -4711,6 +4850,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
         deep_research: bool = False,
         agent_config: Optional[Dict[str, Any]] = None,
         lazy_loading: bool = False,
@@ -4739,6 +4879,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     use_tools=use_tools,
                     use_thinking=use_thinking,
                     thinking_level=thinking_level,
+                    thinking_budget=thinking_budget,
                     deep_research=deep_research,
                     agent_config=agent_config,
                     lazy_loading=lazy_loading,
@@ -4795,6 +4936,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: Optional[bool] = None,
         use_thinking: Optional[bool] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
         deep_research: bool = False,
         agent_config: Optional[Dict[str, Any]] = None,
         lazy_loading: bool = False,
@@ -4819,6 +4961,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # Handle case where model is passed as a tuple or list
         if isinstance(model, (list, tuple)):
             model = model[0]
+        model = self._resolve_model_alias(model) or model
 
         turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
 
@@ -4907,12 +5050,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             if _use_tools and tool_type == "custom_functions" and not gemini_tools:
                 gemini_tools = None
 
-            # Configure thinking config (thinking_level on Gemini 4.x, thinking_budget on 2.5/3.x)
+            # Configure thinking config (thinking_level on Gemini 4.x, bounded thinking_budget on 2.5/3.x)
             thinking_config = self._build_thinking_config(
                 model,
                 use_thinking=use_thinking,
                 use_tools=bool(_use_tools),
                 thinking_level=thinking_level,
+                thinking_budget=thinking_budget,
             )
 
             current_max_tokens = self._resolve_max_tokens(max_tokens)
@@ -5323,9 +5467,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             ):
                                 self._apply_structured_output_schema(struct_cfg, schema_config)
 
-                            reformat_model = self._reformat_model
-                            if not self._rejects_zero_thinking_budget(reformat_model):
-                                struct_cfg["thinking_config"] = ThinkingConfig(thinking_budget=0)
+                            reformat_model = self._resolve_model_alias(self._reformat_model)
+                            if (reformat_thinking := self._thinking_off(reformat_model)) is not None:
+                                struct_cfg["thinking_config"] = reformat_thinking
 
                             format_prompt = (
                                 "Convert the following response into the requested JSON structure.\n\n"
@@ -5969,6 +6113,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         model = model.value if isinstance(model, GoogleModel) else model
         if not model:
             model = self.model or GoogleModel.GEMINI_3_8_FLASH.value
+        model = self._resolve_model_alias(model) or model
         # The loop-local SDK client must exist before `self.client` is touched: a caller that never
         # entered the async context manager (e.g. a pipeline building its own client) would
         # otherwise hit `self.client.aio` on None. The model hint also rebuilds the client when the
@@ -6038,7 +6183,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         # Disable thinking for image tasks (reduces latency).
         # Pro models (2.5-pro, 3-pro, 3.1-pro) are thinking-only and reject budget=0.
         _thinking = (
-            ThinkingConfig(thinking_budget=8192) if self._requires_thinking(model) else self._thinking_off(model)
+            ThinkingConfig(thinking_budget=self._default_thinking_budget)
+            if self._requires_thinking(model)
+            else self._thinking_off(model)
         )
         final_config = GenerateContentConfig(
             **generation_config,
@@ -6313,7 +6460,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         self.logger.info(f"Initiating RAG pipeline for prompt: '{prompt[:50]}...'")
 
-        model = model.value if isinstance(model, GoogleModel) else model
+        model = self._resolve_model_alias(model) or (model.value if isinstance(model, GoogleModel) else model)
         await self._ensure_client(model=model)
         turn_id = str(uuid.uuid4())
         original_prompt = prompt
@@ -6321,11 +6468,14 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         output_config = self._get_structured_config(structured_output)
 
         _max = self._resolve_max_tokens(max_tokens)
-        generation_config = {
-            "temperature": temperature or self.temperature,
-        }
+        generation_config: Dict[str, Any] = {}
+        if not self._is_gemini4_model(model):
+            generation_config["temperature"] = temperature or self.temperature
         if _max:
             generation_config["max_output_tokens"] = _max
+        thinking_config = self._build_thinking_config(model, use_tools=use_internal_tools)
+        if thinking_config is not None:
+            generation_config["thinking_config"] = thinking_config
 
         if output_config:
             self._apply_structured_output_schema(generation_config, output_config)
@@ -6443,6 +6593,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         messages = state["messages"]
         tool_call_id = state["tool_call_id"]
         model_str = state.get("agent_name", self.model or getattr(self, "default_model", self._default_model))
+        model_str = self._resolve_model_alias(model_str) or model_str
 
         # We need to rebuild the Google GenAI history format from `messages` array
         history = []
@@ -6507,6 +6658,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         generation_config: Dict[str, Any] = {}
         if not self._is_gemini4_model(model_str):
             generation_config["temperature"] = getattr(self, "temperature", 0.0)
+        resume_thinking = self._build_thinking_config(model_str, use_tools=True)
+        if resume_thinking is not None:
+            generation_config["thinking_config"] = resume_thinking
         final_config = GenerateContentConfig(**generation_config)
 
         # 3. Send the response back to the model
@@ -6638,6 +6792,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: bool = False,
         tools: Optional[list] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> InvokeResult:
         """Invoke Google with a request-tool overlay scoped to this call."""
         _request_tools_token = self.bind_request_tools(tools if use_tools else None)
@@ -6653,6 +6808,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 use_tools=use_tools,
                 tools=tools,
                 thinking_level=thinking_level,
+                thinking_budget=thinking_budget,
             )
         finally:
             self.reset_request_tools(_request_tools_token)
@@ -6670,6 +6826,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         use_tools: bool = False,
         tools: Optional[list] = None,
         thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> InvokeResult:
         """Lightweight stateless invocation for GoogleGenAIClient.
 
@@ -6709,7 +6866,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         try:
             resolved_prompt = self._resolve_invoke_system_prompt(system_prompt)
             config = self._build_invoke_structured_config(output_type, structured_output)
-            resolved_model = self._resolve_invoke_model(model)
+            resolved_model = self._resolve_model_alias(self._resolve_invoke_model(model))
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)
 
             if (
@@ -6740,7 +6897,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 # --- Split path: tools first (no response schema), then parse / reformat ---
                 tool_defs = self._build_tools("custom_functions", model=resolved_model) or self._prepare_tools()
                 first_thinking = self._invoke_thinking_config(
-                    resolved_model, structured=False, thinking_level=thinking_level
+                    resolved_model,
+                    structured=False,
+                    thinking_level=thinking_level,
+                    thinking_budget=thinking_budget,
                 )
                 first_kwargs: Dict[str, Any] = {
                     "system_instruction": resolved_prompt,
@@ -6782,7 +6942,10 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         )
 
                 thinking = self._invoke_thinking_config(
-                    resolved_model, structured=config is not None, thinking_level=thinking_level
+                    resolved_model,
+                    structured=config is not None,
+                    thinking_level=thinking_level,
+                    thinking_budget=thinking_budget,
                 )
                 if thinking is not None:
                     gen_config_kwargs["thinking_config"] = thinking

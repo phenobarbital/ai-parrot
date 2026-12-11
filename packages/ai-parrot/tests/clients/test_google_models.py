@@ -17,5 +17,6 @@ class TestGoogleModelComputerUseEntries:
         assert GoogleModel.__members__["GEMINI_3_FLASH_COMPUTER_USE"].value == ("gemini-3-flash-preview")
 
     def test_existing_entries_unchanged(self):
-        """Ensure existing model entries are not broken."""
-        assert GoogleModel.GEMINI_FLASH_LATEST.value == "gemini-flash-latest"
+        """Ensure rolling latest alias resolves cleanly without shadowing canonical member."""
+        assert GoogleModel.GEMINI_FLASH_LATEST.value == "gemini-3.6-flash"
+        assert GoogleModel("gemini-3.6-flash") is GoogleModel.GEMINI_3_6_FLASH

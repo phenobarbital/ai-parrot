@@ -505,6 +505,7 @@ examples/planogram/e2e/*
 examples/clients/bestbuy_catalog/
 examples/planogram/pipelines/
 sdd/state/FEAT-585/
+benchmarks/gemini_flash_ttft/
 
 # >>> parrot sdd (managed) >>>
 # SDD feature worktrees (parrot sdd worktree ensure)
