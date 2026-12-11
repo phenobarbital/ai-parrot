@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 import shlex
 
@@ -276,3 +277,12 @@ def test_script_mode_does_not_import_parrot() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_eval_payload_regex_does_not_backtrack_exponentially() -> None:
+    """A long run of escapes with no terminator must fail fast (CodeQL py/redos)."""
+    started = time.perf_counter()
+    assert shell_prefix._EVAL_PAYLOAD.search(" && eval " + "\\!" * 5000) is None
+    assert time.perf_counter() - started < 5.0
+    match = shell_prefix._EVAL_PAYLOAD.search(" && eval a\\ b\\!c < /dev/null")
+    assert match is not None and match.group("word") == "a\\ b\\!c"

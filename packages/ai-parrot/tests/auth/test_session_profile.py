@@ -406,3 +406,21 @@ class TestProfileBridge:
         profile = await service.get_profile(42)
         assert profile is not None
         assert profile.employee_id is None
+
+
+class TestLogRedaction:
+    async def test_hierarchy_failure_logs_no_employee_id_or_error_text(self, caplog) -> None:
+        """A failing hierarchy backend must not leak the employee id into logs."""
+        hierarchy = AsyncMock(spec=EmployeeHierarchyService)
+        hierarchy.get_superiors.side_effect = RuntimeError("no row for E100")
+        hierarchy.get_colleagues.return_value = []
+        hierarchy.get_direct_reports.return_value = []
+        userinfo = AsyncMock(spec=UserInfoService)
+        userinfo.get_profile.return_value = _profile()
+
+        resolver = SessionProfileResolver(userinfo=userinfo, hierarchy=hierarchy)
+        snapshot = await resolver.resolve(_pctx("42"), include_hierarchy=True)
+
+        assert snapshot is not None and snapshot.hierarchy is None
+        assert "superiors lookup failed: RuntimeError" in caplog.text
+        assert "E100" not in caplog.text

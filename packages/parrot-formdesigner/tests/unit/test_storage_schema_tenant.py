@@ -329,3 +329,10 @@ class TestModelsTenant:
         )
         restored = FormSubmission.model_validate(s.model_dump())
         assert restored.tenant == "acme"
+
+
+@pytest.mark.parametrize("value", ["tenant\n", "form_schemas\n", 'a"; DROP TABLE x; --'])
+def test_validate_identifier_rejects_trailing_newline_and_injection(value: str) -> None:
+    """The whitelist must cover the whole string, trailing newline included."""
+    with pytest.raises(ValueError):
+        validate_identifier(value)

@@ -172,7 +172,7 @@ def session_file(plane_dir: Path, session_key: str) -> Path:
     Returns:
         The deterministic JSON session-file path.
     """
-    digest = hashlib.sha1(session_key.encode("utf-8")).hexdigest()[:16]  # noqa: S324 - stable identity, not security
+    digest = hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:16]
     return plane_dir / SESSIONS_DIR / f"{digest}.json"
 
 

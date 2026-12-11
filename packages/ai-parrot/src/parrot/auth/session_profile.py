@@ -230,7 +230,8 @@ class SessionProfileResolver:
         failed = False
         for label, result in (("superiors", superiors), ("colleagues", colleagues), ("direct-reports", reports)):
             if isinstance(result, BaseException):
-                self.logger.warning("session profile: %s lookup failed for %s: %s", label, employee_id, result)
+                # The employee id is private, and backend errors may echo it: log the error type only.
+                self.logger.warning("session profile: %s lookup failed: %s", label, type(result).__name__)
                 failed = True
         if failed:
             # Any hierarchy backend failure degrades to no hierarchy at all:
@@ -289,10 +290,7 @@ class SessionProfileResolver:
                     summary = await self._gather_hierarchy(employee_id)
                 except Exception as exc:  # fail-soft: degrade to profile-only
                     self.logger.warning(
-                        "session profile: hierarchy failed for user %s (employee %s): %s",
-                        user_id,
-                        employee_id,
-                        exc,
+                        "session profile: hierarchy failed for user %s: %s", user_id, type(exc).__name__
                     )
                     summary = None
 
