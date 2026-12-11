@@ -39,8 +39,8 @@ def _endpoint(matches: list[CapabilityMatch], adverts: dict[str, RoostAgentConfi
     """Build a stand-in endpoint with a registry, in-process carrier and mocked query."""
     registry = MagicMock()
     registry.find_capability.return_value = matches
-    registry.get_metadata.side_effect = (
-        lambda name: SimpleNamespace(roost=adverts.get(name)) if name in adverts else None
+    registry.get_metadata.side_effect = lambda name: (
+        SimpleNamespace(roost=adverts.get(name)) if name in adverts else None
     )
     return SimpleNamespace(
         agent_name="caller",
