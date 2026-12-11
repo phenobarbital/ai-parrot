@@ -364,9 +364,7 @@ async def test_tenant_plane_down_denies_governed_turn(plane_topology: dict[str, 
 
 
 @pytest.mark.asyncio
-async def test_principal_plane_down_denies_governed_turn(
-    plane_topology: dict[str, PlaneDef], tmp_path: Path
-) -> None:
+async def test_principal_plane_down_denies_governed_turn(plane_topology: dict[str, PlaneDef], tmp_path: Path) -> None:
     """An optional strict principal-plane outage prevents shared identity fallback (AC27)."""
     planes = dict(plane_topology)
     planes["principal"] = _broken_graph_plane(tmp_path, collections=["employees"], precedence=20)
