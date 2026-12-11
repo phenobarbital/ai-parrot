@@ -95,11 +95,7 @@ def build_governed_context(
                 if (op_skill := ontology.operations[policy.operation_id].skill) is not None
             }
         )
-        group_skills = {
-            skill_name: skills[skill_name]
-            for skill_name in group_skill_names
-            if skill_name in skills
-        }
+        group_skills = {skill_name: skills[skill_name] for skill_name in group_skill_names if skill_name in skills}
         rendered_skills.update(group_skills)
 
         group_operations = []
