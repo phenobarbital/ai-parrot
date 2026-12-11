@@ -1,0 +1,450 @@
+"""FEAT-1007 M7: OntologyAgent (configure, routing, identity). Turn tests are added by TASK-6329."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+
+from parrot.auth.permission import PermissionContext, UserSession
+from parrot.bots.ontology import OntologyAgent
+from parrot.clients.base import AbstractClient
+from parrot.knowledge.ontology.guarded_tools import OntologyToolBundle, ToolBuildRequest
+from parrot.knowledge.ontology.principal import Principal
+from parrot.models import AIMessage
+from parrot.models.responses import CompletionUsage
+from parrot.registry.capabilities.models import RoutingTrace, RoutingType
+from parrot.tools.ambient_context import _ambient, bind_ambient_permission_context
+from parrot.tools.toolkit import AbstractToolkit
+
+
+_ONTOLOGY_YAML = """\
+name: governed-test
+version: "1.0"
+entities:
+  Employee:
+    collection: employees
+    key_field: employee_id
+    properties:
+      - employee_id: {type: string, required: true}
+      - user_id: {type: string, required: true}
+      - name: {type: string}
+  Policy:
+    collection: policies
+    key_field: policy_id
+    properties:
+      - policy_id: {type: string, required: true}
+  Knowledge:
+    collection: knowledge
+    key_field: knowledge_id
+    properties:
+      - knowledge_id: {type: string, required: true}
+governance:
+  policy_entity: Policy
+  knowledge_entity: Knowledge
+  principal:
+    entity: Employee
+    user_field: user_id
+    display_fields: [name]
+  groups:
+    records: Read-only governed records.
+operations:
+  role_read:
+    group: records
+    description: Read a record allowed by role and name scope.
+    skill: records-skill
+    tools:
+      - toolkit: RecordingToolkit
+        method: lookup
+        allowed_from: {name: names}
+  self_read:
+    group: records
+    description: Read the authenticated employee's own record.
+    tools:
+      - toolkit: RecordingToolkit
+        method: self_service
+        principal_argument: employee_id
+"""
+
+
+class _RecordingClient(AbstractClient):
+    """Offline LLM client recording classification calls."""
+
+    client_type = "ontology-agent-test"
+    supported_models = ["stub"]
+
+    def __init__(self) -> None:
+        super().__init__(model="stub")
+        self.ask_calls: list[dict[str, Any]] = []
+        self.invoke_calls: list[dict[str, Any]] = []
+
+    async def get_client(self) -> "_RecordingClient":
+        """Return this in-process client."""
+        return self
+
+    async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+        """Record one prompt and return a deterministic message."""
+        self.ask_calls.append({"prompt": prompt, **kwargs})
+        return AIMessage(
+            input=prompt,
+            output="ok",
+            response="ok",
+            model="stub",
+            provider="stub",
+            usage=CompletionUsage(),
+        )
+
+    async def ask_stream(self, prompt: str, **kwargs: Any) -> Any:
+        """Yield one deterministic response."""
+        yield await self.ask(prompt, **kwargs)
+
+    async def resume(self, session_id: str, user_input: str, state: Any) -> Any:
+        """Return a deterministic resumed response."""
+        return {"session_id": session_id, "user_input": user_input, "state": state}
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        """Record structured invocation attempts."""
+        self.invoke_calls.append({"prompt": prompt, **kwargs})
+        return {"routing_type": "graph_pageindex", "confidence": 1.0}
+
+
+class _RecordingToolkit(AbstractToolkit):
+    """Read-only toolkit double whose methods record calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, str]] = []
+
+    async def lookup(self, name: str) -> str:
+        """Look up a scoped record by name."""
+        self.calls.append(("lookup", name))
+        return name
+
+    async def self_service(self, employee_id: str) -> str:
+        """Look up the authenticated employee's record."""
+        self.calls.append(("self_service", employee_id))
+        return employee_id
+
+    async def unguarded(self, value: str) -> str:
+        """Return a value for the unguarded-grant warning test."""
+        self.calls.append(("unguarded", value))
+        return value
+
+
+class _ToolkitHarness:
+    """Factory state for the recording toolkit fixture."""
+
+    def __init__(self) -> None:
+        self.constructions = 0
+        self.instances: list[_RecordingToolkit] = []
+
+    async def factory(self, request: ToolBuildRequest) -> AbstractToolkit:
+        """Construct one request-owned recording toolkit."""
+        del request
+        self.constructions += 1
+        toolkit = _RecordingToolkit()
+        self.instances.append(toolkit)
+        return toolkit
+
+
+class _TestOntologyAgent(OntologyAgent):
+    """OntologyAgent configured from the fixture directory."""
+
+    agent_id = "ontology-agent-test"
+    enable_identity = True
+    seed_file = "seed.json"
+
+
+@pytest.fixture
+def governed_ontology_dir(tmp_path: Path) -> Path:
+    """Create a two-operation ontology, seed, skills, and identity files."""
+    (tmp_path / "ontology.yaml").write_text(_ONTOLOGY_YAML, encoding="utf-8")
+    seed = {
+        "revision": 1,
+        "employees": [{"employee_id": "E-1", "user_id": "user-1", "name": "Ada"}],
+        "policies": [
+            {
+                "policy_id": "policy-role",
+                "operation_id": "role_read",
+                "revision": 1,
+                "enabled": True,
+                "knowledge_ids": [],
+                "authorization": {
+                    "rules": [{"rule": "has_role", "role": "reader"}],
+                    "default_deny": True,
+                },
+                "scope": {"names": ["allowed"]},
+                "max_rows": 10,
+            },
+            {
+                "policy_id": "policy-self",
+                "operation_id": "self_read",
+                "revision": 1,
+                "enabled": True,
+                "knowledge_ids": [],
+                "authorization": {"rules": [{"rule": "target_is_self"}], "default_deny": True},
+                "scope": {},
+                "max_rows": 1,
+            },
+        ],
+        "knowledge": [],
+        "relations": {},
+    }
+    (tmp_path / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
+    skill_dir = tmp_path / "skills" / "records-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: records-skill\n"
+        "description: Explain governed record lookups.\n"
+        "triggers: [/records]\n"
+        "---\n\n"
+        "Use only the tools granted by the ontology.\n",
+        encoding="utf-8",
+    )
+    identity_dir = tmp_path / "identity"
+    identity_dir.mkdir()
+    for name, body in {
+        "role": "governed records analyst",
+        "goal": "answer from authorized records",
+        "capabilities": "- scoped record lookup\n- self-service lookup",
+        "backstory": "Ontology-backed test agent.",
+        "rationale": "INITIAL_IDENTITY_RATIONALE",
+    }.items():
+        (identity_dir / f"{name}.md").write_text(body, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def bound_principal() -> Iterator[PermissionContext]:
+    """Bind a PermissionContext-like object for one test and restore the prior ambient value."""
+    previous = _ambient.get()
+    context = PermissionContext(
+        session=UserSession(
+            user_id="user-1",
+            tenant_id="tenant-1",
+            roles=frozenset({"reader"}),
+            metadata={"username": "ada"},
+        ),
+        channel="test",
+    )
+    bind_ambient_permission_context(context)
+    yield context
+    _ambient.set(previous)
+
+
+@pytest.fixture
+def recording_toolkit() -> _ToolkitHarness:
+    """Return a recording toolkit factory whose construction count is inspectable."""
+    return _ToolkitHarness()
+
+
+def _read_ontology(path: Path) -> dict[str, Any]:
+    """Read the fixture ontology as a mutable mapping."""
+    return yaml.safe_load((path / "ontology.yaml").read_text(encoding="utf-8"))
+
+
+def _write_ontology(path: Path, payload: dict[str, Any]) -> None:
+    """Write a modified fixture ontology."""
+    (path / "ontology.yaml").write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+
+def _agent(
+    assets_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    *,
+    client: _RecordingClient | None = None,
+    **kwargs: Any,
+) -> tuple[_TestOntologyAgent, _RecordingClient]:
+    """Build an inert fixture agent and its offline client."""
+    selected_client = client or _RecordingClient()
+    agent = _TestOntologyAgent(
+        tenant_id="tenant-1",
+        graph_options={"root": assets_dir / "graph"},
+        toolkit_factories={"RecordingToolkit": recording_toolkit.factory},
+        assets_dir=assets_dir,
+        llm=selected_client,
+        injection_detection=False,
+        **kwargs,
+    )
+    return agent, selected_client
+
+
+async def test_agent_configure_requires_governance(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Configuration rejects an ontology without governance or operations."""
+    ontology = _read_ontology(governed_ontology_dir)
+    ontology.pop("governance")
+    ontology.pop("operations")
+    _write_ontology(governed_ontology_dir, ontology)
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+
+    with pytest.raises(ValueError, match="requires an ontology with governance and operations"):
+        await agent.configure()
+
+    assert agent._ontology_configured is False
+
+
+async def test_agent_configure_rejects_unknown_operation_skill(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Configuration rejects an operation naming a missing or rejected skill."""
+    ontology = _read_ontology(governed_ontology_dir)
+    ontology["operations"]["role_read"]["skill"] = "missing-skill"
+    _write_ontology(governed_ontology_dir, ontology)
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+
+    with pytest.raises(ValueError, match="missing-skill"):
+        await agent.configure()
+
+    assert agent._ontology_configured is False
+    assert recording_toolkit.constructions == 0
+
+
+async def test_agent_warns_on_unguarded_grant(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One unguarded grant is accepted with one identifying warning."""
+    ontology = _read_ontology(governed_ontology_dir)
+    ontology["operations"]["unguarded_read"] = {
+        "group": "records",
+        "description": "Read an explicitly unguarded record.",
+        "tools": [{"toolkit": "RecordingToolkit", "method": "unguarded"}],
+    }
+    _write_ontology(governed_ontology_dir, ontology)
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+
+    with caplog.at_level("WARNING"):
+        await agent.configure()
+
+    warnings = [record.message for record in caplog.records if "unguarded tool" in record.message]
+    assert warnings == ["Ontology operation unguarded_read grants unguarded tool RecordingToolkit.unguarded"]
+    assert all("role_read" not in warning and "self_read" not in warning for warning in warnings)
+    await agent.shutdown()
+
+
+async def test_agent_governed_only_routing(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Governed-only routing selects the graph and returns the fixed terminal fallback."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+
+    strategies = agent._discover_strategies("read a record")
+    decision = agent._fast_path("read a record", strategies, [])
+    fallback = await agent._build_fallback_prompt("read a record", RoutingTrace())
+
+    assert strategies == [RoutingType.GRAPH_PAGEINDEX]
+    assert decision is not None
+    assert decision.routing_type is RoutingType.GRAPH_PAGEINDEX
+    assert decision.confidence == 1.0
+    assert decision.cascades == []
+    assert fallback == "Ontology information is unavailable; no operation was executed."
+    await agent.shutdown()
+
+
+async def test_agent_mixed_routing_classifies_without_recursive_invoke(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Mixed routing classification uses one direct client call with no turn tools or history."""
+    agent, client = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    agent.governed_only = False
+    agent.invoke = AsyncMock(side_effect=AssertionError("public invoke must not classify"))
+
+    async with agent._ontology_turn_scope() as state:
+        state.bundle = OntologyToolBundle(tools=[object()])
+        result = await agent._invoke_router_llm("classify this")
+
+    assert result.response == "ok"
+    assert agent.invoke.await_count == 0
+    assert client.invoke_calls == []
+    assert len(client.ask_calls) == 1
+    assert client.ask_calls[0]["prompt"] == "classify this"
+    assert client.ask_calls[0]["tools"] == []
+    assert client.ask_calls[0]["history"] == []
+    assert client.ask_calls[0]["use_tools"] is False
+    await agent.shutdown()
+
+
+def test_agent_always_ontology_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OntologyAgent ignores the global ontology feature flag."""
+    import parrot.conf as conf
+
+    monkeypatch.setattr(conf, "ENABLE_ONTOLOGY_RAG", False)
+    assert OntologyAgent._is_ontology_enabled() is True
+
+
+async def test_agent_identity_from_files(
+    governed_ontology_dir: Path,
+    recording_toolkit: _ToolkitHarness,
+    bound_principal: PermissionContext,
+) -> None:
+    """Identity files and the bound principal entity feed presentation without changing session identity."""
+    del bound_principal
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+
+    assert agent.role == "governed records analyst"
+    assert agent.goal == "answer from authorized records"
+    assert "scoped record lookup" in agent.capabilities
+    async with agent._ontology_turn_scope() as state:
+        state.principal = Principal(
+            user_id="user-1",
+            tenant_id="tenant-1",
+            roles=["reader"],
+            entity_key="E-1",
+            record={"name": "Ada"},
+        )
+        described = agent._describe_caller()
+    assert described["user_id"] == "user-1"
+    assert described["roles"] == ["reader"]
+    assert described["principal"] == {"entity_key": "E-1", "record": {"name": "Ada"}}
+    assert "assumed_principal" not in described
+    await agent.shutdown()
+
+
+async def test_agent_identity_prompt_stack_and_reload(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """The tools/capabilities prompt stack, explicit kwargs, and identity hot reload remain intact."""
+    agent, _ = _agent(
+        governed_ontology_dir,
+        recording_toolkit,
+        role="explicit governed role",
+    )
+    await agent.configure()
+
+    assert agent.role == "explicit governed role"
+    assert agent.prompt_builder is not None
+    assert "tools" in agent.prompt_builder.layer_names
+    assert "capabilities" in agent.prompt_builder.layer_names
+    assert "knowledge_scope" not in agent.prompt_builder.layer_names
+    first = await agent.create_system_prompt(vector_context="probe")
+    assert "INITIAL_IDENTITY_RATIONALE" in first
+
+    rationale_path = governed_ontology_dir / "identity" / "rationale.md"
+    rationale_path.write_text("RELOADED_IDENTITY_RATIONALE", encoding="utf-8")
+    os.utime(rationale_path, (rationale_path.stat().st_atime, rationale_path.stat().st_mtime + 5))
+    second = await agent.create_system_prompt(vector_context="probe")
+
+    assert "RELOADED_IDENTITY_RATIONALE" in second
+    assert "INITIAL_IDENTITY_RATIONALE" not in second
+    assert "tools" in agent.prompt_builder.layer_names
+    assert "capabilities" in agent.prompt_builder.layer_names
+    await agent.shutdown()
+
+
+def test_agent_rejects_core_alias_configuration() -> None:
+    """Core identity aliases fail explicitly instead of disappearing into ``**kwargs``."""
+    with pytest.raises(ValueError, match="does not support principal_aliases"):
+        OntologyAgent(tenant_id="tenant-1", principal_aliases={"host-user": "E-1"})
