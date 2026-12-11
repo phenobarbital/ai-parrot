@@ -1,4 +1,5 @@
 """Opt-in Roost peer hosting for core bots (FEAT-1009)."""
+
 from __future__ import annotations
 
 import logging

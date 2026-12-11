@@ -18,7 +18,6 @@ from parrot.roost.hosting import build_bot_endpoint, current_roost_hops, make_bo
 from parrot.roost.messages import AgentAddress, LocalEnvelope, RoostMessage
 from parrot.roost.performatives import CarrierKind, FailureCode, InteractionProtocol, Performative
 
-
 def _query(pctx: object = None, hops: int = 2) -> RoostMessage:
     return RoostMessage(
         performative=Performative.QUERY,
