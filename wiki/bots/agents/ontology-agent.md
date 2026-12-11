@@ -44,6 +44,7 @@ Subclass `OntologyAgent` and provide:
 
 ```python
 from parrot.bots.ontology import OntologyAgent
+from parrot.registry import register_agent
 
 @register_agent(name="ontology-agent")
 class CompanyOntologyAgent(OntologyAgent):
@@ -67,7 +68,7 @@ Constructor arguments:
 | Argument | Type | Description |
 |---|---|---|
 | `tenant_id` | `str` | Fixed tenant for this agent instance |
-| `graph_options` | `Mapping[str, Any]` | Backend-specific options (e.g., `graph_root` for SQLite) |
+| `graph_options` | `Mapping[str, Any]` | Backend-specific options (e.g., `root` for SQLite) |
 | `toolkit_factories` | `Mapping[str, ToolkitFactory]` | Factories keyed by `ToolGrant.toolkit` |
 | `guard_factories` | `Mapping[str, GuardFactory]` | Named guard factories |
 
@@ -76,23 +77,20 @@ Constructor arguments:
 A toolkit factory receives a `ToolBuildRequest` and returns a request-owned `AbstractToolkit`:
 
 ```python
-from parrot.knowledge.ontology.guarded_tools import ToolBuildRequest, SourceUnavailable
+from parrot.knowledge.ontology.guarded_tools import SourceUnavailable, ToolBuildRequest
+from parrot.tools.dataset_manager import DatasetManager
 
 async def build_dataset_manager(request: ToolBuildRequest) -> DatasetManager:
-    # Register ownership before fallible setup.
-    manager = ToolManager(include_search_tool=False)
-    request.local_managers.append(manager)
-    
-    # Check source availability.
-    dsn = os.environ.get("COMPANY_FINANCE_DSN")
-    if not dsn:
+    if not os.environ.get("COMPANY_FINANCE_DSN"):
+        # str(exc) is shown to the user as the reason the source is unavailable.
         raise SourceUnavailable("Finance DSN is not configured.")
-    
-    dm = DatasetManager(expose_admin_tools=False)
-    # Configure with authorized datasets from request.policies.
-    manager.add_toolkit(dm)
-    return dm
+    datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+    # Register the datasets here.
+    return datasets
 ```
+
+The builder puts the toolkit's tools in a request-local `ToolManager` and releases it when the turn ends. A factory that
+must create its own manager appends it to `request.local_managers` before any fallible await, as the Jira factory does.
 
 Register factories in the constructor:
 
@@ -119,8 +117,8 @@ A guard factory builds a guard from a `ToolGrant` and the policies that grant it
 ```python
 def readonly_sql_guard(grant, policies, principal):
     def guard(args: dict) -> None:
-        sql = args.get("query", "")
-        if _is_write(sql):
+        sql = args.get("sql")  # the argument name of DatasetManager.fetch_dataset
+        if sql is not None and not sql.lstrip().lower().startswith("select"):
             raise PermissionError("Only SELECT queries are allowed.")
     return guard
 ```
@@ -131,7 +129,7 @@ def readonly_sql_guard(grant, policies, principal):
 |---|---|---|
 | Finance | Synthetic DataFrames from `finance.fixture.json` | PostgreSQL tables via `COMPANY_FINANCE_DSN` |
 | Workforce | Synthetic `workforce.fixture.json` | Same synthetic fixture |
-| Jira | Not instantiated; returns `tool_failed` | `JiraToolkit` with per-user credentials |
+| Jira | Not instantiated; the `operations` source is reported unavailable | `JiraToolkit` |
 | Missing source | No fallback; report unavailability | No fallback to demo |
 
 ### Authenticated identity
@@ -174,6 +172,7 @@ import asyncio
 from pathlib import Path
 
 from ontology_agent import CompanyOntologyAgent
+from ontology_agent_support.models import CompanyAgentConfig
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.tools.ambient_context import scoped_permission_context
 
@@ -182,8 +181,12 @@ REPO_ROOT = Path.cwd()
 @scoped_permission_context
 async def main() -> None:
     agent = CompanyOntologyAgent(
-        tenant_id="demo-company",
-        graph_options={"graph_root": REPO_ROOT / "artifacts" / "ontology-agent"},
+        company_config=CompanyAgentConfig(
+            graph_root=REPO_ROOT / "artifacts" / "ontology-agent",
+            tenant_id="demo-company",
+            mode="demo",
+            llm="google:gemini-4-hydrogen",
+        )
     )
     permission = PermissionContext(
         session=UserSession(
@@ -228,7 +231,7 @@ asyncio.run(main())
 
 ### Classification hook
 
-`_invoke_router_llm` runs classification through the base LLM call with no tools or history. It determines whether the query is a capabilities question, identity question, or an operation request.
+With `governed_only=True` the router goes straight to the ontology graph and makes no classification call. When a classification call is made, `_invoke_router_llm` runs it through the base LLM call with no tools or history.
 
 ### Terminal graph branch
 
@@ -249,10 +252,10 @@ asyncio.run(main())
 ## Gotchas
 
 - **`denied` is terminal.** It carries `denial_reason` and no business data. Do not ask another route or a free LLM to fill the gap.
-- **No source means no invented data.** Demo Jira returns `state="tool_failed"` with "Jira is not connected in demo mode." A missing connected finance DSN fails configuration.
+- **No source means no invented data.** In demo mode the `operations` group carries the source status "unavailable: Jira is not connected in demo mode." and gets no tools.
 - **The demo never fills in for connected mode.** Synthetic finance exists only in `mode="demo"`. Jira exists only in connected mode.
-- **One operation at a time.** There is no automatic multi-chapter orchestration. Ambiguous or multiple operations return a clarification before any business source is touched.
-- **Credentials are not policy.** All tool calls use `credential_mode="requesting_user"`. Skills and Jira text cannot expand the allowlist.
+- **All authorized tools at once.** A turn receives every tool the caller's policies grant; the model chooses which to call, and each call is checked by its guards.
+- **Content is not policy.** Skills and Jira text cannot expand the tools or scope a policy grants.
 - **The labor chapter is fictional.** Contracts, working time, leave balances and absences do not represent real people, legal advice, payment, contract modification or approval.
 
 ## Related

@@ -120,6 +120,28 @@ operations:
 ```python
 from parrot.bots.ontology import OntologyAgent
 from parrot.knowledge.ontology.guarded_tools import ToolBuildRequest
+from parrot.tools.dataset_manager import DatasetManager
+
+
+async def build_dataset_manager(request: ToolBuildRequest) -> DatasetManager:
+    """Return a request-local toolkit; the builder owns and releases it."""
+    datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+    # Register the datasets here.
+    return datasets
+
+
+async def build_workforce(request: ToolBuildRequest) -> "DemoWorkforceToolkit":
+    return DemoWorkforceToolkit(load_workforce_fixture())  # your own toolkit and data
+
+
+def readonly_sql(grant, policies, principal):
+    def guard(args: dict) -> None:
+        sql = args.get("sql")  # the argument name of DatasetManager.fetch_dataset
+        if sql is not None and not sql.lstrip().lower().startswith("select"):
+            raise PermissionError("only SELECT queries are allowed")
+
+    return guard
+
 
 class CompanyOntologyAgent(OntologyAgent):
     ontology_file = "company.ontology.yaml"
@@ -128,31 +150,10 @@ class CompanyOntologyAgent(OntologyAgent):
     def __init__(self, *, tenant_id: str, **kwargs):
         super().__init__(
             tenant_id=tenant_id,
-            toolkit_factories={
-                "DatasetManager": self._build_dataset_manager,
-                "DemoWorkforceToolkit": self._build_workforce,
-            },
-            guard_factories={
-                "readonly_sql": self._readonly_sql_guard,
-            },
+            toolkit_factories={"DatasetManager": build_dataset_manager, "DemoWorkforceToolkit": build_workforce},
+            guard_factories={"readonly_sql": readonly_sql},
             **kwargs,
         )
-
-    async def _build_dataset_manager(self, request: ToolBuildRequest) -> "DatasetManager":
-        # Build a request-local DatasetManager; register ownership before awaits.
-        manager = ToolManager(include_search_tool=False)
-        request.local_managers.append(manager)
-        dm = DatasetManager(expose_admin_tools=False)
-        # ... configure dm with authorized datasets from request.policies
-        manager.add_toolkit(dm)
-        return dm
-
-    def _readonly_sql_guard(self, grant, policies, principal):
-        def guard(args: dict) -> None:
-            sql = args.get("query")
-            if sql and _is_write(sql):
-                raise PermissionError("only SELECT queries are allowed")
-        return guard
 ```
 
 ## Gotchas
@@ -160,7 +161,7 @@ class CompanyOntologyAgent(OntologyAgent):
 - **Two enforcement layers.** The YAML declares what tools an operation grants and with what guards; the graph policy stores who may use the operation and with what scope. Both must authorize a call for the tool to be available.
 - **Self-service needs the entity.** `principal_argument` requires `principal.entity_key` to be set. If `governance.principal` is not configured or the user has no matching entity, the self-service guard cannot authorize; a role-based rule must grant access instead.
 - **Unguarded grants warn.** An operation that grants a tool with no `allowed_from`, `principal_argument`, `max_rows_argument` or `guards` logs a warning at `configure()` time. The tool is still granted, but any caller may invoke it with any arguments.
-- **Seed revision bumps are terminal.** `GraphSeedLoader` stores a marker with the seed revision and checksum. Changing the seed file without incrementing `revision` raises `StaleSeedError` at startup; the agent refuses to start with a mismatched graph.
+- **A changed seed is terminal.** `GraphSeedLoader` stores a marker with the seed revision and a checksum of the seed and the ontology. If either differs from what the graph was seeded with, with or without a new `revision`, it raises `StaleSeedError` at startup; recreate the tenant graph.
 - **No fallback to vector or PageIndex.** `OntologyAgent` with `governed_only=True` (the default) never cascades to a free LLM, vector search or PageIndex route. A denied, ambiguous or failed operation returns a terminal envelope, not a degraded answer.
 - **Tools are read-only.** `PolicyGuardedTool` rejects any tool whose `access` metadata indicates write access. The factory allowlist is the reviewed set of safe methods.
 
