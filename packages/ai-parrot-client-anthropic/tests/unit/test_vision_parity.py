@@ -84,13 +84,13 @@ async def test_ask_to_image_replays_history_by_default(image):
 @pytest.mark.parametrize(
     "ctor_model, call_model, expected",
     [
-        (None, None, "claude-sonnet-5"),
+        (None, None, "claude-sonnet-5-5"),
         ("claude-opus-4-8", None, "claude-opus-4-8"),
-        ("claude-opus-4-8", ClaudeModel.SONNET_4, "claude-sonnet-4-20250514"),
+        ("claude-opus-4-8", ClaudeModel.SONNET_4_6, "claude-sonnet-4-6"),
     ],
 )
 async def test_ask_to_image_model_resolution(image, ctor_model, call_model, expected):
-    """explicit > client model > SONNET_5; payload["model"] and AIMessage.model agree."""
+    """explicit > client model > client default; payload["model"] and AIMessage.model agree."""
     kwargs = {"model": ctor_model} if ctor_model else {}
     client, sdk = _make_client(["ok"], **kwargs)
     message = await client.ask_to_image(prompt="what?", image=image, model=call_model)

@@ -33,6 +33,7 @@ import aiosqlite
 
 from parrot.knowledge.ontology.contracts import (
     DynamicQuery,
+    ExternalEndpointEdgeStore,
     GraphDocumentStore,
     OntologyTraversalStore,
     UpsertResult,
@@ -163,6 +164,10 @@ def _json_ready(value: Any) -> Any:
     return value
 
 
+class TenantNotInitializedError(FileNotFoundError, ValueError):
+    """The tenant's SQLite file does not exist; a ValueError for older callers, a FileNotFoundError for planes."""
+
+
 class _QueryDeadline:
     """Progress-handler deadline that aborts long-running read queries.
 
@@ -180,7 +185,7 @@ class _QueryDeadline:
         return 1 if time.monotonic() >= self._deadline else 0
 
 
-class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):
+class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore, ExternalEndpointEdgeStore):
     """Async, transactional, tenant-isolated SQLite ontology graph store.
 
     Implements the full ``GraphDocumentStore`` and ``OntologyTraversalStore``
@@ -310,7 +315,7 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):
         """
         path = self._tenant_path(ctx)
         if not path.exists():
-            raise ValueError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
+            raise TenantNotInitializedError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
         db = await self._connect(path)
         try:
             await self._check_schema_version(db)
@@ -879,6 +884,28 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):
             ValueError: On invalid collections, missing endpoints, or edges
                 without ``_from``/``_to`` — after a full rollback.
         """
+        return await self._create_edges_tx(ctx, edge_collection, edges, external_endpoint_ids=frozenset())
+
+    async def create_edges_with_external_endpoints(
+        self,
+        ctx: TenantContext,
+        edge_collection: str,
+        edges: list[dict[str, Any]],
+        *,
+        external_endpoint_ids: frozenset[str],
+    ) -> int:
+        """Create edges as one atomic batch, forgiving a missing local row only for the listed ids."""
+        return await self._create_edges_tx(ctx, edge_collection, edges, external_endpoint_ids=external_endpoint_ids)
+
+    async def _create_edges_tx(
+        self,
+        ctx: TenantContext,
+        edge_collection: str,
+        edges: list[dict[str, Any]],
+        *,
+        external_endpoint_ids: frozenset[str],
+    ) -> int:
+        """Shared transactional edge writer behind both public entry points."""
         _validate_identifier(edge_collection, "edge collection")
         if not edges:
             return 0
@@ -910,7 +937,7 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):
                             exists = await cursor.fetchone()
                         finally:
                             await cursor.close()
-                        if exists is None:
+                        if exists is None and endpoint not in external_endpoint_ids:
                             raise ValueError(f"create_edges: endpoint {endpoint!r} does not exist")
                     cursor = await db.execute(
                         "SELECT 1 FROM _edges WHERE collection = ? AND _from = ? AND _to = ? AND kind = ?",
@@ -1349,7 +1376,7 @@ class SQLiteOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore):
         """
         path = self._tenant_path(ctx)
         if not path.exists():
-            raise ValueError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
+            raise TenantNotInitializedError(f"Tenant {ctx.tenant_id!r} is not initialized in this SQLite store")
         db = await self._connect(path, readonly=True)
         try:
             await self._check_schema_version(db)

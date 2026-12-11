@@ -9,6 +9,95 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.0.0] — 2026-12-11 — Data Catalog, declarative Ontology Agent, session userdata, HITL card updates
+
+Major release: the session userdata hard cut and the Data Catalog gate below break existing code.
+Core and its siblings move to `3.0.0`; the `ai-parrot-client-*` satellites and
+`ai-parrot-openlit-bridge` move to `2.0.0` (no breaking change of their own). Every sibling now
+pins `ai-parrot>=3.0.0`.
+
+### Breaking
+- **Session userdata hard cut** (FEAT-999, #2338): `UserInfo`, `UserProfileKB`, `SessionStateKB`,
+  `EmployeeHierarchyKB`, `UserinfoTool`, `EmployeesTool` and the ArangoDB employee hierarchy are
+  removed. `UserPreferences` stays. Use the session userdata layer (below) instead.
+- **Data Catalog is the only path to data** for the query and database toolkits (FEAT-988, #2326).
+  A caller sees only the catalog entries its PBAC clearance allows, and a caller with no session
+  sees `public` entries only. `allow_uncataloged` keeps existing `parrot mcp-local querysource`
+  setups working during migration; it is off by default. Trusted in-process code passes
+  `data_catalog=TRUSTED_INTERNAL`.
+
+### Added
+- **Declarative Ontology Agent** (FEAT-1007, #2347): an ontology-governed `OntologyAgent` with
+  operation schemas, principal resolution, a policy catalog, policy-guarded tools, a per-turn tool
+  scope, a governed context and a graph seed loader. It builds on the company Ontology Agent
+  (FEAT-998, #2334) and the ontology agent and `IntentRouterMixin` fixes (FEAT-1003, #2340).
+- **Data Catalog** (FEAT-988, #2326): global and per-tenant entries, ordered confidentiality levels,
+  REST administration and refresh routes, and a migration set.
+- **Session userdata layer** (FEAT-999, #2338): a `userdata` prompt layer, a session profile
+  resolver, a Postgres employee hierarchy and self-scoped, authorized employee toolkits.
+- **HITL:**
+  - sent adaptive cards are updated in Teams (FEAT-993, #2328);
+  - approvers can give a reason or comment with a decision (FEAT-996, #2333);
+  - manager and channel fixes (FEAT-995, #2332).
+- **Voice:** append mode on `/ws/speak`, for streamed text-in narration (FEAT-997, #2331).
+- **A2UI:**
+  - the coverage and dashboard parity catalog, with its gates closed (FEAT-985, #2303);
+  - a catalog-driven A2UI authoring skill (FEAT-1002, #2339);
+  - linked-source requested-limit parity (FEAT-994, #2329).
+- **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, us-east-2) as a Bedrock model and an sdd-coder seat
+  (FEAT-964, #2304).
+- **Bots:** `AbstractBot` gains `agents_dir`, `assets_dir` and `skills_dir`, and
+  `IntentRouterMixin` renders enriched clarifications.
+- **SDD tooling:**
+  - ledger-to-Jira sync (FEAT-986, #2321);
+  - strong models are strong-only in the sdd-coder roster (FEAT-987, #2315, #2316);
+  - Antigravity twins finish a delegated fix (FEAT-991, #2322);
+  - installer asset gates in PR CI (FEAT-992, #2325);
+  - `close_resolved_issues` refuses an unreadable `--index` cleanly (FEAT-990, #2313).
+
+### Changed
+- **Python 3.11.5** is the minimum supported version (was 3.11.4); the patched dependencies need
+  it (#2352).
+- **`BaseBot.invoke()` delegates to `ask()`**, so it now runs the intent router and the
+  caller-identity binding; `VoiceBot` and `PandasAgent` follow (#2346). The governed ontology
+  `invoke()` runs one turn through `ask()` (#2351).
+- **Bedrock:** seven end-of-life models move to `RETIRED_MODELS`, and `translate()` raises
+  `RetiredModelError` (#2304). Pricing rows for qwen3-coder-next and kimi-k3 (#2308), and Kimi K3
+  routes to bedrock-runtime (#2314).
+- **Server:** handlers resolve a request-scope tenant set (FEAT-989, #2317).
+
+### Fixed
+- **Security:**
+  - CodeQL alerts: an employee ID in logs, SHA-1 over session keys, a backtracking regex, and
+    exception text returned to the client (#2349);
+  - Data Catalog: the UNPIVOT filter bypass, gaps in request-scoped tools, and table aliases that
+    rename columns under a forced filter;
+  - linked host-fetch hardening: an allow-list, a row cap and reactive hosts (FEAT-1004, #2342);
+  - session PDP checks are fresh and assurance-aware (FEAT-1005, #2343);
+  - `AbstractBot` tenant isolation and resilience (FEAT-1001, #2336);
+  - infographic generation runs through the chat's tenant-scoped lease (#2330);
+  - per-call tools are bound to the request instead of registered on the client.
+- **Dependencies:** high and moderate Dependabot alerts in filelock, lxml-html-clean, semver,
+  tornado, DOMPurify, unzipper, glob, svglib, Soup Sieve, PyTorch and Protobuf (#2350, #2352).
+- **Ontology agent:** `CompanyPolicyExecutor` setup is bounded by the execution timeout (#2335),
+  and demo mode recreates a stale seed database (#2344).
+- **Tools:** `EmployeeToolkit` traversal visibility (FEAT-1006, #2341).
+- **Bots:** the reserved agent-name env warning fires only when such a variable is set (#2327).
+- **Bedrock:** temperature is omitted for Amazon Ergo.
+- **SDD tooling:**
+  - `ensure_worktree` no longer strands a branch on an interrupted create (#2311) and resolves the
+    primary checkout from any directory (#2312);
+  - ledger host delivery never inherits the sandbox push guard (#2306);
+  - protected Codex reviews run from sandboxed workers (#2323);
+  - the experience namespace registers a repository-relative store (#2324);
+  - the packaged `AGY.md` is synced (#2318);
+  - test-scope never caches a test that drives a JS toolchain.
+- **Wiki:** the techwiki bundle's hyphenated titles and dangling links (#2348).
+- **Tests:** PostgreSQL `search_path` contract live evidence (FEAT-1000, #2337), and the 2.3.0
+  helper invocations in the wheel smoke (#2310).
+
+---
+
 ## [2.3.0] — 2026-12-07 — A2UI parrot-catalog 1.8.0, schema-graph DatabaseToolkit, evolving user memory, voice endpoints
 
 Minor release. Core and its siblings move to `2.3.0`; the `ai-parrot-client-*` satellites and

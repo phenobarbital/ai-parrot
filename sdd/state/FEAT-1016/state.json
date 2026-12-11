@@ -1,0 +1,129 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1016",
+  "feature_slug": "bigquery-graph-db",
+  "started_at": "2026-12-11T21:05:00Z",
+  "updated_at": "2026-12-11T22:10:00Z",
+  "source": {
+    "kind": "file",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": "sdd/proposals/bigquery-graph-db.brainstorm.md",
+    "raw_path": "sdd/state/FEAT-1016/source.md",
+    "fetched_at": "2026-12-11T21:05:00Z",
+    "summary_oneline": "Evaluate the bigquery-graph-db brainstorm against the code; improve reuse and refactoring"
+  },
+  "mode": "auto",
+  "detected_mode": "enrichment",
+  "wiki_available": true,
+  "phase": "proposal_drafted",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-11T21:05:00Z",
+      "completed_at": "2026-12-11T21:05:00Z",
+      "duration_seconds": 0
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-11T21:05:00Z",
+      "completed_at": "2026-12-11T21:10:00Z",
+      "queries_total": 38,
+      "approved_by_user": false,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-1016/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "queries_executed": 38,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 30,
+      "grep_calls": 14,
+      "git_calls": 10,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "duration_seconds": 390,
+            "findings_count": 13,
+            "queries_executed": 23,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "duration_seconds": 115,
+            "findings_count": 6,
+            "queries_executed": 6,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "duration_seconds": 250,
+            "findings_count": 9,
+            "queries_executed": 9,
+            "queries_skipped": 0,
+            "error": null
+          }
+        },
+        "merge": {
+          "input_count": 28,
+          "output_count": 19,
+          "merged_count": 9,
+          "audit_dir": "findings/.audit"
+        }
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1016/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 14,
+      "claims_high_conf": 8,
+      "claims_medium_conf": 5,
+      "claims_low_conf": 1,
+      "unknowns_count": 5,
+      "lint_passed": true,
+      "lint_iterations": 1
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 5,
+      "questions_answered": 4,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/bigquery-graph-db.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Architectural forks decided; change sites localized."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 30,
+    "grep_calls": 14,
+    "git_calls": 10,
+    "wall_seconds": 390
+  },
+  "errors": [],
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-1016"
+  }
+}

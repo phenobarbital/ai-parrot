@@ -93,7 +93,7 @@ class TestProviderResolution:
         bot = AgentStudioAgent(name="t", api_key="k")
 
         assert type(bot.llm) is GoogleGenAIClient
-        assert bot.llm.model == "gemini-flash-latest"
+        assert bot.llm.model == "gemini-3.6-flash"
 
     def test_google_with_explicit_model(self, monkeypatch):
         monkeypatch.setattr(agent_module, "STUDIO_AGENT_LLM", "google")

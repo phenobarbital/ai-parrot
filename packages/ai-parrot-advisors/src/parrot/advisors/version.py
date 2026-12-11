@@ -1,6 +1,6 @@
 """AI-Parrot Advisors version information."""
 
-__version__ = "2.3.0"
+__version__ = "3.0.0"
 __title__ = "ai-parrot-advisors"
 __description__ = "Product Advisor and selection matching components for AI-Parrot"
 __author__ = "Jesus Lara"

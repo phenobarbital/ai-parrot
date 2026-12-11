@@ -59,7 +59,7 @@ async def test_every_installed_provider_has_a_member_default_model(aiohttp_clien
         assert set(row) == ROW_KEYS, row["provider"]
         assert row["default_model"] is None or row["default_model"] in row["models"], row["provider"]
     anthropic = next(r for r in rows if r["provider"] == "anthropic")
-    assert anthropic["default_model"].startswith("claude-sonnet-4-5") and anthropic["default_model"] in anthropic["models"]
+    assert anthropic["default_model"] == "claude-sonnet-5-5" and anthropic["default_model"] in anthropic["models"]
 
 
 @pytest.mark.parametrize(

@@ -792,13 +792,13 @@ class TestAskCombinedModeGate:
                 input="weather?",
                 output=reformat_json,
                 response=reformat_json,
-                model="gemini-2.0-flash",
+                model="gemini-3.8-flash",
                 provider="google_genai",
                 usage=CompletionUsage(),
             )
             await client.ask(
                 prompt="weather?",
-                model="gemini-2.0-flash",
+                model="gemini-3.8-flash",
                 structured_output=weather_schema,
                 use_tools=True,
             )

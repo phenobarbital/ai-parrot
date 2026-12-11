@@ -541,13 +541,15 @@ class GoogleAnalysis:
         if output_config:
             self._apply_structured_output_schema(config_args, output_config)
             if detect_objects:
-                config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if (off_thinking := self._thinking_off(model_name)) is not None:
+                    config_args["thinking_config"] = off_thinking
         elif detect_objects or response_schema:
             config_args["response_mime_type"] = "application/json"
             if response_schema:
                 config_args["response_schema"] = response_schema
             if detect_objects:
-                config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if (off_thinking := self._thinking_off(model_name)) is not None:
+                    config_args["thinking_config"] = off_thinking
 
         config = types.GenerateContentConfig(**config_args)
 
@@ -1392,14 +1394,15 @@ class GoogleAnalysis:
             im.thumbnail([1024, 1024], Image.Resampling.LANCZOS)
 
             # 2. Configure Client
-            # Note: thinking_budget=0 is recommended for object detection
-            config = types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-                response_mime_type="application/json",
-            )
+            # Note: disabling thinking is recommended for object detection
+            detect_model = GoogleModel.GEMINI_3_FLASH_PREVIEW.value
+            detect_cfg_kwargs = {"response_mime_type": "application/json"}
+            if (off_thinking := self._thinking_off(detect_model)) is not None:
+                detect_cfg_kwargs["thinking_config"] = off_thinking
+            config = types.GenerateContentConfig(**detect_cfg_kwargs)
 
             # 3. Call Model
-            client = await self._ensure_client(model=GoogleModel.GEMINI_3_FLASH_PREVIEW.value)
+            client = await self._ensure_client(model=detect_model)
 
             # Prepare contents
             contents = [prompt, im]

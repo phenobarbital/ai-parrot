@@ -86,14 +86,18 @@ class TestPromptCaching:
             "usage": {"inputTokens": 10, "outputTokens": 5},
         }
         client = BedrockConverseClient(model="claude-sonnet-4-5")
-        with patch.object(client, "_sdk_create", return_value=response) as mock_create:
+        with (
+            patch.object(client, "_sdk_create", return_value=response) as mock_create,
+            patch.object(client, "_sdk_accepts_cache_point", return_value=True),
+        ):
             await client.ask("Hello", system_prompt="You are helpful.", prompt_cache=True)
             sent_payload = mock_create.call_args[0][0]
             assert sent_payload["system"] == [
                 {"text": "You are helpful."},
                 {"cachePoint": {"type": "default"}},
             ]
-            assert sent_payload["additionalModelRequestFields"]["promptCaching"] == {"cachePoint": {"type": "default"}}
+            # The checkpoint lives in ``system`` only: models reject an extra ``promptCaching`` field.
+            assert "additionalModelRequestFields" not in sent_payload
 
     @pytest.mark.asyncio
     async def test_cache_usage_in_extra_usage(self):

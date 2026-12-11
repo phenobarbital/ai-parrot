@@ -55,7 +55,7 @@ google = [
     "google-genai>=3.6.1",
 ]
 openai = [
-    "openai==3.31.0",
+    "openai==3.66.0",
     "tiktoken>=0.9.0",
 ]
 

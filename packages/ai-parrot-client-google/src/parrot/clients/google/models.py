@@ -6,12 +6,72 @@ from ``client.py``.
 """
 
 from enum import Enum
+from typing import Any, Dict, Optional, Tuple
+
+# Obsolete / retired Gemini model IDs that return 404 or are permanently shut
+# down on the Developer API. Callers still passing one of these strings (from
+# legacy configs, env vars, or DB rows) are transparently routed to the active
+# GA replacement with a one-time deprecation warning.
+OBSOLETE_MODEL_ALIASES: Dict[str, str] = {
+    # Rolling aliases that 404 on Developer API (verified live 2026-12-11)
+    "gemini-flash-latest": "gemini-3.6-flash",
+    "gemini-pro-latest": "gemini-4-neon",
+    "gemini-flash-lite-latest": "gemini-3.5-flash-lite",
+    # Retired 1.5 / 2.0 / 2.5-pro generations
+    "gemini-1.5-flash": "gemini-3.6-flash",
+    "gemini-1.5-flash-8b": "gemini-3.5-flash-lite",
+    "gemini-1.5-pro": "gemini-4-neon",
+    "gemini-2.0-flash": "gemini-3.6-flash",
+    "gemini-2.0-flash-exp": "gemini-3.6-flash",
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-4-neon",
+    # Retired 3.x preview IDs (note: gemini-3-flash-preview stays unmapped
+    # because it is the legacy computer-use model identifier).
+    "gemini-3-pro": "gemini-4-neon",
+    "gemini-3-pro-preview": "gemini-4-neon",
+    "gemini-3-flash": "gemini-3.6-flash",
+    "gemini-3-flash-lite-preview": "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-tts-preview": "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-live-preview": "gemini-3.8-live",
+}
+
+# Models that are still live on the API but officially deprecated, auto-routed,
+# or scheduled for shutdown. Warn once per process/client without rewriting.
+DEPRECATED_MODEL_WARNINGS: Dict[str, str] = {
+    "gemini-4-argon": "Deprecated (auto-redirected Dec 15, 2026); migrate to 'gemini-4-hydrogen' or 'gemini-4-neon'.",
+    "gemini-3.7-flash": "Auto-routes server-side to 'gemini-3.8-flash'; specify 'gemini-3.8-flash' or 'gemini-3.6-flash' explicitly.",
+    "gemini-3.5-flash": "Auto-routes server-side to 'gemini-3.6-flash'; migrate to 'gemini-3.6-flash'.",
+    "gemini-3.1-flash-lite": "Scheduled for shutdown May 7, 2027; migrate to 'gemini-3.5-flash-lite'.",
+}
+
+
+def resolve_model_alias(model: Any) -> Tuple[str, Optional[str]]:
+    """Resolve an obsolete Gemini model ID to its active GA replacement.
+
+    Args:
+        model: Model identifier string, ``GoogleModel`` enum member, or ``None``.
+
+    Returns:
+        Tuple of ``(resolved_model, original_if_remapped)``. When ``model`` is
+        not in :data:`OBSOLETE_MODEL_ALIASES`, ``original_if_remapped`` is
+        ``None``.
+    """
+    if not model:
+        return ("", None)
+    raw = getattr(model, "value", model)
+    model_str = raw if isinstance(raw, str) else str(raw)
+    stripped = model_str.strip()
+    canonical_key = stripped.removeprefix("models/").lower()
+    replacement = OBSOLETE_MODEL_ALIASES.get(canonical_key)
+    if replacement is not None and replacement != stripped:
+        return (replacement, stripped)
+    return (stripped, None)
 
 
 class GoogleModel(Enum):
     """Enum for Google AI models."""
 
-    GEMINI_FLASH_LATEST = "gemini-flash-latest"
     GEMINI_PRO_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools"
     # Gemini 4.x series (canonical members declared before *_LATEST aliases)
     GEMINI_4_NEON = "gemini-4-neon"
@@ -35,8 +95,11 @@ class GoogleModel(Enum):
     GEMINI_3_5_TRANSCRIBE_LIVE = "gemini-3.5-transcribe-live"
     GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"  # scheduled shutdown May 7, 2027
     GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview"
-    # Rolling latest aliases
+    # Rolling latest aliases (declared AFTER canonical members so reverse enum
+    # lookup returns the canonical member, e.g. GoogleModel("gemini-3.6-flash")
+    # is GoogleModel.GEMINI_3_6_FLASH).
     GEMINI_PRO_LATEST = "gemini-4-neon"
+    GEMINI_FLASH_LATEST = "gemini-3.6-flash"  # noqa: PIE796
     GEMINI_FLASH_LITE_LATEST = "gemini-3.5-flash-lite"
     # Aliases for retired / preview 3.x models mapped to active GA equivalents
     GEMINI_3_PRO = "gemini-4-neon"
@@ -129,4 +192,12 @@ class ManagedAgent(Enum):
     DEEP_RESEARCH_MAX = "deep-research-max-preview-04-2026"
 
 
-__all__ = ["GoogleModel", "VertexAIModel", "Gemini4Model", "ManagedAgent"]
+__all__ = [
+    "GoogleModel",
+    "VertexAIModel",
+    "Gemini4Model",
+    "ManagedAgent",
+    "OBSOLETE_MODEL_ALIASES",
+    "DEPRECATED_MODEL_WARNINGS",
+    "resolve_model_alias",
+]

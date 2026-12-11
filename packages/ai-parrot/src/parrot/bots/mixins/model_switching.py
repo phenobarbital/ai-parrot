@@ -258,6 +258,7 @@ class ModelSwitchingMixin:
         # A per-call ``model`` names a primary-provider model; the secondary keeps its own.
         secondary_kwargs = {k: v for k, v in llm_kwargs.items() if k != "model"}
         async with self._secondary_client as secondary:
+            secondary_kwargs = self._fit_system_prompt(secondary, secondary_kwargs)
             return await self._with_deadline(getattr(secondary, method)(**secondary_kwargs))
 
     def _combine_outputs(
