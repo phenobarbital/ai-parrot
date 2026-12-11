@@ -65,8 +65,9 @@ from ..tools.context_bound import ContextBoundAttribute
 from ..tools.manager import ToolManager, ToolFormat, ToolDefinition
 
 # FEAT-550: Core Entry Guards
-from ..core.exceptions import BudgetUnsupported
+from ..core.exceptions import BudgetUnsupported, HumanInteractionInterrupt
 from .budget_scope import BudgetDefaults, BudgetRequest, budget_entry
+from .tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig, tool_loop_guard_entry
 
 # FEAT-176: Lifecycle Events System
 import hashlib
@@ -99,6 +100,9 @@ from parrot.observability.cost import ensure_shared_cost_calculator, get_shared_
 
 # FEAT-550: the four public text methods __init_subclass__ wraps with the budget entry adapter.
 _BUDGETED_METHODS: tuple[str, ...] = ("ask", "ask_stream", "resume", "invoke")
+
+# FEAT-1013: public text methods that get one ToolLoopGuard per call (inside the budget scope).
+_GUARDED_METHODS: tuple[str, ...] = ("ask", "ask_stream")
 
 _PROVIDER_LABEL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
@@ -389,12 +393,19 @@ class AbstractClient(EventEmitterMixin, ABC):
     supports_enforced_request_tools: bool = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Install the budget entry adapter once on each concrete public text method (FEAT-550 §2.1)."""
+        """Install the budget entry adapter once on each concrete public text method (FEAT-550 §2.1).
+
+        Also installs the FEAT-1013 ``tool_loop_guard_entry`` adapter on concrete ``ask`` / ``ask_stream``
+        definitions, inside the budget adapter (``budget_entry(tool_loop_guard_entry(fn))``): the budget
+        layer may refuse a call before it starts, and a guard must not exist for a call that never runs.
+        """
         super().__init_subclass__(**kwargs)
         for _name in _BUDGETED_METHODS:
             _fn = cls.__dict__.get(_name)
             if _fn is None or getattr(_fn, "__isabstractmethod__", False):
                 continue  # inherited or still abstract: nothing to wrap here
+            if _name in _GUARDED_METHODS and not getattr(_fn, "__parrot_budget_wrapped__", False):
+                _fn = tool_loop_guard_entry(_fn)  # FEAT-1013: per-call ToolLoopGuard, budget_entry stays outermost
             setattr(cls, _name, budget_entry(_fn, method_name=_name))
 
     # Wire format used for tool schemas. ``None`` means "derive it from
@@ -527,9 +538,14 @@ $backstory
         use_tools: bool = False,
         debug: bool = True,
         tool_manager: Optional[ToolManager] = None,
+        tool_loop_guard: Optional[ToolLoopGuardConfig] = None,
         **kwargs,
     ):
         self.__name__ = self.__class__.__name__
+        if tool_loop_guard is not None and not isinstance(tool_loop_guard, ToolLoopGuardConfig):
+            raise TypeError(f"tool_loop_guard must be a ToolLoopGuardConfig, got {type(tool_loop_guard).__name__}")
+        # FEAT-1013: settings for the ToolLoopGuard bound per ask()/ask_stream() call; the guard is never stored here.
+        self._tool_loop_guard_config: ToolLoopGuardConfig = tool_loop_guard or ToolLoopGuardConfig()
         self.model: str = kwargs.get("model", None)
         # Per-loop client cache: keyed by id(asyncio.get_running_loop()).
         # Each entry holds the SDK client instance and a weakref to the loop.
@@ -1854,6 +1870,15 @@ $backstory
         the toolkit has no way to map an LLM tool call back to the
         Telegram/Teams/etc. user who triggered the conversation.
         """
+        guard = self._current_tool_loop_guard()
+        if guard is not None and not guard.enabled:
+            guard = None
+        if guard is not None:
+            refusal = guard.check_blocked(tool_name, parameters)
+            if refusal is not None:
+                self.logger.info("Tool-loop guard refused %s (%s) without dispatch", tool_name, refusal.get("status"))
+                return refusal
+        recorded = False
         try:
             ctx = tool_context or getattr(self, "_tool_context", None)
             if ctx:
@@ -1879,6 +1904,9 @@ $backstory
                 )
             else:
                 result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            if guard is not None:
+                guard.record_outcome(tool_name, parameters, result)
+                recorded = True
             if isinstance(result, ToolResult):
                 if result.status == "error":
                     # FEAT-500 (G3/AC5): `ValueError('')` told the LLM
@@ -1891,8 +1919,42 @@ $backstory
                 return result.result
             return result
         except Exception as e:
+            from ..human.journal import HitlAuditUnavailable
+
+            if guard is not None and not recorded and not isinstance(e, (HumanInteractionInterrupt, HitlAuditUnavailable)):
+                guard.record_outcome(tool_name, parameters, e)
             self.logger.error(f"Error executing tool {tool_name}: {e}")
             raise
+
+    def _tool_loop_guard_contextvar(self) -> "ContextVar[Optional[ToolLoopGuard]]":
+        """Return this instance's tool-loop-guard ContextVar, creating it on first use."""
+        var = self.__dict__.get("_tool_loop_guard_var")
+        if var is None:
+            var = ContextVar(f"parrot_tool_loop_guard_{id(self)}", default=None)
+            self.__dict__["_tool_loop_guard_var"] = var
+        return var
+
+    def bind_tool_loop_guard(self, guard: Optional[ToolLoopGuard]) -> "Token":
+        """Bind ``guard`` for the current context and return the token that restores the previous one."""
+        return self._tool_loop_guard_contextvar().set(guard)
+
+    def reset_tool_loop_guard(self, token: "Token") -> None:
+        """Restore the guard that was bound before ``bind_tool_loop_guard``."""
+        var = self._tool_loop_guard_contextvar()
+        try:
+            var.reset(token)
+        except ValueError:
+            # The token belongs to another Context: restore the guard it captured rather than clearing an
+            # outer scope's binding (spec §7 "Per-request isolation").
+            previous = token.old_value
+            var.set(None if previous is Token.MISSING else previous)
+            getattr(self, "logger", logging.getLogger(__name__)).debug(
+                "Tool-loop guard reset from a different context; restored the guard captured by its token."
+            )
+
+    def _current_tool_loop_guard(self) -> Optional[ToolLoopGuard]:
+        """Return the guard bound for the current call, or ``None`` outside a guarded call."""
+        return self._tool_loop_guard_contextvar().get()
 
     def _request_tools_contextvar(self) -> "ContextVar[Optional[Dict[str, Any]]]":
         """Return this instance's request-tool ContextVar, creating it on first use."""
