@@ -157,11 +157,12 @@ streaming tool loop (FEAT-896).
 
 ## Configuration & Parameters
 
-Constructor: `AbstractClient.__init__(preset=None, tools=None, use_tools=False, debug=True, tool_manager=None, **kwargs)`.
+Constructor: `AbstractClient.__init__(preset=None, tools=None, use_tools=False, debug=True, tool_manager=None, tool_loop_guard=None, **kwargs)`.
 Keyword arguments read by the base class include `model`, `temperature` (default `0`),
 `top_k` (30), `top_p` (0.2), `max_tokens`, `invoke_max_tokens`, `api_key`, `version`,
-`headers`, `use_session`, `client_type`, `program`, `fallback_model`, and the budget
-options `token_budget`, `budget_mode`, `final_answer_reserve`, `budget_registry`.
+`headers`, `use_session`, `client_type`, `program`, `fallback_model`, `tool_loop_guard`,
+and the budget options `token_budget`, `budget_mode`, `final_answer_reserve`,
+`budget_registry`.
 
 - **`preset`** selects an entry of `LLM_PRESETS` (`analytical`, `creative`, `balanced`,
   `concise`, `detailed`, `comprehensive`, `verbose`, `summarization`, `translation`,
@@ -179,6 +180,10 @@ options `token_budget`, `budget_mode`, `final_answer_reserve`, `budget_registry`
 - **Model fallback**: `_fallback_model` is retried on capacity errors (see
   `_is_capacity_error` / `_should_use_fallback`).
 - **`use_session=True`** makes `async with` create an `aiohttp.ClientSession`.
+- **`tool_loop_guard`** takes a `ToolLoopGuardConfig` (default: enabled, threshold 5); a fresh
+  `ToolLoopGuard` is bound per `ask()` / `ask_stream()` call, and
+  `ToolLoopGuardConfig(enabled=False)` restores the unguarded behaviour. The guard state lives in a
+  client-owned `ContextVar`, never on `self`. See [Tool-loop guards](tool-loop-guards.md).
 
 `LLMFactory.create(llm, model_args=None, tool_manager=None, **kwargs)` accepts
 `"provider:model"` or `"provider"`. `model_args` may carry `temperature`, `top_k`, `top_p`,
@@ -291,9 +296,13 @@ See [LLM resilience policy](../bots/features/llm-resilience-policy.md) for the b
 - **`tool_format` must be explicit for OpenAI-shaped subclasses.** Clients that speak an
   OpenAI protocol under a different `client_type` must declare `tool_format`, or tool
   schemas fall back to the Anthropic shape and the provider rejects the request.
-- **Public text methods are wrapped for budgets.** `__init_subclass__` wraps each subclass's own `ask`, `ask_stream`,
-  `resume` and `invoke` with the question-budget entry adapter. A client that does not list a method in
-  `budget_supported_methods` rejects any requested budget before the implementation runs.
+- **Public text methods are wrapped for budgets and tool-loop guards.** `__init_subclass__` wraps each
+  subclass's own `ask`, `ask_stream`, `resume` and `invoke` with the question-budget entry adapter. A client
+  that does not list a method in `budget_supported_methods` rejects any requested budget before the
+  implementation runs. For `ask` and `ask_stream` only, a second adapter, `tool_loop_guard_entry`, is applied
+  inside the budget adapter — `budget_entry(tool_loop_guard_entry(fn))`, so the budget is outermost — and
+  binds one fresh `ToolLoopGuard` per call (per `__anext__()` step for streams). Each adapter is applied
+  once, and nested calls reuse the already-bound guard; see [Tool-loop guards](tool-loop-guards.md).
 - **`_default_max_tokens` is declared twice in the base class body** (8192, then 16384); the
   later assignment wins, so the effective base default is 16384. Subclasses override it
   for their provider.
