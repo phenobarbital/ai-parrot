@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T19:30:53Z",
-  "completed_at": "2026-12-11T20:43:33+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -202,6 +202,29 @@
       "file": "sdd/tasks/completed/TASK-6367-auth-required-neutral-guard-outcome.md",
       "discovered_from": "issue:c845211246b8",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-6368",
+      "slug": "tool-loop-guard-refusal-log-and-decision-matching",
+      "title": "Single refusal log and per-call decision matching for the tool-loop guard",
+      "feature_id": "FEAT-1013",
+      "feature": "google-tool-loop-guards",
+      "spec": "sdd/specs/google-tool-loop-guards.spec.md",
+      "status": "in-progress",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6362",
+        "TASK-6363",
+        "TASK-6364",
+        "TASK-6367"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Follow-up fold for issue:aa43b17797fc; edits tool_loop_guard.py (after TASK-6367) and google/client.py (after TASK-6364).",
+      "assigned_to": null,
+      "started_at": "2026-12-11T20:46:00+00:00",
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6368-tool-loop-guard-refusal-log-and-decision-matching.md"
     }
   ]
 }
