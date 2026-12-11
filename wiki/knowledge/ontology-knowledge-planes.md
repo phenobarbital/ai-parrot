@@ -180,13 +180,14 @@ merged = OntologyMerger().merge(
     [Path("base.ontology.yaml"), Path("clients/acme.ontology.yaml")]
 )
 
-strict_collections = {
-    merged.entities[merged.governance.policy_entity].collection,
-}
-if merged.governance.principal is not None:
-    strict_collections.add(
-        merged.entities[merged.governance.principal.entity].collection
-    )
+# Governed ontologies make the policy and principal collections strict.
+# The layers above declare no `governance` section, so this set stays empty for them.
+strict_collections: set[str] = set()
+governance = merged.governance
+if governance is not None:
+    strict_collections.add(merged.entities[governance.policy_entity].collection)
+    if governance.principal is not None:
+        strict_collections.add(merged.entities[governance.principal.entity].collection)
 
 store = create_ontology_graph_store(
     "federated",
@@ -203,7 +204,7 @@ ctx = TenantContext(
 )
 
 # Layered reads: acme (precedence 10) shadows shared (precedence 0) by _id.
-policies = await store.get_all_nodes(ctx, "policies")
+documents = await store.get_all_nodes(ctx, "knowledge")
 skipped = store.last_skipped  # task-local list[PlaneSkip] for optional outages
 
 # Scope a store handle to a single declared graph plane if needed.
