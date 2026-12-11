@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T19:30:53Z",
-  "completed_at": null,
+  "completed_at": "2026-12-11T20:23:48+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -165,7 +165,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -176,8 +176,9 @@
       "parallelism_notes": "Documents symbols created by TASK-6360..TASK-6364 (TASK-6364 depends transitively on the rest) and the --client-guard switch added by TASK-6365. Docs only (wiki/clients/).",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6366-documentation-tool-loop-guards.md"
+      "completed_at": "2026-12-11T20:23:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6366-documentation-tool-loop-guards.md",
+      "verification": "verified"
     }
   ]
 }
