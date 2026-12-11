@@ -87,7 +87,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -95,8 +95,9 @@
       "parallelism_notes": "no dependency: only task touching roost/endpoint.py (ServeGuard, serve_guard ctor param, query(capability=))",
       "assigned_to": null,
       "started_at": "2026-12-11T16:04:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6347-endpoint-serve-guard-capability-grant.md"
+      "completed_at": "2026-12-11T16:13:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6347-endpoint-serve-guard-capability-grant.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6348",
