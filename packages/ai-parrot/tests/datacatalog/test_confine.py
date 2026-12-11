@@ -44,3 +44,36 @@ async def test_filtered_slug_dataset_refuses_a_raw_definition(monkeypatch) -> No
     source = QuerySlugSource("shared", permanent_filter={"program_slug": "epson"}, require_filterable=True)
     with pytest.raises(CatalogAccessDenied):
         await source.fetch()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT amount FROM finance.actuals AS f(account, period_start, tenant_id)",
+        "SELECT f.a FROM finance.actuals f(a, tenant_id)",
+    ],
+)
+def test_table_alias_cannot_rename_the_tenant_column(sql):
+    with pytest.raises(CatalogAccessDenied, match="cannot rename columns"):
+        confine_table_sql(sql, table="finance.actuals", driver="pg", filters={"tenant_id": "acme"})
+
+
+def test_plain_table_alias_is_still_filtered():
+    confined = confine_table_sql(
+        "SELECT f.amount FROM finance.actuals AS f", table="finance.actuals", driver="pg", filters={"tenant_id": "acme"}
+    )
+    assert "tenant_id = 'acme'" in confined
+
+
+@pytest.mark.parametrize(
+    ("sql", "driver"),
+    [
+        ("SELECT * FROM finance.actuals UNPIVOT(original FOR tenant_id IN (tenant_id AS 'acme'))", "duckdb"),
+        ("SELECT * FROM finance.actuals UNPIVOT(original FOR tenant_id IN (tenant_id))", "bigquery"),
+        ("SELECT * FROM finance.actuals PIVOT(SUM(amount) FOR tenant_id IN ('other'))", "bigquery"),
+        ("SELECT * FROM finance.actuals LATERAL VIEW explode(array('acme')) x AS tenant_id", "spark"),
+    ],
+)
+def test_shapes_that_create_columns_are_denied(sql, driver):
+    with pytest.raises(CatalogAccessDenied):
+        confine_table_sql(sql, table="finance.actuals", driver=driver, filters={"tenant_id": "acme"})

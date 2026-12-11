@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1007 — OntologyAgent declarativo
 **Spec**: `sdd/specs/declarative-ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6320, TASK-6322
@@ -361,10 +361,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6324
+- Feature: declarative-ontology-agent
+- Implementation SHA: c7ad2774b18c1a20122dd67d246e6b8653614b96
+- Closed at (UTC): 2026-12-11T00:13:56+00:00
+- Fix commits: c7ad2774b18c1a20122dd67d246e6b8653614b96
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 443s · Tokens: n/a · Review fix: bundle leak on cross-task stream close (coder-feedback:134212973dd506fca68d1c62; 9 passed) |

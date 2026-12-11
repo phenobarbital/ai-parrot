@@ -12,6 +12,7 @@ from logging import getLogger
 
 from navconfig import config
 
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 if TYPE_CHECKING:
@@ -185,6 +186,7 @@ class LocalLLMClient(OpenAIBaseClient):
         except Exception:
             return False
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,

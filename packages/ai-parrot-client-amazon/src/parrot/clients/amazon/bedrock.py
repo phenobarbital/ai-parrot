@@ -45,7 +45,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Union
 
 from ...memory.render import HistoryMessage
 from parrot.observability.context import current_session_id, current_user_id
-from ..base import AbstractClient
+from ..base import AbstractClient, request_scoped_tools
 from ...clients.budget_scope import TOKEN_BUDGET_STATE_KEY, current_budget_scope
 from ...conf import (
     AWS_CREDENTIALS,
@@ -205,6 +205,9 @@ class BedrockConverseBase(AbstractClient):
     delegation object, no reimplementation (spec ``novaclient-amazon-aws``
     §2/§3 Module 1).
     """
+
+    # Per-call ``tools=`` are bound by @request_scoped_tools, never registered.
+    supports_enforced_request_tools: bool = True
 
     # Converse rejects maxTokens above a model's own ceiling, and several
     # Bedrock-hosted models cap at 4096 — keep the pre-existing default rather
@@ -904,16 +907,17 @@ class BedrockConverseBase(AbstractClient):
             A list of ``{"toolSpec": {...}}`` envelopes suitable for
             ``toolConfig.tools`` in a Converse API request.
         """
-        manager_tools = self.tool_manager.get_tool_schemas(provider_format=ToolFormat.BEDROCK)
+        manager_tools = self._visible_tool_schemas(ToolFormat.BEDROCK)
 
         tool_specs: List[Dict[str, Any]] = []
         processed: set = set()
+        request_names = set(self._current_request_tools())
         for schema in manager_tools:
             clean_schema = schema.copy()
             clean_schema.pop("_tool_instance", None)
             tool_name = clean_schema.get("toolSpec", {}).get("name")
 
-            if filter_names is not None and tool_name not in filter_names:
+            if filter_names is not None and tool_name not in filter_names and tool_name not in request_names:
                 continue
             if tool_name and tool_name not in processed:
                 tool_specs.append(clean_schema)
@@ -1069,6 +1073,7 @@ class BedrockConverseBase(AbstractClient):
     # Public API: ask / ask_stream / resume / invoke
     # ------------------------------------------------------------------
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -1226,10 +1231,6 @@ class BedrockConverseBase(AbstractClient):
                 "guardrailIdentifier": resolved_guardrail_id,
                 "guardrailVersion": resolved_guardrail_version,
             }
-
-        if _use_tools and tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         if _use_tools:
             tool_specs = self._prepare_tools()
@@ -1555,6 +1556,7 @@ class BedrockConverseBase(AbstractClient):
         )
         return ai_message
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1644,9 +1646,6 @@ class BedrockConverseBase(AbstractClient):
                 "guardrailVersion": resolved_guardrail_version,
             }
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         if use_tools and self.enable_tools:
             tool_specs = self._prepare_tools()
@@ -1913,8 +1912,12 @@ class BedrockConverseBase(AbstractClient):
         )
         yield _lc_stream_msg
 
-    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any], tools: list | None = None) -> AIMessage:
         """Resume a suspended Bedrock tool-use execution.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID.
@@ -2218,6 +2221,7 @@ class BedrockConverseBase(AbstractClient):
         )
         return ai_message
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,
