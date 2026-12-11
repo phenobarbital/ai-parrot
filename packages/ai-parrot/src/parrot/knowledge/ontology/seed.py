@@ -127,8 +127,7 @@ class GraphSeedLoader:
                     )
                 if any(key_value == seen for seen in seen_keys):
                     raise ValueError(
-                        f"duplicate key {key_value!r} in seed collection {key!r} "
-                        f"(key field {key_field!r})"
+                        f"duplicate key {key_value!r} in seed collection {key!r} " f"(key field {key_field!r})"
                     )
                 seen_keys.append(key_value)
                 for prop_name in required:
@@ -267,9 +266,7 @@ class GraphSeedLoader:
             or marker.get("checksum") != checksum
             or marker.get("ready") is not ready
         ):
-            raise ValueError(
-                f"bootstrap marker write (ready={ready}) was not persisted: read back {marker!r}"
-            )
+            raise ValueError(f"bootstrap marker write (ready={ready}) was not persisted: read back {marker!r}")
 
     async def _verify(
         self, nodes: dict[str, tuple[str, list[dict[str, Any]]]], edges: dict[str, list[dict[str, Any]]]

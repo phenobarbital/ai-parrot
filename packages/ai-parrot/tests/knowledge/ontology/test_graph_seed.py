@@ -117,9 +117,7 @@ def _tenant_ctx() -> TenantContext:
             ),
         },
         relations={
-            "manages": RelationDef.model_validate(
-                {"from": "Employee", "to": "Employee", "edge_collection": "manages"}
-            ),
+            "manages": RelationDef.model_validate({"from": "Employee", "to": "Employee", "edge_collection": "manages"}),
         },
         operations={
             "op_hr": OperationDef(
@@ -200,9 +198,21 @@ async def test_seed_rejects_unknown_collection_and_dangling_edge(tmp_path: Path)
         {"revision": 1, "employees": [{"name": "Ada"}]},
         {"revision": 1, "employees": [{"employee_id": "E-1"}]},
         {"revision": 1, "employees": [{"employee_id": "E-1", "name": "Ada"}, {"employee_id": "E-1", "name": "Ada"}]},
-        {"revision": 1, "employees": [{"employee_id": "E-1", "name": "Ada"}], "relations": {"manages": [{"_from": 7, "_to": "employees/E-1"}]}},
-        {"revision": 1, "employees": [{"employee_id": "E-1", "name": "Ada"}], "relations": {"manages": [{"_from": "policies/E-1", "_to": "employees/E-1"}]}},
-        {"revision": 1, "employees": [{"employee_id": "E-1", "name": "Ada"}], "relations": {"manages": [{"_from": "employees/E-9", "_to": "employees/E-1"}]}},
+        {
+            "revision": 1,
+            "employees": [{"employee_id": "E-1", "name": "Ada"}],
+            "relations": {"manages": [{"_from": 7, "_to": "employees/E-1"}]},
+        },
+        {
+            "revision": 1,
+            "employees": [{"employee_id": "E-1", "name": "Ada"}],
+            "relations": {"manages": [{"_from": "policies/E-1", "_to": "employees/E-1"}]},
+        },
+        {
+            "revision": 1,
+            "employees": [{"employee_id": "E-1", "name": "Ada"}],
+            "relations": {"manages": [{"_from": "employees/E-9", "_to": "employees/E-1"}]},
+        },
         {"revision": 1, "policies": [_policy_doc(operation_id="op_nope")]},
         {"revision": 1, "policies": [_policy_doc(), _policy_doc(policy_id="pol-dup")]},
         {"revision": 1, "policies": [_policy_doc(max_rows=0)]},
