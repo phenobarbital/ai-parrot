@@ -108,7 +108,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -118,8 +118,9 @@
       "parallelism_notes": "Needs HybridPageIndexSearch(walk_adapter=..., walk_settings=...) from TASK-6356 (pageindex/hybrid_search.py); retriever seeded/settings API and LLMWalkSettings are available transitively.",
       "assigned_to": null,
       "started_at": "2026-12-11T17:52:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6357-pageindex-toolkit-walk-defaults.md"
+      "completed_at": "2026-12-11T19:00:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6357-pageindex-toolkit-walk-defaults.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6358",
