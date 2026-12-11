@@ -7,6 +7,7 @@ base → domain → client layers, merged into a single MergedOntology at runtim
 from __future__ import annotations
 
 import re
+import string
 from datetime import datetime
 from typing import Any, Literal
 
@@ -19,7 +20,8 @@ class PropertyDef(BaseModel):
     """Single property definition for an entity.
 
     Args:
-        type: Data type of the property.
+        type: Data type of the property. 'plane_ref' holds a str '<plane>::<reference>' naming a
+            page of a wiki or schema plane (FEAT-1008).
         required: Whether the property is required.
         unique: Whether values must be unique.
         default: Default value when not provided.
@@ -27,7 +29,7 @@ class PropertyDef(BaseModel):
         description: Human-readable description.
     """
 
-    type: Literal["string", "int", "float", "boolean", "date", "list", "dict"]
+    type: Literal["string", "int", "float", "boolean", "date", "list", "dict", "plane_ref"]
     required: bool = False
     unique: bool = False
     default: Any = None
@@ -421,6 +423,7 @@ class TraversalPattern(BaseModel):
         entity_extraction: Named entity extraction rules (FEAT-158).
         authorization: Declarative authorization spec (FEAT-158).
         tool_call: Tool invocation spec (FEAT-158).
+        plane: Graph plane this pattern runs in; None lets the federated store choose by precedence.
     """
 
     description: str
@@ -432,6 +435,7 @@ class TraversalPattern(BaseModel):
     entity_extraction: dict[str, EntityExtractionRule] = Field(default_factory=dict)
     authorization: AuthorizationSpec | None = None
     tool_call: ToolCallSpec | None = None
+    plane: str | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -557,6 +561,90 @@ def view_properties_match(existing: dict[str, Any], properties: dict[str, Any]) 
     return True
 
 
+class PlaneDef(BaseModel):
+    """One knowledge plane declared by an ontology layer (FEAT-1008).
+
+    kind 'graph': an ontology graph store (a registered backend name); several graph planes
+    form owner layers ordered by `precedence`. kind 'wiki': a built wikitoolkit page plane,
+    read-only, addressed like a WikiNamespaceConfig. kind 'schema': a schema plane directory.
+
+    Args:
+        kind: Plane kind — 'graph', 'wiki' or 'schema'.
+        owner: Team or tenant that maintains the plane; appears in warnings.
+        required: Whether a read fails when this plane is unavailable.
+        backend: Backend name for ``create_ontology_graph_store`` (graph planes).
+        options: Backend kwargs; never secrets (graph planes).
+        options_env: Option -> NAME of the environment variable holding its value (graph planes).
+        tenant: Tenant id this plane is queried with; ``{tenant}`` is the only allowed
+            placeholder (graph planes).
+        precedence: Higher precedence shadows lower ones (graph planes).
+        collections: Collections this plane owns; None means all (graph planes).
+        writable: Whether the plane accepts writes (graph planes).
+        wiki: WikiNamespaceConfig-shaped mapping, validated when the plane is opened
+            (wiki planes).
+        path: Directory of the schema plane, containing schema.db (schema planes).
+
+    Raises:
+        ValueError: a field of another kind differs from its default; kind 'wiki' without
+            `wiki`; kind 'schema' without `path`; `tenant` with a placeholder other than
+            {tenant}; a key present in both `options` and `options_env`.
+    """
+
+    kind: Literal["graph", "wiki", "schema"]
+    owner: str
+    required: bool = True
+    # kind == "graph"
+    backend: str = "sqlite"
+    options: dict[str, Any] = Field(default_factory=dict)
+    options_env: dict[str, str] = Field(default_factory=dict)
+    tenant: str = "{tenant}"
+    precedence: int = 0
+    collections: list[str] | None = None
+    writable: bool = False
+    # kind == "wiki"
+    wiki: dict[str, Any] | None = None
+    # kind == "schema"
+    path: str | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_kind_fields(self) -> "PlaneDef":
+        """Enforce the per-kind field rules of the class docstring."""
+        graph_fields = ("backend", "options", "options_env", "tenant", "precedence", "collections", "writable")
+        defaults = {
+            "backend": "sqlite",
+            "options": {},
+            "options_env": {},
+            "tenant": "{tenant}",
+            "precedence": 0,
+            "collections": None,
+            "writable": False,
+            "wiki": None,
+            "path": None,
+        }
+        if self.kind == "graph":
+            foreign = ("wiki", "path")
+        elif self.kind == "wiki":
+            foreign = graph_fields + ("path",)
+            if self.wiki is None:
+                raise ValueError("kind 'wiki' requires the `wiki` mapping")
+        else:  # schema
+            foreign = graph_fields + ("wiki",)
+            if self.path is None:
+                raise ValueError("kind 'schema' requires `path`")
+        for name in foreign:
+            if getattr(self, name) != defaults[name]:
+                raise ValueError(f"field {name!r} is only valid for its own plane kind, not for kind {self.kind!r}")
+        placeholders = {name for _, name, _, _ in string.Formatter().parse(self.tenant) if name is not None}
+        if placeholders - {"tenant"}:
+            raise ValueError(f"tenant template {self.tenant!r} allows only the {{tenant}} placeholder")
+        overlap = set(self.options) & set(self.options_env)
+        if overlap:
+            raise ValueError(f"keys present in both `options` and `options_env`: {sorted(overlap)}")
+        return self
+
+
 class OntologyDefinition(BaseModel):
     """Root model for a single ontology YAML layer.
 
@@ -573,6 +661,7 @@ class OntologyDefinition(BaseModel):
         traversal_patterns: Traversal pattern definitions keyed by name.
         search_views: Declarative ArangoSearch view definitions keyed by
             view name (FEAT-449 R15).
+        planes: Knowledge planes keyed by name (FEAT-1008).
         operations: Governed operation contracts keyed by operation id
             (FEAT-1007 M1).
         governance: Governance section — policy/knowledge/group entities,
@@ -587,6 +676,7 @@ class OntologyDefinition(BaseModel):
     relations: dict[str, RelationDef] = Field(default_factory=dict)
     traversal_patterns: dict[str, TraversalPattern] = Field(default_factory=dict)
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    planes: dict[str, PlaneDef] = Field(default_factory=dict)
     operations: dict[str, OperationDef] = Field(default_factory=dict)
     governance: GovernanceDef | None = None
 
@@ -612,6 +702,7 @@ class MergedOntology(BaseModel):
             keyed by view name (FEAT-449 R15). Union-by-name across
             layers — a later layer's same-named view replaces an
             earlier one wholesale.
+        planes: Knowledge planes keyed by name (FEAT-1008).
         operations: All governed operation contracts, keyed by operation id
             (FEAT-1007 M1). A later layer's same-named operation replaces
             an earlier one wholesale.
@@ -627,6 +718,7 @@ class MergedOntology(BaseModel):
     relations: dict[str, RelationDef]
     traversal_patterns: dict[str, TraversalPattern]
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    planes: dict[str, PlaneDef] = Field(default_factory=dict)
     operations: dict[str, OperationDef] = Field(default_factory=dict)
     governance: GovernanceDef | None = None
     layers: list[str]
