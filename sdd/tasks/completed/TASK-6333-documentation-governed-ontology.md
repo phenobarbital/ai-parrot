@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1007 — OntologyAgent declarativo
 **Spec**: `sdd/specs/declarative-ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6332
@@ -196,10 +196,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6333
+- Feature: declarative-ontology-agent
+- Implementation SHA: ba36048704b2742d76a76148624b44d54ac9aa1f
+- Closed at (UTC): 2026-12-11T01:16:38+00:00
+- Fix commits: ba36048704b2742d76a76148624b44d54ac9aa1f
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: glm5 · Backend: nova · Model: zai.glm-5 · Attempts: 1 · Duration: 205s · Tokens: 512216 in / 5875 out · Review fix: doc examples corrected (coder-feedback:9a61e51d8330b44f7b7ddf94) |
