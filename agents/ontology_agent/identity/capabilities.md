@@ -1,0 +1,4 @@
+- **finance**: Read-only finance summaries, actuals, and budget variance comparisons by period and currency (`DatasetManager`).
+- **hr**: Read-only fictional employee directory lookups by employee ID or department (`DemoWorkforceToolkit`).
+- **labor**: Self-service or HR-authorized read-only fictional labor records: contracts, time entries, leave balances, and absences (`DemoWorkforceToolkit`).
+- **operations**: Bounded read-only Jira issue searches, status counts, and aggregations for authorized projects (`JiraToolkit` in connected mode).

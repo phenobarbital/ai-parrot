@@ -38,97 +38,104 @@ entities:
     key_field: _key
     properties:
       - user_id: {type: string, required: true}
+      - name: {type: string, required: true}
       - department: {type: string, required: true}
       - roles: {type: list, required: true}
 relations:
   governed_by: {from: Chapter, to: Policy, edge_collection: governed_by}
   has_knowledge: {from: Chapter, to: Knowledge, edge_collection: has_knowledge}
   uses_source: {from: Policy, to: Source, edge_collection: uses_source}
-  requires_skill: {from: Policy, to: Skill, edge_collection: requires_skill}
-traversal_patterns:
+governance:
+  policy_entity: Policy
+  knowledge_entity: Knowledge
+  group_entity: Chapter
+  group_title_field: title
+  principal:
+    entity: Employee
+    user_field: user_id
+    display_fields: [name, department]
+  groups:
+    finance: Read-only finance summaries and budget comparisons by period and currency.
+    hr: Fictional employee directory lookups.
+    labor: Self-service or HR-authorized fictional labor records.
+    operations: Bounded read-only Jira searches and aggregations.
+operations:
   finance_overview:
-    description: Explica el capítulo financiero sin consultar una fuente empresarial.
-    trigger_intents: ["__company_op_finance_overview_0b91__"]
-    query_template: ""
-    query_templates:
-      sqlite: &company_policy_query |
-        SELECT
-          json_extract(p.document, '$.policy_id') AS policy_id,
-          json_extract(p.document, '$.revision') AS revision,
-          p.document AS policy,
-          (SELECT k.document
-             FROM edges g
-             JOIN edges hk ON hk._from = g._from
-             JOIN documents k ON k._id = hk._to
-            WHERE g.collection = :collection_governed_by
-              AND hk.collection = :collection_has_knowledge
-              AND k.collection = :collection_knowledge
-              AND g._to = p._id
-            LIMIT 1) AS knowledge,
-          (SELECT s.document
-             FROM edges us
-             JOIN documents s ON s._id = us._to
-            WHERE us.collection = :collection_uses_source
-              AND s.collection = :collection_sources
-              AND us._from = p._id
-            LIMIT 1) AS source,
-          (SELECT sk.document
-             FROM edges rs
-             JOIN documents sk ON sk._id = rs._to
-            WHERE rs.collection = :collection_requires_skill
-              AND sk.collection = :collection_skills
-              AND rs._from = p._id
-            LIMIT 1) AS skill
-        FROM documents p
-        WHERE p.collection = :collection_policies
-          AND json_extract(p.document, '$.operation_id') = :operation_id
-        LIMIT 2
-    post_action: tool_call
+    group: finance
+    description: what the finance chapter covers and how to read its figures; needs no period
+    skill: finance-analysis
+    tools: []
   finance_monthly_summary:
-    description: Resume importes reales por periodo, categoría y moneda.
-    trigger_intents: ["__company_op_finance_monthly_summary_5e22__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: finance
+    description: actual revenue and expenses per currency for a period
+    skill: finance-analysis
+    tools:
+      - toolkit: DatasetManager
+        method: get_metadata
+        allowed_from: {name: datasets}
+      - toolkit: DatasetManager
+        method: fetch_dataset
+        allowed_from: {name: datasets}
+        guards: [readonly_sql]
   finance_budget_variance:
-    description: Compara real y presupuesto sin combinar monedas.
-    trigger_intents: ["__company_op_finance_budget_variance_d844__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: finance
+    description: actual figures compared against the budget for a period
+    skill: finance-analysis
+    tools:
+      - toolkit: DatasetManager
+        method: get_metadata
+        allowed_from: {name: datasets}
+      - toolkit: DatasetManager
+        method: fetch_dataset
+        allowed_from: {name: datasets}
+        guards: [readonly_sql]
   employee_profile:
-    description: Consulta el perfil público de un empleado ficticio.
-    trigger_intents: ["__company_op_employee_profile_a3f8__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: hr
+    description: the public profile of one employee (name, department, role), looked up by employee id
+    skill: employee-directory
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: employee_profile
   employees_by_department:
-    description: Lista empleados ficticios de un departamento.
-    trigger_intents: ["__company_op_employees_by_department_91ce__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: hr
+    description: the employees of one department
+    skill: employee-directory
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: employees_by_department
   labor_records:
-    description: Consulta un tipo de registro laboral ficticio para un empleado.
-    trigger_intents: ["__company_op_labor_records_7bd0__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: labor
+    description: contracts, time entries, leave balances or absences of one employee (record_kind)
+    skill: labor-management
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: labor_records
+        principal_argument: employee_id
   jira_search:
-    description: Busca incidencias en un proyecto y una ventana autorizados.
-    trigger_intents: ["__company_op_jira_search_f421__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: operations
+    description: lists the Jira issues of a project in a period
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_search_issues
+        max_rows_argument: max_results
+        guards: [jql_projects]
   jira_count_by_status:
-    description: Cuenta incidencias completas por estado dentro del ámbito autorizado.
-    trigger_intents: ["__company_op_jira_count_by_status_c620__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: operations
+    description: counts the Jira issues of a project per status in a period
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_count_issues
+        guards: [jql_projects]
   jira_search_aggregate:
-    description: Recupera incidencias acotadas y agrega el conjunto recuperado.
-    trigger_intents: ["__company_op_jira_search_aggregate_26ad__"]
-    query_template: ""
-    query_templates: {sqlite: *company_policy_query}
-    post_action: tool_call
+    group: operations
+    description: searches the Jira issues of a project in a period and aggregates them by status
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_search_issues
+        max_rows_argument: max_results
+        guards: [jql_projects]
+      - toolkit: JiraToolkit
+        method: jira_aggregate_data

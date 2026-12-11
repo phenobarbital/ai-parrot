@@ -116,7 +116,7 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
     def __init__(
         self,
         name: str = "Agent",
-        agent_id: str = "agent",
+        agent_id: Optional[str] = None,
         use_llm: str = "google",
         llm: str = None,
         tools: List[AbstractTool] = None,
@@ -134,7 +134,8 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         # doing `agent.speech_tts_options["polly_engine"] = ...`) never leaks
         # across every BasicAgent instance sharing the class attribute.
         self.speech_tts_options = dict(self.speech_tts_options)
-        self.agent_id = self.agent_id or agent_id
+        # Resolve agent_id BEFORE _get_default_tools(), which reads self.agent_id (e.g. PandasAgent).
+        self.agent_id = agent_id or self.agent_id or self._default_agent_id(name=name)
         self.agent_name = self.agent_name or name
         # FEAT-1002 (TASK-6305): consume a2ui_authoring from kwargs so it never
         # leaks into super().__init__ / provider kwargs. An explicit value
@@ -158,6 +159,7 @@ class BasicAgent(AgentMemoryMixin, Chatbot, NotificationMixin):
         tools = self._get_default_tools(tools, use_tools=use_tools)
         super().__init__(
             name=name,
+            agent_id=agent_id,
             llm=llm,
             use_llm=use_llm,
             system_prompt=system_prompt,

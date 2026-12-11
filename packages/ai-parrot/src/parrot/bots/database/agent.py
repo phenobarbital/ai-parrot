@@ -20,7 +20,8 @@ from ...models.outputs import OutputMode, StructuredOutputConfig
 from ...outputs.a2ui.artifacts import attach_structured_artifact
 from ...stores.abstract import AbstractStore
 from ..agent import BasicAgent
-from ..base import with_call_identity
+from ..base import BaseBot, with_call_identity
+from ..internal_call import in_internal_llm_call
 from parrot.datacatalog.caller import with_call_caller
 from ..prompts.builder import PromptBuilder
 from ..prompts.layers import LayerPriority, PromptLayer, RenderPhase
@@ -952,7 +953,9 @@ class DatabaseAgent(BasicAgent):
         return await self.ask(question, **kwargs)
 
     async def invoke(self, question: str, **kwargs: Any) -> AIMessage:
-        """Invoke method — delegates to ``ask()``."""
+        """Invoke method — delegates to ``ask()``, except for internal LLM calls."""
+        if in_internal_llm_call():
+            return await BaseBot.invoke(self, question, **kwargs)
         return await self.ask(question, **kwargs)
 
     async def ask_stream(self, question: str, **kwargs: Any):

@@ -67,6 +67,15 @@ class IdentityMixin:
             super().__init__(*args, **kwargs)
             return
 
+        # Allow kwargs-supplied directory/id overrides to take effect before
+        # AbstractBot.__init__ runs so _resolve_identity_dir() sees them.
+        if kwargs.get("agents_dir") is not None:
+            self._agents_dir = Path(kwargs["agents_dir"])
+        if kwargs.get("assets_dir") is not None:
+            self._assets_dir = Path(kwargs["assets_dir"])
+        if kwargs.get("agent_id") is not None:
+            self.agent_id = kwargs["agent_id"]
+
         directory = self._resolve_identity_dir()
         fields = load_identity(directory)
         self._identity_dir_resolved = directory
@@ -119,13 +128,25 @@ class IdentityMixin:
     def _resolve_identity_dir(self) -> Path:
         """Resolve the ``identity/`` directory for this agent.
 
+        Precedence:
+        1. Explicit ``self.identity_dir`` override.
+        2. ``self.assets_dir / "identity"`` when ``assets_dir`` is exposed by
+           ``AbstractBot`` (unless a package-sibling ``<module_dir>/identity``
+           exists and ``assets_dir / "identity"`` does not).
+        3. ``<dir of the concrete agent's module file>/identity``.
+
         Returns:
-            ``self.identity_dir`` when explicitly set, else
-            ``<dir of the concrete agent's module file>/identity``.
+            Resolved ``Path`` to the agent's ``identity/`` directory.
         """
         if self.identity_dir is not None:
             return Path(self.identity_dir)
-        return Path(inspect.getfile(type(self))).parent / "identity"
+        module_identity = Path(inspect.getfile(type(self))).parent / "identity"
+        assets = getattr(self, "assets_dir", None)
+        if assets is not None:
+            assets_identity = Path(assets) / "identity"
+            if assets_identity.is_dir() or not module_identity.is_dir():
+                return assets_identity
+        return module_identity
 
     async def _configure_identity(self) -> None:
         """Add ``CAPABILITIES_LAYER`` to a per-instance builder clone.

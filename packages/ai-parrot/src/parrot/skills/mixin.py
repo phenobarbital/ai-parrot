@@ -342,11 +342,9 @@ class SkillRegistryMixin:
         from .file_registry import SkillFileRegistry
         from .tenancy import tenant_skills_dir
 
-        agents_dir = self._resolve_agents_dir()
-        if self._skill_file_registry is None or not agents_dir:
+        agent_root = self._resolve_agent_root()
+        if self._skill_file_registry is None or agent_root is None:
             return {}
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
-        agent_root = agents_dir / agent_id
         logger = self._skill_logger()
         if tenant is None:
             reports = await self._load_tenant_skill_trees(agent_root)
@@ -394,7 +392,8 @@ class SkillRegistryMixin:
 
         Priority:
         1. Explicit ``self._agents_dir`` attribute (if set by the bot).
-        2. ``parrot.conf.AGENTS_DIR`` as framework-wide default, matching the
+        2. ``self.agents_dir`` property (from ``AbstractBot``).
+        3. ``parrot.conf.AGENTS_DIR`` as framework-wide default, matching the
            convention used for ``kb/``, ``prompts/``, ``queries/``, and
            ``documents/`` under ``AGENTS_DIR/{agent_id}/``.
 
@@ -404,6 +403,9 @@ class SkillRegistryMixin:
         agents_dir = getattr(self, "_agents_dir", None)
         if agents_dir is not None:
             return Path(agents_dir)
+        bot_agents_dir = getattr(self, "agents_dir", None)
+        if bot_agents_dir is not None:
+            return Path(bot_agents_dir)
         try:
             from parrot.conf import AGENTS_DIR
         except ImportError:
@@ -411,6 +413,30 @@ class SkillRegistryMixin:
         if AGENTS_DIR is None:
             return None
         return Path(AGENTS_DIR)
+
+    def _resolve_agent_root(self) -> Optional[Path]:
+        """Resolve the per-agent root directory (``self.assets_dir`` or ``agents_dir / agent_id``)."""
+        agents_dir = self._resolve_agents_dir()
+        if agents_dir is None:
+            return None
+        assets = getattr(self, "assets_dir", None)
+        if assets is not None:
+            return Path(assets)
+        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        return agents_dir / agent_id
+
+    def _resolve_skills_dir(self) -> Optional[Path]:
+        """Resolve the agent's ``skills/`` directory, reusing ``AbstractBot.skills_dir`` when available."""
+        explicit = getattr(self, "_skills_dir", None)
+        if explicit is not None:
+            return Path(explicit)
+        if self._resolve_agents_dir() is None:
+            return None
+        bot_skills_dir = getattr(self, "skills_dir", None)
+        if bot_skills_dir is not None:
+            return Path(bot_skills_dir)
+        agent_root = self._resolve_agent_root()
+        return agent_root / "skills" if agent_root is not None else None
 
     @staticmethod
     def _unique_skill_paths(
@@ -459,10 +485,7 @@ class SkillRegistryMixin:
         namespace = f"{org_id}/{agent_id}"
 
         # Determine persistence path
-        persistence_path = None
-        agents_dir = self._resolve_agents_dir()
-        if agents_dir:
-            persistence_path = agents_dir / agent_id / "skills"
+        persistence_path = self._resolve_skills_dir()
 
         self._skill_registry = create_skill_registry(
             namespace=namespace,
@@ -490,13 +513,12 @@ class SkillRegistryMixin:
         if self._skill_registry is None:
             return
 
-        agents_dir = self._resolve_agents_dir()
-        if agents_dir is None:
+        agent_root = self._resolve_agent_root()
+        if agent_root is None:
             return
 
         agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
         org_id = getattr(self, "org_id", "default")
-        agent_root = agents_dir / agent_id
         embedding_model = getattr(self._skill_registry, "_embedding_model", None)
 
         for tenant in sorted(self._known_tenants):
@@ -535,13 +557,12 @@ class SkillRegistryMixin:
         if self._skill_file_registry is not None:
             return
 
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
-        agents_dir = self._resolve_agents_dir()
+        skills_dir = self._resolve_skills_dir()
+        agent_root = self._resolve_agent_root()
         logger = getattr(self, "logger", logging.getLogger(__name__))
 
-        # --- Original block: only runs when agents_dir is set ---
-        if agents_dir:
-            skills_dir = agents_dir / agent_id / "skills"
+        # --- Original block: only runs when skills_dir is resolved ---
+        if skills_dir is not None:
             learned_dir = skills_dir / "learned"
 
             # Create directories if they don't exist
@@ -579,8 +600,8 @@ class SkillRegistryMixin:
                 skills_dir,
             )
             self._global_view = SkillView(self._skill_file_registry, logger=logger)
-            if self.tenant_based:
-                await self._load_tenant_skill_trees(agents_dir / agent_id)
+            if self.tenant_based and agent_root is not None:
+                await self._load_tenant_skill_trees(agent_root)
 
         # --- FEAT-188 extensions: run regardless of agents_dir ---
         registry = self._skill_file_registry
@@ -623,7 +644,7 @@ class SkillRegistryMixin:
             # has no tenant state yet — same guard as current_skill_view() and the prompt-layer walk.
             for tenant_view in self.__dict__.get("_tenant_views", {}).values():
                 tenant_view.compose()
-            if self.tenant_based and not agents_dir:
+            if self.tenant_based and agent_root is None:
                 logger.warning("tenant_based=True but no agents_dir resolved; using global skills only")
 
         # --- FEAT-188 / FEAT-707: Prompt layer injection ---

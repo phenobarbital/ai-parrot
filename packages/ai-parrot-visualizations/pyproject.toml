@@ -7,7 +7,7 @@ name = "ai-parrot-visualizations"
 dynamic = ["version"]
 description = "Visualization renderers for AI-Parrot outputs"
 readme = "README.md"
-requires-python = ">=3.11.4,<3.14"
+requires-python = ">=3.11.5,<3.14"
 license = "MIT"
 authors = [
     {name = "Jesus Lara", email = "jesuslara@phenobarbital.info"}
@@ -41,7 +41,7 @@ plotly = ["plotly>=5.0"]
 altair = ["altair>=5.0"]
 echarts = []  # JS-based — ECharts bundled as static asset (assets/echarts.min.js); no Python deps
 map = ["folium>=0.14"]
-infographic = ["cairosvg", "svglib", "reportlab"]
+infographic = ["cairosvg", "svglib>=2.3.1", "reportlab"]
 jinja2 = ["jinja2>=3.0"]
 streamlit = ["streamlit>=1.30"]
 panel = ["panel>=1.0"]

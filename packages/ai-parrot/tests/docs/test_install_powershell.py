@@ -235,10 +235,10 @@ def test_post_install_repo_readiness_failures_keep_runtime(tmp_path: Path) -> No
 @pytest.mark.skipif(os.name == "nt", reason="the stub interpreter is a POSIX shell script")
 @pytest.mark.parametrize(
     ("version", "supported"),
-    [("3.11.3", False), ("3.11.4", True), ("3.11.10", True), ("3.13.9", True), ("3.14.0", False)],
+    [("3.11.3", False), ("3.11.4", False), ("3.11.5", True), ("3.11.10", True), ("3.13.9", True), ("3.14.0", False)],
 )
 def test_python_guard_honours_the_patch_floor(tmp_path: Path, version: str, supported: bool) -> None:
-    """The guard enforces requires-python's >=3.11.4 floor at patch level, not just major.minor."""
+    """The guard enforces requires-python's >=3.11.5 floor at patch level, not just major.minor."""
     stub_python = tmp_path / "fake-python"
     stub_python.write_text(f'#!/bin/sh\nif [ "$1" = "-c" ]; then echo "{version}"; fi\n', encoding="utf-8")
     stub_python.chmod(0o755)
@@ -255,7 +255,7 @@ def test_python_guard_honours_the_patch_floor(tmp_path: Path, version: str, supp
         assert "unsupported Python" not in out
     else:
         assert result.returncode != 0
-        assert f"unsupported Python {version}; AI-Parrot needs >=3.11.4,<3.14" in out
+        assert f"unsupported Python {version}; AI-Parrot needs >=3.11.5,<3.14" in out
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not installed")

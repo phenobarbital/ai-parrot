@@ -1414,22 +1414,31 @@ class ToolManager(MCPToolManagerMixin):
 
         return registered_tools
 
-    def get_tool_schemas(self, provider_format: ToolFormat = ToolFormat.GENERIC) -> List[Dict[str, Any]]:
+    def get_tool_schemas(
+        self,
+        provider_format: ToolFormat = ToolFormat.GENERIC,
+        request_tools: Optional[Mapping[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Get tool schemas formatted for specific LLM provider.
 
         Args:
             provider_format: Target provider format
+            request_tools: Optional request-local tools, listed alongside the
+                registered ones and taking precedence by name. Never registered.
 
         Returns:
             List of tool schemas compatible with the provider
         """
-        if not self._tools:
+        tools = self._tools
+        if request_tools:
+            tools = {**self._tools, **self._validate_request_tools(request_tools)}
+        if not tools:
             return []
 
         client_tools = []
 
-        for tool_name, tool in self._tools.items():
+        for tool_name, tool in tools.items():
             try:
                 # Get tool schema
                 schema = self._extract_tool_schema(tool, tool_name)

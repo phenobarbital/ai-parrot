@@ -314,6 +314,19 @@ plugins/agents/
 !/agents/pokemon_finance/glossary/terms/
 !/agents/pokemon_finance/glossary/terms/**
 !/agents/pokemon_finance/glossary/bank.json
+!/agents/ontology_agent.py
+!/agents/ontology_agent/
+/agents/ontology_agent/*
+!/agents/ontology_agent/identity/
+!/agents/ontology_agent/identity/**
+!/agents/ontology_agent/skills/
+!/agents/ontology_agent/skills/**
+!/agents/ontology_agent/*.yaml
+!/agents/ontology_agent/*.json
+!/agents/ontology_agent/*.sql
+!/agents/ontology_agent_support/
+/agents/ontology_agent_support/*
+!/agents/ontology_agent_support/*.py
 # FEAT-240: generated Odoo doc PageIndex trees are large (tens of MB) and
 # regenerable via scripts/odoo_agent/build_rst_pageindex.py — never commit them.
 # Keep the directory placeholder; ignore the generated trees + content stores.

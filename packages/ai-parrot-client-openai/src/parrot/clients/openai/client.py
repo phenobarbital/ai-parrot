@@ -18,6 +18,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 if TYPE_CHECKING:
@@ -683,6 +684,7 @@ class OpenAIClient(OpenAIBaseClient):
             stop_reason=stop_reason,
         )
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -805,9 +807,6 @@ class OpenAIClient(OpenAIBaseClient):
             self.logger.info(f"Deep research tools configured: {len(research_tools)} tools")
 
         # tools prep
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         # LAZY LOADING LOGIC
         active_tool_names = set()
@@ -1021,6 +1020,7 @@ class OpenAIClient(OpenAIBaseClient):
     # OpenAI-only logic; it is now inherited unchanged (reusing the same
     # _run_tool_call_loop that ask() above uses).
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1078,7 +1078,7 @@ class OpenAIClient(OpenAIBaseClient):
             model=model_str,
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=system_prompt,
-            has_tools=bool(self.tools) and use_tools,
+            has_tools=bool(self.tools or self._current_request_tools()) and use_tools,
             parent_trace=None,
         )
         _lc_t0_gpts = _lc_time_gpts.perf_counter()
@@ -1120,15 +1120,12 @@ class OpenAIClient(OpenAIBaseClient):
             self.logger.info(f"Deep research streaming tools: {len(research_tools)} tools")
 
         # Prepare tools (Note: streaming with tools is more complex)
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         # LAZY LOADING LOGIC
         active_tool_names = set()
         tools_payload = None
 
-        if self.tools:
+        if self.tools or self._current_request_tools():
             if lazy_loading:
                 tools_payload = self._prepare_lazy_tools()
                 if tools_payload:

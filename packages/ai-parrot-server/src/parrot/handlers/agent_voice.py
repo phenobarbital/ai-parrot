@@ -97,6 +97,7 @@ class VoiceOptionError(ValueError):
     """A client-supplied voice option is invalid (HTTP 400 / WS error ``BAD_REQUEST``).
 
     Attributes:
+        message: Client-safe description, authored by this module.
         field: The offending option (``stt_backend``, ``stt_model``, ``language``, ``tts_backend``, ``voice``…).
         valid: Sorted accepted values when the option is an enumeration, else an empty tuple.
     """
@@ -104,12 +105,22 @@ class VoiceOptionError(ValueError):
     def __init__(self, field: str, message: str, valid: Sequence[str] = ()) -> None:
         """Store the field, message and accepted values."""
         super().__init__(message)
+        self.message = message
         self.field = field
         self.valid = tuple(valid)
 
 
 class VoiceBackendUnavailable(RuntimeError):
-    """The selected backend is not installed or not configured (HTTP 503 / WS ``STT_UNAVAILABLE``)."""
+    """The selected backend is not installed or not configured (HTTP 503 / WS ``STT_UNAVAILABLE``).
+
+    Attributes:
+        message: Client-safe description, authored by this module.
+    """
+
+    def __init__(self, message: str) -> None:
+        """Store the client-safe message."""
+        super().__init__(message)
+        self.message = message
 
 
 class STTOptions(BaseModel):
@@ -405,9 +416,9 @@ class AgentVoiceTalk(AgentTalk):
                     extra["valid_backends"] = list(exc.valid)
                 elif exc.field == "stt_model":
                     extra["valid_models"] = list(exc.valid)
-                raise _json_error(web.HTTPBadRequest, str(exc), **extra) from None
+                raise _json_error(web.HTTPBadRequest, exc.message, **extra) from None
             except VoiceBackendUnavailable as exc:
-                raise _json_error(web.HTTPServiceUnavailable, str(exc)) from None
+                raise _json_error(web.HTTPServiceUnavailable, exc.message) from None
             language = options.language
             transcriber = VoiceTranscriber(config)
 
@@ -468,7 +479,7 @@ class AgentVoiceTalk(AgentTalk):
             backend = resolve_stt_options(self._stt_backend, None, None).backend
         except VoiceOptionError as exc:
             self.logger.warning("AgentVoiceTalk: unknown STT backend %r", str(self._stt_backend)[:64])
-            raise _json_error(web.HTTPBadRequest, str(exc), valid_backends=list(exc.valid)) from None
+            raise _json_error(web.HTTPBadRequest, exc.message, valid_backends=list(exc.valid)) from None
         return None if backend is None else backend_enum(backend)
 
     def _openai_api_key(self) -> str:
@@ -483,7 +494,7 @@ class AgentVoiceTalk(AgentTalk):
         try:
             return _require_openai_api_key()
         except VoiceBackendUnavailable as exc:
-            raise _json_error(web.HTTPServiceUnavailable, str(exc)) from None
+            raise _json_error(web.HTTPServiceUnavailable, exc.message) from None
 
     def _ensure_audio_suffix(self, file_info: dict) -> None:
         """Give an audio tempfile the extension its MIME type implies.

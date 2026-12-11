@@ -76,9 +76,22 @@ The main keyword arguments (all verified in the signature):
 | `include_search_tool` | `False` | Include the `search_tools` meta-tool. |
 | `prompt_builder` / `prompt_preset` | `None` | Composable prompt layers; `prompt_builder` wins over `prompt_preset`. |
 | `guardrails` | `None` | Names, dicts or `Guardrail` instances for the unified guardrail pipelines. |
+| `expose_caller_identity` | `False` | Put the host-authenticated caller in `<user_session>` on every turn (see below). Also a class attribute. |
 | `warmup_on_configure`, `debug`, `event_bus` | `False`, `False`, `None` | Misc. runtime switches. |
 
 Extra `**kwargs` are consumed by subclasses.
+
+### Caller identity in the prompt (opt-in)
+
+With `expose_caller_identity=True` (constructor argument or class attribute),
+`AbstractBot.get_user_context()` returns a `<caller_identity>` block that lands in the
+`<user_session>` prompt layer, so the bot can answer "who am I?" without a tool or a routing step.
+The block is built by `_describe_caller()` from the `PermissionContext` bound for the turn
+(`ask(permission_context=...)`; over HTTP, AgentTalk builds it from the server session): `user_id`,
+`username`, `email`, `tenant`, `roles`, `groups`, `programs`, each only when present. It never reads
+the prompt or the request body, and nothing is rendered when no identity is bound or when the call
+has neither `user_id` nor `session_id`. Override `_describe_caller()` to add a domain record of the
+user. It is off by default because it sends roles and the email to the model on every turn.
 
 ### Subclass defaults
 

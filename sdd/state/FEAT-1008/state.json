@@ -1,0 +1,101 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-1008",
+ "feature_slug": "ontology-knowledge-planes",
+ "started_at": "2026-12-10T12:45:57Z",
+ "updated_at": "2026-12-10T12:53:34Z",
+ "source": {
+  "kind": "file",
+  "jira_key": null,
+  "jira_url": null,
+  "file_path": "sdd/specs/ontology-knowledge-planes.spec.md",
+  "raw_path": "sdd/state/FEAT-1008/source.md",
+  "fetched_at": "2026-12-10T12:45:57Z",
+  "summary_oneline": "Reuse research over the FEAT-1008 spec (ontology-knowledge-planes)"
+ },
+ "mode": "enrichment",
+ "detected_mode": "enrichment",
+ "phase": "committed",
+ "phases": {
+  "source": {
+   "status": "completed"
+  },
+  "plan": {
+   "status": "completed",
+   "approved_by_user": true,
+   "queries": 30
+  },
+  "research": {
+   "status": "completed",
+   "completed_at": "2026-12-10T12:53:34Z",
+   "queries_executed": 29,
+   "queries_skipped": 1,
+   "budget_overrun": "git_calls 19/10; wall time over 300 s",
+   "parallel": {
+    "enabled": true,
+    "lanes": {
+     "codebase": {
+      "status": "completed",
+      "findings_count": 10,
+      "queries_executed": 17,
+      "queries_skipped": 1,
+      "completed_at": "2026-12-10T12:53:34Z"
+     },
+     "git": {
+      "status": "completed",
+      "findings_count": 4,
+      "queries_executed": 4,
+      "queries_skipped": 0,
+      "completed_at": "2026-12-10T12:53:34Z"
+     },
+     "wiki": {
+      "status": "completed",
+      "findings_count": 8,
+      "queries_executed": 8,
+      "queries_skipped": 0,
+      "completed_at": "2026-12-10T12:53:34Z"
+     }
+    },
+    "merge": {
+     "input_count": 22,
+     "output_count": 14,
+     "merged_count": 8,
+     "audit_dir": "findings/.audit",
+     "completed_at": "2026-12-10T12:53:34Z"
+    }
+   }
+  },
+  "synthesis": {
+   "status": "completed",
+   "completed_at": "2026-12-10T12:53:34Z",
+   "overall_confidence": "medium"
+  },
+  "qa": {
+   "status": "completed",
+   "questions_total": 5,
+   "questions_answered": 5
+  },
+  "output": {
+   "status": "completed",
+   "proposal_path": "sdd/proposals/ontology-knowledge-planes.proposal.md"
+  }
+ },
+ "budget": {
+  "profile": "default",
+  "max_files_read": 40,
+  "max_grep_calls": 25,
+  "max_git_calls": 10,
+  "max_depth": 2,
+  "max_wall_seconds": 300
+ },
+ "consumed": {
+  "files_read": 27,
+  "grep_calls": 19,
+  "git_calls": 19,
+  "wall_seconds": 900
+ },
+ "resume_hint": {
+  "next_phase": "committed",
+  "next_action": "amend sdd/specs/ontology-knowledge-planes.spec.md with A1-A12"
+ }
+}

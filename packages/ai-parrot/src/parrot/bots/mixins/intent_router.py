@@ -51,6 +51,7 @@ from parrot.registry.routing.route_labels import (  # FEAT-755
     set_output_shape,
 )
 from parrot.skills.tenancy import current_skill_tenant  # FEAT-755
+from parrot.bots.internal_call import internal_llm_call
 
 # Lazy import guard — ContextEnvelope and EnrichedContext are only available when
 # the knowledge.ontology package is installed.  We do a try/except at module level
@@ -364,7 +365,7 @@ class IntentRouterMixin:
         try:
             from parrot.skills.tenancy import isolated_skill_scope
 
-            with isolated_skill_scope():
+            with isolated_skill_scope(), internal_llm_call():
                 raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning("Output-mode LLM tie-breaker timed out; abstaining.")
@@ -413,7 +414,7 @@ class IntentRouterMixin:
         return await super().conversation(prompt, **kwargs)  # type: ignore[misc]
 
     async def _resolve_routed_context(self, question: str) -> Optional[RoutedContext]:
-        """Route one ask()/ask_stream() turn (FEAT-1003).
+        """Route one ask()/ask_stream()/invoke() turn (FEAT-1003).
 
         Inactive (``_router_active`` False) → chains ``super()`` (``None`` from ``AbstractBot``).
         Active → exactly one ``self._route(question)``. A HITL decision becomes a ``direct_reply``
@@ -606,18 +607,38 @@ class IntentRouterMixin:
 
     # ── LLM Path ──────────────────────────────────────────────────────────────
 
+    async def _invoke_router_llm(self, prompt: str) -> Any:
+        """Run one routing classification call (FEAT-1007).
+
+        Default: delegate to the public ``self.invoke(prompt)``; ``None`` when the bot has no
+        ``invoke``. Subclasses whose public ``invoke`` runs a governed turn override this to call
+        the client directly, without tools or history.
+
+        Args:
+            prompt: The routing classification prompt.
+
+        Returns:
+            Raw LLM response from ``self.invoke(prompt)``, or ``None`` if ``invoke`` is absent.
+        """
+        invoke = getattr(self, "invoke", None)
+        if invoke is None:
+            return None
+        return await invoke(prompt)
+
     async def _llm_route(
         self,
         prompt: str,
         strategies: list[RoutingType],
         candidates: list[RouterCandidate],
     ) -> Optional[RoutingDecision]:
-        """LLM-based routing via ``self.invoke()`` (FEAT-069).
+        """LLM-based routing via ``self._invoke_router_llm()`` (FEAT-069 / FEAT-1007).
 
         Builds a structured prompt with available strategies and registry
-        candidates, then calls ``invoke()`` to get a ``RoutingDecision``.
+        candidates, then calls ``self._invoke_router_llm()`` (which defaults
+        to ``self.invoke()``) to get a ``RoutingDecision``.
 
-        Falls back to FREE_LLM if ``invoke()`` is not available or raises.
+        Falls back to FREE_LLM if ``invoke()`` is not available or the
+        classification call raises.
 
         Args:
             prompt: The user query.
@@ -627,8 +648,7 @@ class IntentRouterMixin:
         Returns:
             RoutingDecision from LLM, or None if unavailable.
         """
-        invoke = getattr(self, "invoke", None)
-        if invoke is None:
+        if getattr(self, "invoke", None) is None:
             return None
 
         strategy_names = ", ".join(s.value for s in strategies)
@@ -656,9 +676,9 @@ class IntentRouterMixin:
         try:
             from parrot.skills.tenancy import isolated_skill_scope
 
-            with isolated_skill_scope():
+            with isolated_skill_scope(), internal_llm_call():
                 raw_response = await asyncio.wait_for(
-                    invoke(routing_prompt),
+                    self._invoke_router_llm(routing_prompt),
                     timeout=self._router_config.strategy_timeout_s,
                 )
             # Parse the LLM response into a RoutingDecision
@@ -1022,6 +1042,11 @@ class IntentRouterMixin:
             cl = envelope.clarification or {}
             mention = cl.get("mention", "")
             candidates = cl.get("candidates", [])
+            enriched = any(cl.get(key) for key in ("operation", "note", "missing", "unsupported")) or any(
+                isinstance(c, dict) and (c.get("description") or c.get("example")) for c in candidates
+            )
+            if enriched:
+                return IntentRouterMixin._format_enriched_clarification(cl)
             cand_names = [c.get("name", str(c)) for c in candidates[:5]]
             return f"Ambiguous reference '{mention}'. " f"Did you mean: {', '.join(cand_names)}?"
 
@@ -1043,6 +1068,61 @@ class IntentRouterMixin:
 
         # Catch-all for any unexpected non-ok states
         return f"Pipeline returned state: {state}"
+
+    @staticmethod
+    def _format_enriched_clarification(clarification: dict[str, Any]) -> str:
+        """Render a clarification that says why it was raised and how to complete the request.
+
+        Used when the producer of an ``ambiguous`` envelope supplies any of the optional keys
+        below; a clarification with only ``mention`` and bare ``candidates`` keeps the short
+        "Did you mean" rendering. Every candidate is listed, not only the first five.
+
+        Args:
+            clarification: Mapping with ``mention`` and ``candidates`` (each a mapping with
+                ``name`` and optionally ``description`` and ``example``), plus optionally
+                ``operation`` (the closest option), ``operation_description``, ``example``
+                (a request that would work for it), ``missing`` and ``unsupported``
+                (argument names), ``hints`` (argument name to a short explanation) and
+                ``note`` (the selector's own reason).
+
+        Returns:
+            One line starting with ``Ambiguous reference`` that names the closest option,
+            what it lacks or does not accept, its example, the note and every option.
+        """
+        parts = [f"Ambiguous reference '{clarification.get('mention', '')}'. No operation ran."]
+        operation = clarification.get("operation")
+        if operation:
+            description = clarification.get("operation_description")
+            parts.append(
+                f"Closest operation: {operation} ({description})."
+                if description
+                else f"Closest operation: {operation}."
+            )
+        hints = clarification.get("hints") or {}
+        missing = clarification.get("missing") or []
+        if missing:
+            needs = "; ".join(f"{name} ({hints[name]})" if hints.get(name) else str(name) for name in missing)
+            parts.append(f"It still needs: {needs}.")
+        unsupported = clarification.get("unsupported") or []
+        if unsupported:
+            parts.append(f"It does not accept: {', '.join(str(name) for name in unsupported)}.")
+        if clarification.get("example"):
+            parts.append(f'Example question for it: "{clarification["example"]}"')
+        if clarification.get("note"):
+            parts.append(f"Selector note: {clarification['note']}")
+        described = []
+        for candidate in clarification.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                described.append(str(candidate))
+                continue
+            details = [str(candidate["description"])] if candidate.get("description") else []
+            if candidate.get("example"):
+                details.append(f'example: "{candidate["example"]}"')
+            name = candidate.get("name", str(candidate))
+            described.append(f"{name} ({'; '.join(details)})" if details else str(name))
+        if described:
+            parts.append(f"Available options: {'; '.join(described)}.")
+        return " ".join(parts)
 
     async def _run_dataset_query(
         self,

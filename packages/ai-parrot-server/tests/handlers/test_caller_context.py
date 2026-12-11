@@ -80,3 +80,33 @@ async def test_handler_methods_taking_the_request_are_bound_too(monkeypatch) -> 
             return current_caller().user_id
 
     assert await _Handler().stream(request) == "alice"
+
+
+@pytest.mark.asyncio
+async def test_permission_context_carries_the_session_login(monkeypatch) -> None:
+    """Username and email come from the server session, and only when they are non-empty strings."""
+    from aiohttp.test_utils import make_mocked_request
+    from navigator_auth.conf import AUTH_SESSION_OBJECT
+
+    from parrot.handlers import caller_context
+
+    request = make_mocked_request("POST", "/agents/a/chat", app=web.Application())
+    scope = RequestScope(user_id="35", tenant="acme", groups=frozenset({"staff"}))
+    session = {AUTH_SESSION_OBJECT: {"username": "jdoe", "email": "jdoe@example.com", "roles": ["reader"]}}
+
+    async def _get_session(seen):
+        return session
+
+    monkeypatch.setattr(caller_context, "get_session", _get_session)
+    context = await caller_context.permission_context_for(request, scope)
+    assert context.session.roles == frozenset({"reader"})
+    assert context.session.metadata == {
+        "groups": ["staff"],
+        "programs": ["acme"],
+        "username": "jdoe",
+        "email": "jdoe@example.com",
+    }
+
+    session[AUTH_SESSION_OBJECT] = {"username": "", "email": 7}
+    context = await caller_context.permission_context_for(request, scope)
+    assert context.session.metadata == {"groups": ["staff"], "programs": ["acme"]}

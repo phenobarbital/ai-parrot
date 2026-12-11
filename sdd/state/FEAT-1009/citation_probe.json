@@ -1,0 +1,923 @@
+[
+ {
+  "id": "c0",
+  "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+  "symbol": "RoostToolkit",
+  "lo": 14,
+  "hi": 19,
+  "finding": "F001",
+  "status": "verified",
+  "evidence": "RoostToolkit defined at [14]"
+ },
+ {
+  "id": "c1",
+  "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+  "symbol": "RoostToolkit.send",
+  "lo": 21,
+  "hi": 45,
+  "finding": "F001",
+  "status": "verified",
+  "evidence": "send defined at [21]"
+ },
+ {
+  "id": "c2",
+  "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+  "symbol": "RoostToolkit.find_agents",
+  "lo": 70,
+  "hi": 75,
+  "finding": "F001",
+  "status": "verified",
+  "evidence": "find_agents defined at [70]"
+ },
+ {
+  "id": "c3",
+  "path": "packages/ai-parrot/src/parrot/roost/messages.py",
+  "symbol": "AgentAddress",
+  "lo": 42,
+  "hi": 47,
+  "finding": "F001",
+  "status": "verified",
+  "evidence": "AgentAddress defined at [42]"
+ },
+ {
+  "id": "c4",
+  "path": "packages/ai-parrot/src/parrot/roost/performatives.py",
+  "symbol": "CarrierKind",
+  "lo": 53,
+  "hi": 59,
+  "finding": "F001",
+  "status": "verified",
+  "evidence": "CarrierKind defined at [53]"
+ },
+ {
+  "id": "c5",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint.__init__",
+  "lo": 74,
+  "hi": 92,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "__init__ defined at [66, 74]"
+ },
+ {
+  "id": "c6",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._caller_authority",
+  "lo": 121,
+  "hi": 135,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "_caller_authority defined at [121]"
+ },
+ {
+  "id": "c7",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint.query",
+  "lo": 619,
+  "hi": 628,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "query defined at [618]"
+ },
+ {
+  "id": "c8",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint.query",
+  "lo": 652,
+  "hi": 653,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "query defined at [618]"
+ },
+ {
+  "id": "c9",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._deliver_outbound",
+  "lo": 463,
+  "hi": 483,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "_deliver_outbound defined at [463]"
+ },
+ {
+  "id": "c10",
+  "path": "packages/ai-parrot/tests/roost/test_endpoint.py",
+  "symbol": "test_query_carries_the_caller_authority",
+  "lo": 518,
+  "hi": 535,
+  "finding": "F002",
+  "status": "verified",
+  "evidence": "test_query_carries_the_caller_authority defined at [518]"
+ },
+ {
+  "id": "c11",
+  "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+  "symbol": "AgentRegistry.find_capability",
+  "lo": 1676,
+  "hi": 1683,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "find_capability defined at [1676]"
+ },
+ {
+  "id": "c12",
+  "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+  "symbol": "AgentRegistry.find_capability",
+  "lo": 1722,
+  "hi": 1732,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "find_capability defined at [1676]"
+ },
+ {
+  "id": "c13",
+  "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+  "symbol": "AgentRegistry.register_remote",
+  "lo": 1591,
+  "hi": 1620,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "register_remote defined at [1591]"
+ },
+ {
+  "id": "c14",
+  "path": "packages/ai-parrot/src/parrot/roost/directory.py",
+  "symbol": "locality_of",
+  "lo": 56,
+  "hi": 75,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "locality_of defined at [56]"
+ },
+ {
+  "id": "c15",
+  "path": "packages/ai-parrot/src/parrot/roost/directory.py",
+  "symbol": "RoostAgentConfig",
+  "lo": 28,
+  "hi": 40,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "RoostAgentConfig defined at [28]"
+ },
+ {
+  "id": "c16",
+  "path": "packages/ai-parrot/src/parrot/roost/grant.py",
+  "symbol": "GrantPolicy.attenuate",
+  "lo": 39,
+  "hi": 56,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "attenuate defined at [39]"
+ },
+ {
+  "id": "c17",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._record_award_grant",
+  "lo": 445,
+  "hi": 452,
+  "finding": "F003",
+  "status": "verified",
+  "evidence": "_record_award_grant defined at [445]"
+ },
+ {
+  "id": "c18",
+  "path": "packages/ai-parrot/src/parrot/roost/gating.py",
+  "symbol": "GatingDispatcher.dispatch",
+  "lo": 123,
+  "hi": 128,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "dispatch defined at [92]"
+ },
+ {
+  "id": "c19",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._serve_wake",
+  "lo": 293,
+  "hi": 306,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "_serve_wake defined at [293]"
+ },
+ {
+  "id": "c20",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._run_tool",
+  "lo": 349,
+  "hi": 381,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "_run_tool defined at [349]"
+ },
+ {
+  "id": "c21",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._advertised_tool",
+  "lo": 313,
+  "hi": 338,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "_advertised_tool defined at [313]"
+ },
+ {
+  "id": "c22",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/crew_wrapper.py",
+  "symbol": "handle_roost_wake",
+  "lo": 236,
+  "hi": 299,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "handle_roost_wake defined at [236]"
+ },
+ {
+  "id": "c23",
+  "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+  "symbol": "resolve_authority",
+  "lo": 155,
+  "hi": 166,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "resolve_authority defined at [155]"
+ },
+ {
+  "id": "c24",
+  "path": "packages/ai-parrot/src/parrot/roost/directory.py",
+  "symbol": "Locality",
+  "lo": 13,
+  "hi": 19,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "Locality defined at [13]"
+ },
+ {
+  "id": "c25",
+  "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+  "symbol": "mount_capabilities",
+  "lo": 130,
+  "hi": 152,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "mount_capabilities defined at [130]"
+ },
+ {
+  "id": "c26",
+  "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+  "symbol": "SQUAWK_MODULE",
+  "lo": 25,
+  "hi": 25,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "SQUAWK_MODULE defined at [25]"
+ },
+ {
+  "id": "c27",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint.find_and_mount",
+  "lo": 841,
+  "hi": 846,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "find_and_mount defined at [841]"
+ },
+ {
+  "id": "c28",
+  "path": "packages/ai-parrot-squawk/src/parrot/squawk/client/received_ledger.py",
+  "symbol": "null",
+  "lo": 1,
+  "hi": 1,
+  "finding": "F004",
+  "status": "verified"
+ },
+ {
+  "id": "c29",
+  "path": "packages/ai-parrot/src/parrot/roost/__init__.py",
+  "symbol": "null",
+  "lo": 1,
+  "hi": 1,
+  "finding": "F004",
+  "status": "verified"
+ },
+ {
+  "id": "c30",
+  "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+  "symbol": "module docstring / `SQUAWK_MODULE",
+  "lo": 1,
+  "hi": 30,
+  "finding": "F004",
+  "status": "missing",
+  "evidence": "no def/class/assign module docstring / `SQUAWK_MODULE"
+ },
+ {
+  "id": "c31",
+  "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+  "symbol": "_warn_mount_unavailable",
+  "lo": 122,
+  "hi": 127,
+  "finding": "F004",
+  "status": "verified",
+  "evidence": "_warn_mount_unavailable defined at [122]"
+ },
+ {
+  "id": "c32",
+  "path": "wiki/mcp/roost/README.md",
+  "symbol": "\"Roost vs Squawk\"",
+  "lo": 11,
+  "hi": 21,
+  "finding": "F004",
+  "status": "verified"
+ },
+ {
+  "id": "c33",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/transport.py",
+  "symbol": "RoostEndpointFactory",
+  "lo": 28,
+  "hi": 31,
+  "finding": "F005",
+  "status": "verified",
+  "evidence": "RoostEndpointFactory defined at [31]"
+ },
+ {
+  "id": "c34",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/transport.py",
+  "symbol": "_start_roost_endpoint",
+  "lo": 324,
+  "hi": 350,
+  "finding": "F005",
+  "status": "verified",
+  "evidence": "_start_roost_endpoint defined at [324]"
+ },
+ {
+  "id": "c35",
+  "path": "packages/ai-parrot/src/parrot/tools/agent.py",
+  "symbol": "AgentTool._execute",
+  "lo": 179,
+  "hi": 183,
+  "finding": "F005",
+  "status": "verified",
+  "evidence": "_execute defined at [157]"
+ },
+ {
+  "id": "c36",
+  "path": "packages/ai-parrot/src/parrot/tools/agent.py",
+  "symbol": "AgentTool._execute_roost",
+  "lo": 305,
+  "hi": 331,
+  "finding": "F005",
+  "status": "verified",
+  "evidence": "_execute_roost defined at [305]"
+ },
+ {
+  "id": "c37",
+  "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/swarm_toolkit.py",
+  "symbol": "_ask_via_roost",
+  "lo": 119,
+  "hi": 181,
+  "finding": "F005",
+  "status": "verified",
+  "evidence": "_ask_via_roost defined at [119]"
+ },
+ {
+  "id": "c38",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "null",
+  "lo": 93,
+  "hi": 97,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c39",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "null",
+  "lo": 104,
+  "hi": 105,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c40",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "ToolGrant",
+  "lo": 224,
+  "hi": 236,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c41",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "ToolkitFactory",
+  "lo": 508,
+  "hi": 526,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c42",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "PolicyGuardedTool",
+  "lo": 528,
+  "hi": 546,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c43",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "OntologyAgent.__init__",
+  "lo": 743,
+  "hi": 750,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c44",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "null",
+  "lo": 169,
+  "hi": 172,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c45",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "ToolGrant` / `OperationDef` (\u00a72 Data Models)",
+  "lo": 224,
+  "hi": 236,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c46",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "\u00a72 Guardas",
+  "lo": 165,
+  "hi": 179,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c47",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "Guard`, `ToolBuildRequest`, `ToolkitFactory`, `GuardFactory` (Module 4, `guarded_tools.py`)",
+  "lo": 508,
+  "hi": 526,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c48",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "PolicyGuardedTool",
+  "lo": 528,
+  "hi": 553,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c49",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "OntologyToolBuilder.__init__` / `.build",
+  "lo": 576,
+  "hi": 620,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c50",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "OntologyAgent.__init__` / `.configure",
+  "lo": 743,
+  "hi": 771,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c51",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "company_toolkit_factories` / `company_guard_factories` (Module 8, the example's registration pattern)",
+  "lo": 902,
+  "hi": 907,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c52",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "YAML `operations` example (named guards `readonly_sql`, `jql_projects`)",
+  "lo": 286,
+  "hi": 305,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c53",
+  "path": "sdd/tasks/active/TASK-6323-ontology-tool-builder.md",
+  "symbol": "TASK-6323 header/scope",
+  "lo": 1,
+  "hi": 30,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c54",
+  "path": "sdd/tasks/active/TASK-6319-operation-schema-and-merger.md",
+  "symbol": "TASK-6319 header/scope",
+  "lo": 1,
+  "hi": 45,
+  "finding": "F006",
+  "status": "verified"
+ },
+ {
+  "id": "c55",
+  "path": "packages/ai-parrot/tests/roost/test_endpoint.py",
+  "symbol": "test_query_outside_grant_is_denied",
+  "lo": 302,
+  "hi": 302,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_query_outside_grant_is_denied defined at [302]"
+ },
+ {
+  "id": "c56",
+  "path": "packages/ai-parrot/tests/roost/test_endpoint.py",
+  "symbol": "test_find_and_mount_degrades_when_satellite_is_missing",
+  "lo": 173,
+  "hi": 173,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_find_and_mount_degrades_when_satellite_is_missing defined at [173]"
+ },
+ {
+  "id": "c57",
+  "path": "packages/ai-parrot/tests/roost/test_toolkit.py",
+  "symbol": "test_send_query_outside_the_grant_is_denied",
+  "lo": 134,
+  "hi": 134,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_send_query_outside_the_grant_is_denied defined at [134]"
+ },
+ {
+  "id": "c58",
+  "path": "packages/ai-parrot/tests/roost/test_endpoint_background_turns.py",
+  "symbol": "test_woken_agent_can_make_an_onward_query",
+  "lo": 91,
+  "hi": 91,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_woken_agent_can_make_an_onward_query defined at [91]"
+ },
+ {
+  "id": "c59",
+  "path": "packages/ai-parrot/tests/roost/test_agent_tool_roost.py",
+  "symbol": "test_call_permission_context_is_bound_only_during_the_query",
+  "lo": 122,
+  "hi": 122,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_call_permission_context_is_bound_only_during_the_query defined at [122]"
+ },
+ {
+  "id": "c60",
+  "path": "packages/ai-parrot/tests/roost/test_directory.py",
+  "symbol": "test_locality_of_remote_registry_kinds",
+  "lo": 40,
+  "hi": 40,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_locality_of_remote_registry_kinds defined at [40]"
+ },
+ {
+  "id": "c61",
+  "path": "packages/ai-parrot/tests/roost/test_squawk_bridge.py",
+  "symbol": "test_stub_satellite_selects_adapter_envelope_and_mounts",
+  "lo": 39,
+  "hi": 39,
+  "finding": "F007",
+  "status": "verified",
+  "evidence": "test_stub_satellite_selects_adapter_envelope_and_mounts defined at [39]"
+ },
+ {
+  "id": "c62",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F008",
+  "status": "verified"
+ },
+ {
+  "id": "c63",
+  "path": "packages/ai-parrot/src/parrot/roost/",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F008",
+  "status": "dir"
+ },
+ {
+  "id": "c64",
+  "path": "packages/ai-parrot/src/parrot/tools/agent.py",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F008",
+  "status": "verified"
+ },
+ {
+  "id": "c65",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F009",
+  "status": "verified"
+ },
+ {
+  "id": "c66",
+  "path": "sdd/specs/ontology-knowledge-planes.spec.md",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F009",
+  "status": "verified"
+ },
+ {
+  "id": "c67",
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/",
+  "symbol": "null",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F009",
+  "status": "dir"
+ },
+ {
+  "id": "c68",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "spec header",
+  "lo": 23,
+  "hi": 28,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c69",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "Non-Goals",
+  "lo": 93,
+  "hi": 97,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c70",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "Non-Goals (Deferred: guard language)",
+  "lo": 104,
+  "hi": 105,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c71",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "\u00a72 Overview \u2014 turn cycle steps 2-7",
+  "lo": 139,
+  "hi": 149,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c72",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "\u00a72 Reparto de confianza",
+  "lo": 158,
+  "hi": 163,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c73",
+  "path": "sdd/specs/declarative-ontology-agent.spec.md",
+  "symbol": "\u00a78 Open Questions",
+  "lo": 1634,
+  "hi": 1648,
+  "finding": "F011",
+  "status": "verified"
+ },
+ {
+  "id": "c74",
+  "path": "sdd/briefs/roost-endpoint-authority-and-budgets.brief.md",
+  "symbol": "brief frontmatter / scope",
+  "lo": 1,
+  "hi": 25,
+  "finding": "F012",
+  "status": "verified"
+ },
+ {
+  "id": "c75",
+  "path": "sdd/briefs/roost-endpoint-authority-and-budgets.brief.md",
+  "symbol": "Root cause 1 \u2014 no authority on the wire",
+  "lo": 60,
+  "hi": 90,
+  "finding": "F012",
+  "status": "verified"
+ },
+ {
+  "id": "c76",
+  "path": "sdd/briefs/roost-endpoint-authority-and-budgets.brief.md",
+  "symbol": "Root causes 2 and 3",
+  "lo": 92,
+  "hi": 110,
+  "finding": "F012",
+  "status": "verified"
+ },
+ {
+  "id": "c77",
+  "path": "sdd/briefs/roost-endpoint-authority-and-budgets/tasks/HOTFIX-59d1cb0c9814-2-serving-side-fail-closed.md",
+  "symbol": "HOTFIX-2 scope",
+  "lo": 1,
+  "hi": 60,
+  "finding": "F012",
+  "status": "verified"
+ },
+ {
+  "id": "c78",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint._caller_authority`, `RoostEndpoint._advertised_tool`, `RoostEndpoint._run_tool`, `RoostEndpoint._spawn_turn`, `RoostEndpoint.effective_grant`, `RoostEndpoint.query`, `RoostEndpoint.request`, `RoostEndpoint.find_and_mount",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F012",
+  "status": "stale",
+  "evidence": "find_and_mount defined at [841]"
+ },
+ {
+  "id": "c79",
+  "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+  "symbol": "RoostEndpoint` (inbound references)",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F013",
+  "status": "missing",
+  "evidence": "no def/class/assign RoostEndpoint`"
+ },
+ {
+  "id": "c80",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "FEAT-747 Problem Statement",
+  "lo": 30,
+  "hi": 30,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c81",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "FEAT-747 G5 \u2014 Inter-agent grant",
+  "lo": 45,
+  "hi": 45,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c82",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "FEAT-747 Non-Goals",
+  "lo": 52,
+  "hi": 63,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c83",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "FEAT-747 \u00a72 \u2014 `RoostToolkit` origin-tool mapping",
+  "lo": 82,
+  "hi": 82,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c84",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "Locality` / locality classification",
+  "lo": 247,
+  "hi": 247,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c85",
+  "path": "wiki/mcp/roost/README.md",
+  "symbol": "Roost overview / Gating",
+  "lo": 7,
+  "hi": 9,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c86",
+  "path": "wiki/mcp/roost/carriers.md",
+  "symbol": "carriers table",
+  "lo": 3,
+  "hi": 11,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c87",
+  "path": "wiki/mcp/roost/carriers.md",
+  "symbol": "Delivery model (FEAT-828)",
+  "lo": 21,
+  "hi": 29,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c88",
+  "path": "wiki/mcp/roost/carriers.md",
+  "symbol": "Network bus configuration",
+  "lo": 33,
+  "hi": 36,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c89",
+  "path": "wiki/mcp/roost/carriers.md",
+  "symbol": "Matrix crew wiring (FEAT-827) \u2014 the endpoint construction recipe",
+  "lo": 47,
+  "hi": 76,
+  "finding": "F013",
+  "status": "verified"
+ },
+ {
+  "id": "c90",
+  "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+  "symbol": "BotMetadata",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "stale",
+  "evidence": "BotMetadata defined at [69]"
+ },
+ {
+  "id": "c91",
+  "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+  "symbol": "AgentRegistry.find_capability",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "stale",
+  "evidence": "find_capability defined at [1676]"
+ },
+ {
+  "id": "c92",
+  "path": "sdd/tasks/completed/TASK-5247-matrix-crew-roost-wake-adapter.md",
+  "symbol": "TASK-5247",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "verified"
+ },
+ {
+  "id": "c93",
+  "path": "sdd/tasks/index/local-inter-agent.json",
+  "symbol": "FEAT-747 per-spec index",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "verified"
+ },
+ {
+  "id": "c94",
+  "path": "agents/ontology_agent.py",
+  "symbol": "CompanyOntologyAgent._discover_strategies",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "stale",
+  "evidence": "_discover_strategies defined at [374]"
+ },
+ {
+  "id": "c95",
+  "path": "packages/ai-parrot/tests/registry/test_remote_kind.py",
+  "symbol": "test_remote_entry_advertises_its_roost_capabilities",
+  "lo": 0,
+  "hi": 0,
+  "finding": "F014",
+  "status": "stale",
+  "evidence": "test_remote_entry_advertises_its_roost_capabilities defined at [91]"
+ },
+ {
+  "id": "c96",
+  "path": "sdd/specs/local-inter-agent.spec.md",
+  "symbol": "FEAT-747 Non-Goal (delegate vocabulary)",
+  "lo": 56,
+  "hi": 56,
+  "finding": "F014",
+  "status": "verified"
+ }
+]

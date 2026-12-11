@@ -48,11 +48,15 @@ class GlossaryMixin:
         """Resolve the base agents directory, in the same order as skills.
 
         Returns:
-            ``self._agents_dir`` when set, else ``parrot.conf.AGENTS_DIR``, else None.
+            ``self._agents_dir`` when set, else ``self.agents_dir`` from
+            ``AbstractBot``, else ``parrot.conf.AGENTS_DIR``, else None.
         """
         agents_dir = getattr(self, "_agents_dir", None)
         if agents_dir is not None:
             return Path(agents_dir)
+        bot_agents_dir = getattr(self, "agents_dir", None)
+        if bot_agents_dir is not None:
+            return Path(bot_agents_dir)
         try:
             from parrot.conf import AGENTS_DIR  # noqa: PLC0415
         except ImportError:
@@ -324,26 +328,6 @@ class GlossaryMixin:
             close = getattr(iterator, "aclose", None)
             if close is not None:
                 await close()
-
-    async def invoke(self, question: str, *args: Any, **kwargs: Any) -> Any:
-        """Run the base ``invoke`` with the glossary block bound.
-
-        Args:
-            question: The user's question.
-            *args: Positional arguments of the base method.
-            **kwargs: Keyword arguments of the base method.
-
-        Returns:
-            The base method's response.
-        """
-        tenant_token = self._bind_glossary_tenant(kwargs.get("tenant"), kwargs.get("ctx"))
-        token = None
-        try:
-            token = await self._enter_glossary(question, kwargs.get("ctx"), kwargs.get("tenant"))
-            return await super().invoke(question, *args, **kwargs)  # type: ignore[misc]
-        finally:
-            self._exit_glossary(token)
-            self._unbind_glossary_tenant(tenant_token)
 
     async def create_system_prompt(self, *args: Any, **kwargs: Any) -> Union[str, List]:
         """Append the bound glossary block to the rendered system prompt.

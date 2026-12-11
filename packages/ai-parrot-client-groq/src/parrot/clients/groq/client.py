@@ -16,6 +16,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 from ...tools.manager import ToolFormat
 
@@ -265,7 +266,7 @@ class GroqClient(OpenAIBaseClient):
 
     def _prepare_groq_tools(self) -> List[dict]:
         groq_tools = []
-        for tool in self.tool_manager.all_tools():
+        for tool in self._visible_tools():
             tool_name = tool.name if hasattr(tool, "name") else tool.__class__.__name__
             self.logger.debug("Preparing Groq tool: %s", tool_name)
 
@@ -332,6 +333,7 @@ class GroqClient(OpenAIBaseClient):
         # Fallback
         return {"response_format": {"type": "json_object"}}
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -378,9 +380,6 @@ class GroqClient(OpenAIBaseClient):
             messages.insert(0, {"role": "system", "content": system_prompt})
 
         # Prepare tools
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
         if _use_tools:
             tools = self._prepare_groq_tools()
         else:
@@ -756,6 +755,7 @@ class GroqClient(OpenAIBaseClient):
         )
         return ai_message
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -835,9 +835,6 @@ class GroqClient(OpenAIBaseClient):
 
         # Inline tools are registered first; register_tool() does not set
         # enable_tools, so passing them implies use when use_tools is None.
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
         _use_tools = use_tools if use_tools is not None else (self.enable_tools or bool(tools))
         groq_tools = self._prepare_groq_tools() if _use_tools else []
         offer_tools = bool(groq_tools)
@@ -1145,8 +1142,12 @@ class GroqClient(OpenAIBaseClient):
             results.append(tc)
         return results
 
-    async def resume(self, session_id: str, user_input: str, state: dict) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: dict, tools: list | None = None) -> AIMessage:
         """Resume a suspended model execution after HandoffTool pause.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID.
@@ -1572,6 +1573,7 @@ Format your response clearly with these sections.
 
         return ai_message
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,

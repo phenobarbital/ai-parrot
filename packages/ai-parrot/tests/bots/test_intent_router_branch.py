@@ -11,6 +11,7 @@ Tests that _run_graph_pageindex correctly branches on ContextEnvelope states:
 - state="disabled" / "not_configured" → fall through to PageIndex
 - Non-ContextEnvelope result → str(result) fallback
 """
+
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
@@ -23,7 +24,6 @@ from parrot.knowledge.ontology.schema import (
     EnrichedContext,
     ResolvedIntent,
 )
-
 
 # ---------------------------------------------------------------------------
 # Infrastructure
@@ -402,6 +402,45 @@ class TestFormatHelpers:
         result = IntentRouterMixin._format_non_ok_envelope(envelope)
         assert "pto" in result
         assert "PTO Policy" in result
+
+    def test_format_non_ok_ambiguous_enriched(self) -> None:
+        """Optional clarification keys add the reason, the examples and every candidate."""
+        candidates = [
+            {"name": f"op_{index}", "description": f"does {index}", "example": f"run {index}"} for index in range(7)
+        ]
+        envelope = ContextEnvelope(
+            state="ambiguous",
+            clarification={
+                "mention": "list things",
+                "candidates": candidates + [{"name": "bare"}],
+                "operation": "op_1",
+                "operation_description": "does 1",
+                "example": "run 1 for March",
+                "missing": ["period", "kind"],
+                "unsupported": ["owner"],
+                "hints": {"period": "a month"},
+                "note": "Which month?",
+            },
+        )
+        result = IntentRouterMixin._format_non_ok_envelope(envelope)
+        assert result == (
+            "Ambiguous reference 'list things'. No operation ran. Closest operation: op_1 (does 1). "
+            "It still needs: period (a month); kind. It does not accept: owner. "
+            'Example question for it: "run 1 for March" Selector note: Which month? '
+            "Available options: "
+            + "; ".join(f'op_{index} (does {index}; example: "run {index}")' for index in range(7))
+            + "; bare."
+        )
+
+    def test_format_non_ok_ambiguous_note_only(self) -> None:
+        """A note alone switches to the enriched rendering; bare candidates stay bare."""
+        envelope = ContextEnvelope(
+            state="ambiguous",
+            clarification={"mention": "x", "candidates": [{"name": "a"}], "note": "Say more."},
+        )
+        assert IntentRouterMixin._format_non_ok_envelope(envelope) == (
+            "Ambiguous reference 'x'. No operation ran. Selector note: Say more. Available options: a."
+        )
 
     def test_format_non_ok_denied(self) -> None:
         """_format_non_ok_envelope for denied state."""
