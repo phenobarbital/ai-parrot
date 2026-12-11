@@ -20,6 +20,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_collectors import (
     _extract_task_id,
     _git_common_dir,
     _resolve_wiki_plane_root,
+    _extract_json_object,
     _run_subprocess,
     SubprocessResult,
 )
@@ -845,6 +846,64 @@ async def test_blast_in_a_worktree_uses_the_main_checkout_plane(tmp_path):
     assert cmd[cmd.index("--path") + 1] == str(main)
     assert str(worktree) not in cmd
     assert cwd == main
+
+
+_BLAST_BANNER = (
+    "\x1b[32m[DEBUG] 2026-12-12 00:00:41,113 root(conf.py:19) :: ::: STARTING APP: Navigator ::: \x1b[0m\n"
+    "USE SSL::  False\n"
+    "\x1b[33;20m[WARNING] 2026-12-12 00:00:41,337 parrot.knowledge.wiki.federation(federation.py:526) :: "
+    "Namespace experience could not be opened\x1b[0m\n"
+)
+
+
+@pytest.mark.asyncio
+async def test_blast_reads_json_after_a_stdout_banner(tmp_path):
+    """issue:ef570a9cba6e: log lines before the JSON must not turn the metric unknown."""
+    run_mock = AsyncMock(return_value=SubprocessResult(0, _BLAST_BANNER + _BLAST_JSON + "\n", ""))
+
+    evidence = await _run_blast(tmp_path, tmp_path, run_mock)
+
+    assert evidence.state == "ok"
+    assert evidence.value == 1
+
+
+@pytest.mark.asyncio
+async def test_blast_reads_indented_json_after_a_stdout_banner(tmp_path):
+    """The CLI may pretty-print: a multi-line document after the banner still parses."""
+    pretty = json.dumps(json.loads(_BLAST_JSON), indent=2)
+    run_mock = AsyncMock(return_value=SubprocessResult(0, _BLAST_BANNER + pretty + "\n", ""))
+
+    evidence = await _run_blast(tmp_path, tmp_path, run_mock)
+
+    assert evidence.state == "ok"
+    assert evidence.value == 1
+
+
+@pytest.mark.asyncio
+async def test_blast_banner_without_json_is_still_unknown(tmp_path):
+    """Fail closed: a banner with no JSON document stays `invalid JSON`."""
+    run_mock = AsyncMock(return_value=SubprocessResult(0, _BLAST_BANNER, ""))
+
+    evidence = await _run_blast(tmp_path, tmp_path, run_mock)
+
+    assert evidence.state == "unknown"
+    assert "invalid JSON" in evidence.reason
+
+
+def test_extract_json_object_ignores_the_banner_in_the_returned_text():
+    """The returned source text is the JSON alone, so its hash is banner-independent."""
+    value, text = _extract_json_object(_BLAST_BANNER + _BLAST_JSON + "\n")
+
+    assert text == _BLAST_JSON
+    assert value == json.loads(_BLAST_JSON)
+    assert _extract_json_object(_BLAST_JSON) == (value, _BLAST_JSON)
+
+
+def test_extract_json_object_skips_a_brace_line_that_is_not_json():
+    """A log line that merely starts with `{` does not hide the real document."""
+    value, _ = _extract_json_object("{not json at all\n" + _BLAST_JSON)
+
+    assert value == json.loads(_BLAST_JSON)
 
 
 @pytest.mark.asyncio
