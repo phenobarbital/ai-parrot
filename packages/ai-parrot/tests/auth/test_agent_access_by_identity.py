@@ -76,9 +76,7 @@ def test_policy_denies_without_identity_or_evaluator(ctx: PermissionContext) -> 
     assert agent_access_allowed(None, "hr", ctx, has_policy=True) is False
 
 
-def test_policy_denies_when_evaluator_raises(
-    ctx: PermissionContext, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_policy_denies_when_evaluator_raises(ctx: PermissionContext, caplog: pytest.LogCaptureFixture) -> None:
     """An evaluation error denies and logs only its class, not sensitive details (AC 5)."""
     evaluator = FakeEvaluator(error=RuntimeError("secret-policy-name: confidential contents"))
     with caplog.at_level(logging.WARNING, logger="parrot.auth.agent_guard"):
@@ -231,9 +229,7 @@ def test_explicit_deny_overrides_allow(tmp_path: Path) -> None:
     assert agent_access_allowed(evaluator, "workday-agent", bob, has_policy=False) is True
 
 
-def test_policy_inspection_error_fails_closed(
-    ctx: PermissionContext, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_policy_inspection_error_fails_closed(ctx: PermissionContext, caplog: pytest.LogCaptureFixture) -> None:
     """A broken policy index denies and logs only the exception class (AC 4)."""
 
     class _BrokenIndex:
