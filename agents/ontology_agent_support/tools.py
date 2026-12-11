@@ -7,10 +7,20 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, ClassVar
 
+from parrot.knowledge.ontology.guarded_tools import (
+    GuardFactory,
+    SourceUnavailable,
+    ToolBuildRequest,
+    ToolkitFactory,
+)
+from parrot.knowledge.ontology.policy import GraphPolicy
+from parrot.knowledge.ontology.principal import Principal
+from parrot.knowledge.ontology.schema import ToolGrant
 from parrot.tools.abstract import AbstractTool
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.manager import ToolManager
@@ -426,8 +436,76 @@ async def build_ontology_tools(
     return bundle
 
 
+def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> dict[str, ToolkitFactory]:
+    """Request-owned toolkit factories for the company ontology's ToolGrants."""
+
+    async def _datasets(request: ToolBuildRequest) -> DatasetManager:
+        datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+        await configure_finance_datasets(datasets, config, assets_dir)
+        return datasets
+
+    async def _workforce(request: ToolBuildRequest) -> DemoWorkforceToolkit:
+        return DemoWorkforceToolkit(await _read_json_asset(assets_dir, "workforce.fixture.json"))
+
+    async def _jira(request: ToolBuildRequest) -> Any:
+        if config.mode != "connected":
+            raise SourceUnavailable("Jira is not connected in demo mode.")
+        from parrot_tools.jiratoolkit import JiraToolkit
+
+        local_manager = ToolManager(include_search_tool=False)
+        request.local_managers.append(local_manager)
+        jira = JiraToolkit(verify_credentials=False)
+        jira.set_tool_manager(local_manager)
+        return jira
+
+    return {"DatasetManager": _datasets, "DemoWorkforceToolkit": _workforce, "JiraToolkit": _jira}
+
+
+def company_guard_factories() -> dict[str, GuardFactory]:
+    """Named guards the company ontology references: ``readonly_sql`` and ``jql_projects``."""
+
+    def _readonly_sql(
+        grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
+    ) -> Callable[[dict[str, Any]], None]:
+        def _check(kwargs: dict[str, Any]) -> None:
+            sql = kwargs.get("sql")
+            if sql is None:
+                return
+            if not isinstance(sql, str):
+                raise ValueError("sql must be a string.")
+            _validate_readonly_sql(sql)
+
+        return _check
+
+    def _jql_projects(
+        grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
+    ) -> Callable[[dict[str, Any]], None]:
+        allowed = frozenset(p.upper() for policy in policies for p in policy.scope.get("projects", []))
+        allowed_label = ", ".join(sorted(allowed))
+
+        def _check(kwargs: dict[str, Any]) -> None:
+            jql = kwargs.get("jql")
+            if not isinstance(jql, str) or not jql.strip():
+                raise ValueError("jql must be a non-empty string.")
+            if _JQL_NEGATED_PROJECT.search(jql):
+                raise PermissionError(
+                    f"Access denied: negated Jira project filters are not allowed (allowed projects: {allowed_label})."
+                )
+            referenced = _extract_jql_projects(jql)
+            if not referenced or not referenced <= allowed:
+                raise PermissionError(
+                    f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
+                )
+
+        return _check
+
+    return {"readonly_sql": _readonly_sql, "jql_projects": _jql_projects}
+
+
 __all__ = [
     "OntologyToolBundle",
     "PolicyGuardedTool",
     "build_ontology_tools",
+    "company_guard_factories",
+    "company_toolkit_factories",
 ]
