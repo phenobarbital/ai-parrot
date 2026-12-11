@@ -109,8 +109,8 @@ class AnthropicClient(AbstractClient):
     provider_keys: tuple[str, ...] = ("claude", "anthropic", "bedrock", "anthropic-aws")
     models: type[Enum] = ClaudeModel
     use_session: bool = False
-    _default_model: str = "claude-sonnet-4-5"
-    _fallback_model: str = "claude-sonnet-4-5"
+    _default_model: str = ClaudeModel.SONNET_5_5.value
+    _fallback_model: str = ClaudeModel.SONNET_5_5.value
     _lightweight_model: str = "claude-haiku-4-5-20251001"
     # FEAT-181: Anthropic caches system prefixes ≥ 1024 tokens.
     _min_cache_tokens: int = 1024
@@ -1261,7 +1261,6 @@ class AnthropicClient(AbstractClient):
         _lc_has_chunk_subs = self.events.has_subscribers(ClientStreamChunkEvent)
         _lc_chunk_idx = 0
 
-
         # Ensure max_tokens is never None (SDK multiplies it for timeout calc)
         current_max_tokens = self._resolve_max_tokens(max_tokens)
         retry_count = 0
@@ -1671,7 +1670,7 @@ class AnthropicClient(AbstractClient):
                 Optional reference images.
             model (Union[ClaudeModel, str, None]): The Claude model to use. Resolution
                 order: explicit ``model`` → the client's configured model →
-                ``ClaudeModel.SONNET_5``.
+                ``self.default_model``.
             max_tokens (int): Maximum tokens for the response.
             temperature (float): Sampling temperature.
             structured_output (Union[type, StructuredOutputConfig]):
@@ -1698,9 +1697,9 @@ class AnthropicClient(AbstractClient):
         # usable here because the current turn is an image payload assembled
         # below rather than a plain _prepare_messages() text turn — so only the
         # history half is formatted here, and the image turn is appended after.
-        # FEAT-574: explicit model → client's configured model → SONNET_5. A method
+        # FEAT-574: explicit model → client's configured model → client default. A method
         # default must never mask the caller's or the client's selection.
-        model = model or self.model or ClaudeModel.SONNET_5
+        model = model or self.model or self.default_model
         messages = self._format_history(() if no_memory else (history or ()))
 
         output_config = self._get_structured_config(structured_output)
@@ -1921,7 +1920,7 @@ class AnthropicClient(AbstractClient):
         text: str,
         max_length: int = 500,
         min_length: int = 100,
-        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_4,
+        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_5_5,
         temperature: Optional[float] = None,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1991,7 +1990,7 @@ class AnthropicClient(AbstractClient):
         text: str,
         target_lang: str,
         source_lang: Optional[str] = None,
-        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_4,
+        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_5_5,
         temperature: Optional[float] = 0.2,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -2005,7 +2004,7 @@ class AnthropicClient(AbstractClient):
             target_lang (str): The target language name or ISO code (e.g., 'Spanish', 'es', 'French', 'fr').
             source_lang (Optional[str]): The source language name or ISO code.
                 If None, Claude will attempt to detect it.
-            model (Union[ClaudeModel, str]): The model to use. Defaults to SONNET_4.
+            model (Union[ClaudeModel, str]): The model to use. Defaults to SONNET_5_5.
             temperature (float): Sampling temperature for response generation.
             user_id (Optional[str]): Optional user identifier for tracking.
             session_id (Optional[str]): Optional session identifier for tracking.
@@ -2073,7 +2072,7 @@ Requirements:
         self,
         text: str,
         num_points: int = 5,
-        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_4,
+        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_5_5,
         temperature: Optional[float] = 0.3,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -2133,7 +2132,7 @@ Requirements:
     async def analyze_sentiment(
         self,
         text: str,
-        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_4,
+        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_5_5,
         temperature: Optional[float] = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -2242,7 +2241,7 @@ Provide your final answer with:
         review_text: str,
         product_id: str,
         product_name: str,
-        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_4,
+        model: Union[ClaudeModel, str] = ClaudeModel.SONNET_5_5,
         temperature: Optional[float] = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,

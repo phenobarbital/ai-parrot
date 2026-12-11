@@ -28,7 +28,7 @@ def _fake_sdk(captured: list[dict[str, Any]], *, raise_after: bool) -> MagicMock
     choice.finish_reason = "stop"
     response.choices = [choice]
     response.id = "chatcmpl-1"
-    response.model = "gpt-5-mini"
+    response.model = "gpt-5.4-mini"
     response.usage = MagicMock(prompt_tokens=3, completion_tokens=1, total_tokens=4)
 
     async def _record(**kwargs: Any) -> Any:
@@ -56,7 +56,7 @@ async def _client(sdk: MagicMock) -> OpenAIClient:
 
 def test_adapt_renames_and_drops_temperature_for_gpt5() -> None:
     client = OpenAIClient(api_key="fake-key")
-    out = client._adapt_completion_params("gpt-5-mini", {"max_tokens": 512, "temperature": 0.0, "tools": []})
+    out = client._adapt_completion_params("gpt-5.4-mini", {"max_tokens": 512, "temperature": 0.0, "tools": []})
     assert out == {"max_completion_tokens": 512, "tools": []}
 
 
@@ -83,13 +83,13 @@ def test_adapt_prefix_match_is_not_substring() -> None:
 def test_adapt_is_inert_on_base_client() -> None:
     client = OpenAIBaseClient(api_key="x", base_url="http://localhost:1/v1")
     kwargs = {"max_tokens": 512, "temperature": 0.0}
-    assert client._adapt_completion_params("gpt-5-mini", kwargs) == kwargs
+    assert client._adapt_completion_params("gpt-5.4-mini", kwargs) == kwargs
 
 
 def test_adapt_does_not_mutate_input() -> None:
     client = OpenAIClient(api_key="fake-key")
     kwargs = {"max_tokens": 512, "temperature": 0.0}
-    client._adapt_completion_params("gpt-5-mini", kwargs)
+    client._adapt_completion_params("gpt-5.4-mini", kwargs)
     assert kwargs == {"max_tokens": 512, "temperature": 0.0}
 
 
@@ -116,7 +116,7 @@ async def test_ask_default_model_payload() -> None:
         await client.ask(prompt="Say OK.", max_tokens=128, temperature=0.4)
     assert captured, "SDK was never called"
     wire = captured[0]
-    assert wire["model"] == "gpt-5-mini"
+    assert wire["model"] == "gpt-5.4-mini"
     assert "max_tokens" not in wire
     assert wire["max_completion_tokens"] == 128
     assert "temperature" not in wire
@@ -127,7 +127,7 @@ async def test_invoke_gpt5_drops_temperature() -> None:
     captured: list[dict[str, Any]] = []
     client = await _client(_fake_sdk(captured, raise_after=True))
     with pytest.raises(Exception):
-        await client.invoke("Say OK.", model="gpt-5-mini", max_tokens=64)
+        await client.invoke("Say OK.", model="gpt-5.4-mini", max_tokens=64)
     assert captured, "SDK was never called"
     wire = captured[0]
     assert "temperature" not in wire
@@ -147,7 +147,7 @@ async def test_ask_to_image_routes_through_funnel() -> None:
         await client.ask_to_image(prompt="What is this?", image=buf.getvalue(), max_tokens=32, temperature=0.5)
     assert captured, "SDK was never called"
     wire = captured[0]
-    assert wire["model"] == "gpt-5-mini"
+    assert wire["model"] == "gpt-5.4-mini"
     assert "max_tokens" not in wire
     assert wire["max_completion_tokens"] == 32
     assert "temperature" not in wire

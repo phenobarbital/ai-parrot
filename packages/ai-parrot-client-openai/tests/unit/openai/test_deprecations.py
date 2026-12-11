@@ -37,9 +37,9 @@ class TestCatalog:
         """The enum values must exactly equal the upstream catalog snapshot."""
         assert {m.value for m in OpenAIModel} == upstream_current_models
 
-    def test_enum_has_36_members(self):
-        """Catalog snapshot has exactly 36 models."""
-        assert len(list(OpenAIModel)) == 36
+    def test_enum_has_30_members(self):
+        """Catalog snapshot has exactly 30 models."""
+        assert len(list(OpenAIModel)) == 30
 
 
 class TestDeprecationsDict:
@@ -53,13 +53,39 @@ class TestDeprecationsDict:
             if info.alias is not None:
                 assert isinstance(info.alias, str), f"DEPRECATIONS[{key!r}].alias is not a str"
 
-    def test_deprecations_has_55_entries(self):
-        """Registry must contain exactly 55 entries."""
-        assert len(DEPRECATIONS) == 55, f"Expected 55 DEPRECATIONS entries, got {len(DEPRECATIONS)}"
+    def test_deprecations_has_61_entries(self):
+        """Registry must contain exactly 61 entries."""
+        assert len(DEPRECATIONS) == 61, f"Expected 61 DEPRECATIONS entries, got {len(DEPRECATIONS)}"
 
 
 class TestHelpers:
     """Tests for is_deprecated, get_shutoff_date, resolve_alias."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gpt-5",
+            "gpt-5-2025-08-07",
+            "gpt-5-mini",
+            "gpt-5-mini-2025-08-07",
+            "gpt-5-nano",
+            "gpt-5-nano-2025-08-07",
+            "gpt-5-pro",
+            "gpt-5-pro-2025-10-06",
+            "o3",
+            "o3-2025-04-16",
+            "o3-pro",
+            "o3-pro-2025-06-10",
+        ],
+    )
+    def test_december_retirements(self, model: str) -> None:
+        """Retired aliases and dated IDs disappear from selection and retain migration advice."""
+        from parrot.clients.factory import LLMFactory
+
+        assert model not in LLMFactory.list_models("openai")["active"]
+        assert is_deprecated(model)
+        assert get_shutoff_date(model) == date(2026, 12, 11)
+        assert resolve_alias(model) == "gpt-5.4-mini"
 
     @pytest.mark.parametrize(
         "model",
@@ -79,9 +105,9 @@ class TestHelpers:
     @pytest.mark.parametrize(
         "model",
         [
-            "gpt-5-mini",
+            "gpt-5.4-mini",
             "gpt-4.1",
-            "o3",
+            "gpt-5.4-nano",
             "gpt-4o-mini",
             "gpt-5.5-pro",
             "gpt-5.6",
@@ -99,7 +125,7 @@ class TestHelpers:
         assert is_deprecated("gpt-4-turbo") is True
 
     def test_is_deprecated_passes_current_id(self):
-        assert is_deprecated("gpt-5-mini") is False
+        assert is_deprecated("gpt-5.4-mini") is False
 
     def test_is_deprecated_recognises_newly_deprecated_alias(self):
         """gpt-4.1-nano is now deprecated and must not be current."""
@@ -107,13 +133,13 @@ class TestHelpers:
         assert is_deprecated("gpt-4.1-nano") is True
 
     def test_is_deprecated_accepts_enum_member(self):
-        assert is_deprecated(OpenAIModel.GPT5_MINI) is False
+        assert is_deprecated(OpenAIModel.GPT5_4_MINI) is False
 
     def test_get_shutoff_date_returns_iso_date(self):
         assert get_shutoff_date("gpt-3.5-turbo-0125") == date(2026, 10, 23)
 
     def test_get_shutoff_date_returns_none_for_current(self):
-        assert get_shutoff_date("gpt-5-mini") is None
+        assert get_shutoff_date("gpt-5.4-mini") is None
 
     def test_get_shutoff_date_alias_path(self):
         """get_shutoff_date should work for alias strings too."""
@@ -122,15 +148,15 @@ class TestHelpers:
         assert get_shutoff_date("gpt-image-1.5") == date(2026, 12, 1)
 
     def test_resolve_alias_returns_migration_target(self):
-        """resolve_alias uses interpretation (b): deprecated → gpt-5-mini."""
-        assert resolve_alias("gpt-4-turbo") == "gpt-5-mini"
+        """resolve_alias uses interpretation (b): deprecated → gpt-5.4-mini."""
+        assert resolve_alias("gpt-4-turbo") == "gpt-5.4-mini"
 
     def test_resolve_alias_pass_through_for_current(self):
-        assert resolve_alias("gpt-5-mini") == "gpt-5-mini"
+        assert resolve_alias("gpt-5.4-mini") == "gpt-5.4-mini"
         assert resolve_alias("gpt-4.1") == "gpt-4.1"
 
     def test_resolve_alias_accepts_enum_member(self):
-        assert resolve_alias(OpenAIModel.GPT5_MINI) == "gpt-5-mini"
+        assert resolve_alias(OpenAIModel.GPT5_4_MINI) == "gpt-5.4-mini"
 
 
 class TestNormalizeModel:
@@ -162,19 +188,40 @@ class TestNormalizeModel:
         client = gpt_mod.OpenAIClient(api_key="dummy")
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            client._normalize_model("gpt-5-mini")
+            client._normalize_model("gpt-5.4-mini")
             assert len(w) == 0
 
 
 class TestDefaults:
     """Tests for migrated default values."""
 
-    def test_openaiclient_default_is_gpt5_mini(self):
-        """OpenAIClient class-level defaults must be gpt-5-mini."""
+    def test_openaiclient_default_is_gpt5_4_mini(self):
+        """OpenAIClient class-level defaults must be gpt-5.4-mini."""
         from parrot.clients.openai import OpenAIClient
 
-        assert OpenAIClient.model == "gpt-5-mini"
-        assert OpenAIClient._default_model == "gpt-5-mini"
+        assert OpenAIClient.model == "gpt-5.4-mini"
+        assert OpenAIClient._default_model == "gpt-5.4-mini"
+
+    def test_all_implicit_models_are_current(self) -> None:
+        """Fallbacks, structured output and vision helpers cannot select retired IDs."""
+        from parrot.clients.openai.client import DEFAULT_STRUCTURED_OUTPUT_MODEL, OpenAIClient
+
+        current = {model.value for model in OpenAIModel}
+        for model in (
+            OpenAIClient._default_model,
+            OpenAIClient._fallback_model,
+            OpenAIClient._lightweight_model,
+            DEFAULT_STRUCTURED_OUTPUT_MODEL,
+        ):
+            assert model in current
+            assert not is_deprecated(model)
+        for name, method in inspect.getmembers(OpenAIClient, inspect.isfunction):
+            parameter = inspect.signature(method).parameters.get("model")
+            if parameter is None or parameter.default in (None, inspect.Parameter.empty):
+                continue
+            default = parameter.default
+            model = default.value if isinstance(default, OpenAIModel) else default
+            assert model in current, (name, model)
 
     def test_chat_handler_no_gpt4_turbo_literal(self):
         """The chat handler module source must not contain 'gpt-4-turbo' literals."""
@@ -218,7 +265,7 @@ class TestPartitionedListing:
         out = inst._get_supported_models("openai")
         assert isinstance(out, dict), f"Expected dict, got {type(out)}"
         assert set(out.keys()) == {"active", "deprecated"}
-        assert "gpt-5-mini" in out["active"]
+        assert "gpt-5.4-mini" in out["active"]
         assert "gpt-3.5-turbo-0125" in out["deprecated"]
 
     def test_llm_handler_azure_partition(self):

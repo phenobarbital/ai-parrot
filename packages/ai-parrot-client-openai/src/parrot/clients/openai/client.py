@@ -62,17 +62,13 @@ STRUCTURED_OUTPUT_COMPATIBLE_MODELS = {
     OpenAIModel.GPT5_2.value,
     OpenAIModel.GPT5_2_PRO.value,
     OpenAIModel.GPT5_1.value,
-    OpenAIModel.GPT5.value,
-    OpenAIModel.GPT5_PRO.value,
-    OpenAIModel.GPT5_MINI.value,
-    OpenAIModel.GPT5_NANO.value,
     OpenAIModel.CHAT_LATEST.value,
     OpenAIModel.GPT4_1.value,
     OpenAIModel.GPT4_1_MINI.value,
     OpenAIModel.GPT4O_MINI.value,
 }
 
-DEFAULT_STRUCTURED_OUTPUT_MODEL = OpenAIModel.GPT5_MINI.value
+DEFAULT_STRUCTURED_OUTPUT_MODEL = OpenAIModel.GPT5_4_MINI.value
 
 
 class OpenAIClient(OpenAIBaseClient):
@@ -81,7 +77,7 @@ class OpenAIClient(OpenAIBaseClient):
     client_type: str = "openai"
     # tool_format = ToolFormat.OPENAI is inherited from OpenAIBaseClient
     # (FEAT-438) — no need to redeclare it here.
-    model: str = OpenAIModel.GPT5_MINI.value
+    model: str = OpenAIModel.GPT5_4_MINI.value
     client_name: str = "openai"
     # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
     credential_env = ('OPENAI_API_KEY',)
@@ -91,8 +87,8 @@ class OpenAIClient(OpenAIBaseClient):
     models: type[Enum] = OpenAIModel
     deprecated_models: dict = DEPRECATIONS
 
-    _default_model: str = "gpt-5-mini"
-    _fallback_model: str = "gpt-5-nano"
+    _default_model: str = OpenAIModel.GPT5_4_MINI.value
+    _fallback_model: str = OpenAIModel.GPT5_4_NANO.value
     _lightweight_model: str = "gpt-4.1"
     # FEAT-181: OpenAI caches prefixes ≥1024 tokens automatically
     _min_cache_tokens: int = 1024
@@ -708,7 +704,7 @@ class OpenAIClient(OpenAIBaseClient):
 
         Args:
             prompt (str): The prompt to send to the model.
-            model (Union[str, OpenAIModel], optional): The model to use. Defaults to GPT5_MINI.
+            model (Union[str, OpenAIModel], optional): The model to use. Defaults to GPT5_4_MINI.
             max_tokens (Optional[int], optional): Maximum tokens for the response. Defaults to None.
             temperature (Optional[float], optional): Sampling temperature. Defaults to None.
             files (Optional[List[Union[str, Path]]], optional): Files to upload. Defaults to None.
@@ -1468,7 +1464,7 @@ class OpenAIClient(OpenAIBaseClient):
         prompt: str,
         image: Union[Path, bytes, Image.Image],
         reference_images: Optional[List[Union[Path, bytes, Image.Image]]] = None,
-        model: str = OpenAIModel.GPT5_MINI.value,
+        model: str = OpenAIModel.GPT5_4_MINI.value,
         max_tokens: int = None,
         temperature: float = None,
         structured_output: Optional[type] = None,
@@ -1588,7 +1584,7 @@ class OpenAIClient(OpenAIBaseClient):
         text: str,
         max_length: int = 500,
         min_length: int = 100,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: Optional[float] = None,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1638,7 +1634,7 @@ class OpenAIClient(OpenAIBaseClient):
         text: str,
         target_lang: str,
         source_lang: Optional[str] = None,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.2,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1696,7 +1692,7 @@ class OpenAIClient(OpenAIBaseClient):
         self,
         text: str,
         num_points: int = 5,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.3,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1740,7 +1736,7 @@ class OpenAIClient(OpenAIBaseClient):
     async def analyze_sentiment(
         self,
         text: str,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1788,7 +1784,7 @@ class OpenAIClient(OpenAIBaseClient):
         review_text: str,
         product_id: str,
         product_name: str,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
