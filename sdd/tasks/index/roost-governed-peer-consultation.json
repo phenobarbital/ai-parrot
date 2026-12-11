@@ -149,7 +149,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -161,8 +161,9 @@
       "parallelism_notes": "TASK-6345: calls find_capability(viewer=, enforce_agent_policy=); TASK-6347: calls RoostEndpoint.query(capability=); TASK-6348: imports current_roost_hops from roost/hosting.py",
       "assigned_to": null,
       "started_at": "2026-12-11T16:04:44+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6350-peer-toolkit.md"
+      "completed_at": "2026-12-11T16:26:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6350-peer-toolkit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6351",
