@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1010
 **Date**: 2026-12-11
 **Author**: Jesus Lara (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: 2.4.0
 
 ---
