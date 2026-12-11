@@ -236,7 +236,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -249,8 +249,9 @@
       "parallelism_notes": "imports OntologyToolBuilder/ToolkitFactory/GuardFactory from TASK-6323, OntologyTurnToolsMixin from TASK-6324, GraphSeedLoader from TASK-6326; overrides _invoke_router_llm from TASK-6327",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6328-ontology-agent-configure-and-routing.md"
+      "completed_at": "2026-12-11T00:43:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6328-ontology-agent-configure-and-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6329",
