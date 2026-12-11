@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from parrot.clients.base import AbstractClient
+from parrot.clients.factory import LLMFactory
 from parrot.clients.tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.tools.manager import ToolDefinition, ToolManager
@@ -223,3 +224,21 @@ def test_constructor_rejects_non_config_guard() -> None:
     """tool_loop_guard accepts only a ToolLoopGuardConfig (or None)."""
     with pytest.raises(TypeError):
         _FakeClient(tool_loop_guard={"enabled": False})
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["openai:gpt-5.4", "anthropic:claude-sonnet-5-5", "google:gemini-3.8-flash"],
+)
+def test_llm_factory_forwards_tool_loop_guard(spec: str) -> None:
+    """The benchmark's --client-guard path: LLMFactory.create(..., tool_loop_guard=...) reaches AbstractClient."""
+    provider = spec.split(":", 1)[0]
+    pytest.importorskip(f"parrot.clients.{provider}")
+    if provider not in LLMFactory.list_providers():
+        pytest.skip(f"provider {provider!r} entry point is not installed")
+
+    disabled = LLMFactory.create(spec, api_key="test-key", tool_loop_guard=ToolLoopGuardConfig(enabled=False))
+    assert disabled._tool_loop_guard_config.enabled is False
+
+    default_client = LLMFactory.create(spec, api_key="test-key")
+    assert default_client._tool_loop_guard_config.enabled is True
