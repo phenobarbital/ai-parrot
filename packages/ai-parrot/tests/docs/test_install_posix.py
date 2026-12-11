@@ -65,10 +65,10 @@ def test_script_rejects_unsupported_python() -> None:
 
 @pytest.mark.parametrize(
     ("version", "supported"),
-    [("3.11.3", False), ("3.11.4", True), ("3.11.10", True), ("3.13.9", True), ("3.14.0", False)],
+    [("3.11.3", False), ("3.11.4", False), ("3.11.5", True), ("3.11.10", True), ("3.13.9", True), ("3.14.0", False)],
 )
 def test_script_python_guard_honours_the_patch_floor(tmp_path: Path, version: str, supported: bool) -> None:
-    """The guard enforces requires-python's >=3.11.4 floor at patch level, not just major.minor."""
+    """The guard enforces requires-python's >=3.11.5 floor at patch level, not just major.minor."""
     stub_python = tmp_path / "fake-python"
     stub_python.write_text(
         "#!/usr/bin/env bash\n" 'if [ "$1" = "-c" ]; then\n' f'  echo "{version}"\n' "fi\n",
@@ -91,7 +91,7 @@ def test_script_python_guard_honours_the_patch_floor(tmp_path: Path, version: st
         assert "unsupported Python" not in result.stderr
     else:
         assert result.returncode != 0
-        assert f"unsupported Python {version}; AI-Parrot needs >=3.11.4,<3.14" in result.stderr
+        assert f"unsupported Python {version}; AI-Parrot needs >=3.11.5,<3.14" in result.stderr
     assert not venv_dir.exists(), "--dry-run must not create the virtualenv"
 
 

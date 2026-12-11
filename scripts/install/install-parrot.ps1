@@ -406,9 +406,9 @@ if (-not $script:PythonSet -and -not (Get-Command $Python -ErrorAction SilentlyC
   $Python = 'py'; $PythonArgs = @('-3')
 }
 
-# Python guard (AC10) — refuse anything outside >=3.11.4,<3.14 (the floor
+# Python guard (AC10) — refuse anything outside >=3.11.5,<3.14 (the floor
 # matches requires-python) BEFORE any other step (including -DryRun), same as
-# the POSIX installer. The patch level matters: 3.11.0-3.11.3 are refused.
+# the POSIX installer. The patch level matters: 3.11.0-3.11.4 are refused.
 try {
   $pyver = (& $Python @PythonArgs -c 'import sys;print("%d.%d.%d"%sys.version_info[:3])' 2>$null).Trim()
 } catch {
@@ -418,10 +418,10 @@ try {
 $pySupported = $false
 $parsedPy = $null
 if ([version]::TryParse($pyver, [ref]$parsedPy)) {
-  $pySupported = ($parsedPy -ge [version]'3.11.4') -and ($parsedPy -lt [version]'3.14')
+  $pySupported = ($parsedPy -ge [version]'3.11.5') -and ($parsedPy -lt [version]'3.14')
 }
 if (-not $pySupported) {
-  Write-Error "unsupported Python $pyver; AI-Parrot needs >=3.11.4,<3.14"
+  Write-Error "unsupported Python $pyver; AI-Parrot needs >=3.11.5,<3.14"
   exit 1
 }
 

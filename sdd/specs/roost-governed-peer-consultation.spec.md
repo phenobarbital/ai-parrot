@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1009
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: review
+**Status**: approved
 **Target version**: next minor
 
 ---
