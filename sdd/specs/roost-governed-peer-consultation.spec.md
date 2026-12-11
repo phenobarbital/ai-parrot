@@ -195,6 +195,44 @@ class HRConsultingAgent(RoostPeerMixin, OntologyAgent):
 
 ## 3. Module Breakdown
 
+### Approved review repair (2026-12-11)
+
+The owner approved the corrected policy contract for `fixgroup:1e42f591e939` after review.
+This amendment supersedes the original successful-load-only policy record and file-policy bypass
+in M1, including contrary instructions in already-completed original tasks.
+
+- Agent-targeting policies loaded from files protect discovery and serving, including wildcard
+  resources, explicit denies and role/group allowlists. Public access requires a confirmed absence
+  of agent-targeting policy, not merely a failed subject match. Policy lookup errors deny.
+- Non-empty class, config and DB declarations restrict the agent before parsing and loading.
+  Missing evaluators, malformed declarations, partial conversion and load failures keep that source
+  unready. Each declaration source is tracked independently; only its own successful registration
+  clears its failure. No automatic replay of declarations is required by this repair.
+- Add `AgentRegistry.agent_policy_ready(name)` and private per-source readiness state, and check
+  them at both the discovery and serving boundaries. A permissive evaluator default or an unrelated
+  allow policy cannot override a pending/failed declaration. Existing HTTP behavior stays unchanged.
+- `make_bot_wake` forwards the resolved caller's user ID for valid `PermissionContext` values,
+  retains turn persistence defaults and always resets its ContextVars.
+- `clear_registry` clears declaration/readiness state without removing shared evaluator policies.
+  Log evaluation exception class names without policy text, and document nested guard/wake/factory
+  callbacks. Update the existing governed-peer-consultation wiki page to remove the repaired gaps.
+
+Repair edit sites are existing functions in `auth/agent_guard.py`, `registry/registry.py`,
+`roost/hosting.py` and the existing nested factory in `knowledge/ontology/peer_tools.py`.
+The only new public symbol is `AgentRegistry.agent_policy_ready`; private policy-discovery and
+source-readiness helpers are permitted inside the existing modules. No new dependency or module.
+Existing test files may be extended: `tests/auth/test_agent_access_by_identity.py`,
+`tests/registry/test_register_db_bot_policies.py`, `tests/roost/test_peer_policy_directory.py`,
+`tests/roost/test_peer_consultation_flow.py`, `tests/roost/test_hosting.py`.
+All paths above are under the existing `packages/ai-parrot/src/parrot/` or
+`packages/ai-parrot/` roots respectively. Source contracts are reverified against feature HEAD
+`41e0f0f56bd182c489dfb616fe7ca87647cca92b`, which already implements the original tasks.
+
+Repair ladder: R5, modify existing M1/M4/M6/M7 implementations, approximately 120 source LOC;
+reuse `PolicyIndex.all`, `ResourcePolicy.covers_resource`, `PolicyEvaluator.check_access`,
+the registry's existing registration paths and the existing Roost callbacks. The four follow-up
+tasks serialize shared files and preserve completed original-task evidence.
+
 #### Necessity Ladder
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
@@ -241,7 +279,10 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ) -> bool:
       """Whether `context` may consult agent `bot_name`. Never raises.
 
-      has_policy False -> True (an agent with no registered policy is visible by default).
+      has_policy False -> inspect the evaluator's resource policies before treating the agent as
+      public. File-defined exact and wildcard agent policies are evaluated with the caller identity.
+      No evaluator and no declared policy, or a confirmed absence of applicable policies, remains public.
+      Policy discovery failures deny; never infer public access from an unmatched evaluation result.
       has_policy True  -> False when evaluator or context is None, when navigator-auth cannot be
       imported, or when building the EvalContext (to_eval_context — verified: permission.py:240) or
       evaluator.check_access(ctx=..., resource_type=ResourceType.AGENT, resource_name=bot_name,
@@ -251,10 +292,20 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   # registry/registry.py  (modifies)
   class AgentRegistry:
       def has_agent_policy(self, name: str) -> bool:
-          """True when policy rules were loaded for agent `name` by
+          """True when non-empty policy rules were declared for agent `name` by
           _collect_and_register_policies (verified: registry.py:457) or register_db_bot_policies
-          (verified: registry.py:546). Both record the name after load_policies succeeds.
-          # shortcut: policies loaded into the PDP from files are not recorded, see §7."""
+          (verified: registry.py:546), including before setup or when parsing/loading fails.
+          File policies are additionally detected by agent_access_allowed; this record is not an
+          exhaustive list of policies loaded into the evaluator."""
+
+      def agent_policy_ready(self, name: str) -> bool:
+          """False while any declared policy source for `name` has not loaded successfully.
+
+          No declarations is ready. Track class/config and DB sources independently: success for
+          one source cannot clear a failure for another. Both find_capability's policy filter and
+          make_serve_guard check readiness before calling agent_access_allowed. A declared loading
+          failure denies even when the evaluator's default effect or another policy would allow.
+          """
 
       def find_capability(
           self,
@@ -267,7 +318,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           enforce_agent_policy: bool = False,
       ) -> List[CapabilityMatch]:
           """Unchanged when enforce_agent_policy is False. When True, drop every match whose agent
-          fails agent_access_allowed(self.evaluator, match.agent_name, viewer,
+          is not agent_policy_ready(match.agent_name), or fails
+          agent_access_allowed(self.evaluator, match.agent_name, viewer,
           has_policy=self.has_agent_policy(match.agent_name)); the filter runs before ranking and
           the limit, so a denied agent never consumes a result slot."""
   ```
@@ -343,7 +395,8 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallback:
       """WakeCallback (verified: endpoint.py:44) for a core bot. Serves only an addressed QUERY;
       anything else returns None. Sets current_roost_hops to msg.hops for the turn. Calls
-      agent.ask(prompt, permission_context=<resolved authority>) under asyncio.wait_for, with the
+      agent.ask(prompt, permission_context=<resolved authority>, user_id=<authority.session.user_id>)
+      for a valid PermissionContext, retaining existing persistence defaults, under asyncio.wait_for, with the
       message budget (envelope.budget_ms) when present, else `timeout`. Replies INFORM with
       content=response.to_text() (verified: models/responses.py:263) and
       tokens=response.usage.total_tokens (verified: models/basic.py:82), or a typed FAILURE
@@ -474,7 +527,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_policy_denies_without_identity_or_evaluator` | M1 | `has_policy=True` and `context=None`, or `evaluator=None`, denies |
 | `test_policy_denies_when_evaluator_raises` | M1 | `check_access` raising returns `False` |
 | `test_policy_follows_evaluator_result` | M1 | allowed / denied follow `result.allowed`; the action is `agent:chat` |
-| `test_has_agent_policy_recorded_on_registration` | M1 | both registration paths record the agent; a failed load does not |
+| `test_has_agent_policy_recorded_on_registration` | M1 | non-empty declarations are recorded before parsing/loading; failures stay restricted and not ready |
 | `test_find_capability_hides_denied_agent` | M1 | a denied agent is dropped before the limit is applied |
 | `test_find_capability_unchanged_without_flag` | M1 | `enforce_agent_policy=False` returns today's result |
 | `test_codec_roundtrips_permission_context` | M2 | user, tenant, roles, groups, programs and channel survive |
@@ -484,7 +537,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_query_grant_by_capability` | M3 | grant `hr.*` reaches an agent that advertises `hr.people` |
 | `test_query_capability_not_advertised_denied` | M3 | a capability the receiver does not advertise raises `GrantDenied` |
 | `test_build_endpoint_none_without_advert` | M4 | no roost advert returns `None` |
-| `test_wake_runs_as_caller` | M4 | `agent.ask` receives the caller's `PermissionContext` |
+| `test_wake_runs_as_caller` | M4 | `agent.ask` receives the caller's `PermissionContext` and its user ID |
 | `test_wake_typed_failures` | M4 | timeout and exception become `TIMEOUT` / `INTERNAL` |
 | `test_serve_guard_requires_identity` | M4 | a message with no authority is refused with `not available` |
 | `test_mixin_starts_and_stops_endpoint` | M4 | `configure` sets `roost_endpoint`; `shutdown` stops and clears it |
@@ -508,6 +561,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 tests:
 - packages/ai-parrot/tests/auth/test_agent_guard.py
 - packages/ai-parrot/tests/auth/test_agent_access_by_identity.py
+- packages/ai-parrot/tests/registry/test_register_db_bot_policies.py
 - packages/ai-parrot/tests/roost/test_endpoint.py
 - packages/ai-parrot/tests/roost/test_codec_bus.py
 - packages/ai-parrot/tests/roost/test_directory.py
@@ -561,6 +615,20 @@ markers: none
 - [ ] **AC 14** — No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites
       and §7 External Dependencies.
 - [ ] All tests in the Validation Contract pass.
+
+### Review repair acceptance criteria
+
+- [ ] **R1** — A file-policy-only agent is hidden and refused for a denied user, and available to
+      an authorized user; exact/wildcard resources and explicit denies are covered using the real PDP.
+- [ ] **R2** — An agent with no declared or applicable policy remains public; policy inspection
+      failures deny instead of treating an unknown policy state as public.
+- [ ] **R3** — Every non-empty declared source blocks discovery and direct serving until it loads,
+      including missing evaluators, conversion/load errors, a permissive evaluator default and
+      another source's successful load. A successful retry of that source restores readiness.
+- [ ] **R4** — Wake calls carry the caller's user ID and permission context; persistence defaults,
+      timeout/failure replies and ContextVar cleanup remain compatible.
+- [ ] **R5** — Registry clearing resets declaration/readiness records, evaluation failures log only
+      safe exception metadata, nested callbacks have docstrings, and documentation describes R1–R4.
 
 ---
 
@@ -768,7 +836,7 @@ None. `navigator-auth` and `jsonschema` are already declared (`packages/ai-parro
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M1 | `has_agent_policy` records only the two registry registration paths | a policy for `agent:<name>` loaded into the PDP from policy files is still evaluated, but an evaluator failure for that agent allows instead of denying | navigator-auth exposes a public "policies for resource" lookup, or an agent is protected only through policy files |
+| M1 | File-policy discovery uses the installed evaluator's `_index` and `ResourcePolicy.covers_resource` behind a narrow private helper | this private integration must fail closed if unavailable or incompatible; do not infer no policy from `matched_policy=None` | navigator-auth exposes a public resource-policy lookup |
 | M4 | one process-wide `InProcessCarrier` by default | same-host and network peers need `roost_carriers()` overridden by the application | a deployment runs agents in more than one process |
 
 ---
@@ -969,3 +1037,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft from `sdd/proposals/roost-governed-peer-consultation.proposal.md` |
+| 0.2 | 2026-12-11 | Owner approval via Codex | Enforce file policies, fail closed for unloaded declarations, preserve public agents, and repair caller attribution/diagnostics (`fixgroup:1e42f591e939`) |
