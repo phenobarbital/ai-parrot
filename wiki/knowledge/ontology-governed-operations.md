@@ -1,5 +1,5 @@
 ---
-title: Ontology-governed operations
+title: Ontology governed operations
 summary: Declare operations, tool grants and guards in the ontology YAML; tools are granted per turn.
 ---
 
