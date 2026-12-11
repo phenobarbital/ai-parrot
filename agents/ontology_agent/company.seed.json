@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "chapters": [
     {"_key": "finance", "title": "Finanzas"},
     {"_key": "hr", "title": "Recursos humanos"},
@@ -35,160 +35,92 @@
   "policies": [
     {
       "policy_id": "policy-finance-overview",
-      "chapter": "finance",
       "operation_id": "finance_overview",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["finance-guide"],
-      "skill_names": ["finance-analysis"],
       "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
-      "steps": [],
-      "dataset_names": [],
-      "projects": [],
+      "scope": {},
       "max_rows": 100
     },
     {
       "policy_id": "policy-finance-monthly-summary",
-      "chapter": "finance",
       "operation_id": "finance_monthly_summary",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["finance-guide"],
-      "skill_names": ["finance-analysis"],
       "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
-      "steps": [
-        {
-          "toolkit": "DatasetManager",
-          "method": "fetch_dataset",
-          "credential_mode": "requesting_user",
-          "parameters": {
-            "name": "finance_actuals",
-            "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_actuals WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"
-          },
-          "result_binding": "finance_actuals",
-          "empty_team_behavior": "fail"
-        }
-      ],
-      "dataset_names": ["finance_actuals"],
-      "projects": [],
+      "scope": {"datasets": ["finance_actuals"]},
       "max_rows": 1000
     },
     {
       "policy_id": "policy-finance-budget-variance",
-      "chapter": "finance",
       "operation_id": "finance_budget_variance",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["finance-guide"],
-      "skill_names": ["finance-analysis"],
       "authorization": {"rules": [{"rule": "has_role", "role": "finance_reader"}], "default_deny": true},
-      "steps": [
-        {
-          "toolkit": "DatasetManager",
-          "method": "fetch_dataset",
-          "credential_mode": "requesting_user",
-          "parameters": {"name": "finance_actuals", "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_actuals WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"},
-          "result_binding": "finance_actuals",
-          "empty_team_behavior": "fail"
-        },
-        {
-          "toolkit": "DatasetManager",
-          "method": "fetch_dataset",
-          "credential_mode": "requesting_user",
-          "parameters": {"name": "finance_budget", "sql": "SELECT period_start, currency, category, SUM(amount) AS amount FROM company_demo.finance_budget WHERE period_start >= '{{ extras.arguments.start_date }}' AND period_start <= '{{ extras.arguments.end_date }}' GROUP BY period_start, currency, category ORDER BY period_start, currency, category LIMIT 1000"},
-          "result_binding": "finance_budget",
-          "empty_team_behavior": "fail"
-        }
-      ],
-      "dataset_names": ["finance_actuals", "finance_budget"],
-      "projects": [],
+      "scope": {"datasets": ["finance_actuals", "finance_budget"]},
       "max_rows": 1000
     },
     {
       "policy_id": "policy-employee-profile",
-      "chapter": "hr",
       "operation_id": "employee_profile",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["hr-guide"],
-      "skill_names": ["employee-directory"],
       "authorization": {"rules": [{"rule": "has_role", "role": "employee"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
-      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "employee_profile", "credential_mode": "requesting_user", "parameters": {"employee_id": "{{ extras.arguments.employee_id }}"}, "result_binding": "employee_profile", "empty_team_behavior": "fail"}],
-      "dataset_names": [],
-      "projects": [],
+      "scope": {},
       "max_rows": 1
     },
     {
       "policy_id": "policy-employees-by-department",
-      "chapter": "hr",
       "operation_id": "employees_by_department",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["hr-guide"],
-      "skill_names": ["employee-directory"],
       "authorization": {"rules": [{"rule": "has_role", "role": "employee"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
-      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "employees_by_department", "credential_mode": "requesting_user", "parameters": {"department": "{{ extras.arguments.department }}"}, "result_binding": "employees", "empty_team_behavior": "fail"}],
-      "dataset_names": [],
-      "projects": [],
+      "scope": {},
       "max_rows": 100
     },
     {
       "policy_id": "policy-labor-records",
-      "chapter": "labor",
       "operation_id": "labor_records",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["labor-guide"],
-      "skill_names": ["labor-management"],
       "authorization": {"rules": [{"rule": "target_is_self"}, {"rule": "has_role", "role": "hr_reader"}], "default_deny": true},
-      "steps": [{"toolkit": "DemoWorkforceToolkit", "method": "labor_records", "credential_mode": "requesting_user", "parameters": {"employee_id": "{{ extras.arguments.employee_id }}", "record_kind": "{{ extras.arguments.record_kind }}", "start_date": "{{ extras.arguments.start_date }}", "end_date": "{{ extras.arguments.end_date }}"}, "result_binding": "labor_records", "empty_team_behavior": "fail"}],
-      "dataset_names": [],
-      "projects": [],
+      "scope": {},
       "max_rows": 100
     },
     {
       "policy_id": "policy-jira-search",
-      "chapter": "operations",
       "operation_id": "jira_search",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["operations-guide"],
-      "skill_names": ["jira-operations"],
       "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
-      "steps": [{"toolkit": "JiraToolkit", "method": "jira_search_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}' ORDER BY updated DESC", "start_at": 0, "max_results": 100, "fields": "key,summary,status,updated", "summary_only": true}, "result_binding": "jira_issues", "empty_team_behavior": "fail"}],
-      "dataset_names": [],
-      "projects": ["DEMO", "OPS", "NAV"],
+      "scope": {"projects": ["DEMO", "OPS", "NAV"]},
       "max_rows": 100
     },
     {
       "policy_id": "policy-jira-count-by-status",
-      "chapter": "operations",
       "operation_id": "jira_count_by_status",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["operations-guide"],
-      "skill_names": ["jira-operations"],
       "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
-      "steps": [{"toolkit": "JiraToolkit", "method": "jira_count_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}'", "group_by": ["status"]}, "result_binding": "jira_counts", "empty_team_behavior": "fail"}],
-      "dataset_names": [],
-      "projects": ["DEMO", "OPS", "NAV"],
+      "scope": {"projects": ["DEMO", "OPS", "NAV"]},
       "max_rows": 1000
     },
     {
       "policy_id": "policy-jira-search-aggregate",
-      "chapter": "operations",
       "operation_id": "jira_search_aggregate",
-      "revision": 1,
+      "revision": 2,
       "enabled": true,
       "knowledge_ids": ["operations-guide"],
-      "skill_names": ["jira-operations"],
       "authorization": {"rules": [{"rule": "has_role", "role": "operations_reader"}], "default_deny": true},
-      "steps": [
-        {"toolkit": "JiraToolkit", "method": "jira_search_issues", "credential_mode": "requesting_user", "parameters": {"jql": "project = '{{ extras.arguments.project }}' AND updated >= '{{ extras.arguments.start_date }}' AND updated <= '{{ extras.arguments.end_date }}' ORDER BY updated DESC", "start_at": 0, "max_results": 100, "fields": "key,summary,status,updated", "store_as_dataframe": true, "dataframe_name": "jira_{{ extras.request_id }}", "summary_only": false}, "result_binding": "jira_page", "empty_team_behavior": "fail"},
-        {"toolkit": "JiraToolkit", "method": "jira_aggregate_data", "credential_mode": "requesting_user", "parameters": {"dataframe_name": "jira_{{ extras.request_id }}", "group_by": ["status"], "aggregations": {"key": "count"}, "sort_by": "key", "ascending": false}, "result_binding": "jira_aggregate", "empty_team_behavior": "fail"}
-      ],
-      "dataset_names": [],
-      "projects": ["DEMO", "OPS", "NAV"],
+      "scope": {"projects": ["DEMO", "OPS", "NAV"]},
       "max_rows": 100
     }
   ],
@@ -235,17 +167,6 @@
       {"_from": "policies/policy-jira-search", "_to": "sources/jira", "kind": "uses_source"},
       {"_from": "policies/policy-jira-count-by-status", "_to": "sources/jira", "kind": "uses_source"},
       {"_from": "policies/policy-jira-search-aggregate", "_to": "sources/jira", "kind": "uses_source"}
-    ],
-    "requires_skill": [
-      {"_from": "policies/policy-finance-overview", "_to": "skills/finance-analysis", "kind": "requires_skill"},
-      {"_from": "policies/policy-finance-monthly-summary", "_to": "skills/finance-analysis", "kind": "requires_skill"},
-      {"_from": "policies/policy-finance-budget-variance", "_to": "skills/finance-analysis", "kind": "requires_skill"},
-      {"_from": "policies/policy-employee-profile", "_to": "skills/employee-directory", "kind": "requires_skill"},
-      {"_from": "policies/policy-employees-by-department", "_to": "skills/employee-directory", "kind": "requires_skill"},
-      {"_from": "policies/policy-labor-records", "_to": "skills/labor-management", "kind": "requires_skill"},
-      {"_from": "policies/policy-jira-search", "_to": "skills/jira-operations", "kind": "requires_skill"},
-      {"_from": "policies/policy-jira-count-by-status", "_to": "skills/jira-operations", "kind": "requires_skill"},
-      {"_from": "policies/policy-jira-search-aggregate", "_to": "skills/jira-operations", "kind": "requires_skill"}
     ]
   }
 }
