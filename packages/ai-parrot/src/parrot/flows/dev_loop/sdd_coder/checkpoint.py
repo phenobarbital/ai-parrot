@@ -64,7 +64,7 @@ from parrot.flows.dev_loop.sdd_coder.optimization_models import (
     ReviewCheckpoint,
 )
 from parrot.flows.dev_loop.sdd_coder.telemetry import resolve_durable_root
-from parrot.flows.dev_loop.task_scheduler import TaskScheduler, resolve_index_path
+from parrot.flows.dev_loop.task_scheduler import TaskScheduler, iter_index_files, resolve_index_path
 
 logger = logging.getLogger(__name__)
 
@@ -184,8 +184,23 @@ def _confined_read_text(worktree: Path, relative_path: str) -> str:
 
 
 def _index_path(worktree: Path, feature: str) -> Path:
-    """Same convention `TaskScheduler.from_worktree`/`inspection._resolve_index_path` use."""
-    return resolve_index_path(worktree, feature)
+    """Locate the index of *feature*, given as its slug or its exact `feature_id`.
+
+    The slug follows the `TaskScheduler.from_worktree` convention. A `FEAT-<N>` /
+    `BRIEF-<KEY>` id, which the engine's own tools accept, is matched against the
+    index headers. Nothing found returns the slug path, so the caller reports it.
+    """
+    path = resolve_index_path(worktree, feature)
+    if path.is_file():
+        return path
+    for candidate in iter_index_files(worktree):
+        try:
+            header = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(header, dict) and header.get("feature_id") == feature:
+            return candidate
+    return path
 
 
 def _load_index_sync(worktree: Path, feature: str) -> Tuple[Path, bytes, dict]:
