@@ -1,5 +1,5 @@
 ---
-title: Catalog-driven A2UI Authoring Skill
+title: Catalog driven A2UI Authoring Skill
 summary: Opt-in runtime skill and read-only catalog toolkit for authoring and validating Parrot A2UI surfaces.
 ---
 

@@ -260,7 +260,7 @@ With `governed_only=True` the router goes straight to the ontology graph and mak
 
 ## Related
 
-- [Ontology-governed operations](../knowledge/ontology-governed-operations.md) — the declarative model this agent uses
-- [SQLite ontology instance store](../knowledge/ontology-sqlite-instance-store.md) — tenant layout and contracts
-- [Ontologic RAG](../architecture/09-ontologic-rag.md) — the router and `ContextEnvelope` pipeline
-- [Agents and chatbots](agents-and-chatbots.md) — the normal agent lifecycle
+- [Ontology-governed operations](../../knowledge/ontology-governed-operations.md) — the declarative model this agent uses
+- [SQLite ontology instance store](../../knowledge/ontology-sqlite-instance-store.md) — tenant layout and contracts
+- [Ontologic RAG](../../architecture/09-ontologic-rag.md) — the router and `ContextEnvelope` pipeline
+- [Agents and chatbots](../agents-and-chatbots.md) — the normal agent lifecycle
