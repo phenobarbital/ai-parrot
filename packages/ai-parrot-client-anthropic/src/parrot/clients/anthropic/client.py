@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from navconfig import config
 
 # from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
-from ..base import AbstractClient, BatchRequest, StreamingRetryConfig
+from ..base import AbstractClient, BatchRequest, StreamingRetryConfig, request_scoped_tools
 from ...memory.render import HistoryMessage
 
 # FEAT-524: ids are no longer ask() parameters. Response metadata and
@@ -91,6 +91,9 @@ class _NormalizedObjectBoxes(BaseModel):
 
 class AnthropicClient(AbstractClient):
     """Client for interacting with the Anthropic API using the official SDK."""
+
+    # Per-call ``tools=`` are bound by @request_scoped_tools, never registered.
+    supports_enforced_request_tools: bool = True
 
     # anthropic SDK 2.x sends API version 2026-10-21; keep raw-HTTP calls
     # (batch results download) on the same version.
@@ -731,6 +734,7 @@ class AnthropicClient(AbstractClient):
         )
         return payload
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -832,10 +836,6 @@ class AnthropicClient(AbstractClient):
 
         if context_1m:
             payload["betas"] = ["context-1m-2025-08-07"]
-
-        if _use_tools and (tools and isinstance(tools, list)):
-            for tool in tools:
-                self.register_tool(tool)
 
         # LAZY LOADING LOGIC
         active_tool_names = set()
@@ -1075,8 +1075,12 @@ class AnthropicClient(AbstractClient):
         )
         return ai_message
 
-    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any], tools: list | None = None) -> AIMessage:
         """Resume a suspended model execution.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID
@@ -1176,6 +1180,7 @@ class AnthropicClient(AbstractClient):
         )
         return self._annotate_response(ai_message, result, requested_model=model)
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1249,16 +1254,13 @@ class AnthropicClient(AbstractClient):
             model=_lc_model_s or "",
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=self._resolve_system_prompt(system_prompt),
-            has_tools=bool(self.tools) and use_tools,
+            has_tools=bool(self.tools or self._current_request_tools()) and use_tools,
             parent_trace=None,
         )
         _lc_t0_s = _lc_time_s.perf_counter()
         _lc_has_chunk_subs = self.events.has_subscribers(ClientStreamChunkEvent)
         _lc_chunk_idx = 0
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         # Ensure max_tokens is never None (SDK multiplies it for timeout calc)
         current_max_tokens = self._resolve_max_tokens(max_tokens)
@@ -2310,6 +2312,7 @@ Provide your final answer with:
         )
         return self._annotate_response(ai_message, result, requested_model=payload["model"])
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,

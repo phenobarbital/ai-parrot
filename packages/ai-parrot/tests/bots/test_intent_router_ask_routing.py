@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import Any, Optional
@@ -345,3 +346,56 @@ def test_configure_router_warns_on_legacy_prompt(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.WARNING):
         bot.configure_router(IntentRouterConfig(), CapabilityRegistry())
     assert not [record for record in caplog.records if "routed context will not reach the LLM" in record.message]
+
+
+@pytest.mark.asyncio
+async def test_router_llm_hook_preserves_default_behavior(caplog: pytest.LogCaptureFixture) -> None:
+    """AC44: the default hook calls invoke once; absent invoke, timeout and parsing are unchanged."""
+    # (1) Default hook delegates to self.invoke(prompt) once and parses the response
+    bot = _router_bot(active=True)
+    reply = AIMessage(
+        input="q",
+        output='{"routing_type": "free_llm", "confidence": 0.9}',
+        model="stub",
+        provider="stub",
+        usage=CompletionUsage(),
+        turn_id=str(uuid.uuid4()),
+    )
+    bot.invoke = AsyncMock(return_value=reply)
+
+    decision = await bot._llm_route("q", [RoutingType.FREE_LLM], [])
+
+    assert decision is not None
+    assert decision.routing_type == RoutingType.FREE_LLM
+    assert decision.confidence == pytest.approx(0.9)
+    assert bot.invoke.await_count == 1
+    (sent_prompt,), sent_kwargs = bot.invoke.await_args
+    assert "User query: q" in sent_prompt
+    assert "free_llm" in sent_prompt
+    assert sent_kwargs == {}
+
+    # (2) Absent invoke returns None without invoking or failing
+    class _NoInvokeBot(IntentRouterMixin):
+        def __init__(self) -> None:
+            self.logger = logging.getLogger("test.no_invoke")
+            self.configure_router(IntentRouterConfig(), CapabilityRegistry())
+
+    no_invoke_bot = _NoInvokeBot()
+    assert await no_invoke_bot._llm_route("q", [RoutingType.FREE_LLM], []) is None
+    assert await no_invoke_bot._invoke_router_llm("q") is None
+
+    # (3) Slow invoke past strategy_timeout_s returns None and logs a warning
+    slow_bot = _router_bot(active=False)
+    slow_bot.configure_router(IntentRouterConfig(strategy_timeout_s=0.05), CapabilityRegistry())
+
+    async def _slow_invoke(prompt: str) -> Any:
+        await asyncio.sleep(0.5)
+        return reply
+
+    slow_bot.invoke = _slow_invoke
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        timed_out = await slow_bot._llm_route("q", [RoutingType.FREE_LLM], [])
+
+    assert timed_out is None
+    assert any("timed out" in record.message for record in caplog.records)

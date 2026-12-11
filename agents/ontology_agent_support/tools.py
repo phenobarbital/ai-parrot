@@ -1,25 +1,33 @@
-"""Ontology-governed, request-scoped tool materialization and policy guardrails."""
+"""Request-owned toolkit factories and named guards for the company ontology example."""
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
-import logging
 import re
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
-from typing import Any, Callable, ClassVar
+from typing import Any, Callable
 
-from parrot.tools.abstract import AbstractTool
+import sqlglot
+from sqlglot import exp
+
+from parrot.knowledge.ontology.guarded_tools import (
+    GuardFactory,
+    SourceUnavailable,
+    ToolBuildRequest,
+    ToolkitFactory,
+)
+from parrot.knowledge.ontology.policy import GraphPolicy
+from parrot.knowledge.ontology.principal import Principal
+from parrot.knowledge.ontology.schema import ToolGrant
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.manager import ToolManager
 from parrot_tools.demo_workforce import DemoWorkforceToolkit
 
 from .bootstrap import configure_finance_datasets
-from .models import CompanyAgentConfig, CompanyPolicy
-
-_LOGGER = logging.getLogger(__name__)
+from .models import CompanyAgentConfig
 
 _SQL_MUTATING_PATTERN = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|EXECUTE|ATTACH|DETACH|PRAGMA)\b",
@@ -37,6 +45,118 @@ _JQL_NEGATED_PROJECT = re.compile(
     r"""\bproject\s*(?:!=|not\s+in\b)""",
     re.IGNORECASE,
 )
+
+
+_JQL_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
+_JQL_KEY = r"""(?:"[A-Za-z][A-Za-z0-9_]*"|'[A-Za-z][A-Za-z0-9_]*'|[A-Za-z][A-Za-z0-9_]*)"""
+_JQL_PROJECT_CLAUSE = re.compile(
+    rf"\s*project\s*(?:=\s*({_JQL_KEY})|\s+in\s*\(\s*({_JQL_KEY}(?:\s*,\s*{_JQL_KEY})*)\s*\))\s*",
+    re.IGNORECASE,
+)
+_JQL_STRUCTURE = re.compile(r"\(|\)|\b(?:and|or|order\s+by)\b", re.IGNORECASE)
+_JQL_ORDERING = re.compile(r"[\w\s,.\[\]~]*")
+_JQL_DATE_BOUND = re.compile(
+    r"""\s*(updated|created|resolved|resolutiondate)\s*(>=|>|<=|<)\s*(["']?)(\d{4}-\d{2}-\d{2}|-\d+[dw])\3\s*""",
+    re.IGNORECASE,
+)
+_JQL_MAX_DAYS = 31
+
+
+def _jql_conjuncts(jql: str) -> list[str] | None:
+    """Split ``jql`` into its top-level AND clauses; None when it is not a plain conjunction."""
+    # Mask string literals so their content is never read as syntax. Same length keeps offsets valid, and
+    # non-word filler keeps the token boundary a quote creates (`"x"or` holds a real OR).
+    masked = _JQL_QUOTED.sub(lambda match: f" {'~' * (len(match.group()) - 2)} ", jql)
+    if any(character in masked for character in "\"'\\|"):
+        return None
+    conjuncts: list[str] = []
+    depth = start = 0
+    end = len(jql)
+    for match in _JQL_STRUCTURE.finditer(masked):
+        token = match.group().lower()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth:
+            continue
+        elif token == "or":
+            return None
+        elif token == "and":
+            conjuncts.append(jql[start : match.start()])
+            start = match.end()
+        else:
+            if not _JQL_ORDERING.fullmatch(masked[match.end() :]):
+                return None
+            end = match.start()
+            break
+    if depth:
+        return None
+    conjuncts.append(jql[start:end])
+    return conjuncts
+
+
+def _jql_confined_to(jql: str, allowed: frozenset[str]) -> bool:
+    """True when every result of ``jql`` must belong to one of the ``allowed`` projects."""
+    for conjunct in _jql_conjuncts(jql) or []:
+        match = _JQL_PROJECT_CLAUSE.fullmatch(conjunct)
+        if match is None:
+            continue
+        keys = {key.strip().strip("\"'").upper() for key in (match.group(1) or match.group(2)).split(",")}
+        if keys <= allowed:
+            return True
+    return False
+
+
+def _scope_jql(jql: str, allowed: frozenset[str]) -> str:
+    """Wrap a validated conjunction under the allowed projects, so a missed operator cannot widen it."""
+    # Slicing by the joined length separates the filter from a trailing ORDER BY.
+    end = len("and".join(_jql_conjuncts(jql) or []))
+    projects = ", ".join(f'"{key}"' for key in sorted(allowed))
+    return f"project in ({projects}) AND ({jql[:end].strip()}) {jql[end:].strip()}".strip()
+
+
+def _jql_has_bounded_window(jql: str) -> bool:
+    """True when top-level clauses limit one date field of ``jql`` to at most ``_JQL_MAX_DAYS`` days."""
+    lower: dict[str, date] = {}
+    upper: dict[str, date] = {}
+    for conjunct in _jql_conjuncts(jql) or []:
+        match = _JQL_DATE_BOUND.fullmatch(conjunct)
+        if match is None:
+            continue
+        field, operator, value = match.group(1).lower(), match.group(2), match.group(4)
+        if value.startswith("-"):
+            # A relative lower bound (`updated >= -30d`) is a window on its own: it ends now.
+            days = int(value[1:-1]) * (7 if value[-1].lower() == "w" else 1)
+            if operator.startswith(">") and days <= _JQL_MAX_DAYS:
+                return True
+            continue
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            continue
+        if operator.startswith(">"):
+            lower[field] = max(day, lower.get(field, day))
+        else:
+            upper[field] = min(day, upper.get(field, day))
+    return any(field in upper and (upper[field] - start).days <= _JQL_MAX_DAYS for field, start in lower.items())
+
+
+def _cap_sql_rows(sql: str, max_rows: int) -> str:
+    """Return ``sql`` limited to at most ``max_rows`` rows; unchanged when its LIMIT already is."""
+    try:
+        tree = sqlglot.parse_one(sql.strip().rstrip(";"), dialect="postgres")
+    except sqlglot.errors.SqlglotError:
+        raise ValueError("sql could not be parsed.") from None
+    if not isinstance(tree, exp.Query):
+        raise PermissionError("Access denied: only read-only SELECT queries are allowed.")
+    limit = tree.args.get("limit")
+    value = limit.expression if isinstance(limit, exp.Limit) else None
+    if isinstance(value, exp.Literal) and value.is_int and int(value.this) <= max_rows:
+        return sql
+    return tree.limit(max_rows).sql(dialect="postgres")
 
 
 def _extract_jql_projects(jql: str) -> set[str]:
@@ -68,165 +188,6 @@ def _validate_readonly_sql(sql: str) -> None:
         raise PermissionError("Access denied: mutating SQL statements are not allowed.")
 
 
-class PolicyGuardedTool(AbstractTool):
-    """Wrap one read-only toolkit tool with ontology policy enforcement."""
-
-    access: ClassVar[str] = "read"
-
-    def __init__(
-        self,
-        inner: AbstractTool,
-        guard: Callable[[dict[str, Any]], None] | None = None,
-        *,
-        policy_note: str | None = None,
-    ) -> None:
-        """Preserve the inner tool's name, schema, and metadata while attaching a pre-call guard."""
-        description = inner.description or f"Tool: {inner.name}"
-        if policy_note:
-            description = f"{description}\n\nOntology policy: {policy_note}"
-        super().__init__(name=inner.name, description=description)
-        self._inner = inner
-        self._guard = guard
-        self.args_schema = inner.args_schema
-        if hasattr(inner, "input_schema"):
-            self.input_schema = inner.input_schema
-        self.return_direct = getattr(inner, "return_direct", False)
-        if hasattr(inner, "bound_method"):
-            self.bound_method = inner.bound_method
-
-    def get_schema(self) -> dict[str, Any]:
-        """Return the inner tool's JSON schema with this wrapper's name and policy-annotated description."""
-        schema = dict(self._inner.get_schema())
-        schema["name"] = self.name
-        schema["description"] = self.description
-        return schema
-
-    async def _execute(self, **kwargs: Any) -> Any:
-        """Enforce the ontology policy guard before delegating to the inner tool."""
-        if self._guard is not None:
-            self._guard(kwargs)
-        self._inner._current_pctx = getattr(self, "_current_pctx", None)
-        try:
-            return await self._inner._execute(**kwargs)
-        finally:
-            self._inner._current_pctx = None
-
-
-@dataclass
-class OntologyToolBundle:
-    """Request-local tools and toolkits authorized by the company ontology plane."""
-
-    tools: list[AbstractTool] = field(default_factory=list)
-    toolkits: list[Any] = field(default_factory=list)
-    local_managers: list[ToolManager] = field(default_factory=list)
-    source_status: dict[str, str] = field(default_factory=dict)
-    authorized_tool_names: list[str] = field(default_factory=list)
-
-    async def cleanup(self) -> None:
-        """Release request-local toolkits and local tool managers safely."""
-        managers = list(self.local_managers)
-        toolkits = list(self.toolkits)
-        self.tools.clear()
-        self.local_managers.clear()
-        self.toolkits.clear()
-
-        async def _release() -> None:
-            for manager in managers:
-                try:
-                    await manager.cleanup_toolkits()
-                except Exception:  # noqa: BLE001
-                    _LOGGER.warning("Failed to clean up local ontology ToolManager", exc_info=True)
-            for toolkit in toolkits:
-                for hook_name in ("cleanup", "close"):
-                    hook = getattr(toolkit, hook_name, None)
-                    if not callable(hook):
-                        continue
-                    try:
-                        outcome = hook()
-                        if inspect.isawaitable(outcome):
-                            await outcome
-                    except Exception:  # noqa: BLE001
-                        _LOGGER.warning(
-                            "Failed to clean up ontology toolkit %s",
-                            type(toolkit).__name__,
-                            exc_info=True,
-                        )
-                    break
-
-        cleanup_task = asyncio.create_task(_release())
-        await asyncio.shield(cleanup_task)
-
-
-def _index_toolkit_tools(toolkit: Any) -> dict[str, AbstractTool]:
-    """Map toolkit method names to their generated ``AbstractTool`` instances."""
-    return {getattr(tool, "_method_name", tool.name): tool for tool in toolkit.get_tools()}
-
-
-def _finance_guard(allowed_datasets: frozenset[str], *, check_sql: bool) -> Callable[[dict[str, Any]], None]:
-    """Build a dataset-allowlist and read-only SQL guardrail for finance tools."""
-
-    def _check(kwargs: dict[str, Any]) -> None:
-        dataset_name = kwargs.get("name")
-        if not isinstance(dataset_name, str) or dataset_name not in allowed_datasets:
-            allowed_list = ", ".join(sorted(allowed_datasets))
-            raise PermissionError(
-                f"Access denied: dataset {dataset_name!r} is outside policy scope (allowed: {allowed_list})."
-            )
-        if check_sql:
-            sql = kwargs.get("sql")
-            if sql is not None:
-                if not isinstance(sql, str):
-                    raise ValueError("sql must be a string.")
-                _validate_readonly_sql(sql)
-
-    return _check
-
-
-def _labor_guard(*, is_hr_reader: bool, caller_employee_id: str | None) -> Callable[[dict[str, Any]], None]:
-    """Enforce ``target_is_self`` on ``labor_records`` unless the caller has ``hr_reader``."""
-
-    def _check(kwargs: dict[str, Any]) -> None:
-        if is_hr_reader:
-            return
-        target = kwargs.get("employee_id")
-        if not caller_employee_id or target != caller_employee_id:
-            raise PermissionError(
-                "Access denied: without the hr_reader role you may only access your own labor records."
-            )
-
-    return _check
-
-
-def _jira_guard(
-    allowed_projects: frozenset[str], max_rows: int, *, check_max_results: bool
-) -> Callable[[dict[str, Any]], None]:
-    """Enforce allowed Jira projects and row caps on JQL read queries."""
-    normalized_projects = frozenset(project.upper() for project in allowed_projects)
-    allowed_label = ", ".join(sorted(normalized_projects))
-
-    def _check(kwargs: dict[str, Any]) -> None:
-        jql = kwargs.get("jql")
-        if not isinstance(jql, str) or not jql.strip():
-            raise ValueError("jql must be a non-empty string.")
-        if _JQL_NEGATED_PROJECT.search(jql):
-            raise PermissionError(
-                f"Access denied: negated Jira project filters are not allowed (allowed projects: {allowed_label})."
-            )
-        referenced = _extract_jql_projects(jql)
-        if not referenced or not referenced <= normalized_projects:
-            raise PermissionError(
-                f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
-            )
-        if check_max_results:
-            requested = kwargs.get("max_results")
-            if requested is not None and (
-                isinstance(requested, bool) or not isinstance(requested, int) or requested > max_rows
-            ):
-                raise PermissionError(f"Access denied: max_results exceeds the policy limit of {max_rows} rows.")
-
-    return _check
-
-
 def _read_json_asset_sync(assets_dir: Path, relative_path: str) -> dict[str, Any]:
     """Read and validate one JSON asset under ``assets_dir`` synchronously (for ``to_thread``)."""
     root = assets_dir.resolve()
@@ -245,189 +206,94 @@ async def _read_json_asset(assets_dir: Path, relative_path: str) -> dict[str, An
     return await asyncio.to_thread(_read_json_asset_sync, assets_dir, relative_path)
 
 
-async def build_ontology_tools(
-    config: CompanyAgentConfig,
-    policies: dict[str, CompanyPolicy],
-    principal: dict[str, Any],
-    caller: dict[str, Any],
-    assets_dir: Path,
-    *,
-    materialize: bool = True,
-) -> OntologyToolBundle:
-    """Materialize only the policy-guarded tools authorized by the ontology for this caller.
+def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> dict[str, ToolkitFactory]:
+    """Request-owned toolkit factories for the company ontology's ToolGrants."""
 
-    Args:
-        config: Company agent configuration (mode, tenant, graph root).
-        policies: Enabled ontology policies authorized for the caller.
-        principal: Authenticated principal projection (``user_id``, ``tenant_id``, ``roles``).
-        caller: Host-provided caller identity (may include ``employee_id``).
-        assets_dir: Path to ``agents/ontology_agent``.
-        materialize: When ``False``, compute ``authorized_tool_names`` and ``source_status``
-            without instantiating live toolkits.
+    async def _datasets(request: ToolBuildRequest) -> DatasetManager:
+        del request
+        datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+        try:
+            await configure_finance_datasets(datasets, config, assets_dir)
+        except BaseException:
+            await datasets.cleanup()
+            raise
+        return datasets
 
-    Returns:
-        An ``OntologyToolBundle`` whose ``tools`` can be passed directly as Gemini ``tools=``
-        request overlays and whose ``cleanup()`` releases all request-local resources.
-    """
-    bundle = OntologyToolBundle()
-    roles = set(principal.get("roles") or ())
-    is_hr_reader = "hr_reader" in roles
-    caller_employee_id = caller.get("employee_id") if isinstance(caller.get("employee_id"), str) else None
+    async def _workforce(request: ToolBuildRequest) -> DemoWorkforceToolkit:
+        del request
+        return DemoWorkforceToolkit(await _read_json_asset(assets_dir, "workforce.fixture.json"))
 
-    finance_policies = [p for p in policies.values() if p.chapter == "finance"]
-    hr_policies = [p for p in policies.values() if p.chapter == "hr"]
-    labor_policies = [p for p in policies.values() if p.chapter == "labor"]
-    ops_policies = [p for p in policies.values() if p.chapter == "operations"]
-
-    # ── Finance chapter (DatasetManager) ──────────────────────────────────────
-    finance_datasets = frozenset(name for p in finance_policies for name in p.dataset_names)
-    if finance_datasets:
-        finance_methods = ["get_metadata", "fetch_dataset"]
-        if not materialize:
-            bundle.authorized_tool_names.extend(f"dataset_{method}" for method in finance_methods)
-            bundle.source_status["finance"] = "available"
-        else:
-            try:
-                datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
-                await configure_finance_datasets(datasets, config, assets_dir)
-                tool_map = _index_toolkit_tools(datasets)
-                allowed_label = ", ".join(sorted(finance_datasets))
-                note = f"Authorized datasets: {allowed_label}. Read-only SELECT only; never merge currencies."
-                for method in finance_methods:
-                    inner = tool_map.get(method)
-                    if inner is not None:
-                        guarded = PolicyGuardedTool(
-                            inner,
-                            _finance_guard(finance_datasets, check_sql=method == "fetch_dataset"),
-                            policy_note=note,
-                        )
-                        bundle.tools.append(guarded)
-                        bundle.authorized_tool_names.append(guarded.name)
-                bundle.toolkits.append(datasets)
-                bundle.source_status["finance"] = "available"
-            except Exception as exc:  # noqa: BLE001
-                _LOGGER.warning("Finance dataset setup unavailable: %s", type(exc).__name__)
-                bundle.source_status["finance"] = "unavailable: Finance data source is currently unavailable."
-    elif finance_policies:
-        bundle.source_status["finance"] = "overview_only"
-
-    # ── HR & Labor chapters (DemoWorkforceToolkit) ───────────────────────────
-    workforce_methods_set: set[str] = set()
-    for policy in hr_policies:
-        for step in policy.steps:
-            if step.toolkit == "DemoWorkforceToolkit":
-                workforce_methods_set.add(step.method)
-
-    labor_authorized = False
-    if labor_policies:
-        if is_hr_reader or caller_employee_id is not None:
-            labor_authorized = True
-            for policy in labor_policies:
-                for step in policy.steps:
-                    if step.toolkit == "DemoWorkforceToolkit":
-                        workforce_methods_set.add(step.method)
-        else:
-            bundle.source_status["labor"] = (
-                "unavailable: Caller login is not linked to a company employee and lacks hr_reader."
-            )
-    workforce_methods = sorted(workforce_methods_set)
-
-    if workforce_methods:
-        if not materialize:
-            bundle.authorized_tool_names.extend(workforce_methods)
-            if hr_policies:
-                bundle.source_status["hr"] = "available"
-            if labor_authorized:
-                bundle.source_status["labor"] = "available"
-        else:
-            try:
-                fixture = await _read_json_asset(assets_dir, "workforce.fixture.json")
-                workforce = DemoWorkforceToolkit(fixture)
-                tool_map = _index_toolkit_tools(workforce)
-                for method in workforce_methods:
-                    inner = tool_map.get(method)
-                    if inner is None:
-                        continue
-                    if method == "labor_records":
-                        scope_note = (
-                            "Any employee_id (hr_reader role)."
-                            if is_hr_reader
-                            else f"Self-service only: employee_id must be {caller_employee_id}."
-                        )
-                        guarded = PolicyGuardedTool(
-                            inner,
-                            _labor_guard(is_hr_reader=is_hr_reader, caller_employee_id=caller_employee_id),
-                            policy_note=scope_note,
-                        )
-                    else:
-                        guarded = PolicyGuardedTool(inner, policy_note="Read-only fictional employee directory.")
-                    bundle.tools.append(guarded)
-                    bundle.authorized_tool_names.append(guarded.name)
-                bundle.toolkits.append(workforce)
-                if hr_policies:
-                    bundle.source_status["hr"] = "available"
-                if labor_authorized:
-                    bundle.source_status["labor"] = "available"
-            except Exception as exc:  # noqa: BLE001
-                _LOGGER.warning("Workforce toolkit setup unavailable: %s", type(exc).__name__)
-                if hr_policies:
-                    bundle.source_status["hr"] = "unavailable: Workforce source is unavailable."
-                if labor_authorized:
-                    bundle.source_status["labor"] = "unavailable: Workforce source is unavailable."
-
-    # ── Operations chapter (JiraToolkit) ──────────────────────────────────────
-    if ops_policies:
-        jira_methods_set: set[str] = set()
-        allowed_projects = frozenset(project for p in ops_policies for project in p.projects)
-        max_rows = max((p.max_rows for p in ops_policies), default=100)
-        for policy in ops_policies:
-            for step in policy.steps:
-                if step.toolkit == "JiraToolkit":
-                    jira_methods_set.add(step.method)
-        jira_methods = sorted(jira_methods_set)
+    async def _jira(request: ToolBuildRequest) -> Any:
         if config.mode != "connected":
-            bundle.source_status["operations"] = "unavailable: Jira is not connected in demo mode."
-        elif jira_methods and allowed_projects:
-            if not materialize:
-                bundle.authorized_tool_names.extend(jira_methods)
-                bundle.source_status["operations"] = "available"
-            else:
-                try:
-                    from parrot_tools.jiratoolkit import JiraToolkit
+            raise SourceUnavailable("Jira is not connected in demo mode.")
+        from parrot_tools.jiratoolkit import JiraToolkit
 
-                    local_manager = ToolManager(include_search_tool=False)
-                    jira = JiraToolkit(verify_credentials=False)
-                    jira.set_tool_manager(local_manager)
-                    tool_map = _index_toolkit_tools(jira)
-                    projects_label = ", ".join(sorted(allowed_projects))
-                    note = f"Read-only Jira policy. Allowed projects: {projects_label}. " f"Maximum rows: {max_rows}."
-                    for method in jira_methods:
-                        inner = tool_map.get(method)
-                        if inner is None:
-                            continue
-                        if method in {"jira_search_issues", "jira_count_issues"}:
-                            guard = _jira_guard(
-                                allowed_projects,
-                                max_rows,
-                                check_max_results=method == "jira_search_issues",
-                            )
-                        else:
-                            guard = None
-                        guarded = PolicyGuardedTool(inner, guard, policy_note=note)
-                        bundle.tools.append(guarded)
-                        bundle.authorized_tool_names.append(guarded.name)
-                    bundle.toolkits.append(jira)
-                    bundle.local_managers.append(local_manager)
-                    bundle.source_status["operations"] = "available"
-                except Exception as exc:  # noqa: BLE001
-                    _LOGGER.warning("Jira toolkit setup unavailable: %s", type(exc).__name__)
-                    bundle.source_status["operations"] = "unavailable: Jira integration is currently unavailable."
+        local_manager = ToolManager(include_search_tool=False)
+        request.local_managers.append(local_manager)
+        # The constructor performs synchronous HTTP.
+        jira = await asyncio.to_thread(JiraToolkit, verify_credentials=False)
+        jira.set_tool_manager(local_manager)
+        return jira
 
-    return bundle
+    return {"DatasetManager": _datasets, "DemoWorkforceToolkit": _workforce, "JiraToolkit": _jira}
+
+
+def company_guard_factories() -> dict[str, GuardFactory]:
+    """Named guards the company ontology references: ``readonly_sql`` and ``jql_projects``."""
+
+    def _readonly_sql(
+        grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
+    ) -> Callable[[dict[str, Any]], None]:
+        del grant, principal
+        max_rows = max((policy.max_rows for policy in policies), default=1)
+
+        def _check(kwargs: dict[str, Any]) -> None:
+            # fetch_dataset merges `conditions` over `sql`, which would replace the statement checked here.
+            if kwargs.get("conditions"):
+                raise PermissionError("Access denied: 'conditions' is not allowed; put filters in the SQL.")
+            sql = kwargs.get("sql")
+            if sql is None:
+                return
+            if not isinstance(sql, str):
+                raise ValueError("sql must be a string.")
+            _validate_readonly_sql(sql)
+            kwargs["sql"] = _cap_sql_rows(sql, max_rows)
+
+        return _check
+
+    def _jql_projects(
+        grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
+    ) -> Callable[[dict[str, Any]], None]:
+        del grant, principal
+        allowed = frozenset(p.upper() for policy in policies for p in policy.scope.get("projects", []))
+        allowed_label = ", ".join(sorted(allowed))
+
+        def _check(kwargs: dict[str, Any]) -> None:
+            jql = kwargs.get("jql")
+            if not isinstance(jql, str) or not jql.strip():
+                raise ValueError("jql must be a non-empty string.")
+            if _JQL_NEGATED_PROJECT.search(jql):
+                raise PermissionError(
+                    f"Access denied: negated Jira project filters are not allowed (allowed projects: {allowed_label})."
+                )
+            referenced = _extract_jql_projects(jql)
+            if not referenced or not referenced <= allowed or not _jql_confined_to(jql, allowed):
+                raise PermissionError(
+                    f"Access denied: Jira JQL must filter strictly to authorized projects ({allowed_label})."
+                )
+            if not _jql_has_bounded_window(jql):
+                raise PermissionError(
+                    f"Access denied: Jira JQL must limit the period to {_JQL_MAX_DAYS} days, for example "
+                    'updated >= "2026-01-01" AND updated <= "2026-01-31", or updated >= -30d.'
+                )
+            kwargs["jql"] = _scope_jql(jql, allowed)
+
+        return _check
+
+    return {"readonly_sql": _readonly_sql, "jql_projects": _jql_projects}
 
 
 __all__ = [
-    "OntologyToolBundle",
-    "PolicyGuardedTool",
-    "build_ontology_tools",
+    "company_guard_factories",
+    "company_toolkit_factories",
 ]

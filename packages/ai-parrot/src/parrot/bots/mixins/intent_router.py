@@ -607,18 +607,38 @@ class IntentRouterMixin:
 
     # ── LLM Path ──────────────────────────────────────────────────────────────
 
+    async def _invoke_router_llm(self, prompt: str) -> Any:
+        """Run one routing classification call (FEAT-1007).
+
+        Default: delegate to the public ``self.invoke(prompt)``; ``None`` when the bot has no
+        ``invoke``. Subclasses whose public ``invoke`` runs a governed turn override this to call
+        the client directly, without tools or history.
+
+        Args:
+            prompt: The routing classification prompt.
+
+        Returns:
+            Raw LLM response from ``self.invoke(prompt)``, or ``None`` if ``invoke`` is absent.
+        """
+        invoke = getattr(self, "invoke", None)
+        if invoke is None:
+            return None
+        return await invoke(prompt)
+
     async def _llm_route(
         self,
         prompt: str,
         strategies: list[RoutingType],
         candidates: list[RouterCandidate],
     ) -> Optional[RoutingDecision]:
-        """LLM-based routing via ``self.invoke()`` (FEAT-069).
+        """LLM-based routing via ``self._invoke_router_llm()`` (FEAT-069 / FEAT-1007).
 
         Builds a structured prompt with available strategies and registry
-        candidates, then calls ``invoke()`` to get a ``RoutingDecision``.
+        candidates, then calls ``self._invoke_router_llm()`` (which defaults
+        to ``self.invoke()``) to get a ``RoutingDecision``.
 
-        Falls back to FREE_LLM if ``invoke()`` is not available or raises.
+        Falls back to FREE_LLM if ``invoke()`` is not available or the
+        classification call raises.
 
         Args:
             prompt: The user query.
@@ -628,8 +648,7 @@ class IntentRouterMixin:
         Returns:
             RoutingDecision from LLM, or None if unavailable.
         """
-        invoke = getattr(self, "invoke", None)
-        if invoke is None:
+        if getattr(self, "invoke", None) is None:
             return None
 
         strategy_names = ", ".join(s.value for s in strategies)
@@ -659,7 +678,7 @@ class IntentRouterMixin:
 
             with isolated_skill_scope(), internal_llm_call():
                 raw_response = await asyncio.wait_for(
-                    invoke(routing_prompt),
+                    self._invoke_router_llm(routing_prompt),
                     timeout=self._router_config.strategy_timeout_s,
                 )
             # Parse the LLM response into a RoutingDecision

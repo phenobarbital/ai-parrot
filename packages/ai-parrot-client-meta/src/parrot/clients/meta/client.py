@@ -32,6 +32,7 @@ from logging import getLogger
 import aiohttp
 from navconfig import config
 
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 from ...models import AIMessage, AIMessageFactory, CompletionUsage
 from parrot.observability.context import current_session_id, current_user_id
@@ -641,6 +642,7 @@ class MetaClient(OpenAIBaseClient):
             count = resp.get("input_tokens")
         return int(count) if count is not None else 0
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -744,9 +746,6 @@ class MetaClient(OpenAIBaseClient):
                 system_prompt = "\n\n".join(s.text for s in system_prompt)
             messages.insert(0, {"role": "system", "content": system_prompt})
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         active_tool_names: set[str] = set()
         prepared_tools = None
@@ -863,6 +862,7 @@ class MetaClient(OpenAIBaseClient):
 
         return ai_message
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -930,14 +930,11 @@ class MetaClient(OpenAIBaseClient):
                 system_prompt = "\n\n".join(s.text for s in system_prompt)
             messages.insert(0, {"role": "system", "content": system_prompt})
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         tools_payload = None
-        if use_tools and self.tools and self.native_tool_search:
+        if use_tools and (self.tools or self._current_request_tools()) and self.native_tool_search:
             tools_payload = self._native_tool_search_tools(self._prepare_tools())
-        if use_tools and self.tools and tools_payload is None:
+        if use_tools and (self.tools or self._current_request_tools()) and tools_payload is None:
             if lazy_loading:
                 tools_payload = self._prepare_lazy_tools()
             else:

@@ -22,6 +22,7 @@ from parrot._imports import lazy_import
 
 if TYPE_CHECKING:  # pragma: no cover - import-time cost, not behaviour
     from .models import LLMRetryPolicy
+
     # Annotation-only. Importing PythonREPLTool for real pulls
     # parrot.security.redaction -> memory.episodic -> vault_utils ->
     # interfaces.documentdb into EVERY module that touches a client. The two
@@ -29,6 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover - import-time cost, not behaviour
     from ..tools.pythonrepl import PythonREPLTool
 from datetime import datetime
 import inspect
+import functools
 import json
 import random
 import time
@@ -299,6 +301,52 @@ def _usage_counters(usage: Any) -> "dict[str, Optional[int]]":
         "cache_creation_tokens": _first_count(usage, _CACHE_CREATION_NAMES),
         "reasoning_output_tokens": _first_count(usage, _REASONING_NAMES),
     }
+
+
+def request_scoped_tools(method: Callable) -> Callable:
+    """Bind a method's ``tools=`` argument as a request-only overlay for the duration of the call.
+
+    For ``ask()`` / ``ask_stream()`` / ``invoke()`` of a client that declares
+    ``supports_enforced_request_tools``: the tools are listed and dispatched through the
+    overlay (see :meth:`AbstractClient.bind_request_tools`) and are never registered in the
+    ``ToolManager``, which the client may share with an agent serving other callers.
+    """
+    signature = inspect.signature(method)
+
+    def _tools_for(client: "AbstractClient", args: tuple, kwargs: dict) -> List[Any]:
+        arguments = signature.bind_partial(client, *args, **kwargs).arguments
+        return client._normalize_request_tools(arguments.get("tools"))
+
+    if inspect.isasyncgenfunction(method):
+
+        @functools.wraps(method)
+        async def stream_wrapper(self: "AbstractClient", *args: Any, **kwargs: Any) -> Any:
+            tools = _tools_for(self, args, kwargs)
+            stream = method(self, *args, **kwargs)
+            try:
+                while True:
+                    # Bound around each step, not across the yield: a ContextVar set inside a generator
+                    # belongs to whichever task pulled the chunk, and interleaved streams would share it.
+                    with self.request_tools_scope(tools):
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            return
+                    yield item
+            finally:
+                with self.request_tools_scope(tools):
+                    await stream.aclose()
+
+        stream_wrapper.__request_scoped_tools__ = True
+        return stream_wrapper
+
+    @functools.wraps(method)
+    async def wrapper(self: "AbstractClient", *args: Any, **kwargs: Any) -> Any:
+        with self.request_tools_scope(_tools_for(self, args, kwargs)):
+            return await method(self, *args, **kwargs)
+
+    wrapper.__request_scoped_tools__ = True
+    return wrapper
 
 
 class AbstractClient(EventEmitterMixin, ABC):
@@ -1666,15 +1714,81 @@ $backstory
             "vertex": ToolFormat.VERTEX,
         }.get(self.client_type, ToolFormat.ANTHROPIC)
 
+    def _visible_tools(self) -> List[Any]:
+        """Return the registered tools plus this call's request-only tools (which take precedence by name)."""
+        overlay = self._current_request_tools()
+        if not overlay:
+            return list(self.tool_manager.all_tools())
+        registered = [tool for tool in self.tool_manager.all_tools() if getattr(tool, "name", None) not in overlay]
+        return registered + list(overlay.values())
+
+    def _visible_tool_schemas(self, provider_format: ToolFormat) -> List[Dict[str, Any]]:
+        """Return provider schemas for the registered tools plus this call's request-only tools."""
+        overlay = self._current_request_tools()
+        if not overlay:
+            return self.tool_manager.get_tool_schemas(provider_format=provider_format)
+        return self.tool_manager.get_tool_schemas(provider_format=provider_format, request_tools=overlay)
+
+    def _normalize_request_tools(self, tools: Any) -> List[Any]:
+        """Turn a per-call ``tools=`` argument into tool objects without registering any of them.
+
+        Accepts what :meth:`ToolManager.register_tool` accepts: tool instances, ``ToolDefinition``,
+        toolkits, ``@tool`` functions and schema dicts. A dict naming an already registered tool is
+        skipped, so the registered implementation keeps serving that name.
+        """
+        if not isinstance(tools, (list, tuple)):
+            return []
+        from parrot.tools.toolkit import AbstractToolkit  # local — avoid cycles
+
+        normalized: List[Any] = []
+        for tool in tools:
+            if isinstance(tool, AbstractToolkit):
+                normalized.extend(tool.get_tools())
+            elif isinstance(tool, (ToolDefinition, AbstractTool)):
+                normalized.append(tool)
+            elif callable(tool) and getattr(tool, "_is_tool", False) and hasattr(tool, "_tool_metadata"):
+                meta = tool._tool_metadata
+                normalized.append(
+                    ToolDefinition(
+                        name=meta.get("name") or tool.__name__,
+                        description=meta.get("description", ""),
+                        input_schema=meta.get("schema", {}),
+                        function=meta.get("function", tool),
+                        routing_meta=dict(meta.get("routing_meta") or {}),
+                        required_permissions=set(meta.get("required_permissions") or ()),
+                    )
+                )
+            elif isinstance(tool, dict) and tool.get("name"):
+                if tool["name"] in self.tool_manager.list_tools():
+                    continue
+                instance = tool.get("_tool_instance")
+                if isinstance(instance, (ToolDefinition, AbstractTool)):
+                    normalized.append(instance)
+                    continue
+                normalized.append(
+                    ToolDefinition(
+                        name=tool["name"],
+                        description=tool.get("description", ""),
+                        input_schema=tool.get("parameters", tool.get("input_schema", {})),
+                        function=instance,
+                        routing_meta=dict(tool.get("routing_meta") or {}),
+                        required_permissions=set(tool.get("required_permissions") or ()),
+                    )
+                )
+            else:
+                self.logger.warning("Ignoring unsupported per-call tool of type %s", type(tool).__name__)
+        return normalized
+
     def _prepare_tools(self, filter_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """Convert registered tools to API format."""
+        """Convert registered and request-only tools to API format."""
         tool_schemas = []
         processed_tools = set()  # Track processed tools to avoid duplicates
 
         provider_format = self._resolve_tool_format()
 
         # Get tools from ToolManager
-        manager_tools = self.tool_manager.get_tool_schemas(provider_format=provider_format)
+        manager_tools = self._visible_tool_schemas(provider_format)
+        request_names = set(self._current_request_tools())
 
         for tool_schema in manager_tools:
             # Remove the _tool_instance for API formatting
@@ -1684,7 +1798,8 @@ $backstory
             tool_name = clean_schema.get("name")
 
             # FILTERING LOGIC
-            if filter_names is not None and tool_name not in filter_names:
+            # Request-only tools are not searchable through search_tools, so lazy loading always offers them.
+            if filter_names is not None and tool_name not in filter_names and tool_name not in request_names:
                 continue
 
             if tool_name and tool_name not in processed_tools:
@@ -3032,9 +3147,7 @@ $backstory
     # module to the storage backends. ``AbstractBot.get_conversation_memory()``
     # is the bot-side equivalent and remains.
 
-    async def _wait_with_backoff(
-        self, retry_count: int, config: Union[StreamingRetryConfig, "LLMRetryPolicy"]
-    ) -> None:
+    async def _wait_with_backoff(self, retry_count: int, config: Union[StreamingRetryConfig, "LLMRetryPolicy"]) -> None:
         """Wait with exponential backoff before retry."""
         delay = min(config.base_delay * (config.backoff_factor ** (retry_count - 1)), config.max_delay)
 
