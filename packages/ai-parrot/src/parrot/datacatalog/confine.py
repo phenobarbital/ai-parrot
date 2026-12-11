@@ -223,6 +223,9 @@ def confine_table_sql(sql: str, *, table: str, driver: str, filters: Mapping[str
         or len(list(tree.find_all(exp.Table))) != 1
     ):
         raise CatalogAccessDenied("SQL denied by data catalog: tenant isolation is unsafe for this query shape")
+    # ``FROM t AS a(x, y)`` renames columns, so the filter would restrict a different physical column.
+    if any(alias.columns for alias in tree.find_all(exp.TableAlias)):
+        raise CatalogAccessDenied("SQL denied by data catalog: a table alias cannot rename columns")
     for column, value in filters.items():
         if isinstance(value, (list, tuple)):
             condition: exp.Expression = exp.column(column).isin(*[exp.convert(item) for item in value])
