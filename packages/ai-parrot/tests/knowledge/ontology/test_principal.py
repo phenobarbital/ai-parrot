@@ -157,9 +157,7 @@ def test_principal_from_ambient_projects_session_and_login() -> None:
     }
 
     # Dict branch: no login key at all.
-    bind_ambient_permission_context(
-        {"user_id": "u-2", "tenant_id": "t1", "roles": ("b", "a"), "channel": "api"}
-    )
+    bind_ambient_permission_context({"user_id": "u-2", "tenant_id": "t1", "roles": ("b", "a"), "channel": "api"})
     projection = principal_from_ambient()
     assert projection == {
         "user_id": "u-2",
