@@ -462,6 +462,12 @@ class AgentRegistry:
         Recorded by ``_collect_and_register_policies`` and ``register_db_bot_policies`` after
         ``load_policies`` succeeds. Policies loaded from policy files are not recorded (spec §7).
 
+        This is a declaration record only: ``False`` is not evidence that the shared evaluator
+        holds no file-loaded policy covering ``agent:<name>``. Callers gating access on this
+        result (``find_capability``, ``make_serve_guard``) rely on
+        ``parrot.auth.agent_guard.agent_access_allowed`` to perform that additional
+        resource-policy lookup before treating the agent as public.
+
         Args:
             name: The agent/bot name.
 

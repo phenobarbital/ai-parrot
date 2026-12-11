@@ -72,6 +72,46 @@ def test_find_capability_hides_denied_agent(tmp_path: Path) -> None:
     assert names == {"workday-agent", "hr-public"}
 
 
+_FILE_ONLY_POLICY = """version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: workday_hr_admin
+    effect: allow
+    resources:
+      - "agent:workday-agent"
+    actions:
+      - "agent:chat"
+    subjects:
+      roles:
+        - hr_admin
+"""
+
+
+def test_find_capability_file_only_policy(tmp_path: Path) -> None:
+    """A file-loaded policy with no registry declaration still gates discovery (AC 1, AC 2)."""
+    registry = _registry(tmp_path)
+    evaluator = PolicyEvaluator()
+    policy_file = tmp_path / "policies.yaml"
+    policy_file.write_text(_FILE_ONLY_POLICY)
+    evaluator.load_from_file(policy_file)
+    registry._evaluator = evaluator
+    # File-only: the registry never declared a policy for either agent.
+    assert registry.has_agent_policy("workday-agent") is False
+    assert registry.has_agent_policy("hr-public") is False
+
+    # The unauthorized viewer never sees the protected agent; the public peer
+    # consumes the remaining limit slot instead of the denied one.
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    matches = registry.find_capability("hr", limit=2, viewer=viewer, enforce_agent_policy=True)
+    assert [match.agent_name for match in matches] == ["hr-public"]
+
+    # The authorized identity still discovers the protected agent.
+    admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
+    names = {match.agent_name for match in registry.find_capability("hr", viewer=admin, enforce_agent_policy=True)}
+    assert names == {"workday-agent", "hr-public"}
+
+
 def test_find_capability_unchanged_without_flag(tmp_path: Path) -> None:
     """enforce_agent_policy=False keeps today's behaviour; the evaluator is never called (AC 13)."""
     registry = _registry(tmp_path)
