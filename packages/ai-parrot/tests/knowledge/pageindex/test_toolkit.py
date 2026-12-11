@@ -246,6 +246,7 @@ async def test_create_tree_rejects_duplicate(toolkit: PageIndexToolkit):
 
 @pytest.mark.asyncio
 async def test_insert_markdown_then_search(monkeypatch, toolkit: PageIndexToolkit):
+
     async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=[])
 
