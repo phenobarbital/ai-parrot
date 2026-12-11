@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1009 — Consulta gobernada a agentes peer vía Roost
 **Spec**: `sdd/specs/roost-governed-peer-consultation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6349, TASK-6350, TASK-6352
@@ -198,10 +198,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6353
+- Feature: roost-governed-peer-consultation
+- Implementation SHA: 15b7bf8d8a428b9e83a2abed822e7e0c01c74e6a
+- Closed at (UTC): 2026-12-11T16:38:30+00:00
+- Fix commits: 15b7bf8d8a428b9e83a2abed822e7e0c01c74e6a
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 58.7s · Tokens: 694791/3395 · Feedback: coder-feedback:2245c60de1548008bb25a999 (carrier names and policy format corrected in 15b7bf8d8a; techwiki check ok) |

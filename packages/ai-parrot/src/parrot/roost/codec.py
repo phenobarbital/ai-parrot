@@ -92,8 +92,10 @@ class JsonEnvelopeCodec:
         receivers = [AgentAddress.model_validate(receiver) for receiver in message_data.pop("receivers", [])]
         failure_data = message_data.pop("failure", None)
         failure = FailureInfo.model_validate(failure_data) if failure_data is not None else None
+        permission_context = self._decode_permission_context(message_data.pop("permission_context", None))
         return RoostMessage(
             **message_data,
+            permission_context=permission_context,
             sender=sender,
             receivers=receivers,
             content=content,
@@ -121,6 +123,19 @@ class JsonEnvelopeCodec:
         """Serialize an authority context without relying on object internals."""
         if permission_context is None:
             return None
+        from parrot.auth.permission import PermissionContext, permission_userinfo  # noqa: PLC0415
+
+        if isinstance(permission_context, PermissionContext):
+            userinfo = permission_userinfo(permission_context)
+            return {
+                "__pctx__": 1,
+                "user_id": userinfo["user_id"],
+                "tenant_id": userinfo["tenant_id"],
+                "roles": sorted(userinfo["roles"]),
+                "groups": userinfo["groups"],
+                "programs": userinfo["programs"],
+                "channel": permission_context.channel,
+            }
         to_dict = getattr(permission_context, "to_dict", None)
         if callable(to_dict):
             return to_dict()
@@ -129,6 +144,37 @@ class JsonEnvelopeCodec:
             type(permission_context).__name__,
         )
         return str(permission_context)
+
+    @staticmethod
+    def _decode_permission_context(value: Any) -> Any:
+        """Rebuild a ``PermissionContext`` from the tagged dict ``_encode_permission_context`` writes.
+
+        Args:
+            value: The decoded ``permission_context`` field.
+
+        Returns:
+            A ``PermissionContext`` for a well-formed tagged dict; ``None`` for a tagged dict whose
+            ``user_id`` or ``tenant_id`` is missing or not a string; any other value unchanged.
+        """
+        if not isinstance(value, dict) or value.get("__pctx__") != 1:
+            return value
+        from parrot.auth.permission import PermissionContext, UserSession  # noqa: PLC0415
+
+        user_id = value.get("user_id")
+        tenant_id = value.get("tenant_id")
+        if not isinstance(user_id, str) or not isinstance(tenant_id, str):
+            logger.warning("Malformed tagged permission context; discarding identity")
+            return None
+        session = UserSession(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            roles=frozenset(value.get("roles") or []),
+            metadata={
+                "groups": list(value.get("groups") or []),
+                "programs": list(value.get("programs") or []),
+            },
+        )
+        return PermissionContext(session=session, channel=value.get("channel"))
 
     @classmethod
     def _decode_content(cls, content: Any) -> Any:

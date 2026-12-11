@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1009 — Consulta gobernada a agentes peer vía Roost
 **Spec**: `sdd/specs/roost-governed-peer-consultation.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6348
@@ -294,10 +294,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6349
+- Feature: roost-governed-peer-consultation
+- Implementation SHA: 32094752c3298736344911f5b20ce7fa63220c8a
+- Closed at (UTC): 2026-12-11T16:26:44+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 109.4s · Tokens: 246716/3855 |

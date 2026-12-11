@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Type, Set, Unio
 
 if TYPE_CHECKING:
     from .capabilities.registry import CapabilityRegistry
+    from parrot.auth.permission import PermissionContext
 from pathlib import Path
 import hashlib
 from types import ModuleType
@@ -386,6 +387,13 @@ class AgentRegistry:
         # PBAC: app and evaluator references (set via setup())
         self._app: Any = None
         self._evaluator: Any = None
+        self._agents_with_policy: set[str] = set()
+        # Per-source declaration failures: source keys are "db" and "class_config".
+        # A non-empty declaration marks its source failed before any parsing or
+        # loading; only a complete successful load of that same source clears it.
+        self._policy_source_failures: Dict[str, set[str]] = {}
+        # Raw DB ``permissions`` of agents whose DB source has not loaded, replayed by ``setup``.
+        self._pending_db_permissions: Dict[str, Any] = {}
 
         # Ensure primary discovery directory exists
         primary_dir = self._prepare_discovery_dir(self.agents_dir)
@@ -451,8 +459,75 @@ class AgentRegistry:
         self._evaluator = getattr(pdp, "_evaluator", None) if pdp is not None else None
         if self._evaluator is not None:
             self.logger.info("AgentRegistry: PDP evaluator available for policy registration")
+            self._replay_unloaded_policies()
         else:
             self.logger.info("AgentRegistry: No PDP evaluator — bot policies will not be auto-registered")
+
+    def _replay_unloaded_policies(self) -> None:
+        """Retry declarations that could not load because the evaluator did not exist yet.
+
+        Only sources still marked failed are retried; a retry that fails again leaves the
+        agent restricted (fail closed).
+        """
+        for name, failures in list(self._policy_source_failures.items()):
+            if "class_config" in failures:
+                meta = self._registered_agents.get(name)
+                if meta is not None:
+                    self._collect_and_register_policies(name, meta.factory, meta.bot_config)
+            if "db" in failures and name in self._pending_db_permissions:
+                try:
+                    self.register_db_bot_policies(name, self._pending_db_permissions[name])
+                except ValueError as exc:
+                    self.logger.warning("AgentRegistry: DB policy replay failed for %s: %s", name, exc)
+
+    def has_agent_policy(self, name: str) -> bool:
+        """Whether policy rules were loaded into the PDP for agent ``name`` by this registry.
+
+        Recorded by ``_collect_and_register_policies`` and ``register_db_bot_policies`` after
+        ``load_policies`` succeeds. Policies loaded from policy files are not recorded (spec §7).
+
+        This is a declaration record only: ``False`` is not evidence that the shared evaluator
+        holds no file-loaded policy covering ``agent:<name>``. Callers gating access on this
+        result (``find_capability``, ``make_serve_guard``) rely on
+        ``parrot.auth.agent_guard.agent_access_allowed`` to perform that additional
+        resource-policy lookup before treating the agent as public.
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when this registry loaded policy rules for ``name`` into the PDP.
+        """
+        return name in self._agents_with_policy
+
+    def agent_policy_ready(self, name: str) -> bool:
+        """Whether every declared policy source for this agent loaded successfully.
+
+        An agent with no declarations is ready. A successful load clears only its own
+        source, so a failed class/config declaration cannot be masked by a DB load.
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when no declared policy source for ``name`` is outstanding.
+        """
+        return not self._policy_source_failures.get(name)
+
+    def _mark_policy_source_failed(self, name: str, source: str) -> None:
+        """Record that the ``source`` policy declaration for ``name`` has not loaded."""
+        self._policy_source_failures.setdefault(name, set()).add(source)
+
+    def _clear_policy_source_failure(self, name: str, source: str) -> None:
+        """Clear the ``source`` failure for ``name`` after its complete successful load."""
+        failures = self._policy_source_failures.get(name)
+        if failures is None:
+            return
+        failures.discard(source)
+        if source == "db":
+            self._pending_db_permissions.pop(name, None)
+        if not failures:
+            del self._policy_source_failures[name]
 
     def _collect_and_register_policies(
         self,
@@ -474,6 +549,14 @@ class AgentRegistry:
             factory: The bot class (checked for ``policy_rules`` attribute).
             bot_config: Optional BotConfig with ``policies`` list.
         """
+        # Record a non-empty class/config declaration before any evaluator check,
+        # conversion or loading early exit: the agent is restricted until this
+        # source loads completely (fail closed).
+        class_rules = getattr(factory, "policy_rules", []) or []
+        config_policies = getattr(bot_config, "policies", None) or [] if bot_config is not None else []
+        if class_rules or config_policies:
+            self._mark_policy_source_failed(name, "class_config")
+
         if self._evaluator is None:
             return  # No evaluator, skip silently
 
@@ -484,7 +567,6 @@ class AgentRegistry:
         # cannot be called on the class (factory) at registration time.
         # At registration we only have the class, not an instance, so we read
         # the class-level policy_rules attribute directly.
-        class_rules = getattr(factory, "policy_rules", []) or []
         for rule_data in class_rules:
             try:
                 if isinstance(rule_data, dict):
@@ -508,7 +590,6 @@ class AgentRegistry:
 
         # 2. Collect from BotConfig.policies
         if bot_config is not None:
-            config_policies = getattr(bot_config, "policies", None) or []
             for rule in config_policies:
                 try:
                     if isinstance(rule, dict):
@@ -524,6 +605,15 @@ class AgentRegistry:
         if not policy_dicts:
             return
 
+        if len(policy_dicts) != len(class_rules) + len(config_policies if bot_config is not None else []):
+            # Some declared rules were invalid and skipped: loading the remainder could be more
+            # permissive than declared (e.g. a dropped deny rule). Load nothing and stay failed.
+            self.logger.warning(
+                "AgentRegistry: policy declaration for %s only partly converted; agent stays restricted",
+                name,
+            )
+            return
+
         # 3. Register with the PDP evaluator
         try:
             from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
@@ -532,6 +622,8 @@ class AgentRegistry:
             if len(policies) != len(policy_dicts):
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "class_config")
             self.logger.info(
                 "AgentRegistry: registered %d policy rule(s) for agent '%s'",
                 len(policy_dicts),
@@ -573,6 +665,14 @@ class AgentRegistry:
                 (``BotManager._load_database_bots``) is responsible for catching
                 this, logging a WARNING, and skipping that bot.
         """
+        # Record a non-empty DB declaration before the evaluator check and before
+        # parsing: the agent is restricted until this source loads completely
+        # (fail closed). A malformed declaration keeps the documented ValueError
+        # contract while leaving the source marked failed.
+        if permissions:
+            self._mark_policy_source_failed(name, "db")
+            self._pending_db_permissions[name] = permissions
+
         if self._evaluator is None:
             return 0
 
@@ -580,6 +680,9 @@ class AgentRegistry:
 
         rules = parse_bot_permissions(permissions)  # may raise ValueError
         if not rules:
+            # The raw declaration was truthy but parses to no rules (e.g.
+            # ``{"permissions": []}``): it is an empty declaration, not a failure.
+            self._clear_policy_source_failure(name, "db")
             return 0
 
         policy_dicts = [rule.to_resource_policy(name) for rule in rules]
@@ -591,6 +694,8 @@ class AgentRegistry:
             if len(policies) != len(policy_dicts):
                 raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
             self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "db")
         except Exception as exc:  # pylint: disable=broad-except
             self.logger.warning(
                 "AgentRegistry: failed to register DB policies for %s: %s",
@@ -1680,6 +1785,8 @@ class AgentRegistry:
         caller: Optional[str] = None,
         limit: int = 5,
         include_remote: bool = True,
+        viewer: "PermissionContext | None" = None,
+        enforce_agent_policy: bool = False,
     ) -> List[CapabilityMatch]:
         """Perform deterministic capability lookup with optional caller grant filtering.
 
@@ -1691,6 +1798,12 @@ class AgentRegistry:
             caller: Optional registered caller whose grant scopes constrain matches.
             limit: Maximum number of ranked matches to return.
             include_remote: Whether entries with remote locality are eligible.
+            viewer: Identity of the user the lookup acts for, evaluated against each
+                matched agent's PBAC policy when ``enforce_agent_policy`` is true.
+            enforce_agent_policy: When true, drop matches whose agent fails
+                ``agent_access_allowed`` before ranking and the limit, so a denied
+                agent never consumes a result slot. Defaults to false, preserving
+                the previous behaviour exactly.
 
         Returns:
             Ranked capability matches permitted for the caller.
@@ -1729,11 +1842,33 @@ class AgentRegistry:
 
         if not include_remote:
             matches = [match for match in matches if match.locality != Locality.REMOTE]
+
+        if enforce_agent_policy:
+            from parrot.auth.agent_guard import agent_access_allowed  # noqa: PLC0415
+
+            # Evaluate once per distinct agent (an agent may match several capabilities).
+            allowed_by_agent: Dict[str, bool] = {}
+            for match in matches:
+                if match.agent_name not in allowed_by_agent:
+                    # A declared policy source that never loaded fails closed,
+                    # even when the evaluator would allow the viewer.
+                    allowed_by_agent[match.agent_name] = self.agent_policy_ready(
+                        match.agent_name
+                    ) and agent_access_allowed(
+                        self._evaluator,
+                        match.agent_name,
+                        viewer,
+                        has_policy=self.has_agent_policy(match.agent_name),
+                    )
+            matches = [match for match in matches if allowed_by_agent[match.agent_name]]
         return rank(matches)[:limit]
 
     def clear_registry(self) -> None:
         """Clear all registered bots. Useful for testing."""
         self._registered_agents.clear()
+        self._agents_with_policy.clear()
+        self._policy_source_failures.clear()
+        self._pending_db_permissions.clear()
         self.logger.info("Registry cleared")
 
     def get_registration_info(self) -> Dict[str, Any]:
