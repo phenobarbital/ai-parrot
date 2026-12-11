@@ -350,9 +350,7 @@ def test_build_forced_synthesis_prompt_reason_and_hints(strict_guard_config: Too
     assert "data_variable" not in max_prompt
 
     spiral_prompt = guard.build_forced_synthesis_prompt(reason="spiral_guard")
-    assert spiral_prompt.startswith(
-        "Tool calling is now disabled: the last tool calls were refused or kept failing."
-    )
+    assert spiral_prompt.startswith("Tool calling is now disabled: the last tool calls were refused or kept failing.")
     assert "Do NOT request any more tools." in spiral_prompt
     assert spiral_prompt != max_prompt
 

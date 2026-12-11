@@ -249,26 +249,18 @@ class ToolLoopGuard:
         remaining = max(max_iterations - iteration, 0)
         parts: List[str] = [f"[{iteration}/{max_iterations} tool rounds used, {remaining} left]"]
         if decision is not None and decision.exhausted:
-            parts.append(
-                f"'{decision.tool_name}' is exhausted for this request: do not call it again."
-            )
+            parts.append(f"'{decision.tool_name}' is exhausted for this request: do not call it again.")
         elif decision is not None and decision.duplicate_blocked:
-            parts.append(
-                "The identical call was already refused: do not repeat it with the same arguments."
-            )
+            parts.append("The identical call was already refused: do not repeat it with the same arguments.")
         elif decision is not None and (decision.is_error or decision.is_empty):
             parts.append(
                 f"The last call to '{decision.tool_name}' failed or returned nothing: "
                 "change the arguments or the approach."
             )
         if remaining <= 1 or (decision is not None and (decision.exhausted or decision.duplicate_blocked)):
-            parts.append(
-                "Answer now with what you have and say what you could not find."
-            )
+            parts.append("Answer now with what you have and say what you could not find.")
         else:
-            parts.append(
-                "If you already have what the user asked for, stop calling tools and answer now."
-            )
+            parts.append("If you already have what the user asked for, stop calling tools and answer now.")
         if include_data_variable_hint:
             parts.append(
                 "If your response format includes data_variable, set it to the exact variable name "
