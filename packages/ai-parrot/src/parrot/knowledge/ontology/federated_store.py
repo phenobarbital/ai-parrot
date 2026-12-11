@@ -637,41 +637,47 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
             if pattern.plane is not None:
                 if pattern.plane not in self._planes:
                     raise KeyError(f"Unknown graph plane {pattern.plane!r}")
-                return await self._stores[pattern.plane].execute_pattern(
-                    self._plane_ctx(pattern.plane, ctx),
-                    pattern,
-                    params,
-                    collection_binds,
+                names = [pattern.plane]
+            else:
+                names = self._order
+            for name in names:
+                rows = await self._rows_from_plane(
+                    name,
+                    pattern.description,
+                    self._stores[name].execute_pattern(self._plane_ctx(name, ctx), pattern, params, collection_binds),
                 )
-            for name in self._order:
-                try:
-                    rows = await self._stores[name].execute_pattern(
-                        self._plane_ctx(name, ctx),
-                        pattern,
-                        params,
-                        collection_binds,
-                    )
-                except _DETERMINISTIC_QUERY_ERRORS:
-                    raise
-                except BaseException as error:
-                    rows = self._evaluate_outcomes(pattern.description, [name], [error]).get(name, [])
                 if rows:
                     return rows
             return []
+
+    async def _rows_from_plane(
+        self,
+        name: str,
+        label: str,
+        call: Awaitable[list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """Await one plane's query rows under the shared availability rule.
+
+        Deterministic query errors propagate unchanged; any other failure raises
+        ``PlaneUnavailableError`` for a required plane and records a skip (no rows)
+        for an optional one. Cancellation is never intercepted.
+        """
+        try:
+            return await call
+        except _DETERMINISTIC_QUERY_ERRORS:
+            raise
+        except Exception as error:
+            return self._evaluate_outcomes(label, [name], [error]).get(name, [])
 
     async def execute_query(self, ctx: TenantContext, query: DynamicQuery) -> list[dict[str, Any]]:
         """Execute a dynamic query on the first plane returning rows — never mixed."""
         with self._read_scope():
             for name in self._order:
-                try:
-                    rows = await self._stores[name].execute_query(self._plane_ctx(name, ctx), query)
-                except _DETERMINISTIC_QUERY_ERRORS:
-                    raise
-                except BaseException as error:
-                    rows = self._evaluate_outcomes(f"dynamic query dialect {query.dialect!r}", [name], [error]).get(
-                        name,
-                        [],
-                    )
+                rows = await self._rows_from_plane(
+                    name,
+                    f"dynamic query dialect {query.dialect!r}",
+                    self._stores[name].execute_query(self._plane_ctx(name, ctx), query),
+                )
                 if rows:
                     return rows
             return []

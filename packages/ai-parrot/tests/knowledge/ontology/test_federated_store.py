@@ -845,6 +845,34 @@ async def test_execute_pattern_first_non_empty_and_explicit_plane(
 
 
 @pytest.mark.asyncio
+async def test_pinned_pattern_plane_follows_availability_rule(
+    tmp_path: Path,
+    layered_planes: dict[str, PlaneDef],
+) -> None:
+    """A failing pinned plane raises when required and is skipped when optional."""
+
+    class OfflinePatternStore(SQLiteOntologyGraphStore):
+        """Store whose pattern execution is unreachable."""
+
+        async def execute_pattern(self, ctx, pattern, params, collection_binds=None):
+            """Fail like an unreachable plane."""
+            raise RuntimeError("plane offline")
+
+    stores = _stores(tmp_path)
+    stores["shared"] = OfflinePatternStore(tmp_path / "shared")
+    pattern = _pattern("SELECT document FROM documents", plane="shared")
+
+    required = FederatedGraphStore(layered_planes, stores=stores)
+    with pytest.raises(PlaneUnavailableError):
+        await required.execute_pattern(_make_ctx(), pattern, {})
+
+    optional_planes = {**layered_planes, "shared": layered_planes["shared"].model_copy(update={"required": False})}
+    optional = FederatedGraphStore(optional_planes, stores=stores)
+    assert await optional.execute_pattern(_make_ctx(), pattern, {}) == []
+    assert [skip.name for skip in optional.last_skipped] == ["shared"]
+
+
+@pytest.mark.asyncio
 async def test_execute_query_never_mixes_planes(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
     """A dynamic query returns rows from exactly one plane."""
     stores = _stores(tmp_path)
