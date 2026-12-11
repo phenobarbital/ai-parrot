@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "TASK-6360: adds methods to the ToolLoopGuard class TASK-6360 creates and modifies the same two files (parrot/clients/tool_loop_guard.py, tests/clients/test_tool_loop_guard.py).",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6361-loop-note-builders-and-entry-adapter.md"
+      "completed_at": "2026-12-11T19:46:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6361-loop-note-builders-and-entry-adapter.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6362",
