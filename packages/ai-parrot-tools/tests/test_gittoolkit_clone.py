@@ -7,8 +7,9 @@ hermetic — no real ``git``/``gh`` invocation, no network.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -84,6 +85,60 @@ async def test_clone_repo_private_keeps_token_out_of_argv(tmp_path):
     assert res["repository"] == "owner/name"
 
 
+async def test_gh_clone_isolates_credentials_from_parent_environment(tmp_path: Path) -> None:
+    """Each child gets its toolkit's token without changing the parent's account."""
+    proc = MagicMock(returncode=0)
+    proc.communicate = AsyncMock(return_value=(b"", b""))
+    with (
+        patch.dict(os.environ, {"GH_TOKEN": "parent-account"}),
+        patch.object(GitToolkit, "_gh_available", return_value=True),
+        patch("parrot_tools.gittoolkit.asyncio.create_subprocess_exec", return_value=proc) as spawn,
+    ):
+        first = _toolkit()
+        second = GitToolkit(default_repository="owner/repo", github_token="second-account")
+        await first.clone_repo("owner/repo", str(tmp_path / "first"), private=True)
+        await second.clone_repo("owner/repo", str(tmp_path / "second"), private=True)
+        assert [call.kwargs["env"]["GH_TOKEN"] for call in spawn.call_args_list] == [TOKEN, "second-account"]
+        assert os.environ["GH_TOKEN"] == "parent-account"
+
+
+async def test_gh_clone_missing_token_does_not_use_ambient_login(tmp_path: Path) -> None:
+    """Missing explicit credentials fail before gh can use another account."""
+    tk = GitToolkit(default_repository="owner/repo")
+    with (
+        patch.object(GitToolkit, "_gh_available", return_value=True),
+        patch.object(GitToolkit, "_run_subprocess", new_callable=AsyncMock) as run,
+        pytest.raises(GitToolkitError, match="personal access token is required"),
+    ):
+        await tk.clone_repo("owner/repo", str(tmp_path / "repo"), private=True)
+    run.assert_not_awaited()
+
+
+async def test_gh_clone_resolves_app_token_each_time_and_redacts_errors(tmp_path: Path) -> None:
+    """Unattended App clones use refreshed tokens and never return them in errors."""
+    tk = GitToolkit(
+        default_repository="owner/repo",
+        auth_type="github_app",
+        app_id=123,
+        installation_id=456,
+        private_key="-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n",
+    )
+    rec = _Recorder()
+    with (
+        patch.object(GitToolkit, "_gh_available", return_value=True),
+        patch.object(GitToolkit, "_run_subprocess", new=rec),
+        patch.object(tk._token_provider, "get_token", side_effect=["app-old", "app-new"]) as token,
+    ):
+        await tk.clone_repo("owner/repo", str(tmp_path / "first"), private=True)
+        rec.rc, rec.err = 1, "authentication failed for app-new"
+        with pytest.raises(GitToolkitError) as error:
+            await tk.clone_repo("owner/repo", str(tmp_path / "second"), private=True)
+    assert token.call_count == 2
+    assert [env["GH_TOKEN"] for env in rec.envs] == ["app-old", "app-new"]
+    assert "app-new" not in str(error.value)
+    assert "***" in str(error.value)
+
+
 async def test_clone_repo_private_scrubs_token_on_error(tmp_path):
     tk = _toolkit()
     # Subprocess fails and echoes the tokenized URL into stderr.
@@ -113,6 +168,8 @@ async def test_clone_repo_private_prefers_gh_when_available(tmp_path):
     assert rec.calls[0][:3] == ["gh", "repo", "clone"]
     # gh path never embeds a token in argv.
     assert TOKEN not in " ".join(rec.calls[0])
+    assert rec.calls[0][3] == "https://github.com/owner/name.git"
+    assert rec.env == {"GH_TOKEN": TOKEN, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
 
 
 async def test_clone_repo_prefer_gh_false_uses_env_auth(tmp_path: Path) -> None:

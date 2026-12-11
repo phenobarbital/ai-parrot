@@ -1674,6 +1674,8 @@ class GitToolkit(AbstractToolkit):
         Uses the configured PAT / GitHub-App token (or the ``gh`` CLI when
         present) for private repos. Idempotent: if ``dest_dir`` already holds a
         git clone, delegates to :meth:`pull_repo` instead of re-cloning.
+        ``gh`` receives the token through its subprocess environment with
+        interactive prompts disabled; no prior ``gh auth login`` is needed.
 
         Args:
             repository: An alias from the configured registry, an ``owner/name``
@@ -1711,7 +1713,9 @@ class GitToolkit(AbstractToolkit):
                 "GH_PROMPT_DISABLED": "1",
                 "GIT_TERMINAL_PROMPT": "0",
             }
-            argv = ["gh", "repo", "clone", display, dest_dir]
+            # Explicit HTTPS for slugs avoids a saved SSH preference requiring keys.
+            url, _ = self._clone_url(slug, False)
+            argv = ["gh", "repo", "clone", url, dest_dir]
             if branch:
                 argv += ["--", "--branch", branch]
         else:

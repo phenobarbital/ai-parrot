@@ -5853,6 +5853,8 @@ class TestPostConfigureReentrant:
         # Patch _build_wiki_cache → None, _attach_webhook_listener / _ensure_webhook_subscription → AsyncMock()
         monkeypatch.setattr(reviewer, "_build_git_toolkit", mock_build_git_toolkit)
         monkeypatch.setattr(reviewer, "_build_jira_toolkit", mock_build_jira_toolkit)
+        gh_setup = AsyncMock(return_value=True)
+        monkeypatch.setattr(reviewer, "_configure_gh_cli", gh_setup)
         monkeypatch.setattr(reviewer, "_build_wiki_cache", lambda: None)
         monkeypatch.setattr(reviewer, "_attach_webhook_listener", AsyncMock())
         monkeypatch.setattr(reviewer, "_ensure_webhook_subscription", AsyncMock())
@@ -5864,6 +5866,7 @@ class TestPostConfigureReentrant:
         await reviewer.post_configure()
 
         # Assert each builder called once
+        assert gh_setup.await_count == 2
         assert len(git_build_calls) == 1, f"Expected 1 git build call, got {len(git_build_calls)}"
         assert len(jira_build_calls) == 1, f"Expected 1 jira build call, got {len(jira_build_calls)}"
 

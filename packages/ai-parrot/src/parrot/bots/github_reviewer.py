@@ -37,6 +37,7 @@ import html
 import inspect
 import json
 import logging as _stdlib_logging
+import os
 import re
 import shutil
 from collections import Counter
@@ -806,6 +807,14 @@ class GitHubReviewer(Agent):
             Google client falls back to ``GOOGLE_API_KEY`` as before.
 
     Notes:
+        In PAT mode, ``configure()`` persists ``GITHUB_TOKEN`` for the service
+        user's GitHub CLI via ``post_configure()``. An existing matching login
+        is reused. ``gh`` uses the system credential store, or its config file
+        as a plaintext fallback; container deployments must preserve that
+        storage for login to survive container replacement. CLI setup failures
+        are logged without disabling API-based reviews. GitHub App installation
+        tokens are not persisted because they expire.
+
         Jira **per-user OAuth2 3LO** is unsupported by this agent: webhook
         deliveries arrive without a caller identity, so the resolver has
         no user whose tokens it could load. When ``JIRA_AUTH_TYPE`` is
@@ -1243,6 +1252,9 @@ class GitHubReviewer(Agent):
         Re-entrant (FEAT-721): toolkits already served by
         the ToolManager are adopted, so a second pass opens no second authenticated client and
         ``self.git_toolkit``/``self.jira_toolkit`` always name the registered instances.
+
+        In PAT mode, also persists ``GITHUB_TOKEN`` for the service user's
+        ``gh`` CLI. Repeated setup skips login when the stored token matches.
         """
         await super().post_configure()
 
@@ -1268,6 +1280,7 @@ class GitHubReviewer(Agent):
         if git_toolkit is None:
             git_toolkit = self._build_git_toolkit()
         self.git_toolkit = git_toolkit
+        await self._configure_gh_cli()
         if self._wiki_cache is None:
             self._wiki_cache = self._build_wiki_cache()
         await self._schedule_wiki_warmup()
@@ -1291,6 +1304,92 @@ class GitHubReviewer(Agent):
 
         await self._attach_webhook_listener()
         await self._ensure_webhook_subscription()
+
+    async def _configure_gh_cli(self) -> bool:
+        """Persist the configured PAT for unattended commands run by this OS user.
+
+        ``gh`` chooses its system credential store, falling back to its config
+        file when no store is available. Environment-token overrides are removed
+        only in the child so login can persist credentials. GitHub App tokens
+        remain per-command credentials because they expire.
+
+        Returns:
+            Whether the configured PAT is already stored or login succeeded.
+            Missing prerequisites and login failures leave API reviews available.
+        """
+        if (config.get("GITHUB_AUTH_TYPE") or "pat").lower() != "pat":
+            return False
+        token = config.get("GITHUB_TOKEN")
+        if not token:
+            return False
+        gh_path = shutil.which("gh")
+        if gh_path is None:
+            self.logger.warning("GitHubReviewer: gh CLI is not installed; persistent CLI authentication skipped.")
+            return False
+
+        env = {key: value for key, value in os.environ.items() if key not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        env.update({"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GIT_TERMINAL_PROMPT": "0"})
+        try:
+            code, stored_token = await self._run_gh_auth_command(
+                gh_path, ["auth", "token", "--hostname", "github.com"], env=env
+            )
+            if code == 0 and stored_token.strip() == token.encode():
+                return True
+            code, _ = await self._run_gh_auth_command(
+                gh_path,
+                ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--with-token"],
+                env=env,
+                token=token,
+            )
+        except (OSError, asyncio.TimeoutError):
+            # Do not log exceptions or CLI output: either could contain credentials.
+            self.logger.warning(
+                "GitHubReviewer: persistent gh authentication could not complete; API reviews remain available."
+            )
+            return False
+        if code != 0:
+            self.logger.warning(
+                "GitHubReviewer: persistent gh login failed (exit code %s); check PAT permissions and credential-store access.",
+                code,
+            )
+            return False
+        self.logger.info("GitHubReviewer: gh authentication persisted for github.com for the service user.")
+        return True
+
+    async def _run_gh_auth_command(
+        self,
+        gh_path: str,
+        args: Sequence[str],
+        *,
+        env: Dict[str, str],
+        token: Optional[str] = None,
+    ) -> Tuple[int, bytes]:
+        """Run one bounded auth command, passing secrets only through stdin.
+
+        Output is never logged. A cancelled or timed-out command is killed and
+        reaped before control returns to the caller.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            gh_path,
+            *args,
+            stdin=asyncio.subprocess.PIPE if token is not None else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        try:
+            output, _ = await asyncio.wait_for(
+                proc.communicate(input=token.encode() if token is not None else None), timeout=15.0
+            )
+        except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await asyncio.shield(proc.communicate())
+            raise
+        return proc.returncode if proc.returncode is not None else -1, output
 
     async def shutdown(self, **kwargs: Any) -> None:
         """Stop the owned background tasks before the inherited agent shutdown."""
