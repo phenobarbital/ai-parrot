@@ -223,10 +223,7 @@ class FederatedGraphStore(GraphDocumentStore):
         owners = self._owners(collection)
         rows_by_plane = await self._gather(
             collection,
-            {
-                name: self._stores[name].get_all_nodes(self._plane_ctx(name, ctx), collection)
-                for name in owners
-            },
+            {name: self._stores[name].get_all_nodes(self._plane_ctx(name, ctx), collection) for name in owners},
         )
         return self._build_winners(owners, rows_by_plane)
 
@@ -256,10 +253,7 @@ class FederatedGraphStore(GraphDocumentStore):
         owners = self._owners(collection)
         rows_by_plane = await self._gather(
             collection,
-            {
-                name: self._stores[name].get_all_nodes(self._plane_ctx(name, ctx), collection)
-                for name in owners
-            },
+            {name: self._stores[name].get_all_nodes(self._plane_ctx(name, ctx), collection) for name in owners},
         )
         candidate_names = [name for name in owners if name in rows_by_plane]
         candidate_calls = {
@@ -282,8 +276,7 @@ class FederatedGraphStore(GraphDocumentStore):
             document
             for name in active_names
             for document in candidates[name]
-            if isinstance(document.get("_id"), str)
-            and winners.get(document["_id"], (None,))[0] == name
+            if isinstance(document.get("_id"), str) and winners.get(document["_id"], (None,))[0] == name
         ]
         selected.sort(key=lambda document: str(document.get("_id", "")))
         if descending:
@@ -428,10 +421,7 @@ class FederatedGraphStore(GraphDocumentStore):
             owners = self._owners(collection)
             rows = await self._gather(
                 collection,
-                {
-                    name: self._stores[name].get_all_edges(self._plane_ctx(name, ctx), collection)
-                    for name in owners
-                },
+                {name: self._stores[name].get_all_edges(self._plane_ctx(name, ctx), collection) for name in owners},
             )
             return self._merge_edges(owners, rows)
 
