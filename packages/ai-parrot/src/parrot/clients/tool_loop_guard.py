@@ -4,6 +4,7 @@ Pure, synchronous state machine: classifies tool outcomes, refuses exact repeats
 exhausts a tool after N consecutive failures and tells a client when every call of a round was refused.
 Never import ``parrot.clients.base`` here: ``base`` imports this module.
 """
+
 from __future__ import annotations
 
 import json
@@ -149,7 +150,10 @@ class ToolLoopGuard:
                     "information you already have and say what is missing."
                 ),
             }
-        elif self._config.dedup_identical_failures and canonical_call_signature(tool_name, args) in self._failed_signatures:
+        elif (
+            self._config.dedup_identical_failures
+            and canonical_call_signature(tool_name, args) in self._failed_signatures
+        ):
             refusal = {
                 "status": "duplicate_blocked",
                 "tool": tool_name,
