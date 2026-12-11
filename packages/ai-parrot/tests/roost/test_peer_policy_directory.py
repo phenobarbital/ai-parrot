@@ -78,6 +78,19 @@ def test_agent_policy_ready_declaration_lifecycle(tmp_path: Path) -> None:
     assert registry.agent_policy_ready("hr-public") is True
 
 
+def test_partially_converted_declaration_stays_unready(tmp_path: Path) -> None:
+    """A declaration with a dropped rule is not 'loaded': nothing loads and the agent stays restricted."""
+    registry = _registry(tmp_path)
+    registry._evaluator = PolicyEvaluator()
+
+    class _Partial(_DummyBot):
+        policy_rules = [{"action": "agent:chat", "roles": ["a"]}, "garbage-invalid"]
+
+    registry._collect_and_register_policies("workday-agent", _Partial, None)
+    assert registry.agent_policy_ready("workday-agent") is False
+    assert registry.has_agent_policy("workday-agent") is False
+
+
 def test_clear_registry_resets_owned_policy_state(tmp_path: Path) -> None:
     """Clearing drops declaration and readiness records before same-name registration."""
     registry = _registry(tmp_path)

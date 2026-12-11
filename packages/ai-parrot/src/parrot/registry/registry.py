@@ -583,6 +583,15 @@ class AgentRegistry:
         if not policy_dicts:
             return
 
+        if len(policy_dicts) != len(class_rules) + len(config_policies if bot_config is not None else []):
+            # Some declared rules were invalid and skipped: loading the remainder could be more
+            # permissive than declared (e.g. a dropped deny rule). Load nothing and stay failed.
+            self.logger.warning(
+                "AgentRegistry: policy declaration for %s only partly converted; agent stays restricted",
+                name,
+            )
+            return
+
         # 3. Register with the PDP evaluator
         try:
             from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
