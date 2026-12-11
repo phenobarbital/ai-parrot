@@ -66,7 +66,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -76,8 +76,9 @@
       "parallelism_notes": "Needs llm_tree_walk, LLMWalkSettings and WalkStep from TASK-6354 (pageindex/llm_walk.py and schemas.py); modifies only retriever.py and its tests.",
       "assigned_to": null,
       "started_at": "2026-12-11T17:52:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6355-pageindex-retriever-walk-delegation.md"
+      "completed_at": "2026-12-11T18:36:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6355-pageindex-retriever-walk-delegation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6356",
