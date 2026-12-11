@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1013 — Client Tool-Loop Spiral Guards (core) & GoogleGenAIClient Streaming Parity
 **Spec**: `sdd/specs/google-tool-loop-guards.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6362, TASK-6363, TASK-6364, TASK-6367
@@ -143,4 +143,29 @@ Implemented by a `/sdd-fix` session folding `issue:aa43b17797fc` into FEAT-1013;
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+- Task: TASK-6368
+- Feature: google-tool-loop-guards
+- Implementation SHA: 1479d78296e1d7e8289cd4c0fb188362d77580a0
+- Closed at (UTC): 2026-12-11T20:46:32+00:00
+- Fix commits: none
+- Resolves: `issue:aa43b17797fc` (filed by the FEAT-1013 worker during its TASK-6364 review)
+
+Implemented by a `/sdd-fix` session in a baseline tree, first at 238a02d5ee and then re-applied on 1fe4e508d5
+(TASK-6367). The single conflict, in `ToolLoopGuard.record_outcome`, was resolved by keeping TASK-6367's
+`_NEUTRAL_TOOL_STATUSES` streak condition and this task's reuse of `signature` for the failure cache.
+
+Mutation check: before the source change, `test_execute_tool_logs_refusal_once` failed (2 refusal records) and both
+Google tests failed (the successful `known` call carried the empty call's `loop_note`). All pass after it.
+
+Validation on 1fe4e508d5 + this task, `PYTHONPATH` = every `packages/*/src` of the tree: the feature test contract
+(6 files) gives 96 passed, 1 failed. The failure, `test_tool_loop_capability.py::test_flag_matches_resolved_ask[gemini]`
+(`GeminiClient` in `gemini4.py`), already fails at 238a02d5ee and at 1fe4e508d5 and is outside this task.
+`ruff check` reports no new findings: `google/client.py` has the same 30 pre-existing findings as before, and the
+other four files pass. `black -l 120 --check` passes for every changed file except `google/client.py`, which black
+already wanted to reformat before this task; none of its proposed hunks touch the lines changed here.
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| seat_summary | Seat: host /sdd-fix session · Model: claude-opus-5-5 · Attempts: 1 |
