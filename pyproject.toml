@@ -117,6 +117,14 @@ override-dependencies = [
     # requires uvloop>=0.22.1 (flowtask pulls both extras). Remove once
     # asyncdb relaxes its exact pin.
     "uvloop>=0.22.1",
+    # asyncdb[boto3] (<=2.16.4) pins aioboto3==13.2.0 / aiobotocore==2.15.2, i.e.
+    # botocore 1.35.36, whose Bedrock Converse model predates `cachePoint`
+    # (prompt caching fails client-side with ParamValidationError). Remove
+    # once asyncdb relaxes its exact pins.
+    # aiobotocore is held at the exact version aioboto3 15.5.0 itself pins: an
+    # override replaces every requirement on the name, aioboto3's included.
+    "aioboto3==15.5.0",
+    "aiobotocore==2.25.1",
     "moviepy==2.2.1",
     "av>=13.0.0,<14.0.0",
     "watchdog>=6.0.0",
