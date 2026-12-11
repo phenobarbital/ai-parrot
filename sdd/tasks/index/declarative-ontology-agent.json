@@ -301,7 +301,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -311,8 +311,9 @@
       "parallelism_notes": "imports ToolBuildRequest/ToolkitFactory/GuardFactory/SourceUnavailable from TASK-6323 (guarded_tools.py)",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6331-company-toolkit-and-guard-factories.md"
+      "completed_at": "2026-12-11T00:43:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6331-company-toolkit-and-guard-factories.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6332",
