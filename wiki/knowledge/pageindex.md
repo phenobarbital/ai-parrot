@@ -1,10 +1,12 @@
 ---
 title: "PageIndex — Tree Based RAG for Document Retrieval"
+summary: Build document trees and retrieve sections with deterministic hybrid search or an explicitly enabled bounded LLM walk.
 ---
 
 # PageIndex — Tree-Based RAG for Document Retrieval
 
-PageIndex builds a **hierarchical semantic tree** from PDF and Markdown documents using LLM reasoning, then uses that tree for **vectorless, context-aware retrieval**. Unlike embedding-based RAG, PageIndex navigates the document structure to find relevant sections — no vector database required.
+PageIndex builds a **hierarchical semantic tree** from PDF and Markdown documents, then retrieves relevant sections with
+BM25, optional vector signals, and an explicitly enabled bounded LLM walk. A vector database is not required.
 
 > [!TIP]
 > PageIndex works with **any LLM provider** supported by ai-parrot: OpenAI, Google Gemini, Claude, Groq, and more.
@@ -19,6 +21,7 @@ PageIndex builds a **hierarchical semantic tree** from PDF and Markdown document
 - [Building Trees from PDFs](#building-trees-from-pdfs)
 - [Building Trees from Markdown](#building-trees-from-markdown)
 - [Tree Search Retriever](#tree-search-retriever)
+  - [Bounded LLM walk](#bounded-llm-walk)
 - [Integration with Agents](#integration-with-agents)
 - [Configuration Options](#configuration-options)
 - [Generation Publication](pageindex-generation-publication.md)
@@ -80,7 +83,8 @@ asyncio.run(main())
 3. **Structure Selection** — Score bookmarks and layout candidates; choose the best (or fall back to LLM or one node per page).
 4. **Tree Construction** — Build the hierarchical tree with `start_index`/`end_index` page ranges.
 5. **Summarization** — Each node gets an LLM-generated summary for retrieval guidance (only when an adapter is configured).
-6. **Retrieval** — At query time, the LLM reasons over the tree structure to identify relevant nodes.
+6. **Retrieval** — Hybrid toolkit searches use BM25 and any enabled vector signal by default. An explicitly enabled LLM
+   walk selects nodes through a compact outline or a bounded guided descent.
 
 ### Tree Structure
 
@@ -276,7 +280,121 @@ The Markdown builder:
 
 ## Tree Search Retriever
 
-`PageIndexRetriever` performs LLM-based tree search — the core RAG mechanism. Instead of vector similarity, the LLM **reasons** over the tree structure to find relevant sections.
+`PageIndexRetriever` performs a bounded LLM-guided tree search. Direct calls to its `search` and `retrieve` methods always
+request that walk. Hybrid search, `PageIndexToolkit`, and `Bookstore` keep the walk off by default and use deterministic
+signals unless a caller opts in.
+
+### Bounded LLM walk
+
+The walk has two modes. If the complete compact outline fits `full_outline_max_chars`, PageIndex sends the outline in one
+LLM call. Otherwise it performs a guided descent: the first frontier contains deduplicated BM25 candidates followed by
+vector candidates and then document roots, and each response selects answer nodes and chooses branches to expand. With
+both search signals disabled, descent starts from the roots only.
+
+Each outline or frontier contains only node ID, title, a clipped summary, and child count. Node body text is never shown
+to the walk. PageIndex frames this rendered document content as untrusted document text before sending it to the model,
+drops selected or expanded IDs that were not in the shown frontier, and returns only the selected IDs. `retrieve` loads
+the corresponding bodies after the walk.
+
+#### Public API
+
+- [`LLMWalkSettings`](ref:parrot.knowledge.pageindex.llm_walk) — validates the character, frontier, selection, and call budgets.
+- [`llm_tree_walk`](ref:parrot.knowledge.pageindex.llm_walk) — runs the compact shortcut or bounded guided descent.
+- [`PageIndexRetriever`](ref:parrot.knowledge.pageindex.retriever) — exposes the direct retriever that always requests a walk.
+- [`HybridPageIndexSearch`](ref:parrot.knowledge.pageindex.hybrid_search) — combines the opt-in walk with BM25 and vector signals.
+
+The model returns a structured `WalkStep` for each call: `select` contains answer-node IDs and `expand` contains branches
+whose children should be inspected next.
+
+#### Configuration & parameters
+
+| Setting | Default | Minimum | Effect |
+|---|---:|---:|---|
+| `max_steps` | `4` | `1` | Maximum LLM calls during guided descent. |
+| `max_frontier_nodes` | `40` | `1` | Maximum nodes shown in one frontier. |
+| `max_expand_per_step` | `4` | `1` | Maximum shown branches opened after one response. |
+| `max_selected` | `12` | `1` | Maximum answer-node IDs returned by the walk. |
+| `max_seed_nodes` | `8` | `0` | Maximum deduplicated BM25-then-vector candidates prepended to the first frontier. |
+| `summary_chars` | `160` | `0` | Maximum summary characters rendered for each node. |
+| `full_outline_max_chars` | `6000` | `0` | Maximum complete outline size for the one-call shortcut; `0` disables the shortcut. |
+
+Guided descent stops when the model requests no expansion, the call budget is exhausted, or the selection budget is
+full. An adapter or structured-output failure ends the walk without raising into hybrid search and preserves IDs selected
+by earlier successful steps. A failed shortcut has no earlier step, so it returns an empty selection. Other enabled hybrid
+signals can still produce results.
+
+#### Usage examples
+
+Configure a toolkit once, or override that setting for one search. `llm_walk_settings` accepts either an
+`LLMWalkSettings` model or a dictionary; omitted dictionary keys keep their defaults.
+
+```python
+from parrot.clients.google.client import GoogleGenAIClient
+from parrot.knowledge.pageindex import LLMWalkSettings, PageIndexLLMAdapter, PageIndexToolkit
+
+adapter = PageIndexLLMAdapter(GoogleGenAIClient(), model="gemini-3-flash-preview")
+walk_settings = LLMWalkSettings(max_steps=3, max_selected=6)
+toolkit = PageIndexToolkit(
+    adapter=adapter,
+    storage_dir=".parrot/pageindex",
+    lightweight_model="gemini-3-flash-preview",
+    use_llm_walk=True,
+    llm_walk_settings=walk_settings,
+)
+
+# None inherits the constructor setting, so this search includes the walk.
+inherited_hits = await toolkit.search("report", "What changed this quarter?")
+
+# An explicit bool wins over the constructor setting in either direction.
+deterministic_hits = await toolkit.search("report", "revenue", use_llm_walk=False)
+opt_in_hits = await toolkit.search("report", "risks", use_llm_walk=True)
+
+dictionary_settings_toolkit = PageIndexToolkit(
+    adapter=adapter,
+    storage_dir=".parrot/other-pageindex",
+    use_llm_walk=True,
+    llm_walk_settings={"max_steps": 2, "full_outline_max_chars": 0},
+)
+```
+
+Direct retrievers do not have a default-off switch: constructing one means that its searches use the walk.
+
+```python
+from parrot.knowledge.pageindex import PageIndexRetriever
+
+retriever = PageIndexRetriever(tree, adapter, walk_settings=walk_settings)
+result = await retriever.search("Which section defines retention?")
+```
+
+`Bookstore` also supports construction-time opt-in. Its regular per-book search inherits this setting.
+
+```python
+from parrot.knowledge.bookstore.config import resolve_locations
+from parrot.knowledge.bookstore.library import Bookstore
+
+store = Bookstore(
+    resolve_locations(),
+    adapter=adapter,
+    lightweight_model="gemini-3-flash-preview",
+    use_llm_walk=True,
+)
+book_hits = await store.search_book("operations-handbook", "retention policy")
+```
+
+#### Gotchas
+
+- Configuring an LLM does not enable hybrid, toolkit, or Bookstore walks. The small-tree shortcut also applies only after
+  a walk has been explicitly requested; it is not automatic opt-in.
+- `PageIndexToolkit` and `Bookstore` use the `lightweight_model` adapter for walk calls when configured, and fall back to
+  the main adapter otherwise. A direct `PageIndexRetriever` uses the adapter passed to it.
+- BM25 and vector seeds are routing hints, not automatic results. A seeded node is returned only if the model selects it.
+- Bookstore CLI/MCP configuration plumbing for a walk switch is deferred. In-process `Bookstore(use_llm_walk=True)` and
+  per-call `LibraryPageIndexToolkit.search(use_llm_walk=True)` are the supported Bookstore entry points in this release.
+
+#### Related
+
+- [PageIndex Local MCP Toolkit](pageindex-local-mcp.md) — plain toolkit configuration and deterministic defaults.
+- [Agentic Retrieval and Citations](pageindex-agentic-retrieval.md) — the reading stage that consumes first-stage candidates.
 
 ### Basic Retrieval
 
@@ -496,6 +614,8 @@ from parrot.knowledge.pageindex import (
     md_to_tree,             # Markdown → tree pipeline
     PageIndexLLMAdapter,    # LLM adapter wrapper
     PageIndexRetriever,     # Tree search retriever
+    LLMWalkSettings,        # Bounded-walk budgets
+    llm_tree_walk,          # Bounded guided descent
     PageIndexNode,          # Pydantic model for tree nodes
     TreeSearchResult,       # Pydantic model for search results
     TocItem,                # Pydantic model for TOC entries
@@ -529,11 +649,11 @@ Build a PageIndex tree from Markdown text.
 | `options` | `dict \| SimpleNamespace \| None` | Configuration overrides |
 | `doc_name` | `str` | Document identifier |
 
-### `PageIndexRetriever(tree, adapter, expert_knowledge=None)`
+### `PageIndexRetriever(tree, adapter, expert_knowledge=None, model=None, walk_settings=None)`
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `search(query)` | `TreeSearchResult` | LLM reasoning + matched node IDs |
+| `search(query, seeds=None)` | `TreeSearchResult` | Bounded-walk reasoning + matched node IDs; optional seed IDs are shown first during descent |
 | `retrieve(query, pdf_pages=None)` | `str` | Concatenated text from matched nodes |
 | `get_tree_context(include_summaries=True)` | `str` | Formatted tree for system prompts |
 | `get_tree_json()` | `dict` | Raw tree data |

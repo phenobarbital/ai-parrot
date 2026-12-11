@@ -52,7 +52,10 @@ toolkits:
 | `storage_dir` | required | Where trees, bodies and generations are stored (`ValueError` when missing). |
 | `llm_client` | `None` | An `AbstractClient`; `parrot mcp-local` passes it when the section has `llm:`. It is wrapped into `PageIndexLLMAdapter(client=llm_client, model=model)`. Mutually exclusive with `adapter` (passing both raises `ValueError`). |
 | `adapter` | `None` | An existing `PageIndexLLMAdapter`; unchanged behaviour for in-process callers. |
+| `lightweight_model` | `None` | Optional model used for bounded walk calls; the main adapter is the fallback. |
 | `max_result_chars` | `None` | Upper bound on the text `retrieve` returns. Only `retrieve` is bounded. `None` keeps the output unbounded. |
+| `use_llm_walk` | `False` | Enable bounded walks in `search`, `retrieve`, and agentic stage 1. |
+| `llm_walk_settings` | default budgets | An `LLMWalkSettings` model or dictionary of walk budgets. |
 
 `PageIndexToolkit.has_llm` is `True` when an adapter is configured.
 
@@ -78,11 +81,47 @@ Everything else works with no model: `pageindex_list_trees`, `create_tree`, `del
 `add_node`, `update_node`, `update_node_content`, `delete_node`, plus the read tools of the segment store
 (`outline`, `list_documents`, `read_pages`, `read_segments`) and `pageindex_import_pdf` (structure from the PDF's
 bookmarks or printed headings, no summaries; see [PageIndex Layout Structure](pageindex-layout-structure.md)). With
-`llm:` set, the hidden tools appear (the agentic tool only once it is removed from `exclude:`) and
-`search` / `retrieve` also run the LLM tree walk.
+`llm:` set, the hidden tools become available (the agentic tool still needs removal from `exclude:`). Default `search`
+and `retrieve` continue to use BM25 plus any enabled vector signal. Model availability and walk selection are separate:
+the LLM walk is opt-in through `kwargs.use_llm_walk: true` for the plain PageIndex toolkit, or through
+`search(use_llm_walk=True)` for one call.
 
 A search that asks only for the LLM walk (`use_bm25=False, use_llm_walk=True`) with no model raises
 `ValueError("LLM walk requested but no LLM is configured for this toolkit")`; a default `search` degrades to BM25.
+
+### Opt in to bounded walks
+
+Keep the seeded section unchanged for deterministic defaults. To enable walks for the plain `pageindex` toolkit, set an
+LLM and constructor options under `kwargs`:
+
+```yaml
+toolkits:
+  pageindex:
+    class: parrot.knowledge.pageindex.toolkit.PageIndexToolkit
+    kwargs:
+      storage_dir: <repo>/.parrot/pageindex
+      max_result_chars: 24000
+      use_llm_walk: true
+      llm_walk_settings:
+        max_steps: 4
+        max_frontier_nodes: 40
+        max_expand_per_step: 4
+        max_selected: 12
+        max_seed_nodes: 8
+        summary_chars: 160
+        full_outline_max_chars: 6000
+    llm: anthropic:claude-haiku-5-5
+    exclude: [pageindex_agentic_retrieve]
+```
+
+`search(use_llm_walk=False)` disables the walk for one call even when the constructor flag is enabled; explicit `True`
+enables it for one call when the constructor flag is disabled. `retrieve` and agentic stage 1 inherit the constructor
+flag. When `lightweight_model` is configured, its adapter handles walk steps; otherwise the main `llm:` adapter does.
+See [Bounded LLM walk](pageindex.md#bounded-llm-walk) for all settings, the compact one-call shortcut, seeded descent,
+and partial-failure behavior.
+
+This example applies to the plain `PageIndexToolkit`. This feature does not add a Bookstore CLI/MCP configuration switch;
+Bookstore opt-in remains an in-process constructor or per-search facade concern, as described on the main PageIndex page.
 
 ### The `exclude:` opt-in slot
 
@@ -155,6 +194,7 @@ A typical agent flow, as tool calls:
 ## Related
 
 - [PageIndex](pageindex.md) — the document-tree plane
+- [Bounded LLM walk](pageindex.md#bounded-llm-walk) — walk settings, model selection, and failure semantics
 - [Generation Publication](pageindex-generation-publication.md) — storage layout, locks, two-writer safety
 - [Segment Store](pageindex-segment-store.md) — the read tools served next to the ones above
 - [Local MCP toolkits](../tools/mcp-local-toolkits.md) — the generic `parrot mcp-local` / `parrot toolkits` machinery
