@@ -39,7 +39,7 @@
       "feature_id": "BRIEF-9c6ba3259c6a",
       "feature": "basebot-invoke-parity",
       "spec": "sdd/briefs/basebot-invoke-parity.brief.md",
-      "status": "done-with-issues",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [

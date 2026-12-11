@@ -221,3 +221,13 @@ Validation:
 - Task tier (engine-run, on the attempt worktree): 197 passed.
 - The merge-tier selection from task 1 (the engine run times out on it) was run by hand with and without this
   task's source change: no new failures.
+
+### Follow-up (requested by the operator): issue resolved, status now done
+
+`c1f8562920` fixes `issue:a964c443709e` (`VoiceBot.invoke()` runs a text turn) together with `issue:e354f1de1646`
+(internal LLM calls are one bare client call, tools off), `issue:3d407b630336`, `issue:454b14c3166f` and
+`issue:6b337dba898a`. `2f848dac67` fixes `issue:cc5ece209be8` (review checkpoint accepts a `feature_id`).
+
+Validation: 248 related core test files, one process each; the 57 with failures re-run on the pre-fix source
+(`a26848491d`). The only two differences were load-related and pass on re-run. `test_jira_standup.py` hits the
+150 s limit on both sides. These commits have had no independent code review.
