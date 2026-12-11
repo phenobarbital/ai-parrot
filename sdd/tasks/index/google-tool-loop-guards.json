@@ -123,7 +123,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,8 +133,9 @@
       "parallelism_notes": "TASK-6363: calls the _relax_any_tool_mode / _disable_tool_calling_on_config / _has_pandas_repl_tool helpers TASK-6363 adds to google/client.py, and modifies the same client.py and test_google_tool_loop_guard.py.",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6364-google-ask-stream-parity.md"
+      "completed_at": "2026-12-11T20:17:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6364-google-ask-stream-parity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6365",
