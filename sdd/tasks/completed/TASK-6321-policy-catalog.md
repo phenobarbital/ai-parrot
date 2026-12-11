@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1007 — OntologyAgent declarativo
 **Spec**: `sdd/specs/declarative-ontology-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6320
@@ -336,10 +336,11 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (execution aeaf2a52-e873-453c-b57d-7b1be6e86bb1)
+**Date**: 2026-12-11
+**Notes**: Implemented in 722e5e3cbf (+ lint 430fc10b02), merged in 34d4fbb3e6. Reviewed with zero fixes
+(coder-review:f0c709d7ae4f32ca3962f0d0). Merge-tier validation: 15 passed.
+Closed with close_task.sh: the review was recorded after another task's fix commit, so `task finalize` could not bind it.
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 156s · Tokens: 2230357 in / 10928 out
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
-
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

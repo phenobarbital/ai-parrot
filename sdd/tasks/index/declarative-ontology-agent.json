@@ -90,7 +90,7 @@
       "feature_id": "FEAT-1007",
       "feature": "declarative-ontology-agent",
       "spec": "sdd/specs/declarative-ontology-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -100,8 +100,9 @@
       "parallelism_notes": "imports Principal from TASK-6320 (knowledge/ontology/principal.py); reads OperationDef/GovernanceDef from TASK-6319 transitively",
       "assigned_to": null,
       "started_at": "2026-12-10T23:45:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6321-policy-catalog.md"
+      "completed_at": "2026-12-11T00:14:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6321-policy-catalog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6322",
