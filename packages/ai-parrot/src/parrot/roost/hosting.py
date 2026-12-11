@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Mapping, Optional
 
 from parrot.auth.agent_guard import agent_access_allowed
+from parrot.auth.context import _pctx_var
 from parrot.auth.permission import PermissionContext
 from parrot.roost import squawk_bridge
 from parrot.roost.carriers.base import Carrier
@@ -88,6 +89,8 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
         turn_timeout = budget_ms / 1000 if budget_ms else timeout
         authority = squawk_bridge.resolve_authority(msg)
         hops_token = current_roost_hops.set(msg.hops)
+        # The turn task inherits the ContextVars of whoever started the endpoint: rebind the caller.
+        pctx_token = _pctx_var.set(authority)
         try:
             prompt = f"A peer agent ({msg.sender.name}) asks you: {question}"
             response = await asyncio.wait_for(agent.ask(prompt, permission_context=authority), turn_timeout)
@@ -107,6 +110,7 @@ def make_bot_wake(agent: "AbstractBot", *, timeout: float = 60.0) -> WakeCallbac
                 Performative.FAILURE, failure=FailureInfo(code=FailureCode.INTERNAL, detail=type(exc).__name__)
             )
         finally:
+            _pctx_var.reset(pctx_token)
             current_roost_hops.reset(hops_token)
 
     return wake

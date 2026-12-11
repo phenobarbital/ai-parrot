@@ -27,9 +27,13 @@ def _endpoint(
     wake: Optional[Callable] = None,
     serve_guard: Optional[Callable] = None,
     registry: object = None,
+    backing: str = "llm_backed",
+    tool_manager: object = None,
 ) -> RoostEndpoint:
     """Same wiring as tests/roost/test_endpoint_background_turns.py::_endpoint, plus guard/registry."""
-    cfg = RoostAgentConfig(capabilities=capabilities or [f"{name}.answer"], grant=InterAgentGrant(scopes=scopes))
+    cfg = RoostAgentConfig(
+        capabilities=capabilities or [f"{name}.answer"], grant=InterAgentGrant(scopes=scopes), backing=backing
+    )
     engine = ProtocolEngine()
     dispatcher = GatingDispatcher(
         self_name=name, config=cfg, engine=engine, handlers=HandlerRegistry(), grant=GrantPolicy()
@@ -40,7 +44,7 @@ def _endpoint(
         engine=engine,
         dispatcher=dispatcher,
         carriers={CarrierKind.IN_PROCESS: carrier},
-        tool_manager=MagicMock(),
+        tool_manager=tool_manager or MagicMock(),
         wake=wake,
         serve_guard=serve_guard,
         registry=registry,
@@ -220,3 +224,30 @@ async def test_query_capability_not_advertised_denied() -> None:
             )
     finally:
         await _stop(carrier, caller_with_registry, caller_no_registry, receiver)
+
+
+@pytest.mark.asyncio
+async def test_serve_guard_refuses_deterministic_tool_call() -> None:
+    """The guard also covers a deterministic peer: a refused request never runs the tool (AC 6)."""
+    carrier = InProcessCarrier()
+    tool_manager = MagicMock()
+    tool_manager.execute_tool = AsyncMock(return_value="secret")
+    a = _endpoint("a", carrier, scopes=["*"])
+    b = _endpoint(
+        "b",
+        carrier,
+        scopes=[],
+        capabilities=["hr.people"],
+        backing="deterministic",
+        tool_manager=tool_manager,
+        serve_guard=lambda msg: "not available",
+    )
+    await _start(a, b)
+    try:
+        with pytest.raises(RoostFailure) as exc_info:
+            await a.request("hr.people", {}, receiver=b.address(), timeout=2.0)
+        assert exc_info.value.failure.code is FailureCode.POLICY
+        assert exc_info.value.failure.detail == "not available"
+        tool_manager.execute_tool.assert_not_awaited()
+    finally:
+        await _stop(carrier, a, b)

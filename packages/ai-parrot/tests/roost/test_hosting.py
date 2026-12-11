@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.auth.context import _pctx_var
 from parrot.auth.permission import build_principal_context
 from parrot.bots.mixins.roost import RoostPeerMixin
 from parrot.roost.carriers.inprocess import InProcessCarrier
@@ -17,6 +18,7 @@ from parrot.roost.endpoint import RoostEndpoint
 from parrot.roost.hosting import build_bot_endpoint, current_roost_hops, make_bot_wake, make_serve_guard
 from parrot.roost.messages import AgentAddress, LocalEnvelope, RoostMessage
 from parrot.roost.performatives import CarrierKind, FailureCode, InteractionProtocol, Performative
+
 
 def _query(pctx: object = None, hops: int = 2) -> RoostMessage:
     return RoostMessage(
@@ -72,15 +74,24 @@ async def test_wake_runs_as_caller() -> None:
     """The woken turn calls agent.ask as the caller, replies INFORM with text/tokens, seeds hops (AC 7)."""
     pctx = build_principal_context("caller-user", channel="roost")
     hops_seen: list[int] = []
+    ambient_seen: list[object] = []
 
     async def ask(prompt: str, permission_context: object = None) -> object:
         hops_seen.append(current_roost_hops.get())
+        ambient_seen.append(_pctx_var.get())
         return SimpleNamespace(to_text=lambda: "answer", usage=SimpleNamespace(total_tokens=7))
 
     agent = _agent(AsyncMock(wraps=ask))
     wake = make_bot_wake(agent)
 
-    reply = await wake(_query(pctx=pctx, hops=2), MagicMock())
+    booter = build_principal_context("who-started-the-endpoint", channel="roost")
+    token = _pctx_var.set(booter)
+    try:
+        reply = await wake(_query(pctx=pctx, hops=2), MagicMock())
+        assert _pctx_var.get() is booter
+    finally:
+        _pctx_var.reset(token)
+    assert ambient_seen == [pctx]
 
     assert reply is not None
     assert reply.performative is Performative.INFORM

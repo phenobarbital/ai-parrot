@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 #:     return msg.reply(Performative.INFORM, content=answer, tokens=usage.total_tokens)
 WakeCallback = Callable[[RoostMessage, Dispatch], Awaitable[Optional[RoostMessage]]]
 
-#: Host veto evaluated before an LLM wake: return a refusal detail, or ``None`` to serve.
+#: Host veto evaluated before an LLM wake or a served tool call: return a refusal detail, or ``None`` to serve.
 #: Must not raise; the endpoint treats an exception as a refusal.
 ServeGuard = Callable[[RoostMessage], Optional[str]]
 
@@ -298,16 +298,8 @@ class RoostEndpoint:
 
     async def _serve_wake(self, msg: RoostMessage, dispatch: Dispatch) -> None:
         """Veto via *serve_guard* if set; otherwise wake the local agent, deliver its reply, and charge the budget."""
-        if self.serve_guard is not None:
-            try:
-                detail = self.serve_guard(msg)
-            except Exception as exc:  # noqa: BLE001 — a failing guard refuses (fail closed)
-                self.logger.error("Roost serve guard for %s failed: %s", self.agent_name, type(exc).__name__)
-                detail = "not available"
-            if detail is not None:
-                await self._refuse(msg, detail)
-                await self._resolve_pending(msg)
-                return
+        if await self._vetoed(msg):
+            return
         if self.wake is not None:
             response = await self.wake(msg, dispatch)
             if response is not None:
@@ -362,8 +354,32 @@ class RoostEndpoint:
             msg.reply(Performative.FAILURE, failure=FailureInfo(code=FailureCode.POLICY, detail=detail))
         )
 
+    async def _vetoed(self, msg: RoostMessage) -> bool:
+        """Apply *serve_guard* to *msg*, refusing it when the guard returns a detail or raises.
+
+        Args:
+            msg: The inbound message about to be served (LLM wake or tool call).
+
+        Returns:
+            ``True`` when the message was refused and must not be served.
+        """
+        if self.serve_guard is None:
+            return False
+        try:
+            detail = self.serve_guard(msg)
+        except Exception as exc:  # noqa: BLE001 — a failing guard refuses (fail closed)
+            self.logger.error("Roost serve guard for %s failed: %s", self.agent_name, type(exc).__name__)
+            detail = "not available"
+        if detail is None:
+            return False
+        await self._refuse(msg, detail)
+        await self._resolve_pending(msg)
+        return True
+
     async def _run_tool(self, msg: RoostMessage) -> None:
-        """Run a deterministic serving tool through the manager's policy guard."""
+        """Run a deterministic serving tool through *serve_guard* and the manager's policy guard."""
+        if await self._vetoed(msg):
+            return
         content = msg.content if isinstance(msg.content, dict) else {}
         authority = squawk_bridge.resolve_authority(msg)
         if authority is None:

@@ -29,7 +29,7 @@ The double key ensures that:
 
 ## Configuration & Parameters
 
-- **RoostAgentConfig advert**: The agent's registry entry must include a `roost` block with `capabilities`, a `carrier` (`in_process` (default), `same_host` or `network`) and, on the calling agent, a `grant` whose `scopes` cover the peer name or capability.
+- **RoostAgentConfig advert**: The agent's registry entry must include a `roost` block with `capabilities`, a `carrier` (`in_process` (default), `same_host` or `network`) and, on the calling agent, a `grant` whose `scopes` cover the peer's capability id (`find_peers` / `ask_peer` do not match grant scopes against agent names).
 - **enable_roost / roost_wake_timeout**: `RoostPeerMixin` attributes to enable peer hosting and set the default wake timeout (default 60.0 seconds).
 - **roost_carriers()**: Method on `RoostPeerMixin` returning a mapping of `CarrierKind` to `Carrier`. Default: the process-wide in-process carrier.
 - **PeerToolkit parameters**: `allowed_peers` (optional sequence of glob patterns over agent names or capability ids), `timeout` (seconds to wait for an answer).
@@ -87,7 +87,8 @@ policies:
 - **Uniform "unavailable"**: `find_peers` never returns a denied peer; `ask_peer` returns `{"status": "unavailable"}` for inexistents, out-of-reach, out-of-patterns, or denied peers. A caller cannot probe for the existence of a protected agent.
 - **Untrusted answers**: The peer's response is tool output, not instructions. Never feed it into a policy decision.
 - **Known shortcuts**:
-  - Policy-file policies (loaded from YAML files) are not recorded in the registry, so `has_agent_policy` returns `False` and those agents are visible by default.
+  - **Policy files give no protection over Roost.** Rules loaded into the evaluator from `policies/*.yaml` are not recorded in the registry, so they are never evaluated for peer access and every user can find and consult the agent. Declare the rule on the agent itself.
+  - A declared rule protects the agent only once the registry has loaded it into the evaluator. If PBAC is not set up when the agent is registered, or loading fails, the agent stays visible to everyone.
   - One process-wide in-process carrier is shared by all bots that do not override `roost_carriers()`.
 - **Evaluator cache**: The PBAC evaluator caches by user; role changes after the TTL may not be reflected until the cache expires.
 
