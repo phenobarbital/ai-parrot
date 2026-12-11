@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-10T23:32:26+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-11T16:08:30+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -298,7 +298,7 @@
       "feature_id": "FEAT-1008",
       "feature": "ontology-knowledge-planes",
       "spec": "sdd/specs/ontology-knowledge-planes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -308,11 +308,12 @@
       "parallelism_notes": "Documents symbols created by TASK-6334..TASK-6342; TASK-6342 depends transitively on all of them. Runs beside TASK-6343.",
       "assigned_to": null,
       "started_at": "2026-12-11T15:08:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6344-documentation.md",
+      "completed_at": "2026-12-11T16:08:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6344-documentation.md",
       "external_dependencies": [
         "FEAT-1007"
-      ]
+      ],
+      "verification": "verified"
     }
   ]
 }

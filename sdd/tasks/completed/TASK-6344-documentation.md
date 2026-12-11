@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1008 — Planos de conocimiento para agentes ontológicos
 **Spec**: `sdd/specs/ontology-knowledge-planes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6342
@@ -184,10 +184,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6344
+- Feature: ontology-knowledge-planes
+- Implementation SHA: 615819c4e649c8de02f478b98d555bad89b2c0d4
+- Closed at (UTC): 2026-12-11T16:08:30+00:00
+- Fix commits: 615819c4e649c8de02f478b98d555bad89b2c0d4
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 173.3s · Tokens: 155330/15456 · Feedback: coder-feedback:f84c2acc3b0811eacd3d7bf6 |
