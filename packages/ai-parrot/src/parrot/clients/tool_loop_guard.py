@@ -7,10 +7,12 @@ Never import ``parrot.clients.base`` here: ``base`` imports this module.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -222,3 +224,149 @@ class ToolLoopGuard:
             and bool(round_decisions)
             and all(d.duplicate_blocked or d.exhausted for d in round_decisions)
         )
+
+    def build_loop_note(
+        self,
+        iteration: int,
+        max_iterations: int,
+        decision: Optional[ToolGuardDecision] = None,
+        *,
+        include_data_variable_hint: bool = False,
+    ) -> Optional[str]:
+        """Build the in-band ``loop_note`` for a dict tool-response payload, or ``None`` when no nudge applies.
+
+        Returns ``None`` only when ``iteration < config.nudge_from_iteration`` and ``decision`` is ``None`` or
+        carries no failure (``is_error``, ``is_empty``, ``duplicate_blocked``, ``exhausted`` all false).
+        Escalates to the urgent wording when ``max_iterations - iteration <= 1`` or the decision is
+        ``exhausted`` / ``duplicate_blocked``. The ``data_variable`` sentence is appended only when
+        ``include_data_variable_hint=True``; ``config.extra_loop_hint`` is appended whenever it is set.
+        """
+        failing = decision is not None and (
+            decision.is_error or decision.is_empty or decision.duplicate_blocked or decision.exhausted
+        )
+        if iteration < self._config.nudge_from_iteration and not failing:
+            return None
+        remaining = max(max_iterations - iteration, 0)
+        parts: List[str] = [f"[{iteration}/{max_iterations} tool rounds used, {remaining} left]"]
+        if decision is not None and decision.exhausted:
+            parts.append(
+                f"'{decision.tool_name}' is exhausted for this request: do not call it again."
+            )
+        elif decision is not None and decision.duplicate_blocked:
+            parts.append(
+                "The identical call was already refused: do not repeat it with the same arguments."
+            )
+        elif decision is not None and (decision.is_error or decision.is_empty):
+            parts.append(
+                f"The last call to '{decision.tool_name}' failed or returned nothing: "
+                "change the arguments or the approach."
+            )
+        if remaining <= 1 or (decision is not None and (decision.exhausted or decision.duplicate_blocked)):
+            parts.append(
+                "Answer now with what you have and say what you could not find."
+            )
+        else:
+            parts.append(
+                "If you already have what the user asked for, stop calling tools and answer now."
+            )
+        if include_data_variable_hint:
+            parts.append(
+                "If your response format includes data_variable, set it to the exact variable name "
+                "your executed code assigned the result to."
+            )
+        if self._config.extra_loop_hint:
+            parts.append(self._config.extra_loop_hint)
+        return " ".join(parts)
+
+    def build_forced_synthesis_prompt(
+        self,
+        *,
+        reason: Literal["max_iterations", "spiral_guard"] = "max_iterations",
+        include_data_variable_hint: bool = False,
+    ) -> str:
+        """Return the tool-free final synthesis prompt shared by ``ask()`` and ``ask_stream()``."""
+        lead = (
+            "You have used every tool round allowed for this request."
+            if reason == "max_iterations"
+            else "Tool calling is now disabled: the last tool calls were refused or kept failing."
+        )
+        parts: List[str] = [
+            lead,
+            "Do NOT request any more tools. Using ONLY the information already gathered from the tool outputs "
+            "above, write your final answer to the user's original question now. If what you gathered is not "
+            "enough to fully answer, say so explicitly and summarize what you did find.",
+        ]
+        if include_data_variable_hint:
+            parts.append(
+                "If your Python code already ASSIGNED the result to a variable, set data_variable (or "
+                "data_variables) to that exact variable name — the system will attach the full DataFrame for you; "
+                "do NOT re-print or inline the table. Only declare variables your executed code actually created."
+            )
+        if self._config.extra_loop_hint:
+            parts.append(self._config.extra_loop_hint)
+        return " ".join(parts)
+
+
+def tool_loop_guard_entry(method: Callable) -> Callable:
+    """Bind one fresh ``ToolLoopGuard`` for the duration of a client ``ask()`` / ``ask_stream()`` call.
+
+    A coroutine is bound for its whole duration; an async generator around each ``__anext__()`` and
+    ``aclose()``, never across a ``yield``. A guard already bound in the current context (nested call)
+    is reused, not reset. The wrapper is marked ``__tool_loop_guarded__ = True`` so it is never applied
+    twice. The owner methods (``bind_tool_loop_guard`` / ``reset_tool_loop_guard`` /
+    ``_current_tool_loop_guard``) are provided by ``AbstractClient`` (TASK-6362); this adapter only calls
+    them through ``self`` and never imports ``parrot.clients.base``.
+    """
+    if getattr(method, "__tool_loop_guarded__", False):
+        return method
+
+    def _guard_for(client: Any) -> Tuple[ToolLoopGuard, bool]:
+        current = client._current_tool_loop_guard()
+        if current is not None:
+            return current, False
+        return ToolLoopGuard(getattr(client, "_tool_loop_guard_config", None)), True
+
+    if inspect.isasyncgenfunction(method):
+
+        @functools.wraps(method)
+        async def stream_wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            guard, owns = _guard_for(self)
+            stream = method(self, *args, **kwargs)
+            try:
+                while True:
+                    # Bound around each step, not across the yield: a ContextVar set inside a generator
+                    # belongs to whichever task pulled the chunk, and interleaved streams would share it.
+                    token = self.bind_tool_loop_guard(guard) if owns else None
+                    try:
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            return
+                    finally:
+                        if token is not None:
+                            self.reset_tool_loop_guard(token)
+                    yield item
+            finally:
+                token = self.bind_tool_loop_guard(guard) if owns else None
+                try:
+                    await stream.aclose()
+                finally:
+                    if token is not None:
+                        self.reset_tool_loop_guard(token)
+
+        stream_wrapper.__tool_loop_guarded__ = True  # type: ignore[attr-defined]
+        return stream_wrapper
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        guard, owns = _guard_for(self)
+        if not owns:
+            return await method(self, *args, **kwargs)
+        token = self.bind_tool_loop_guard(guard)
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            self.reset_tool_loop_guard(token)
+
+    wrapper.__tool_loop_guarded__ = True  # type: ignore[attr-defined]
+    return wrapper

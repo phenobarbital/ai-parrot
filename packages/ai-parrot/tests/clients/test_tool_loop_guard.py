@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 from datetime import datetime
+from typing import Any, List, Optional
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +15,7 @@ from parrot.clients.tool_loop_guard import (
     ToolLoopGuardConfig,
     canonical_call_signature,
     classify_tool_outcome,
+    tool_loop_guard_entry,
 )
 from parrot.tools.abstract import ToolResult
 
@@ -249,3 +252,182 @@ def test_suspend_makes_guard_noop(strict_guard_config: ToolLoopGuardConfig) -> N
     assert guard.drain_round_decisions() == []
     # State was not mutated: re-enabling is impossible, but a fresh guard proves no leak.
     assert guard.check_blocked("search_docs", {"q": "other"}) is None
+
+
+class _Owner:
+    """Minimal stand-in for AbstractClient's three guard methods (wired for real in TASK-6362)."""
+
+    def __init__(self, config: Optional[ToolLoopGuardConfig] = None) -> None:
+        self._tool_loop_guard_config = config
+        self._var: ContextVar = ContextVar("tool_loop_guard_test", default=None)
+
+    def bind_tool_loop_guard(self, guard: Optional[ToolLoopGuard]) -> Token:
+        return self._var.set(guard)
+
+    def reset_tool_loop_guard(self, token: Token) -> None:
+        self._var.reset(token)
+
+    def _current_tool_loop_guard(self) -> Optional[ToolLoopGuard]:
+        return self._var.get()
+
+
+def _decision(
+    tool_name: str = "search_docs",
+    *,
+    is_error: bool = False,
+    is_empty: bool = False,
+    duplicate_blocked: bool = False,
+    exhausted: bool = False,
+) -> ToolGuardDecision:
+    return ToolGuardDecision(
+        tool_name=tool_name,
+        is_error=is_error,
+        is_empty=is_empty,
+        duplicate_blocked=duplicate_blocked,
+        consecutive_failures=1,
+        exhausted=exhausted,
+        reason="test",
+    )
+
+
+def test_build_loop_note_escalation_and_pandas_hint_gating(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """No data_variable by default; included on request; escalates on the last round and on exhaustion."""
+    guard = ToolLoopGuard(strict_guard_config)
+
+    # Below the nudge threshold with no decision: no note at all.
+    assert guard.build_loop_note(1, 10) is None
+    # Below the nudge threshold with a non-failing decision: still no note.
+    assert guard.build_loop_note(1, 10, _decision()) is None
+    # Below the nudge threshold with a failing decision: the note applies.
+    failing_note = guard.build_loop_note(1, 10, _decision(is_error=True))
+    assert failing_note is not None
+    assert "[1/10 tool rounds used, 9 left]" in failing_note
+    assert "failed or returned nothing" in failing_note
+
+    # From nudge_from_iteration on, the budget note is attached without any decision.
+    note = guard.build_loop_note(2, 10)
+    assert note is not None
+    assert note.startswith("[2/10 tool rounds used, 8 left]")
+    # Domain-neutral by default: no pandas wording unless requested (spec AC 7).
+    assert "data_variable" not in note
+    hinted = guard.build_loop_note(2, 10, include_data_variable_hint=True)
+    assert hinted is not None
+    assert "data_variable" in hinted
+
+    # Non-urgent rounds suggest stopping early; the last round escalates to the urgent wording.
+    assert "stop calling tools and answer now" in note
+    assert "Answer now with what you have" not in note
+    last_round = guard.build_loop_note(9, 10)
+    assert last_round is not None
+    assert "[9/10 tool rounds used, 1 left]" in last_round
+    assert "Answer now with what you have" in last_round
+
+    # An exhausted or duplicate-blocked decision escalates regardless of the remaining budget.
+    exhausted_note = guard.build_loop_note(2, 10, _decision(exhausted=True))
+    assert exhausted_note is not None
+    assert "exhausted for this request" in exhausted_note
+    assert "Answer now with what you have" in exhausted_note
+    duplicate_note = guard.build_loop_note(2, 10, _decision(duplicate_blocked=True))
+    assert duplicate_note is not None
+    assert "already refused" in duplicate_note
+    assert "Answer now with what you have" in duplicate_note
+
+    # extra_loop_hint is appended whenever it is set.
+    hinted_config = strict_guard_config.model_copy(update={"extra_loop_hint": "Prefer the HR ontology."})
+    hinted_guard = ToolLoopGuard(hinted_config)
+    hinted_note = hinted_guard.build_loop_note(2, 10)
+    assert hinted_note is not None
+    assert hinted_note.endswith("Prefer the HR ontology.")
+
+
+def test_build_forced_synthesis_prompt_reason_and_hints(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """Both reasons produce different leads; data_variable only on request; extra_loop_hint appended."""
+    guard = ToolLoopGuard(strict_guard_config)
+
+    max_prompt = guard.build_forced_synthesis_prompt()
+    assert max_prompt.startswith("You have used every tool round allowed for this request.")
+    assert "Do NOT request any more tools." in max_prompt
+    assert "data_variable" not in max_prompt
+
+    spiral_prompt = guard.build_forced_synthesis_prompt(reason="spiral_guard")
+    assert spiral_prompt.startswith(
+        "Tool calling is now disabled: the last tool calls were refused or kept failing."
+    )
+    assert "Do NOT request any more tools." in spiral_prompt
+    assert spiral_prompt != max_prompt
+
+    hinted_prompt = guard.build_forced_synthesis_prompt(include_data_variable_hint=True)
+    assert "data_variable" in hinted_prompt
+    assert "Only declare variables your executed code actually created." in hinted_prompt
+
+    hinted_config = strict_guard_config.model_copy(update={"extra_loop_hint": "Prefer the HR ontology."})
+    hinted_guard = ToolLoopGuard(hinted_config)
+    assert hinted_guard.build_forced_synthesis_prompt().endswith("Prefer the HR ontology.")
+
+
+async def test_entry_adapter_coroutine_binds_fresh_guard_and_resets() -> None:
+    """Two calls see two different guards; nothing is bound after each call returns."""
+    owner = _Owner()
+
+    async def ask(self: Any) -> Optional[ToolLoopGuard]:
+        return self._current_tool_loop_guard()
+
+    wrapped = tool_loop_guard_entry(ask)
+    assert getattr(wrapped, "__tool_loop_guarded__", False) is True
+
+    first = await wrapped(owner)
+    assert isinstance(first, ToolLoopGuard)
+    # The binding is reset when the call returns.
+    assert owner._current_tool_loop_guard() is None
+
+    second = await wrapped(owner)
+    assert isinstance(second, ToolLoopGuard)
+    assert second is not first
+    assert owner._current_tool_loop_guard() is None
+
+
+async def test_entry_adapter_stream_binds_per_step() -> None:
+    """Inside each step the guard is bound; between consumer steps the consumer context has none."""
+    owner = _Owner()
+
+    async def ask_stream(self: Any) -> Any:
+        for _ in range(3):
+            yield self._current_tool_loop_guard()
+
+    wrapped = tool_loop_guard_entry(ask_stream)
+    assert getattr(wrapped, "__tool_loop_guarded__", False) is True
+
+    stream = wrapped(owner)
+    seen: List[Optional[ToolLoopGuard]] = []
+    async for guard in stream:
+        seen.append(guard)
+        # Between consumer steps the consumer context has no guard bound.
+        assert owner._current_tool_loop_guard() is None
+
+    assert len(seen) == 3
+    assert all(isinstance(guard, ToolLoopGuard) for guard in seen)
+    # One guard is bound for the whole stream: every step sees the same instance.
+    assert seen[0] is seen[1] is seen[2]
+    assert owner._current_tool_loop_guard() is None
+
+
+async def test_entry_adapter_reuses_bound_guard_and_is_idempotent() -> None:
+    """A nested call reuses the outer guard; wrapping an already-wrapped method returns it unchanged."""
+    owner = _Owner()
+
+    async def ask(self: Any) -> Optional[ToolLoopGuard]:
+        return self._current_tool_loop_guard()
+
+    wrapped = tool_loop_guard_entry(ask)
+    # Idempotent: wrapping an already-wrapped method returns it unchanged.
+    assert tool_loop_guard_entry(wrapped) is wrapped
+
+    outer_guard = ToolLoopGuard()
+    token = owner.bind_tool_loop_guard(outer_guard)
+    try:
+        # The nested call reuses the bound guard and does not reset it.
+        assert await wrapped(owner) is outer_guard
+        assert owner._current_tool_loop_guard() is outer_guard
+    finally:
+        owner.reset_tool_loop_guard(token)
+    assert owner._current_tool_loop_guard() is None
