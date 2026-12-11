@@ -29,12 +29,17 @@ The double key ensures that:
 
 ## Configuration & Parameters
 
-- **RoostAgentConfig advert**: The agent's registry entry must include a `roost` block with `carrier` (e.g., `in_process`, `shm`, `bus`) and optional `grant` patterns.
+- **RoostAgentConfig advert**: The agent's registry entry must include a `roost` block with `capabilities`, a `carrier` (`in_process` (default), `same_host` or `network`) and, on the calling agent, a `grant` whose `scopes` cover the peer name or capability.
 - **enable_roost / roost_wake_timeout**: `RoostPeerMixin` attributes to enable peer hosting and set the default wake timeout (default 60.0 seconds).
 - **roost_carriers()**: Method on `RoostPeerMixin` returning a mapping of `CarrierKind` to `Carrier`. Default: the process-wide in-process carrier.
 - **PeerToolkit parameters**: `allowed_peers` (optional sequence of glob patterns over agent names or capability ids), `timeout` (seconds to wait for an answer).
 - **GraphPolicy.scope["peers"]**: List of glob patterns that constrain which peers and capabilities the calling bot may query via `find_peers` / `ask_peer`.
-- **PBAC rule**: `{"action": "agent:chat", "resource_type": "agent", "resource_name": "agent:<name>", "effect": "allow", "roles": [...]}` — evaluated at discovery and at serving time.
+- **PBAC rule**: `{"action": "agent:chat", "roles": [...]}` on the target agent, declared in `BotConfig.policies`, the `policy_rules` class attribute or the database `permissions` column. The resource `agent:<name>` is derived from the agent name. It is evaluated at discovery and at serving time. An agent with no registered rule is visible to everyone; an agent with a rule is denied when the identity or the evaluator is missing, or evaluation fails.
+
+### Tool results
+
+- `find_peers(query)` returns up to 5 `{"peer", "capability", "locality"}` entries, or an empty list.
+- `ask_peer(peer, question, capability=None)` returns `{"status": "ok", "peer", "answer", "conversation_id"}`, `{"status": "unavailable"}`, or `{"status": "failed", "code"}`.
 
 ## Usage Examples
 
@@ -68,11 +73,9 @@ operations:
 ### Workday policy example
 
 ```yaml
-# PBAC policy for agent:workday-agent
-rules:
+# BotConfig entry of workday-agent: only hr_admin may find or consult it
+policies:
   - action: "agent:chat"
-    resource_type: "agent"
-    resource_name: "agent:workday-agent"
     effect: "allow"
     roles: ["hr_admin"]
 ```
