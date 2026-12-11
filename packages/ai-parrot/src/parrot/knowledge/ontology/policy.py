@@ -186,9 +186,7 @@ class PolicyCatalog:
             return {}
         entity = self._tenant_ctx.ontology.entities.get(self._governance.group_entity)
         key_field = (entity.key_field if entity is not None else None) or "_key"
-        rows = await self._documents.get_all_nodes(
-            self._tenant_ctx, self._collection(self._governance.group_entity)
-        )
+        rows = await self._documents.get_all_nodes(self._tenant_ctx, self._collection(self._governance.group_entity))
         declared = set(self._governance.groups)
         title_field = self._governance.group_title_field
         groups: dict[str, dict[str, Any]] = {}

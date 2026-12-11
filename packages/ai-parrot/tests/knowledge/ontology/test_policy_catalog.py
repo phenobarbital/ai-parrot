@@ -163,9 +163,7 @@ def test_policy_rejects_unsupported_authorization_rules() -> None:
     """same_department / target_in_management_chain fail validation; supported rules keep OR semantics (AC42)."""
     for bad_rule in ("same_department", "target_in_management_chain"):
         with pytest.raises(ValidationError):
-            GraphPolicy.model_validate(
-                _policy_row(authorization={"rules": [{"rule": bad_rule}], "default_deny": True})
-            )
+            GraphPolicy.model_validate(_policy_row(authorization={"rules": [{"rule": bad_rule}], "default_deny": True}))
 
     # OR semantics across supported rules: any one match authorizes.
     policy = GraphPolicy.model_validate(
