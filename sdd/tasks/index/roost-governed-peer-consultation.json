@@ -287,7 +287,7 @@
       "feature_id": "FEAT-1009",
       "feature": "roost-governed-peer-consultation",
       "spec": "sdd/specs/roost-governed-peer-consultation.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -297,10 +297,11 @@
       "parallelism_notes": "TASK-6370 modifies hosting.py and test_hosting.py; this task changes the wake call and identity assertions in those same files.",
       "assigned_to": null,
       "started_at": "2026-12-11T22:57:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6371-roost-wake-caller-user-id.md",
+      "completed_at": "2026-12-11T23:18:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6371-roost-wake-caller-user-id.md",
       "ledger_issue": "issue:e6f25c846a24",
-      "claim_actor": "agent:sdd-fix:02a9042b"
+      "claim_actor": "agent:sdd-fix:02a9042b",
+      "verification": "verified"
     },
     {
       "id": "TASK-6372",
