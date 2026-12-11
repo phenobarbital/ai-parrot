@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T19:30:53Z",
-  "completed_at": null,
+  "completed_at": "2026-12-11T20:46:32+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -41,16 +41,17 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Root task: creates packages/ai-parrot/src/parrot/clients/tool_loop_guard.py and packages/ai-parrot/tests/clients/test_tool_loop_guard.py; needs nothing from another task.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6360-tool-loop-guard-state-machine.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T19:42:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6360-tool-loop-guard-state-machine.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6361",
@@ -59,7 +60,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -68,9 +69,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6360: adds methods to the ToolLoopGuard class TASK-6360 creates and modifies the same two files (parrot/clients/tool_loop_guard.py, tests/clients/test_tool_loop_guard.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6361-loop-note-builders-and-entry-adapter.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T19:46:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6361-loop-note-builders-and-entry-adapter.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6362",
@@ -79,7 +81,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -88,9 +90,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6361: base.py imports tool_loop_guard_entry, which TASK-6361 adds to parrot/clients/tool_loop_guard.py (ToolLoopGuard / ToolLoopGuardConfig come from TASK-6360, transitive).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6362-abstractclient-guard-wiring.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T19:56:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6362-abstractclient-guard-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6363",
@@ -99,7 +102,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,9 +111,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6362: the Google ask() loop calls AbstractClient._current_tool_loop_guard() and bind_tool_loop_guard() and reads _tool_loop_guard_config (added to base.py by TASK-6362); build_loop_note / build_forced_synthesis_prompt come from TASK-6361 (transitive).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6363-google-ask-spiral-halt.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T20:06:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6363-google-ask-spiral-halt.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6364",
@@ -119,7 +123,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -128,9 +132,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6363: calls the _relax_any_tool_mode / _disable_tool_calling_on_config / _has_pandas_repl_tool helpers TASK-6363 adds to google/client.py, and modifies the same client.py and test_google_tool_loop_guard.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6364-google-ask-stream-parity.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T20:17:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6364-google-ask-stream-parity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6365",
@@ -139,7 +144,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -148,9 +153,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6362: passes tool_loop_guard= through LLMFactory.create, a keyword AbstractClient.__init__ accepts only after TASK-6362, and appends a test to tests/clients/test_tool_loop_guard_wiring.py, which TASK-6362 creates. Touches benchmarks/ and that test file only, so it runs beside TASK-6363 / TASK-6364.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6365-benchmark-client-guard-switch.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T20:07:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6365-benchmark-client-guard-switch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6366",
@@ -159,7 +165,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -169,9 +175,57 @@
       "parallel": true,
       "parallelism_notes": "Documents symbols created by TASK-6360..TASK-6364 (TASK-6364 depends transitively on the rest) and the --client-guard switch added by TASK-6365. Docs only (wiki/clients/).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6366-documentation-tool-loop-guards.md"
+      "started_at": "2026-12-11T19:36:38+00:00",
+      "completed_at": "2026-12-11T20:23:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6366-documentation-tool-loop-guards.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6367",
+      "slug": "auth-required-neutral-guard-outcome",
+      "title": "Treat an authorization_required ToolResult as a neutral tool-loop guard outcome",
+      "feature_id": "FEAT-1013",
+      "feature": "google-tool-loop-guards",
+      "spec": "sdd/specs/google-tool-loop-guards.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6362",
+        "TASK-6366"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Ledger fix for issue:c845211246b8 (/sdd-fix). Edits tool_loop_guard.py (TASK-6360), the two guard test files (TASK-6360/6362) and wiki/clients/tool-loop-guards.md (TASK-6366).",
+      "assigned_to": "agent:sdd-fix:e88eaf91",
+      "started_at": "2026-12-11T20:38:47+00:00",
+      "completed_at": "2026-12-11T20:43:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6367-auth-required-neutral-guard-outcome.md",
+      "discovered_from": "issue:c845211246b8",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6368",
+      "slug": "tool-loop-guard-refusal-log-and-decision-matching",
+      "title": "Single refusal log and per-call decision matching for the tool-loop guard",
+      "feature_id": "FEAT-1013",
+      "feature": "google-tool-loop-guards",
+      "spec": "sdd/specs/google-tool-loop-guards.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6362",
+        "TASK-6363",
+        "TASK-6364",
+        "TASK-6367"
+      ],
+      "parallel": false,
+      "parallelism_notes": "Follow-up fold for issue:aa43b17797fc; edits tool_loop_guard.py (after TASK-6367) and google/client.py (after TASK-6364).",
+      "assigned_to": null,
+      "started_at": "2026-12-11T20:46:00+00:00",
+      "completed_at": "2026-12-11T20:46:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6368-tool-loop-guard-refusal-log-and-decision-matching.md",
+      "verification": "verified"
     }
   ]
 }

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from parrot.bots.agent import BasicAgent
 from parrot.clients.factory import LLMFactory
+from parrot.clients.tool_loop_guard import ToolLoopGuardConfig
 from parrot.core.events.lifecycle.events.client import ClientRoundEvent
 
 from .kb import TRUTH, KnowledgeBackend, Strictness
@@ -111,13 +112,37 @@ def _facts_in_json(payloads: Sequence[Any]) -> tuple[int, bool]:
 
 
 async def run_cell(
-    provider: str, tier: str, spec: str, scenario: Strictness, variant: Variant, rep: int, *, cap: int, timeout: float
+    provider: str,
+    tier: str,
+    spec: str,
+    scenario: Strictness,
+    variant: Variant,
+    rep: int,
+    *,
+    cap: int,
+    timeout: float,
+    client_guard: bool = True,
 ) -> Cell:
-    """Execute one isolated cell with its own client, backend and toolkit."""
+    """Execute one isolated cell with its own client, backend and toolkit.
+
+    Args:
+        provider: Provider label (e.g. ``"openai"``).
+        tier: Model tier label (``"mid"`` or ``"small"``).
+        spec: ``LLMFactory`` specification string (``"provider:model"``).
+        scenario: Knowledge backend strictness scenario.
+        variant: Tool surface variant under test.
+        rep: 1-based repetition index.
+        cap: Maximum model-issued tool calls before cancelling the run.
+        timeout: Maximum wall-clock seconds for the cell.
+        client_guard: Build the client with the core tool-loop guard on (``True``) or off (``False``).
+
+    Returns:
+        Completed ``Cell`` record for this run.
+    """
     backend = KnowledgeBackend(scenario)
     log = CallLog(cap)
     tools, system_prompt = build_tools(variant, backend, log)
-    client = LLMFactory.create(spec)
+    client = LLMFactory.create(spec, tool_loop_guard=ToolLoopGuardConfig(enabled=client_guard))
     rounds = 0
 
     async def _on_round(_: ClientRoundEvent) -> None:
@@ -197,15 +222,22 @@ async def run_matrix(
     timeout: float,
     per_provider: int,
     out_dir: Path,
+    client_guard: bool = True,
 ) -> List[Cell]:
-    """Run every cell, a bounded number at a time per provider, checkpointing to JSONL."""
+    """Run every cell, a bounded number at a time per provider, checkpointing to JSONL.
+
+    Forwards ``client_guard`` to :func:`run_cell` so each client is built with the core
+    tool-loop guard enabled or disabled.
+    """
     checkpoint = out_dir / "cells.jsonl"
     gates: Dict[str, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(per_provider))
     cells: List[Cell] = []
 
     async def _one(provider: str, tier: str, spec: str, scenario: Strictness, variant: Variant, rep: int) -> None:
         async with gates[provider]:
-            cell = await run_cell(provider, tier, spec, scenario, variant, rep, cap=cap, timeout=timeout)
+            cell = await run_cell(
+                provider, tier, spec, scenario, variant, rep, cap=cap, timeout=timeout, client_guard=client_guard
+            )
         cells.append(cell)
         with checkpoint.open("a", encoding="utf-8") as fh:
             fh.write(cell.model_dump_json() + "\n")
