@@ -81,7 +81,7 @@
       "feature_id": "FEAT-1013",
       "feature": "google-tool-loop-guards",
       "spec": "sdd/specs/google-tool-loop-guards.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,8 +91,9 @@
       "parallelism_notes": "TASK-6361: base.py imports tool_loop_guard_entry, which TASK-6361 adds to parrot/clients/tool_loop_guard.py (ToolLoopGuard / ToolLoopGuardConfig come from TASK-6360, transitive).",
       "assigned_to": null,
       "started_at": "2026-12-11T19:36:38+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6362-abstractclient-guard-wiring.md"
+      "completed_at": "2026-12-11T19:56:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6362-abstractclient-guard-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6363",
