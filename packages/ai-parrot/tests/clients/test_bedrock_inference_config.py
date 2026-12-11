@@ -31,6 +31,13 @@ ERGO_IDS = [
     "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.amazon.ergo-1.0",
 ]
 
+KIMI_K3_IDS = [
+    "moonshotai.kimi-k3",
+    "us.moonshotai.kimi-k3",
+    "global.moonshotai.kimi-k3",
+    "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.moonshotai.kimi-k3",
+]
+
 NO_SAMPLING_IDS = [
     "anthropic.claude-haiku-5-5",
     "global.anthropic.claude-haiku-5-5",
@@ -43,6 +50,7 @@ NO_SAMPLING_IDS = [
     "anthropic.claude-sonnet-5",
     "anthropic.claude-mythos-5",
     *ERGO_IDS,
+    *KIMI_K3_IDS,
 ]
 
 SAMPLING_IDS = [
@@ -52,6 +60,7 @@ SAMPLING_IDS = [
     "anthropic.claude-sonnet-4-6-20260115-v1:0",
     "amazon.nova-2-lite-v1:0",
     "minimax.minimax-m2.5",
+    "moonshotai.kimi-k2.5",
 ]
 
 
@@ -111,6 +120,15 @@ def test_inference_config_falls_back_to_instance_values(client):
 @pytest.mark.parametrize("temperature", [None, 0.0, 0.7, 1.0])
 def test_ergo_omits_default_and_explicit_temperature(model_id: str, temperature: float | None) -> None:
     """Ergo rejects even temperature=1; omitting it must preserve the token cap."""
+    client = BedrockConverseClient(temperature=0.3)
+    assert client._inference_config(model_id, 256, temperature) == {"maxTokens": 256}
+    assert _requires_adaptive_thinking(model_id) is False
+
+
+@pytest.mark.parametrize("model_id", KIMI_K3_IDS)
+@pytest.mark.parametrize("temperature", [None, 0.0, 0.7, 1.0])
+def test_kimi_k3_omits_default_and_explicit_temperature(model_id: str, temperature: float | None) -> None:
+    """Converse answers any Kimi K3 temperature, 1 included, with a 400."""
     client = BedrockConverseClient(temperature=0.3)
     assert client._inference_config(model_id, 256, temperature) == {"maxTokens": 256}
     assert _requires_adaptive_thinking(model_id) is False
