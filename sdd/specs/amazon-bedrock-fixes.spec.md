@@ -61,16 +61,20 @@ the fixes hold across the Nova text models.
 
 ### Goals
 
-- **G1 — Bounded Converse tool loop.** `BedrockConverseBase.ask()`, `ask_stream()` and `resume()`
-  run at most `max_iterations` tool rounds (default 15) and then make one tools-disabled final
-  request, so the caller gets an answer instead of an endless loop or an empty stream.
-- **G2 — Bounded OpenAI-compatible tool loop.** The same limit and final turn in
-  `OpenAIBaseClient` (`_run_tool_call_loop`, used by `ask()` and `resume()`, and `ask_stream()`),
-  which is the loop `BedrockMantleClient` runs.
-- **G3 — Caller control.** The limit is a per-call argument on `ask()` / `ask_stream()` and a
-  client-level default set at construction. `AbstractBot` already forwards `max_iterations` to any
-  client whose `ask()` / `ask_stream()` names it.
-- **G4 — Observable.** An answer produced by the final turn is marked on the returned `AIMessage`.
+- **G1 — Bounded Converse tool loop.** `BedrockConverseBase.ask()` and `resume()` run at most
+  `max_iterations` tool rounds (default 15 for this client) and, if the model still asks for
+  tools, make one tools-disabled synthesis request, so the caller gets an answer instead of an
+  endless loop. Same behaviour as `GoogleGenAIClient`.
+- **G2 — Bounded Mantle tool loop.** The same limit and synthesis turn in
+  `OpenAIBaseClient._run_tool_call_loop` (used by `ask()` and `resume()`), which is the loop
+  `BedrockMantleClient` runs. The mechanism is in the base class; the default is per client:
+  `BedrockMantleClient` sets 15, `OpenAIBaseClient` itself keeps no limit, so every other
+  OpenAI-compatible client behaves as today unless it opts in.
+- **G3 — Caller control.** The limit is a per-call argument on `ask()` and a client-level default
+  (a class attribute each client sets, overridable at construction). `AbstractBot` already
+  forwards `max_iterations` to any client whose `ask()` names it.
+- **G4 — Observable.** An answer produced by the synthesis turn is marked on the returned
+  `AIMessage`.
 - **G5 — Key auth on botocore ≥ 1.40.61.** `load_token` accepts the keywords botocore passes.
 - **G6 — Live evidence.** A `real_llm` test module exercises `nova-pro`, `nova-lite`, `nova-micro`
   and `nova-2-lite` on Converse, plus a Mantle leg, covering: an answer at `max_iterations`, a
@@ -87,91 +91,104 @@ the fixes hold across the Nova text models.
   non-goal).
 - Boto pins in any `pyproject.toml`, and `uv.lock`.
 - Re-aligning the shared development venv with `uv.lock`.
+- **`ask_stream()` in both clients.** Owner decision (2026-12-11): a stream call gets no
+  `max_iterations` limit. Both stream loops stay exactly as they are, their existing 25-round
+  safety cap included; no argument, no synthesis turn, no marker.
+- A default limit for OpenAI-compatible clients other than `BedrockMantleClient`. Owner decision
+  (2026-12-11): the default is per client, so each client sets its own when it wants one.
 - Deferred: adopting `ToolLoopGuard` (spiral halt, `loop_note`) in the Bedrock and OpenAI loops —
   build it once FEAT-1013 M1/M2 are on `dev`.
 - Deferred: a `max_iterations` argument on `resume()` — the abstract `resume()` signature is shared
   by every client and no caller passes one; `resume()` uses the client-level default.
 - Deferred: a `max_iterations` argument and the G4 marker on the `ask()` overrides of
-  `OpenAIClient` and `MetaClient` — they call `_run_tool_call_loop` and therefore get the
-  client-level limit; build the argument when a caller needs a per-call value there.
-- Deferred: a different final-turn wording per stop cause — the existing finalization instruction
+  `OpenAIClient` and `MetaClient` — they call `_run_tool_call_loop` and stay unbounded unless the
+  client is built with `max_iterations=`; build the argument when a caller needs a per-call value.
+- Deferred: a different synthesis wording per stop cause — the existing finalization instruction
   is reused; build it if the live run shows models answering poorly with it.
+- Deferred: a synthesis turn when a stream reaches its 25-round safety cap — build it if a
+  stream is seen ending there without an answer.
 
 ---
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:a3fa3d59022c2fa3cb59dc16efda353c5efee9879172c96e6ce2ca2c3951f950 evaluation_digest=sha256:1fc17837b18aa176ac0ada853658e1253e98132938bd4038a2305e172e5db4c6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078 evaluation_digest=sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
 
 **Meaning of `max_iterations`.** A *tool round* is one model response whose tool calls the client
-executes. A call runs at most `max_iterations` tool rounds. When that many have run, the next
-request is the **final turn**: the same conversation, tools disabled, plus an instruction to answer
-from what is already available. A call therefore makes at most `max_iterations + 1` model requests
-(a fallback-model retry and a token-budget finalization are not counted). If the model answers
-before the limit, nothing changes: same requests, same payloads as today.
+executes. A call runs at most `max_iterations` tool rounds, and the request that follows the last
+allowed round is an ordinary one, with tools enabled. If the model answers there, the call ends as
+it does today. If it asks for tools again, those calls are **not executed**, that response is
+discarded, and one **synthesis turn** is sent: the conversation up to the last executed round,
+tools disabled, plus an instruction to answer from what is already available. A call therefore
+makes at most `max_iterations + 2` model requests (a fallback-model retry and a token-budget
+finalization are not counted). This is the behaviour of `GoogleGenAIClient`
+(owner decision, 2026-12-11: keep the separate synthesis turn for compatibility). A call that
+ends within the limit sends the same requests and payloads as today.
 
-This differs from `GoogleGenAIClient` in one detail: Google sends one more tools-enabled request
-after the last tool round and only then, if tools are still requested, the synthesis turn. Here the
-request after the last tool round is already the final turn. It is one request cheaper in the
-looping case and keeps each loop to a single extra branch.
+**Value resolution.** `max_iterations=None` (the default of the new argument) means the client's
+`max_iterations` attribute. That attribute is a per-client class default: `15` on
+`BedrockConverseBase` (so on `NovaClient` and `BedrockConverseClient`) and on
+`BedrockMantleClient`; `None` — no limit, today's behaviour — on `OpenAIBaseClient`. The
+`max_iterations=` constructor keyword overrides it for one instance. A resolved value that is
+neither `None` nor an `int >= 1` (a `bool` included) raises `ValueError` before any request is
+sent. On `BedrockConverseBase` the resolved value is never `None`.
 
-**Value resolution.** `max_iterations=None` (the default of the new arguments) means the client's
-`max_iterations` attribute: class default `15`, overridable with the `max_iterations=` constructor
-keyword. A value that is not an `int >= 1` (a `bool` included) raises `ValueError` before any
-request is sent.
+**Streaming is not touched.** `ask_stream()` of both clients keeps its code and its 25-round
+safety cap (Non-Goals).
 
-**Final turn on Bedrock Converse.** Converse rejects a request that carries `toolUse` /
+**Synthesis turn on Bedrock Converse.** Converse rejects a request that carries `toolUse` /
 `toolResult` blocks without `toolConfig` (live check for this spec, 2026-12-11, `nova-lite`:
 `ValidationException: The toolConfig field must be defined when using toolUse and toolResult
 content blocks`). The token-budget path already solves this:
 `BedrockBudgetAdapter.prepare_finalization()` deep-copies the payload, removes `toolConfig`,
-rewrites every tool block as text and appends the finalization instruction. The round-limit final
-turn reuses it through one new helper, `_round_limit_payload()`. The resulting payload is then
-dispatched by the **existing loop body** as one more iteration, so budget admission
-(`_budgeted_attempt`, phase `work`), the fallback-model retry, usage accumulation and lifecycle
-events apply to it unchanged. A token-budget denial of the final turn falls into the existing
-`_finalize_budgeted` path.
+rewrites every tool block as text and appends the finalization instruction. The synthesis turn
+reuses it through one new helper, `_round_limit_payload()`, applied to the request payload as it
+stands after the last executed round (the discarded response is never added to it). The resulting
+payload is then dispatched by the **existing loop body** as one more iteration, so budget
+admission (`_budgeted_attempt`, phase `work`), the fallback-model retry, usage accumulation and
+lifecycle events apply to it unchanged. A token-budget denial of the synthesis turn falls into the
+existing `_finalize_budgeted` path. The usage of the discarded response is still accumulated.
 
-**Final turn on the OpenAI wire.** The request keeps `tools` and sets `tool_choice="none"`, and one
-`user` message with the instruction is appended. The tool history stays protocol-valid, so no
-rewrite is needed and no budget adapter is required (most OpenAI-compatible clients have none).
-Bedrock Mantle accepts this shape (live check, 2026-12-11, `openai.gpt-oss-120b`, us-east-2:
+**Synthesis turn on the OpenAI wire.** The discarded response is not appended to `messages` (an
+assistant message with unanswered `tool_calls` is invalid on this wire). The request keeps `tools`
+and sets `tool_choice="none"`, and one `user` message with the instruction is appended. The tool
+history stays protocol-valid, so no rewrite and no budget adapter are needed. Bedrock Mantle
+accepts this shape (live check, 2026-12-11, `openai.gpt-oss-120b`, us-east-2:
 `finish_reason="stop"`, no tool calls). When the request carries no `tools`, only the instruction
 message is added.
 
-**A final turn that still asks for tools.** Its tool calls are not executed. The loop ends and the
-text of that response, possibly empty, is returned.
+**A synthesis turn that still asks for tools.** Its tool calls are not executed. The loop ends and
+the text of that response, possibly empty, is returned.
 
 **Marker (G4).** `AIMessage.metadata["max_iterations_reached"] = True` on an answer produced by the
-final turn, set by `BedrockConverseBase.ask/ask_stream/resume` and `OpenAIBaseClient.ask/
-ask_stream/resume`. The key is absent otherwise. `stop_reason` keeps the provider's value. A
-warning is logged with the limit.
+synthesis turn, set by `BedrockConverseBase.ask/resume` and `OpenAIBaseClient.ask/resume`. The key
+is absent otherwise, including when the model answered on the request after the last allowed
+round. `stop_reason` keeps the provider's value. A warning is logged with the limit.
 
 **Token provider (G5).** `load_token` takes `**kwargs` and ignores them.
 
-**Streaming default.** The fixed 25-round stream caps are replaced by `max_iterations`, so the
-default stream limit goes from 25 to 15 for Bedrock Converse and for every OpenAI-compatible
-client that inherits `OpenAIBaseClient.ask_stream()`. A caller that needs more passes
-`max_iterations=` per call or per client.
-
 ### Component Diagram
 ```
-AbstractBot.ask / ask_stream ── forwards max_iterations when the client names it (bots/base.py:1920, 2778)
+AbstractBot.ask ── forwards max_iterations when the client's ask() names it (bots/base.py:1920)
         │
-        ├─▶ BedrockConverseBase.ask / ask_stream / resume          (NovaClient, BedrockConverseClient)
-        │       tool round 1..N ──▶ _execute_tool ──▶ toolResult
-        │       after round N   ──▶ _round_limit_payload()
-        │                              └─▶ BedrockBudgetAdapter.prepare_finalization()   (existing)
-        │                           ──▶ same loop body: _budgeted_attempt ▶ _sdk_create / _sdk_stream
+        ├─▶ BedrockConverseBase.ask / resume                 (NovaClient, BedrockConverseClient; default 15)
+        │       tool round 1..N      ──▶ _execute_tool ──▶ toolResult
+        │       request N+1 (tools)  ──▶ answer ─▶ done, as today
+        │                            └─▶ tool_use ─▶ not executed, response discarded
+        │                                 ──▶ _round_limit_payload()
+        │                                       └─▶ BedrockBudgetAdapter.prepare_finalization()   (existing)
+        │                                 ──▶ same loop body: _budgeted_attempt ▶ _sdk_create
         │
-        └─▶ OpenAIBaseClient.ask / resume ─▶ _run_tool_call_loop    (BedrockMantleClient and siblings)
-            OpenAIBaseClient.ask_stream
-                after round N   ──▶ _round_limit_request()  (instruction + tool_choice="none")
-                                ──▶ _chat_completion        (existing funnel)
+        └─▶ OpenAIBaseClient.ask / resume ─▶ _run_tool_call_loop
+                (BedrockMantleClient: default 15 · other subclasses: no limit unless they opt in)
+                request N+1 still has tool_calls ──▶ _round_limit_request()  (instruction + tool_choice="none")
+                                                 ──▶ call_completion         (existing funnel)
+
+ask_stream() of both clients: unchanged.
 
 botocore Session.get_auth_token(signing_name=…) ─▶ _StaticBedrockTokenProvider.load_token(**kwargs)
 ```
@@ -180,11 +197,13 @@ botocore Session.get_auth_token(signing_name=…) ─▶ _StaticBedrockTokenProv
 
 | Existing Component | Integration Type | Notes |
 |---|---|---|
-| `BedrockConverseBase` | modifies | `ask`, `ask_stream`, `resume` loops; `__init__`; two new private helpers |
+| `BedrockConverseBase` | modifies | `ask`, `resume` loops; `__init__`; two new private helpers. `ask_stream` untouched |
 | `BedrockBudgetAdapter.prepare_finalization` | uses | builds the tools-disabled payload; not modified |
 | `_StaticBedrockTokenProvider` | modifies | `load_token` signature |
-| `OpenAIBaseClient` | modifies | `_run_tool_call_loop`, `ask`, `ask_stream`, `resume`, `__init__`; two new private helpers |
-| `BedrockMantleClient`, `NovaClient`, `BedrockConverseClient` | inherit | no edit; they override none of the loops |
+| `OpenAIBaseClient` | modifies | `_run_tool_call_loop`, `ask`, `resume`, `__init__`; two new private helpers. `ask_stream` untouched |
+| `BedrockMantleClient` | modifies | one class attribute: `max_iterations = 15` |
+| `NovaClient`, `BedrockConverseClient` | inherit | no edit; they override none of the loops |
+| other `OpenAIBaseClient` subclasses | inherit | no edit, no behaviour change (default `None`) |
 | `AbstractBot` | none | already forwards `max_iterations` by signature inspection |
 | `AbstractClient` (`clients/base.py`) | none | not modified |
 
@@ -194,15 +213,14 @@ None. The only new datum is the `AIMessage.metadata["max_iterations_reached"]` k
 
 ### New Public Interfaces
 ```python
-# Constructor keyword and attribute, both classes:
-BedrockConverseBase(..., max_iterations: Optional[int] = None)   # attribute: max_iterations: int = 15
-OpenAIBaseClient(..., max_iterations=...)                        # attribute: max_iterations: int = 15
+# Per-client default (class attribute) and constructor keyword:
+BedrockConverseBase.max_iterations: int = 15            # BedrockConverseBase(..., max_iterations: Optional[int] = None)
+OpenAIBaseClient.max_iterations: int | None = None      # OpenAIBaseClient(..., max_iterations=...)
+BedrockMantleClient.max_iterations = 15
 
 # Per-call argument:
 BedrockConverseBase.ask(..., max_iterations: Optional[int] = None)
-BedrockConverseBase.ask_stream(..., max_iterations: Optional[int] = None, **kwargs)
 OpenAIBaseClient.ask(..., max_iterations: int | None = None)
-OpenAIBaseClient.ask_stream(..., max_iterations: int | None = None, **kwargs)
 ```
 
 ---
@@ -214,13 +232,13 @@ OpenAIBaseClient.ask_stream(..., max_iterations: int | None = None, **kwargs)
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: token provider keywords | R6 | `_StaticBedrockTokenProvider.load_token` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py:214` | G5, AC 9 | one signature change | ~2 |
-| M2: Converse round limit | R7 | `BedrockBudgetAdapter.prepare_finalization` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/budget.py:184`; `_get_budget_adapter` — verified: `bedrock.py:526`; the existing loop bodies (`bedrock.py:1424`, `1856`, `2186`). Nothing bounds the loops: Does NOT Exist `BedrockConverseBase.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py`) | G1, G3, G4, AC 1–5, 8 | 1 attribute, 1 constructor keyword, 2 private helpers, 2 arguments, 3 loop edits | ~70 |
-| M3: OpenAI-compatible round limit | R7 | `_run_tool_call_loop` — verified: `packages/ai-parrot/src/parrot/clients/openai_base.py:536`; `_chat_completion` — verified: `openai_base.py:291`. Nothing bounds `ask()`: Does NOT Exist `OpenAIBaseClient.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot/src/parrot/clients/openai_base.py`) | G2, G3, G4, AC 1–4, 6–8 | 1 constant, 1 attribute, 1 constructor keyword, 2 private helpers, 3 arguments, 2 loop edits | ~70 |
+| M2: Converse round limit | R7 | `BedrockBudgetAdapter.prepare_finalization` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/budget.py:184`; `_get_budget_adapter` — verified: `bedrock.py:526`; the existing loop bodies (`bedrock.py:1424`, `2186`). Nothing bounds the loops: Does NOT Exist `BedrockConverseBase.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py`) | G1, G3, G4, AC 1–5, 8 | 1 attribute, 1 constructor keyword, 2 private helpers, 1 argument, 2 loop edits | ~55 |
+| M3: Mantle / OpenAI-wire round limit | R7 | `_run_tool_call_loop` — verified: `packages/ai-parrot/src/parrot/clients/openai_base.py:536`; `_chat_completion` — verified: `openai_base.py:291`. Nothing bounds `ask()`: Does NOT Exist `OpenAIBaseClient.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot/src/parrot/clients/openai_base.py`) | G2, G3, G4, AC 1–4, 6–8 | 1 constant, 2 attributes (base `None`, Mantle `15`), 1 constructor keyword, 2 private helpers, 2 arguments, 1 loop edit | ~50 |
 | M4: live Nova / Mantle E2E | R7 | conventions of `packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py:48` (`real_llm` marker, credential preflight). No live tool-loop test exists: Does NOT Exist `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` (query: `grep -rln "real_llm" packages/*/tests \| xargs grep -ln "max_iterations"`) | G6, AC 10–12 | test module only | 0 |
 | M5: FEAT-1013 cross-reference | R6 | `sdd/specs/google-tool-loop-guards.spec.md:83`, `:805` | proposal §3 "What Changes" | one revision note | 0 |
 | M6: documentation | R7 | `wiki/clients/openai-compatible.md`, `wiki/clients/bedrock-mantle.md` (existing pages). No Converse page: Does NOT Exist `wiki/clients/bedrock-converse.md` (query: `ls wiki/clients/`) | AC 13 | 1 wiki page, 2 page updates | 0 |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 4 · deferred 4 · est. new LOC 142
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 2 · new 4 · deferred 5 · est. new LOC 107
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -234,7 +252,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1: token provider keywords | yes | exact signature in the skeleton; one test | — |
 | M2: Converse round limit | yes | signatures, helper contracts, marker key, loop rules (§2, §7) all fixed | — |
-| M3: OpenAI-compatible round limit | yes | same | — |
+| M3: Mantle / OpenAI-wire round limit | yes | same | — |
 | M4: live Nova / Mantle E2E | yes | scenario table in §4 fixes tools, limits and assertions | the live *run* itself is a host step (§7) |
 | M5: FEAT-1013 cross-reference | yes | wording in the module | — |
 | M6: documentation | yes | page list and content outline in §10 | — |
@@ -257,13 +275,14 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 2: Converse round limit
 - **Path**: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py`
-- **Responsibility**: Bound the three Converse tool loops and produce the final turn (§2).
+- **Responsibility**: Bound the `ask()` and `resume()` tool loops and produce the synthesis turn
+  (§2). `ask_stream()` is not edited.
 - **Depends on**: nothing (shares `bedrock.py` with Module 1)
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py  (modifies)
   class BedrockConverseBase(AbstractClient):  # verified: bedrock.py:223
-      #: Default number of tool rounds per ask()/ask_stream()/resume() call.
+      #: This client's default number of tool rounds per ask()/resume() call.
       max_iterations: int = 15
 
       def __init__(
@@ -283,9 +302,10 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """
 
       def _round_limit_payload(self, payload: Dict[str, Any], *, all_tool_calls: List[ToolCall]) -> Dict[str, Any]:
-          """Build the tools-disabled request sent after the last allowed tool round.
+          """Build the tools-disabled synthesis request.
 
-          Delegates to ``self._get_budget_adapter().prepare_finalization(frame)`` with
+          ``payload`` is the request as it stands after the last executed tool round; the
+          discarded response is not part of it. Delegates to ``self._get_budget_adapter().prepare_finalization(frame)`` with
           ``frame = {"payload": payload, "completed_tool_calls": <successful calls, same
           shape as _finalize_budgeted, bedrock.py:597-601>, "pending_tool_calls": [],
           "answer_text": ""}``. Never mutates ``payload``. Logs one warning with the limit.
@@ -293,44 +313,48 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
       async def ask(self, prompt: str, ..., guardrail_version: Optional[str] = None,  # verified: bedrock.py:1250-1269
                     max_iterations: Optional[int] = None) -> AIMessage:
-          """... max_iterations: tool rounds allowed before the tools-disabled final turn;
-          None uses the client default. Sets metadata["max_iterations_reached"] = True when
-          the answer came from the final turn."""
-
-      async def ask_stream(self, prompt: str, ..., prompt_cache: bool = False,  # verified: bedrock.py:1728-1745
-                           max_iterations: Optional[int] = None, **kwargs) -> AsyncIterator[Union[str, AIMessage]]:
-          """... same contract; the final turn's text is streamed in-band before the AIMessage."""
+          """... max_iterations: tool rounds allowed; None uses the client default. When the
+          model still requests tools after that many rounds, those calls are not executed and
+          one tools-disabled synthesis request is sent. Sets
+          metadata["max_iterations_reached"] = True when the answer came from that request."""
 
       async def resume(self, session_id: str, user_input: str, state: Dict[str, Any],
                        tools: list | None = None) -> AIMessage:  # signature unchanged — verified: bedrock.py:2090
           """... bounded by the client-level max_iterations, counted from this resume() call."""
   ```
 
-### Module 3: OpenAI-compatible round limit
-- **Path**: `packages/ai-parrot/src/parrot/clients/openai_base.py`
-- **Responsibility**: Bound `_run_tool_call_loop` and the stream loop and produce the final turn (§2).
+### Module 3: Mantle / OpenAI-wire round limit
+- **Path**: `packages/ai-parrot/src/parrot/clients/openai_base.py`,
+  `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py`
+- **Responsibility**: Give `_run_tool_call_loop` an optional limit and the synthesis turn (§2), and
+  set the Mantle default. `ask_stream()` is not edited.
 - **Depends on**: nothing
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
   # packages/ai-parrot/src/parrot/clients/openai_base.py  (modifies)
 
-  #: Instruction appended for the tools-disabled final turn. Same wording as
+  #: Instruction appended for the tools-disabled synthesis turn. Same wording as
   #: parrot.clients.amazon.budget.FINALIZATION_INSTRUCTION (budget.py:32), which core cannot import.
   ROUND_LIMIT_INSTRUCTION: str = "Answer from the information already available. Do not request tools."
 
   class OpenAIBaseClient(AbstractClient):  # verified: openai_base.py:74
-      #: Default number of tool rounds per ask()/ask_stream()/resume() call.
-      max_iterations: int = 15
+      #: Per-client default number of tool rounds per ask()/resume() call. None = no limit
+      #: (the behaviour before FEAT-1015); a subclass that wants a limit sets its own value.
+      max_iterations: int | None = None
 
       def __init__(self, api_key: str | None = None, base_url: str | None = None, **kwargs):  # verified: openai_base.py:115
           """... kwargs may include ``max_iterations`` (popped like ``timeout``, openai_base.py:141)."""
 
-      def _resolve_max_iterations(self, max_iterations: int | None) -> int:
-          """Same contract as BedrockConverseBase._resolve_max_iterations."""
+      def _resolve_max_iterations(self, max_iterations: int | None) -> int | None:
+          """Return the tool-round limit for one call, or None for no limit.
+
+          ``None`` resolves to ``self.max_iterations``. Raises ``ValueError`` when the
+          resolved value is neither ``None`` nor an ``int >= 1`` (``bool`` is rejected).
+          """
 
       @staticmethod
       def _round_limit_request(messages: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
-          """Prepare the tools-disabled final request.
+          """Prepare the tools-disabled synthesis request.
 
           Appends ``{"role": "user", "content": ROUND_LIMIT_INSTRUCTION}`` to ``messages``
           in place and returns a copy of ``args`` with ``tool_choice="none"`` when ``args``
@@ -343,22 +367,25 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           default_tool_name: str | None = None,                       # verified: openai_base.py:553
           max_iterations: int | None = None,                          # NEW
       ) -> tuple:
-          """... Runs at most ``max_iterations`` tool rounds (None: client default), then one
-          final request built by _round_limit_request; tool calls in that response are not
-          executed. The 5-tuple is unchanged: the returned ``round_number`` is greater than
-          the limit exactly when the final turn ran."""
+          """... Runs at most ``max_iterations`` tool rounds (None: client default; a resolved
+          None means no limit). When a response still carries tool calls after that many
+          rounds, they are not executed, that response is not appended to ``messages``, and
+          one synthesis request built by _round_limit_request is sent; tool calls in its
+          response are not executed either. The 5-tuple is unchanged: with a limit N, the
+          returned ``round_number`` equals N + 2 exactly when the synthesis request ran."""
 
       async def ask(self, prompt: str, ..., lazy_loading: bool = False,  # verified: openai_base.py:809-821
                     max_iterations: int | None = None) -> AIMessage:
-          """... sets metadata["max_iterations_reached"] = True when the final turn ran."""
-
-      async def ask_stream(self, prompt: str, ..., lazy_loading: bool = False,  # verified: openai_base.py:1262-1274
-                           max_iterations: int | None = None, **kwargs) -> AsyncIterator[str | AIMessage]:
-          """... same contract; the final turn's text is streamed in-band."""
+          """... sets metadata["max_iterations_reached"] = True when the synthesis request ran."""
 
       async def resume(self, session_id: str, user_input: str, state: dict[str, Any],
                        tools: list | None = None) -> AIMessage:  # signature unchanged — verified: openai_base.py:1120
-          """... bounded by the client-level max_iterations; sets the same marker."""
+          """... bounded by the client-level max_iterations, if any; sets the same marker."""
+
+  # packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py  (modifies)
+  class BedrockMantleClient(OpenAIBaseClient):  # verified: mantle.py:36
+      #: Mantle's default number of tool rounds per ask()/resume() call.
+      max_iterations: int | None = 15
   ```
 
 ### Module 4: Live Nova / Mantle E2E
@@ -399,22 +426,24 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | Test | Module | Description |
 |---|---|---|
 | `test_load_token_accepts_signing_name` | Module 1 | `load_token(signing_name="bedrock")` and `load_token()` both return the provider |
-| `test_ask_final_turn_after_max_iterations` | Module 2 | `_sdk_create` returns `tool_use` while the payload has `toolConfig`; with `max_iterations=3` there are 4 requests, the tool runs 3 times, the 4th payload has no `toolConfig` and no `toolUse`/`toolResult` block, the answer text is returned and the marker is set |
+| `test_ask_synthesis_after_max_iterations` | Module 2 | `_sdk_create` returns `tool_use` while the payload has `toolConfig`; with `max_iterations=3` there are 5 requests, the tool runs 3 times, the 4th request still has `toolConfig`, the 5th has no `toolConfig` and no `toolUse`/`toolResult` block, the answer text is returned and the marker is set |
+| `test_ask_answer_on_request_after_last_round` | Module 2 | 3 tool rounds then a text answer with `max_iterations=3`: 4 requests, every payload keeps `toolConfig`, no marker |
 | `test_ask_below_limit_is_unchanged` | Module 2 | 2 tool rounds then an answer: 3 requests, every payload keeps `toolConfig`, no marker |
-| `test_ask_final_turn_tool_use_not_executed` | Module 2 | a final turn answering `tool_use` ends the loop without executing a tool |
-| `test_ask_stream_final_turn_is_streamed` | Module 2 | `_sdk_stream` loops on tools; with `max_iterations=2` the third stream is tools-disabled, its text is yielded and the terminal `AIMessage` carries the marker |
+| `test_ask_synthesis_tool_use_not_executed` | Module 2 | a synthesis turn answering `tool_use` ends the loop without executing a tool |
 | `test_resume_uses_client_default` | Module 2 | a client built with `max_iterations=2` bounds `resume()` and sets the marker |
+| `test_default_is_15` | Module 2 | `BedrockConverseClient` and `NovaClient` built without the keyword have `max_iterations == 15` |
 | `test_invalid_max_iterations_raises` | Module 2 | `0`, `-1`, `True` and `"3"` raise `ValueError` before any request, per call and at use of a bad client default |
-| `test_final_turn_budget_denial_uses_finalize_budgeted` | Module 2 | under a token budget, a denied final turn goes through `_finalize_budgeted` and reports `stop_reason="budget_exhausted"` |
-| `test_nova_client_inherits_limit` | Module 2 | `NovaClient.ask()` is bounded the same way |
-| `test_loop_final_request_after_max_iterations` | Module 3 | fake completion returns tool calls while `tool_choice != "none"`; with `max_iterations=3` there are 4 completions, the last has `tool_choice="none"`, `tools` kept and the instruction as last message; `round_number == 4` |
-| `test_loop_below_limit_is_unchanged` | Module 3 | no instruction message, `tool_choice` untouched, same 5-tuple as today |
-| `test_loop_final_tool_calls_not_executed` | Module 3 | tool calls in the final response are not executed |
+| `test_synthesis_budget_denial_uses_finalize_budgeted` | Module 2 | under a token budget, a denied synthesis turn goes through `_finalize_budgeted` and reports `stop_reason="budget_exhausted"` |
+| `test_ask_stream_is_untouched` | Module 2 | `ask_stream` has no `max_iterations` parameter and its 25-round cap is still in the source |
+| `test_loop_synthesis_after_max_iterations` | Module 3 | fake completion returns tool calls while `tool_choice != "none"`; with `max_iterations=3` there are 5 completions, the 4th unchanged, the 5th with `tool_choice="none"`, `tools` kept, the instruction as last message and no assistant message for the discarded response; `round_number == 5` |
+| `test_loop_answer_on_request_after_last_round` | Module 3 | 3 tool rounds then an answer: 4 completions, no instruction, `round_number == 4` |
+| `test_loop_without_limit_is_unchanged` | Module 3 | resolved limit `None`: 20 tool rounds run, no instruction message, `tool_choice` untouched |
+| `test_loop_synthesis_tool_calls_not_executed` | Module 3 | tool calls in the synthesis response are not executed |
 | `test_round_limit_request_without_tools` | Module 3 | `args` without `tools`: instruction appended, no `tool_choice` added, `args` not mutated |
-| `test_ask_sets_marker` / `test_resume_sets_marker` | Module 3 | marker present only when the final turn ran |
-| `test_ask_stream_final_turn_is_streamed` | Module 3 | third stream request has `tool_choice="none"`; text yielded; marker set |
-| `test_invalid_max_iterations_raises` | Module 3 | same values as Module 2 |
-| `test_mantle_client_inherits_limit` | Module 3 | `BedrockMantleClient(max_iterations=2)` stores the limit and bounds `ask()` |
+| `test_ask_sets_marker` / `test_resume_sets_marker` | Module 3 | marker present only when the synthesis request ran |
+| `test_invalid_max_iterations_raises` | Module 3 | `0`, `-1`, `True` and `"3"` raise `ValueError`; `None` is accepted |
+| `test_per_client_defaults` | Module 3 | `OpenAIBaseClient.max_iterations is None`; `BedrockMantleClient.max_iterations == 15`; `BedrockMantleClient(max_iterations=2)` stores 2 and bounds `ask()` |
+| `test_ask_stream_is_untouched` | Module 3 | `ask_stream` has no `max_iterations` parameter |
 
 > One row per behaviour with logic in NEW code (ladder R7): a branch, a loop, a parser,
 > money, security. Reused code (R2–R5) is tested where it lives — no rows for it here.
@@ -433,12 +462,11 @@ Client construction, credential preflight and "model unavailable → skip" follo
 
 | ID | Wire / models | Setup | Assertions |
 |---|---|---|---|
-| L1 `answer_at_max_iterations` | Converse × 4 Nova models, `ask()` | tool `next_clue(step)` that always succeeds and tells the model to call it again with `step + 1`; `max_iterations=3` | returns in time; non-empty text; marker `True`; tool executed at least 3 times; `usage.extra_usage["rounds"] == 4` |
-| L2 `failing_tool_is_bounded` | Converse × 4 Nova models, `ask()` | tool `read_segments(doc_id)` that always raises `ValueError("doc_id not found")`; `max_iterations=3` | returns in time; non-empty text; at most 4 model rounds; every recorded `ToolCall` has `error` set |
-| L3 `stream_answer_at_max_iterations` | Converse, `nova-lite`, `ask_stream()` | as L1 | chunks yielded; terminal `AIMessage` has the marker |
-| L4 `key_auth_current_botocore` | Converse, `nova-lite` | client built with the Bedrock API key; skipped unless `botocore >= 1.40.61` and a key is configured | one-word answer, no `TypeError` |
-| L5 `prompt_cache_accepted` | Converse × 4 Nova models | `prompt_cache=True`, a system prompt above the cache minimum, two identical calls; skipped when `_sdk_accepts_cache_point()` is `False` | no error on either call; `cacheWriteInputTokens` or `cacheReadInputTokens` above 0 across the two calls |
-| L6 `mantle_answer_at_max_iterations` | Mantle, `openai.gpt-oss-120b`, `ask()` and `ask_stream()` | as L1 | non-empty text; marker `True` |
+| L1 `answer_at_max_iterations` | Converse × 4 Nova models, `ask()` | tool `next_clue(step)` that always succeeds and tells the model to call it again with `step + 1`; `max_iterations=3` | returns in time; non-empty text; marker `True`; tool executed in exactly 3 rounds; `usage.extra_usage["rounds"] == 5` |
+| L2 `failing_tool_is_bounded` | Converse × 4 Nova models, `ask()` | tool `read_segments(doc_id)` that always raises `ValueError("doc_id not found")`; `max_iterations=3` | returns in time; non-empty text; at most 5 model requests; every recorded `ToolCall` has `error` set |
+| L3 `key_auth_current_botocore` | Converse, `nova-lite` | client built with the Bedrock API key; skipped unless `botocore >= 1.40.61` and a key is configured | one-word answer, no `TypeError` |
+| L4 `prompt_cache_accepted` | Converse × 4 Nova models | `prompt_cache=True`, a system prompt above the cache minimum, two identical calls; skipped when `_sdk_accepts_cache_point()` is `False` | no error on either call; `cacheWriteInputTokens` or `cacheReadInputTokens` above 0 across the two calls |
+| L5 `mantle_answer_at_max_iterations` | Mantle, `openai.gpt-oss-120b`, `ask()` | as L1 | non-empty text; marker `True` |
 
 ### Validation Contract
 
@@ -462,7 +490,7 @@ def _tool_round(tool_use_id: str, usage: dict, tool_name: str = "t") -> dict: ..
 def _final_round(usage: dict, text: str = "done") -> dict: ...
 
 # OpenAI wire: a fake call_completion passed to _run_tool_call_loop, and a patched
-# _chat_completion for ask()/ask_stream(); both record the kwargs of every request.
+# _chat_completion for ask()/resume(); both record the kwargs of every request.
 ```
 
 ---
@@ -471,25 +499,31 @@ def _final_round(usage: dict, text: str = "done") -> dict: ...
 
 > This feature is complete when ALL of the following are true:
 
-1. [ ] With a model that always requests tools, `BedrockConverseBase.ask()`, `ask_stream()` and
-       `resume()` and `OpenAIBaseClient.ask()`, `ask_stream()` and `resume()` each make exactly
-       `max_iterations + 1` model requests and return the final turn's text.
-2. [ ] The default limit is 15; `max_iterations=` on the constructor changes it per client and
-       `max_iterations=` on `ask()` / `ask_stream()` changes it per call.
-3. [ ] A value that is not an `int >= 1` raises `ValueError` before any request is sent.
+1. [ ] With a model that always requests tools and a limit N, `BedrockConverseBase.ask()` and
+       `resume()` and `OpenAIBaseClient.ask()` and `resume()` each execute exactly N tool rounds,
+       make exactly N + 2 model requests and return the synthesis turn's text. A model that
+       answers on request N + 1 gets no synthesis turn.
+2. [ ] Defaults are per client: 15 on `BedrockConverseBase` (`NovaClient`,
+       `BedrockConverseClient`) and on `BedrockMantleClient`; `None` (no limit) on
+       `OpenAIBaseClient` and its other subclasses. `max_iterations=` on the constructor changes
+       it for one instance and `max_iterations=` on `ask()` for one call.
+3. [ ] A resolved value that is neither an `int >= 1` nor (on the OpenAI wire) `None` raises
+       `ValueError` before any request is sent.
 4. [ ] `AIMessage.metadata["max_iterations_reached"]` is `True` exactly when the answer came from
-       the final turn, and absent otherwise.
-5. [ ] The Converse final request has no `toolConfig` and no `toolUse` / `toolResult` block, and is
-       built by `BedrockBudgetAdapter.prepare_finalization`.
-6. [ ] The OpenAI-wire final request keeps `tools`, sets `tool_choice="none"` and ends with the
-       instruction message; with no `tools` it only gains the instruction message.
-7. [ ] Tool calls returned by a final turn are never executed.
+       the synthesis turn, and absent otherwise.
+5. [ ] The Converse synthesis request has no `toolConfig` and no `toolUse` / `toolResult` block,
+       and is built by `BedrockBudgetAdapter.prepare_finalization`.
+6. [ ] The OpenAI-wire synthesis request keeps `tools`, sets `tool_choice="none"`, ends with the
+       instruction message and carries no assistant message for the discarded response; with no
+       `tools` it only gains the instruction message.
+7. [ ] Tool calls returned after the last allowed round, and by a synthesis turn, are never
+       executed.
 8. [ ] A call that ends before the limit sends the same requests as before this feature (existing
        multi-round, budget and prompt-cache tests pass unmodified).
 9. [ ] `_StaticBedrockTokenProvider("…").load_token(signing_name="bedrock")` returns the provider.
 10. [ ] `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` exists, is marked
         `real_llm`, and is skipped without `PARROT_TEST_REAL_LLM=1`.
-11. [ ] A live run of that module with `botocore >= 1.40.61` passes L1–L6 for `nova-pro`,
+11. [ ] A live run of that module with `botocore >= 1.40.61` passes L1–L5 for `nova-pro`,
         `nova-lite`, `nova-micro`, `nova-2-lite` and the Mantle leg; a model the account cannot
         reach is reported as skipped with the provider's error. The run's output is saved to
         `artifacts/logs/feat-1015-live-e2e.txt` and summarised in the task's Completion Note.
@@ -501,6 +535,8 @@ def _final_round(usage: dict, text: str = "done") -> dict: ...
         External Dependencies (the §3 Necessity Ladder holds).
 17. [ ] `AbstractClient` (`clients/base.py`), `tool_loop_guard.py`, every `pyproject.toml` and
         `uv.lock` are untouched.
+18. [ ] `BedrockConverseBase.ask_stream()` and `OpenAIBaseClient.ask_stream()` are byte-identical
+        to `dev` at `e8ac9cce7e` (no argument, no limit change, 25-round safety cap kept).
 
 ---
 
@@ -627,10 +663,9 @@ Other callers of `_run_tool_call_loop` (not edited; they get the client-level li
 | New Component | Connects To | Via | Verified At |
 |---|---|---|---|
 | `BedrockConverseBase._round_limit_payload` | `BedrockBudgetAdapter.prepare_finalization(frame)` | method call through `self._get_budget_adapter()` | `A/budget.py:184`, `A/bedrock.py:526` |
-| Converse final turn | existing loop body | assigning the returned payload to `payload` before the next iteration | `A/bedrock.py:1431-1444`, `1865-1874`, `2192-2205` |
-| `OpenAIBaseClient._round_limit_request` | `call_completion(model=…, messages=…, use_tools=…, **args)` | the existing next-round call | `O:769` |
-| stream final turn | `self._chat_completion(…, stream=True, **args)` | the existing round call | `O:1399-1401` |
-| `max_iterations` from a bot | `client.ask` / `client.ask_stream` signature | `inspect.signature` forwarding | `packages/ai-parrot/src/parrot/bots/base.py:1920-1926`, `2778-2779` |
+| Converse synthesis turn | existing loop body | assigning the returned payload to `payload` before the next iteration | `A/bedrock.py:1431-1444`, `2192-2205` |
+| `OpenAIBaseClient._round_limit_request` | `call_completion(model=…, messages=…, use_tools=…, **args)` | same call shape as the existing next-round call | `O:769` |
+| `max_iterations` from a bot | `client.ask` signature | `inspect.signature` forwarding | `packages/ai-parrot/src/parrot/bots/base.py:1920-1926` |
 | `load_token(**kwargs)` | botocore `Session.get_auth_token(signing_name=…)` | registered component `token_provider` | `A/bedrock.py:448` |
 
 ### Does NOT Exist (Anti-Hallucination)
@@ -657,14 +692,11 @@ Verified against: `e8ac9cce7e`
 | `A/bedrock.py` | MODIFY | `        self._aws_id = aws_id` | `bedrock.py:318` | 1 |
 | `A/bedrock.py` | MODIFY | `    def _partial_text_from_messages(bedrock_messages: List[Dict[str, Any]]) -> str:` (new helpers go after this method) | `bedrock.py:553` | 1 |
 | `A/bedrock.py` | MODIFY | `        _budget_call_id = str(uuid.uuid4())` … `        while True:` (the `ask()` loop) | `bedrock.py:1419`, `1424` | 1 (`while True:` alone: 2) |
-| `A/bedrock.py` | MODIFY | `        _max_tool_rounds = 25  # safety cap, same depth as ask()` | `bedrock.py:1850` | 1 |
-| `A/bedrock.py` | MODIFY | `        for _round in range(_max_tool_rounds):` | `bedrock.py:1856` | 1 |
 | `A/bedrock.py` | MODIFY | `        _budget_call_id_r = str(uuid.uuid4())` … `        while True:` (the `resume()` loop) | `bedrock.py:2183`, `2186` | 1 (`while True:` alone: 2) |
 | `O` | MODIFY | `        self._timeout = kwargs.pop("timeout", self._default_timeout)` | `openai_base.py:141` | 1 |
 | `O` | MODIFY | `        default_tool_name: str \| None = None,` | `openai_base.py:553` | 1 |
 | `O` | MODIFY | `        while getattr(result, "tool_calls", None):` | `openai_base.py:640` | 1 |
-| `O` | MODIFY | `        _max_tool_rounds = 25  # safety cap` | `openai_base.py:1380` | 1 |
-| `O` | MODIFY | `        for _round in range(_max_tool_rounds):` | `openai_base.py:1386` | 1 |
+| `A/nova/mantle.py` | MODIFY | `    _default_model: str = "openai.gpt-oss-120b"` (new attribute goes next to it) | `mantle.py:103` | 1 |
 | `packages/ai-parrot/tests/clients/test_bedrock_credentials.py` | MODIFY | `        provider = _StaticBedrockTokenProvider("ABSK-TOKEN")` | `test_bedrock_credentials.py:152` | 1 |
 | `sdd/specs/google-tool-loop-guards.spec.md` | MODIFY | `- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.**` (line start) | `google-tool-loop-guards.spec.md:83` | 1 |
 | `wiki/clients/openai-compatible.md`, `wiki/clients/bedrock-mantle.md` | MODIFY | — (append a section) | — | — |
@@ -673,10 +705,11 @@ Verified against: `e8ac9cce7e`
 | `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` | CREATE | — | — | — |
 | `wiki/clients/bedrock-converse.md` | CREATE | — | — | — |
 
-The `ask()` / `ask_stream()` signature lines (`prompt_cache: bool = False,` occurs twice in
-`A/bedrock.py`; `lazy_loading: bool = False,` three times in `O`) are ambiguous as anchors: attach
-the new argument by the method's `async def` line and the line numbers in "Existing Class
-Signatures".
+The `ask()` signature lines (`guardrail_version: Optional[str] = None,` and
+`lazy_loading: bool = False,` occur more than once in their files) are ambiguous as anchors: attach
+the new argument by the method's `async def ask(` line and the line numbers in "Existing Class
+Signatures". The stream loops (`A/bedrock.py:1850-1856`, `O:1380-1386`) are listed above for
+orientation only and must not be edited.
 
 ---
 
@@ -689,21 +722,25 @@ Signatures".
 
 ### Patterns to Follow
 
-- **One extra branch per loop, no second dispatch site.** In each Converse loop, after a tool round
-  is appended to the conversation, check whether the number of executed tool rounds equals the
-  limit; if so replace `payload` with `_round_limit_payload(...)` and record that the final turn is
-  pending. The next iteration dispatches it through the code that is already there. After that
-  iteration the loop ends whatever the stop reason.
-- **Counting.** Count executed tool rounds, not requests: `ask()` and `resume()` already have
-  `_lc_round_number`; `ask_stream()` has `_round`. A fallback-model retry is not a round.
-- **Streams.** Replace `range(_max_tool_rounds)` with a range of `limit + 1` and remove the
-  constant; the last index is the final turn.
-- **OpenAI wire.** In `_run_tool_call_loop`, the check sits just before the next-round completion
-  (`O:769`): when `round_number` equals the limit, call `_round_limit_request(messages, args)` and
-  use its return value for that one completion; after it, leave the loop without inspecting
-  `tool_calls`. `args` itself is never changed, so a caller holding it sees no difference.
+- **One extra branch per loop, no second dispatch site.** In the Converse `ask()` and `resume()`
+  loops the check sits where a response with `stopReason == "tool_use"` is about to be executed
+  (`A/bedrock.py:1552`, `2271`): when the limit of tool rounds has already been executed, skip the
+  execution, do not append that response to `bedrock_messages`, replace `payload` with
+  `_round_limit_payload(...)` and record that the synthesis turn is pending. The next iteration
+  dispatches it through the code that is already there. After that iteration the loop ends
+  whatever the stop reason.
+- **Counting.** Count executed tool rounds, not requests. `_lc_round_number` counts requests, so
+  at the check the executed rounds are one fewer. A fallback-model retry is not a round.
+- **OpenAI wire.** In `_run_tool_call_loop` the check is the first statement of the
+  `while getattr(result, "tool_calls", None):` body (`O:640`), before the assistant message is
+  appended: when the limit of tool rounds has already been executed, call
+  `_round_limit_request(messages, args)`, make one completion with its return value, take that
+  response as the result, increment `round_number` and leave the loop without inspecting
+  `tool_calls`. `args` itself is never changed. With a resolved limit of `None` the body is
+  exactly today's.
 - **Marker.** `ask()` and `resume()` of `OpenAIBaseClient` derive it from the returned
-  `round_number` (greater than the limit); the Bedrock methods from their own flag.
+  `round_number` (limit + 2); the Bedrock methods from their own flag.
+- **Streams are out of scope.** Do not edit either `ask_stream()`.
 - **Validation first.** Resolve the limit at the top of each public method, before
   `_emit_before_call`, so a bad value never produces a lifecycle event or a request.
 - Logging through `self.logger`; Google-style docstrings; type hints on every new function.
@@ -716,16 +753,19 @@ Signatures".
   branch differs from `dev` only under `sdd/`). Its spec lists `clients/base.py`,
   `clients/tool_loop_guard.py`, the Google client and a benchmark; this feature edits none of
   them. Whichever lands second rebases; the only shared document is the FEAT-1013 spec (Module 5).
-- **Default stream limit drops from 25 to 15** for Bedrock Converse and every client inheriting
-  `OpenAIBaseClient.ask_stream()`, the dev-loop Nova coding seat included. A flow that needs 16–25
-  rounds now gets a final turn at 15. Mitigation: per-call or per-client `max_iterations`; state
-  it in the wiki pages and the PR description.
-- **`OpenAIClient` and `MetaClient` become bounded at 15** in `ask()` through the shared loop,
-  with no per-call argument (Non-Goals). Before this feature they were unbounded.
-- **No test asserts the 25-round cap** (`grep -rn "_max_tool_rounds" packages/*/tests` finds only
-  the unrelated `_invoke_max_tool_rounds` of the Google client), so removing the constant needs no
-  test change. Existing tests must pass unmodified (AC 8).
-- **Final-turn history is rewritten on Converse.** Tool blocks become text and reasoning blocks are
+- **`ask()` on Converse and Mantle goes from unbounded to 15 tool rounds.** A flow that
+  legitimately needs more now gets a synthesis turn at 15, the dev-loop Nova coding seat (bound to
+  Mantle) included if it runs through `ask()`. Mitigation: per-call or per-client
+  `max_iterations`; state it in the wiki pages and the PR description.
+- **Streams stay as they are.** `ask_stream()` on both clients still stops at its 25-round safety
+  cap without a synthesis turn (Non-Goals). An agent that loops on a failing tool through
+  `ask_stream()` is therefore still cut at 25 rounds with whatever text was streamed.
+- **Other OpenAI-compatible clients are unchanged** (`max_iterations` resolves to `None`): the
+  only new code they execute is the resolution of the limit.
+- **Existing tests must pass unmodified** (AC 8).
+- **Text of the discarded response is lost.** When the model asks for tools after the last allowed
+  round, any text in that response is dropped with it; the answer is the synthesis turn's text.
+- **Synthesis history is rewritten on Converse.** Tool blocks become text and reasoning blocks are
   kept as they are. Under extended thinking the service may reject the rewritten conversation; a
   failure of the final request propagates like any other request error. Not covered by the live
   scenarios (Nova text models do not use it there).
@@ -737,7 +777,7 @@ Signatures".
   have kept looping.
 - **Structured output.** A final-turn answer goes through the normal structured-output parsing;
   the existing fallback to raw text applies when it does not parse.
-- **The shared `.venv` has botocore 1.35.36.** There `cachePoint` is skipped, so L5 skips, and L4
+- **The shared `.venv` has botocore 1.35.36.** There `cachePoint` is skipped, so L4 skips, and L3
   skips by version. The acceptance run (AC 11) must use an overlay with the versions `uv.lock`
   resolves (`aioboto3==15.5.0`, `aiobotocore==2.25.1`, botocore 1.40.61): install them with
   `uv pip install --target <scratch-dir>` and put that directory first on `PYTHONPATH`. This recipe
@@ -749,7 +789,7 @@ Signatures".
 - **Credentials scope.** `AWS_NOVA_API_KEY` answers on Converse and Mantle in `us-east-2` only
   (Mantle `us-east-1` returns 403). The live module relies on the clients' configured region and
   skips a model or endpoint the account cannot reach.
-- **L5 on models without prompt caching.** If a Nova model accepts the request but reports no cache
+- **L4 on models without prompt caching.** If a Nova model accepts the request but reports no cache
   tokens on two identical calls, record the output and mark that one parameter `xfail` with the
   evidence in the reason; do not weaken the assertion for the other models.
 - **Release gap.** Every published version still sends `promptCaching` and still has the
@@ -763,14 +803,14 @@ None. No package is added or re-pinned.
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M2 | final turn reuses `BedrockBudgetAdapter.prepare_finalization` and its fixed instruction | cannot serialise a payload with raw `bytes` attachments; one wording for budget and round-limit finalization | a round limit is hit on a call with binary attachments, or the live run shows the wording gives poor answers |
-| M3 | final turn relies on `tool_choice="none"` | endpoints that ignore or reject the value | a supported endpoint is found that rejects it — then drop `tools` for that client |
+| M2 | synthesis turn reuses `BedrockBudgetAdapter.prepare_finalization` and its fixed instruction | cannot serialise a payload with raw `bytes` attachments; one wording for budget and round-limit finalization | a round limit is hit on a call with binary attachments, or the live run shows the wording gives poor answers |
+| M3 | synthesis turn relies on `tool_choice="none"` | endpoints that ignore or reject the value | a supported endpoint is found that rejects it — then drop `tools` for that client |
 
 ---
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:a3fa3d59022c2fa3cb59dc16efda353c5efee9879172c96e6ce2ca2c3951f950 evaluation_digest=sha256:1fc17837b18aa176ac0ada853658e1253e98132938bd4038a2305e172e5db4c6 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078 evaluation_digest=sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -825,10 +865,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/amazon-bedrock-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:1fc17837b18aa176ac0ada853658e1253e98132938bd4038a2305e172e5db4c6",
+  "evaluation_digest": "sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:a3fa3d59022c2fa3cb59dc16efda353c5efee9879172c96e6ce2ca2c3951f950",
+  "input_digest": "sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -869,9 +909,17 @@ Coverage:
 - [ ] Which entry point did the q03 benchmark use, and where is its output? — *Owner: Jesus Lara*.
   Does not block: every entry point is bounded by this feature, and L2 reproduces the shape of the
   failure (a tool that always fails on an unknown id).
-- [ ] The final turn replaces the request that `GoogleGenAIClient` would still send with tools
-  enabled (§2 Overview), and the default stream limit drops from 25 to 15 — *Owner: Jesus Lara*.
-  Proceeding as written; say so before `/sdd-task` if either should differ.
+- [x] Should the request after the last allowed round already be the tools-disabled turn? —
+  *Resolved by Jesus Lara (2026-12-11)*: no. Google separates the synthesis turn because it cannot
+  combine tool calls, structured output and synthesis in one request; other models can, but keep
+  the same shape for compatibility: an ordinary request first, then a separate synthesis turn only
+  if tools are still requested (§2 Overview).
+- [x] One default for every loop? — *Resolved by Jesus Lara (2026-12-11)*: no. The default is per
+  client, not per kind of call, and `ask_stream()` gets no invocation limit. Hence: class-attribute
+  defaults (15 on Converse and Mantle, none on `OpenAIBaseClient`) and both `ask_stream()` methods
+  out of scope.
+- [ ] Should a stream that reaches its existing 25-round safety cap get a synthesis turn? —
+  *Owner: Jesus Lara*. Not built (Non-Goals, `Deferred`); does not block.
 
 ---
 
@@ -894,13 +942,14 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 - **Pages**:
   - `wiki/clients/bedrock-converse.md` — create: Bedrock Converse / Nova text client — credential
     resolution and API-key (bearer) auth with the botocore versions it supports, prompt cache
-    (`cachePoint` only, model families, when it is skipped), the tool loop with `max_iterations`,
-    the final turn and the `max_iterations_reached` marker, and how it interacts with token budgets.
-  - `wiki/clients/openai-compatible.md` — update: `max_iterations` on `OpenAIBaseClient`
-    (default 15, replaces the 25-round stream cap), the `tool_choice="none"` final turn, which
-    subclasses get a per-call argument.
-  - `wiki/clients/bedrock-mantle.md` — update: the round limit applies through `OpenAIBaseClient`;
-    Mantle serves no Nova model; correct the stale "Related files" path to
+    (`cachePoint` only, model families, when it is skipped), the `ask()` / `resume()` tool loop
+    with `max_iterations` (default 15), the synthesis turn and the `max_iterations_reached`
+    marker, how it interacts with token budgets, and that `ask_stream()` has no such limit.
+  - `wiki/clients/openai-compatible.md` — update: `max_iterations` on `OpenAIBaseClient` as a
+    per-client default (`None` on the base; how a subclass or an instance sets one), the
+    `tool_choice="none"` synthesis turn, which methods take a per-call argument, streams excluded.
+  - `wiki/clients/bedrock-mantle.md` — update: Mantle's default of 15 tool rounds on `ask()` /
+    `resume()`; Mantle serves no Nova model; correct the stale "Related files" path to
     `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py`.
 - **API modules** (informational — docstring completeness expectation):
   - `parrot.clients.amazon.bedrock`
@@ -913,3 +962,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft from `sdd/proposals/amazon-bedrock-fixes.proposal.md` |
+| 0.2 | 2026-12-11 | Jesus Lara | Owner review: separate synthesis turn as in `GoogleGenAIClient` (N + 2 requests); per-client defaults (15 on Converse and Mantle, none on `OpenAIBaseClient`); `ask_stream()` out of scope |
