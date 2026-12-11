@@ -170,9 +170,7 @@ async def test_hydrate_only_declared_plane_ref_properties(plane_root: Path) -> N
 async def test_hydrate_from_schema_plane(plane_root: Path) -> None:
     """A canonical schema page is projected through the common stored-page path."""
     resolver = PlanePageResolver(_ontology(), base_dir=plane_root)
-    result = await resolver.hydrate(
-        [{"_id": "knowledge/orders", "page": "catalog::table:warehouse/public.orders"}]
-    )
+    result = await resolver.hydrate([{"_id": "knowledge/orders", "page": "catalog::table:warehouse/public.orders"}])
 
     row = result.rows[0]
     assert row["title"] == "public.orders"
@@ -196,9 +194,7 @@ async def test_schema_hydration_reuses_stored_page(plane_root: Path, monkeypatch
     )
 
     monkeypatch.setattr(service, "lookup", original_lookup)
-    shorthand = await resolver.hydrate(
-        [{"_id": "knowledge/shorthand", "page": "catalog::warehouse:public.orders"}]
-    )
+    shorthand = await resolver.hydrate([{"_id": "knowledge/shorthand", "page": "catalog::warehouse:public.orders"}])
     assert shorthand.rows[0]["title"] == canonical.rows[0]["title"]
     assert shorthand.rows[0]["body"] == canonical.rows[0]["body"]
 
@@ -240,9 +236,7 @@ async def test_hydrate_optional_plane_marks_unavailable(plane_root: Path) -> Non
     """An optional miss marks its row and batch while healthy batches stay non-degraded."""
     resolver = PlanePageResolver(_ontology(handbook_required=False), base_dir=plane_root)
 
-    healthy = await resolver.hydrate(
-        [{"_id": "knowledge/healthy", "page": "handbook::page:vacation-policy"}]
-    )
+    healthy = await resolver.hydrate([{"_id": "knowledge/healthy", "page": "handbook::page:vacation-policy"}])
     unavailable = await resolver.hydrate(
         [{"_id": "knowledge/missing", "page": "handbook::page:not-built", "title": "Keep me"}]
     )
@@ -294,13 +288,9 @@ def test_pages_module_imports_no_wiki_at_import_time() -> None:
 
     tree = ast.parse(Path(pages_module.__file__).read_text(encoding="utf-8"))
     imported_modules = {
-        node.module
-        for node in tree.body
-        if isinstance(node, ast.ImportFrom) and node.module is not None
+        node.module for node in tree.body if isinstance(node, ast.ImportFrom) and node.module is not None
     }
-    imported_modules.update(
-        alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names
-    )
+    imported_modules.update(alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names)
 
     assert not any(module.startswith("parrot.knowledge.wiki") for module in imported_modules)
     assert not {"sqlite_store", "graph_store"} & imported_modules
