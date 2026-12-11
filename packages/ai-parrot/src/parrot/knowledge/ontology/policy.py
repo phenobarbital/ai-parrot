@@ -180,7 +180,9 @@ class PolicyCatalog:
         rows = await self._documents.get_all_nodes(
             self._tenant_ctx, self._collection(self._governance.knowledge_entity)
         )
-        docs: list[dict[str, Any]] = [row for row in rows if row.get(key_field) is not None and str(row.get(key_field)) in wanted]
+        docs: list[dict[str, Any]] = [
+            row for row in rows if row.get(key_field) is not None and str(row.get(key_field)) in wanted
+        ]
         if self._pages is not None and docs:
             try:
                 result = await self._pages.hydrate(docs)

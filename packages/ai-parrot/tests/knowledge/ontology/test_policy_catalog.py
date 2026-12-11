@@ -326,7 +326,9 @@ async def test_catalog_knowledge_is_hydrated() -> None:
     policy = GraphPolicy.model_validate(_policy_row(knowledge_ids=["kn-1"]))
 
     knowledge = await catalog.knowledge([policy])
-    assert knowledge == {"kn-1": {"id": "kn-1", "title": "Handbook", "body": "Hydrated content", "source": "wiki:handbook"}}
+    assert knowledge == {
+        "kn-1": {"id": "kn-1", "title": "Handbook", "body": "Hydrated content", "source": "wiki:handbook"}
+    }
     resolver.hydrate.assert_awaited_once()
 
 
