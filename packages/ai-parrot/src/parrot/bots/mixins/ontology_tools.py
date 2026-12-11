@@ -24,6 +24,8 @@ class OntologyTurnState:
     bundle: OntologyToolBundle | None = None
     principal: Principal | None = None
     use_tools: bool = True
+    # Set while BaseBot.invoke delegates to ask(): that ask() is this turn, not a nested one.
+    ask_joins: bool = False
 
 
 class OntologyTurnScope:
@@ -98,7 +100,18 @@ class OntologyTurnToolsMixin:
             await previous.cleanup()
 
     async def ask(self, *args: Any, **kwargs: Any) -> Any:
-        """Run one ask turn with request-local ontology tools."""
+        """Run one ask turn with request-local ontology tools.
+
+        The ``ask()`` that ``BaseBot.invoke`` delegates to joins the scope ``invoke`` opened; any
+        other ``ask()``, a nested public one included, gets a fresh scope.
+
+        Invariant: this mixin comes first in the MRO, and an ``ask()`` override placed ahead of it
+        must not call ``self.ask()`` before ``super().ask()``, or that nested call joins the turn.
+        """
+        state = self._current_turn_state()
+        if state is not None and state.ask_joins:
+            state.ask_joins = False
+            return await super().ask(*args, **kwargs)
         async with self._ontology_turn_scope():
             return await super().ask(*args, **kwargs)
 
@@ -130,6 +143,25 @@ class OntologyTurnToolsMixin:
     async def _invoke_in_turn(self, *args: Any, **kwargs: Any) -> Any:
         """Protected extension point; default reaches BaseBot.invoke inside the open scope."""
         return await super().invoke(*args, **kwargs)
+
+    async def _invoke_turn(self, question: str, **kwargs: Any) -> Any:
+        """Mark the delegated ``ask()`` as part of the open invoke turn, then run it.
+
+        Args:
+            question: The user's question.
+            **kwargs: Arguments for ``ask()``.
+
+        Returns:
+            The response of the turn.
+        """
+        state = self._current_turn_state()
+        if state is not None:
+            state.ask_joins = True
+        try:
+            return await super()._invoke_turn(question, **kwargs)
+        finally:
+            if state is not None:
+                state.ask_joins = False
 
     def _require_request_scoped_tools(self, client: Any) -> None:
         """Refuse a client that would register this caller's tools in the shared ToolManager.
