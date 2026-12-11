@@ -8,8 +8,18 @@ from pydantic import ValidationError
 from parrot.knowledge.ontology.schema import OntologyDefinition, PlaneDef, PropertyDef, TraversalPattern
 
 EXPECTED_PLANE_FIELDS = {
-    "kind", "owner", "required", "backend", "options", "options_env", "tenant",
-    "precedence", "collections", "writable", "wiki", "path",
+    "kind",
+    "owner",
+    "required",
+    "backend",
+    "options",
+    "options_env",
+    "tenant",
+    "precedence",
+    "collections",
+    "writable",
+    "wiki",
+    "path",
 }
 
 
