@@ -80,7 +80,7 @@ operations:
 
 
 class _RecordingClient(AbstractClient):
-    """Offline LLM client recording classification calls."""
+    """Offline LLM client recording calls and optionally exercising request tools."""
 
     client_type = "ontology-agent-test"
     supported_models = ["stub"]
@@ -89,6 +89,7 @@ class _RecordingClient(AbstractClient):
         super().__init__(model="stub")
         self.ask_calls: list[dict[str, Any]] = []
         self.invoke_calls: list[dict[str, Any]] = []
+        self.on_ask: Any = None
 
     async def get_client(self) -> "_RecordingClient":
         """Return this in-process client."""
@@ -96,7 +97,10 @@ class _RecordingClient(AbstractClient):
 
     async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
         """Record one prompt and return a deterministic message."""
-        self.ask_calls.append({"prompt": prompt, **kwargs})
+        call = {"prompt": prompt, **kwargs}
+        self.ask_calls.append(call)
+        if self.on_ask is not None:
+            await self.on_ask(call)
         return AIMessage(
             input=prompt,
             output="ok",
@@ -123,13 +127,22 @@ class _RecordingClient(AbstractClient):
 class _RecordingToolkit(AbstractToolkit):
     """Read-only toolkit double whose methods record calls."""
 
+    auto_open = True
+
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[tuple[str, str]] = []
+        self.open_count = 0
+        self.close_count = 0
         self.closed = False
+
+    async def _open(self) -> None:
+        """Record lazy resource acquisition before the first tool call."""
+        self.open_count += 1
 
     async def _close(self) -> None:
         """Record lifecycle release by the owning request-local manager."""
+        self.close_count += 1
         self.closed = True
         await super()._close()
 
@@ -183,7 +196,10 @@ def governed_ontology_dir(tmp_path: Path) -> Path:
     (tmp_path / "ontology.yaml").write_text(_ONTOLOGY_YAML, encoding="utf-8")
     seed = {
         "revision": 1,
-        "employees": [{"employee_id": "E-1", "user_id": "user-1", "name": "Ada"}],
+        "employees": [
+            {"employee_id": "E-1", "user_id": "user-1", "name": "Ada"},
+            {"employee_id": "E-2", "user_id": "user-2", "name": "Grace"},
+        ],
         "policies": [
             {
                 "policy_id": "policy-role",
@@ -762,4 +778,105 @@ async def test_invoke_disabled_tools_and_ambient_client_marker(
     assert client.ask_calls[0]["use_tools"] is False
     assert client._permission_context is AMBIENT_PERMISSION_CONTEXT
     assert recording_toolkit.instances[0].closed is True
+    await agent.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ontology_agent_end_to_end_sqlite(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness
+) -> None:
+    """Denied without identity; role-gated tool only with the role; self-service guard; tools released."""
+    agent, client = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    employee_one = PermissionContext(
+        session=UserSession(
+            user_id="user-1",
+            tenant_id="tenant-1",
+            roles=frozenset({"reader"}),
+        ),
+        channel="test",
+    )
+    employee_two = PermissionContext(
+        session=UserSession(
+            user_id="user-2",
+            tenant_id="tenant-1",
+            roles=frozenset(),
+        ),
+        channel="test",
+    )
+
+    previous = _ambient.get()
+    try:
+        _ambient.set(None)
+        await agent.invoke(
+            "read records",
+            user_id="anonymous",
+            session_id="end-to-end-denied",
+            use_conversation_history=False,
+        )
+    finally:
+        _ambient.set(previous)
+
+    denied_call = client.ask_calls[-1]
+    assert "Access denied: Authenticated identity is required." in denied_call["system_prompt"]
+    assert denied_call["tools"] == []
+    assert denied_call["use_tools"] is False
+    assert recording_toolkit.instances == []
+
+    role_tool_names: list[str] = []
+    role_results: dict[str, Any] = {}
+
+    async def exercise_role_tools(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        role_tool_names.extend(tools)
+        role_results["other"] = await tools["self_service"].execute(employee_id="E-2")
+        role_results["own"] = await tools["self_service"].execute(employee_id="E-1")
+        role_results["scoped"] = await tools["lookup"].execute(name="allowed")
+
+    client.on_ask = exercise_role_tools
+    await agent.ask(
+        "read my governed records",
+        permission_context=employee_one,
+        user_id="user-1",
+        session_id="end-to-end-role",
+        use_conversation_history=False,
+    )
+
+    assert sorted(role_tool_names) == ["lookup", "self_service"]
+    assert role_results["other"].status == "error"
+    assert "must identify the authenticated principal" in role_results["other"].error
+    assert role_results["own"].status == "success"
+    assert role_results["scoped"].status == "success"
+    role_toolkit = recording_toolkit.instances[-1]
+    assert role_toolkit.calls == [("self_service", "E-1"), ("lookup", "allowed")]
+    assert role_toolkit.open_count == 1
+    assert role_toolkit.close_count == 1
+    assert role_toolkit.closed is True
+
+    employee_tool_names: list[str] = []
+    employee_results: dict[str, Any] = {}
+
+    async def exercise_employee_tools(call: dict[str, Any]) -> None:
+        tools = {tool.name: tool for tool in call["tools"]}
+        employee_tool_names.extend(tools)
+        employee_results["own"] = await tools["self_service"].execute(employee_id="E-2")
+
+    client.on_ask = exercise_employee_tools
+    await agent.invoke(
+        "read my records",
+        permission_context=employee_two,
+        user_id="user-2",
+        session_id="end-to-end-no-role",
+        use_conversation_history=False,
+    )
+
+    assert employee_tool_names == ["self_service"]
+    assert employee_results["own"].status == "success"
+    employee_toolkit = recording_toolkit.instances[-1]
+    assert employee_toolkit.calls == [("self_service", "E-2")]
+    assert employee_toolkit.open_count == 1
+    assert employee_toolkit.close_count == 1
+    assert employee_toolkit.closed is True
+    assert all(toolkit.close_count == 1 for toolkit in recording_toolkit.instances)
+    assert agent._current_turn_state() is None
     await agent.shutdown()
