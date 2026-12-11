@@ -27,7 +27,7 @@ docs:
 **Feature ID**: FEAT-1015
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 3.1.0
 
 ---
@@ -112,7 +112,7 @@ the fixes hold across the Nova text models.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078 evaluation_digest=sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46 rules_version=1 status=pass -->
+Automated decision-audit evidence is pending regeneration for revision 0.3; see Consequences.
 
 ## 2. Architectural Design
 
@@ -256,9 +256,9 @@ OpenAIBaseClient.ask(..., max_iterations: int | None = None)
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: token provider keywords | R6 | `_StaticBedrockTokenProvider.load_token` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py:214` | G5, AC 9 | one signature change | ~2 |
-| M2: Converse round limit | R7 | `BedrockBudgetAdapter.prepare_finalization` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/budget.py:184`; `_get_budget_adapter` — verified: `bedrock.py:526`; the existing loop bodies (`bedrock.py:1424`, `2186`). Nothing bounds the loops: Does NOT Exist `BedrockConverseBase.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py`) | G1, G3, G4, AC 1–5, 8 | 1 attribute, 1 constructor keyword, 2 private helpers, 1 argument, 2 loop edits | ~55 |
-| M3: Mantle / OpenAI-wire round limit | R7 | `_run_tool_call_loop` — verified: `packages/ai-parrot/src/parrot/clients/openai_base.py:536`; `_chat_completion` — verified: `openai_base.py:291`. Nothing bounds `ask()`: Does NOT Exist `OpenAIBaseClient.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot/src/parrot/clients/openai_base.py`) | G2, G3, G4, AC 1–4, 6–8 | 1 constant, 2 attributes (base `None`, Mantle `15`), 1 constructor keyword, 2 private helpers, 2 arguments, 1 loop edit | ~50 |
-| M4: live Nova / Mantle E2E | R7 | conventions of `packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py:48` (`real_llm` marker, credential preflight). No live tool-loop test exists: Does NOT Exist `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` (query: `grep -rln "real_llm" packages/*/tests \| xargs grep -ln "max_iterations"`) | G6, AC 10–12 | test module only | 0 |
+| M2: Converse round limit | R7 | `BedrockBudgetAdapter.prepare_finalization` — verified: `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/budget.py:184`; `_get_budget_adapter` — verified: `bedrock.py:526`; the existing loop bodies (`bedrock.py:1424`, `2186`). Nothing bounds the loops: Does NOT Exist `BedrockConverseBase.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py`) | G1, G3, G4, AC 1–5, 8, 19, 21 | 1 attribute, 1 constructor keyword, 2 private helpers, 1 argument, 2 loop edits | ~55 |
+| M3: Mantle / OpenAI-wire round limit | R7 | `_run_tool_call_loop` — verified: `packages/ai-parrot/src/parrot/clients/openai_base.py:536`; `_chat_completion` — verified: `openai_base.py:291`. Nothing bounds `ask()`: Does NOT Exist `OpenAIBaseClient.max_iterations` (query: `grep -n "max_iterations" packages/ai-parrot/src/parrot/clients/openai_base.py`) | G2, G3, G4, AC 1–4, 6–8, 19–21 | 1 constant, 2 attributes (base `None`, Mantle `15`), 1 constructor keyword, 2 private helpers, 2 arguments, 1 loop edit | ~50 |
+| M4: live Nova / Mantle E2E | R7 | conventions of `packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py:48` (`real_llm` marker, credential preflight only; not its broad error classifier), bearer isolation from `test_bedrock_credentials.py:117-136`. No live tool-loop test exists: Does NOT Exist `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` (query: `grep -rln "real_llm" packages/*/tests \| xargs grep -ln "max_iterations"`) | G6, AC 10–12, 22–24 | live test module and offline contract tests | 0 |
 | M5: FEAT-1013 cross-reference | R6 | `sdd/specs/google-tool-loop-guards.spec.md:83`, `:805` | proposal §3 "What Changes" | one revision note | 0 |
 | M6: documentation | R7 | `wiki/clients/openai-compatible.md`, `wiki/clients/bedrock-mantle.md` (existing pages). No Converse page: Does NOT Exist `wiki/clients/bedrock-converse.md` (query: `ls wiki/clients/`) | AC 13 | 1 wiki page, 2 page updates | 0 |
 
@@ -395,16 +395,22 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           None means no limit). When a response still carries tool calls after that many
           rounds, they are not executed, that response is not appended to ``messages``, and
           one synthesis request built by _round_limit_request is sent; tool calls in its
-          response are not executed either. The 5-tuple is unchanged: with a limit N, the
-          returned ``round_number`` equals N + 2 exactly when the synthesis request ran."""
+          response are not executed either. Dispatch, budget-denial finalization, round
+          context and usage accumulation use the existing shared block. An active budget
+          ledger is marked incomplete if the terminal response still requests tools.
+          The 5-tuple is unchanged: with a limit N and no budget-forced termination, the
+          returned ``round_number`` equals N + 2 exactly when synthesis returned a response.
+          Budget finalization retains the existing ``_BUDGET_CALL_CTX['forced']`` signal."""
 
       async def ask(self, prompt: str, ..., lazy_loading: bool = False,  # verified: openai_base.py:809-821
                     max_iterations: int | None = None) -> AIMessage:
-          """... sets metadata["max_iterations_reached"] = True when the synthesis request ran."""
+          """... sets metadata["max_iterations_reached"] = True when synthesis returned a
+          response and budget finalization did not replace it; otherwise omits the key."""
 
       async def resume(self, session_id: str, user_input: str, state: dict[str, Any],
                        tools: list | None = None) -> AIMessage:  # signature unchanged — verified: openai_base.py:1120
-          """... bounded by the client-level max_iterations, if any; sets the same marker."""
+          """... bounded by the client-level max_iterations, if any; sets the same marker.
+          Budget-forced answers use stop_reason="budget_exhausted" and omit that marker."""
 
   # packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py  (modifies)
   class BedrockMantleClient(OpenAIBaseClient):  # verified: mantle.py:36
@@ -413,9 +419,12 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   ```
 
 ### Module 4: Live Nova / Mantle E2E
-- **Path**: `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` (new)
+- **Path**: `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` (new),
+  `packages/ai-parrot/tests/clients/test_bedrock_nova_live_contract.py` (new, offline tests)
 - **Responsibility**: Live proof of G1, G2, G5 and the prompt-cache fix across the Nova text models.
-  Scenarios, tools and assertions are fixed in §4 "Live scenarios".
+  Scenarios, tools and assertions are fixed in §4 "Live scenarios". The offline module imports
+  and exercises the live module's private helpers without invoking AWS or inheriting its markers;
+  it validates error classification, credential isolation and non-vacuous failure evidence.
 - **Depends on**: Module 1, Module 2, Module 3
 - **Interface Skeleton** *(signatures + docstrings only — bodies belong to task blueprints, FEAT-545)*:
   ```python
@@ -424,6 +433,18 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   NOVA_MODELS = ("nova-pro", "nova-lite", "nova-micro", "nova-2-lite")   # verified: amazon/models.py:225-230
   MANTLE_MODEL = "openai.gpt-oss-120b"                                    # verified: amazon/nova/mantle.py:103
+
+  def _is_model_unavailable(exc: Exception) -> bool:
+      """Return True only for the structured provider code/status and message allowlist in §4."""
+
+  def _make_key_auth_client(monkeypatch: pytest.MonkeyPatch, *, api_key: str,
+                            region: str) -> BedrockConverseClient:
+      """Isolate AWS_CREDENTIALS with monkeypatch and construct a client with explicit bearer
+      key and region, no profile or static-key arguments. Does not open the SDK client."""
+
+  def _assert_failing_tool_evidence(tool_calls: list[ToolCall]) -> None:
+      """Assert a non-empty list of read_segments calls, each with a doc_id-not-found error.
+      A direct answer without a tool execution fails this assertion."""
   ```
 
 ### Module 5: FEAT-1013 cross-reference
@@ -453,21 +474,27 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_ask_synthesis_after_max_iterations` | Module 2 | `_sdk_create` returns `tool_use` while the payload has `toolConfig`; with `max_iterations=3` there are 5 requests, the tool runs 3 times, the 4th request still has `toolConfig`, the 5th has no `toolConfig` and no `toolUse`/`toolResult` block, the answer text is returned and the marker is set |
 | `test_ask_answer_on_request_after_last_round` | Module 2 | 3 tool rounds then a text answer with `max_iterations=3`: 4 requests, every payload keeps `toolConfig`, no marker |
 | `test_ask_below_limit_is_unchanged` | Module 2 | 2 tool rounds then an answer: 3 requests, every payload keeps `toolConfig`, no marker |
-| `test_ask_synthesis_tool_use_not_executed` | Module 2 | a synthesis turn answering `tool_use` ends the loop without executing a tool |
+| `test_synthesis_tool_use_not_executed` | Module 2 | parameterize `ask`/`resume`, with and without a budget scope, and `stopReason="tool_use"` versus a `toolUse` block under another stop reason; terminal tools never run, the iteration marker is set, and an active budget report has `answer_complete=False` even with non-empty text; unbudgeted calls gain no budget report |
 | `test_resume_uses_client_default` | Module 2 | a client built with `max_iterations=2` bounds `resume()` and sets the marker |
 | `test_default_is_15` | Module 2 | `BedrockConverseClient` and `NovaClient` built without the keyword have `max_iterations == 15` |
 | `test_invalid_max_iterations_raises` | Module 2 | `0`, `-1`, `True` and `"3"` raise `ValueError` before any request, per call and at use of a bad client default |
-| `test_synthesis_budget_denial_uses_finalize_budgeted` | Module 2 | under a token budget, a denied synthesis turn goes through `_finalize_budgeted` and reports `stop_reason="budget_exhausted"` |
+| `test_synthesis_budget_denial_uses_finalize_budgeted` | Module 2 | parameterize `ask`/`resume`; ordinary synthesis admission is denied, the root uses exactly one reserved finalization, reports `stop_reason="budget_exhausted"`, omits the iteration marker and never executes terminal tools; child scopes or an unavailable final allowance propagate `BudgetExhausted` with partial-answer evidence |
 | `test_ask_stream_is_untouched` | Module 2 | `ask_stream` has no `max_iterations` parameter and its 25-round cap is still in the source |
 | `test_loop_synthesis_after_max_iterations` | Module 3 | fake completion returns tool calls while `tool_choice != "none"`; with `max_iterations=3` there are 5 completions, the 4th unchanged, the 5th with `tool_choice="none"`, `tools` kept, the instruction as last message and no assistant message for the discarded response; `round_number == 5` |
 | `test_loop_answer_on_request_after_last_round` | Module 3 | 3 tool rounds then an answer: 4 completions, no instruction, `round_number == 4` |
 | `test_loop_without_limit_is_unchanged` | Module 3 | resolved limit `None`: 20 tool rounds run, no instruction message, `tool_choice` untouched |
-| `test_loop_synthesis_tool_calls_not_executed` | Module 3 | tool calls in the synthesis response are not executed |
+| `test_loop_synthesis_tool_calls_not_executed` | Module 3 | parameterize `ask`/`resume`, with and without a budget scope; synthesis tool calls never execute, the iteration marker is set, and an active budget report has `answer_complete=False` even with non-empty text; unbudgeted calls gain no budget report |
+| `test_loop_synthesis_accumulates_usage_and_advances_budget_round` | Module 3 | distinct usage on every completion with `track_usage=True`; returned totals and `ask()` usage include both discarded and synthesis responses exactly once; `round_number` and `usage.extra_usage["rounds"]` are N + 2, the synthesis reservation has the original `call_id`, round N + 2 and phase `work`; `track_usage=False` remains supported |
+| `test_mantle_synthesis_budget_denial_finalizes` | Module 3 | parameterize `ask`/`resume`; deny ordinary synthesis admission while the root's final allowance is available; exactly one `_finalize_budgeted_chat` dispatch runs in phase `final`, forced state is preserved, `stop_reason="budget_exhausted"`, no iteration marker or terminal tool execution |
+| `test_mantle_synthesis_budget_denial_propagates` | Module 3 | child scope, already-claimed finalization, exhausted final allowance and failed final request propagate `BudgetExhausted` with partial-answer evidence; no extra completion or tool execution |
 | `test_round_limit_request_without_tools` | Module 3 | `args` without `tools`: instruction appended, no `tool_choice` added, `args` not mutated |
-| `test_ask_sets_marker` / `test_resume_sets_marker` | Module 3 | marker present only when the synthesis request ran |
+| `test_ask_sets_marker` / `test_resume_sets_marker` | Module 3 | marker present only when synthesis returned a response without budget-forced termination; absent for a normal N + 1 answer and for budget finalization replacing denied synthesis |
 | `test_invalid_max_iterations_raises` | Module 3 | `0`, `-1`, `True` and `"3"` raise `ValueError`; `None` is accepted |
 | `test_per_client_defaults` | Module 3 | `OpenAIBaseClient.max_iterations is None`; `BedrockMantleClient.max_iterations == 15`; `BedrockMantleClient(max_iterations=2)` stores 2 and bounds `ask()` |
 | `test_ask_stream_is_untouched` | Module 3 | `ask_stream` has no `max_iterations` parameter |
+| `test_live_unavailability_classifier` | Module 4, offline contract | each allowlisted provider code/status plus message skips; `ValidationException` for malformed tool history or `promptCaching`, generic 403/404, unrelated resource errors, authentication failures and unknown errors do not skip |
+| `test_live_key_auth_isolated_from_profiles` | Module 4, offline contract | seed a profile key pair and ambient SigV4 variables; `_make_key_auth_client` isolates the profile map, resolves only the explicit bearer key, and its SDK client has `meta.config.signature_version == "bearer"`; use a dummy key and no inference request |
+| `test_live_failure_evidence_requires_execution` | Module 4, offline contract | `_assert_failing_tool_evidence` rejects an empty list, wrong tool name, successful call and wrong error; accepts recorded `read_segments` calls with `doc_id not found` errors |
 
 > One row per behaviour with logic in NEW code (ladder R7): a branch, a loop, a parser,
 > money, security. Reused code (R2–R5) is tested where it lives — no rows for it here.
@@ -481,14 +508,42 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Live scenarios (`real_llm`, Module 4 — never part of the Validation Contract)
 
-Client construction, credential preflight and "model unavailable → skip" follow
-`test_bedrock_live_matrix.py`. Each call has a wall-clock timeout of 120 s.
+Client construction and credential preflight follow `test_bedrock_live_matrix.py`, except for
+the isolated bearer construction in L3 below. **Do not reuse its `_classify` or
+`_UNAVAILABLE_MARKERS`: they treat every `ValidationException` as unavailability.** Each call
+has a wall-clock timeout of 120 s. Collect recorded tool calls and errors before asserting the
+scenario; a timeout or a scenario that did not exercise its required path is a failure.
+
+**Availability allowlist.** `_is_model_unavailable` reads the provider's structured error
+code/status and its message (case-insensitive); it returns `True` only for these combinations:
+
+| Wire | Structured code/status | Required message evidence |
+|---|---|---|
+| Converse | `response["Error"]["Code"] == "AccessDeniedException"` | contains `model` and either `access denied`, `not authorized`, or `don't have access` |
+| Converse | `response["Error"]["Code"] == "ResourceNotFoundException"` | contains `model` and either `not found` or `does not exist` |
+| Mantle | `status_code == 403` | provider message contains `model` and either `access denied`, `not authorized`, or `don't have access` |
+| Mantle | `status_code == 404` | provider message contains `model` and either `not found` or `does not exist` |
+
+All other errors fail, including every `ValidationException`, generic 403/404, invalid credentials,
+DNS/connection errors, timeouts and unknown error shapes. Inspect only the provider error message,
+not an exception string containing the request URL or payload. Missing structured fields fail
+closed. Every allowed skip records the model, region, provider code/status and message, with no
+credentials. A newly encountered availability error must be investigated before expanding this
+allowlist; never infer unavailability from a bare `validationexception`, `not found` or `403`.
+
+**L3 bearer isolation.** After credential/version preflight, `_make_key_auth_client` uses
+`monkeypatch.setattr("parrot.clients.amazon.bedrock.AWS_CREDENTIALS", {})` and explicitly passes
+`aws_bearer_token=key` and the configured region, with no `aws_id`, profile or static-key kwargs.
+Assert the resolved static-key attributes are `None` and the bearer token is the supplied key.
+Open the SDK client through the normal client lifecycle and assert
+`client.client.meta.config.signature_version == "bearer"` before the inference request. The
+fixture restores the profile map and closes the client even on failure. Do not log the key.
 
 | ID | Wire / models | Setup | Assertions |
 |---|---|---|---|
 | L1 `answer_at_max_iterations` | Converse × 4 Nova models, `ask()` | tool `next_clue(step)` that always succeeds and tells the model to call it again with `step + 1`; `max_iterations=3` | returns in time; non-empty text; marker `True`; tool executed in exactly 3 rounds; `usage.extra_usage["rounds"] == 5` |
-| L2 `failing_tool_is_bounded` | Converse × 4 Nova models, `ask()` | tool `read_segments(doc_id)` that always raises `ValueError("doc_id not found")`; `max_iterations=3` | returns in time; non-empty text; at most 5 model requests; every recorded `ToolCall` has `error` set |
-| L3 `key_auth_current_botocore` | Converse, `nova-lite` | client built with the Bedrock API key; skipped unless `botocore >= 1.40.61` and a key is configured | one-word answer, no `TypeError` |
+| L2 `failing_tool_is_bounded` | Converse × 4 Nova models, `ask()` | tool `read_segments(doc_id)` that always raises `ValueError("doc_id not found")`; explicitly prompt its use; `max_iterations=3` | returns in time; non-empty text; at most 5 model requests and 3 executed tool rounds (a round may contain multiple calls); `_assert_failing_tool_evidence` verifies at least one recorded `read_segments` execution and `doc_id not found` on every recorded call; an empty call list fails |
+| L3 `key_auth_current_botocore` | Converse, `nova-lite` | `_make_key_auth_client` with isolated profile resolution and the explicit Bedrock API key; skipped unless `botocore >= 1.40.61` and a key is configured | SDK signature version is asserted `bearer` before dispatch; one-word answer, no `TypeError`; SigV4 selection fails the test |
 | L4 `prompt_cache_accepted` | Converse × 4 Nova models | `prompt_cache=True`, a system prompt above the cache minimum, two identical calls; skipped when `_sdk_accepts_cache_point()` is `False` | no error on either call; `cacheWriteInputTokens` or `cacheReadInputTokens` above 0 across the two calls |
 | L5 `mantle_answer_at_max_iterations` | Mantle, `openai.gpt-oss-120b`, `ask()` | as L1 | non-empty text; marker `True` |
 
@@ -497,6 +552,7 @@ Client construction, credential preflight and "model unavailable → skip" follo
 tests:
 - packages/ai-parrot-client-amazon/tests/unit/test_bedrock_max_iterations.py
 - packages/ai-parrot/tests/clients/test_openai_base_max_iterations.py
+- packages/ai-parrot/tests/clients/test_bedrock_nova_live_contract.py
 - packages/ai-parrot/tests/clients/test_bedrock_credentials.py
 - packages/ai-parrot-client-amazon/tests/unit/test_bedrock_multiround_usage.py
 - packages/ai-parrot-client-amazon/tests/unit/test_token_budget_bedrock.py
@@ -534,7 +590,8 @@ def _final_round(usage: dict, text: str = "done") -> dict: ...
 3. [ ] A resolved value that is neither an `int >= 1` nor (on the OpenAI wire) `None` raises
        `ValueError` before any request is sent.
 4. [ ] `AIMessage.metadata["max_iterations_reached"]` is `True` exactly when the answer came from
-       the synthesis turn, and absent otherwise.
+       the round-limit synthesis response without budget-forced termination, and absent
+       otherwise, including when a denied synthesis request is replaced by budget finalization.
 5. [ ] The Converse synthesis request has no `toolConfig` and no `toolUse` / `toolResult` block,
        and is built by `BedrockBudgetAdapter.prepare_finalization`.
 6. [ ] The OpenAI-wire synthesis request keeps `tools`, sets `tool_choice="none"`, ends with the
@@ -548,8 +605,9 @@ def _final_round(usage: dict, text: str = "done") -> dict: ...
 10. [ ] `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` exists, is marked
         `real_llm`, and is skipped without `PARROT_TEST_REAL_LLM=1`.
 11. [ ] A live run of that module with `botocore >= 1.40.61` passes L1–L5 for `nova-pro`,
-        `nova-lite`, `nova-micro`, `nova-2-lite` and the Mantle leg; a model the account cannot
-        reach is reported as skipped with the provider's error. The run's output is saved to
+        `nova-lite`, `nova-micro`, `nova-2-lite` and the Mantle leg; only the availability errors
+        explicitly allowlisted in §4 may skip a model, with the provider's error recorded.
+        Request-validation errors fail. The run's output is saved to
         `artifacts/logs/feat-1015-live-e2e.txt` and summarised in the task's Completion Note.
 12. [ ] The live run is made from an overlay environment; the shared `.venv` is not modified.
 13. [ ] Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
@@ -561,6 +619,26 @@ def _final_round(usage: dict, text: str = "done") -> dict: ...
         `uv.lock` are untouched.
 18. [ ] `BedrockConverseBase.ask_stream()` and `OpenAIBaseClient.ask_stream()` are byte-identical
         to `dev` at `e8ac9cce7e` (no argument, no limit change, 25-round safety cap kept).
+19. [ ] On both wires and in `ask()`/`resume()`, denied synthesis admission follows the existing
+        owner-only budget finalization path exactly once. A successful budget-final answer has
+        `stop_reason="budget_exhausted"`, preserved forced state and no iteration marker;
+        child scopes and unavailable/failed finalization propagate `BudgetExhausted` with
+        partial-answer evidence. No terminal response causes tool execution.
+20. [ ] OpenAI synthesis uses the existing dispatch/accounting block: its reservation has the
+        original `call_id`, round N + 2 and phase `work`; when usage tracking is enabled, totals
+        include the discarded and synthesis responses exactly once. `ask()` exposes those totals
+        and N + 2 rounds. No-limit calls retain their existing accounting behavior.
+21. [ ] When round-limit synthesis still requests tools, an active token-budget report has
+        `answer_complete=False` on both wires and in `ask()`/`resume()`, even if text is present.
+        Calls without a budget scope gain no budget report.
+22. [ ] Offline tests prove the live availability classifier rejects malformed tool history,
+        prompt-cache `ValidationException` errors, generic status codes and unknown errors;
+        only the code/status-plus-message allowlist can produce an availability skip.
+23. [ ] L3 isolates profile credentials and asserts the opened SDK client's bearer signature
+        version before inference; a SigV4 request cannot count as API-key authentication evidence.
+24. [ ] L2 records at least one actual `read_segments` execution with the expected error, remains
+        within 3 executed tool rounds and 5 model requests, and fails if the model never calls
+        the tool. Offline tests reject empty or unrelated tool evidence.
 
 ---
 
@@ -581,6 +659,7 @@ from parrot.clients.amazon.nova import NovaClient                    # verified:
 from parrot.clients.amazon.nova.mantle import BedrockMantleClient    # verified: packages/ai-parrot/tests/clients/test_bedrock_live_matrix.py:46
 from parrot.clients.openai_base import OpenAIBaseClient              # verified: O:74
 from ..core.exceptions import BudgetAccountingError, BudgetError, BudgetExhausted  # already in O:42
+from parrot.models.basic import ToolCall                           # verified: A/bedrock.py:61; used by live evidence helper
 ```
 
 ### Existing Class Signatures
@@ -652,6 +731,9 @@ class OpenAIBaseClient(AbstractClient):                              # line 74
                                   record_malformed_tool_calls=True, default_tool_name=None) -> tuple:  # lines 536-554
     #   `round_number = 1` line 629 · `while getattr(result, "tool_calls", None):` line 640
     #   next-round completion 769 · budget finalization 770-795 · `round_number += 1` 796 · return 806
+    #   shared dispatch context: `_BUDGET_CALL_CTX.set(...)` 767; phase/round read by _chat_completion_budgeted 407-412
+    #   shared usage extraction/addition: 799-802; ask() exposes accumulated usage at 1084-1087
+    #   forced-budget flag: 785; terminal tools mark the ledger incomplete at 792-794
     async def ask(self, prompt, model=None, max_tokens=None, temperature=None, files=None, system_prompt=None,
                   history=None, structured_output=None, tools=None, use_tools=None, lazy_loading: bool = False) -> AIMessage:  # lines 809-822
     #   calls _run_tool_call_loop at line 1020
@@ -689,6 +771,9 @@ Other callers of `_run_tool_call_loop` (not edited; they get the client-level li
 | `BedrockConverseBase._round_limit_payload` | `BedrockBudgetAdapter.prepare_finalization(frame)` | method call through `self._get_budget_adapter()` | `A/budget.py:184`, `A/bedrock.py:526` |
 | Converse synthesis turn | existing loop body | assigning the returned payload to `payload` before the next iteration | `A/bedrock.py:1431-1444`, `2192-2205` |
 | `OpenAIBaseClient._round_limit_request` | `call_completion(model=…, messages=…, use_tools=…, **args)` | same call shape as the existing next-round call | `O:769` |
+| OpenAI synthesis dispatch | budget context, denial/finalization, usage accumulation | existing shared dispatch block, selected request args and terminal flag | `O:766-804` |
+| Both synthesis terminal paths | token-budget completeness report | `current_budget_scope().ledger.set_answer_complete(False)` when tools remain | `O:792-794`, `A/bedrock.py:1511-1516` |
+| L3 bearer fixture | credential resolution and SDK auth selection | isolated `AWS_CREDENTIALS`, explicit bearer key, SDK signature assertion | `A/bedrock.py:336-350`, `420-449`; `test_bedrock_credentials.py:117-136` |
 | `max_iterations` from a bot | `client.ask` signature | `inspect.signature` forwarding | `packages/ai-parrot/src/parrot/bots/base.py:1920-1926` |
 | `load_token(**kwargs)` | botocore `Session.get_auth_token(signing_name=…)` | registered component `token_provider` | `A/bedrock.py:448` |
 
@@ -720,6 +805,7 @@ Verified against: `e8ac9cce7e`
 | `O` | MODIFY | `        self._timeout = kwargs.pop("timeout", self._default_timeout)` | `openai_base.py:141` | 1 |
 | `O` | MODIFY | `        default_tool_name: str \| None = None,` | `openai_base.py:553` | 1 |
 | `O` | MODIFY | `        while getattr(result, "tool_calls", None):` | `openai_base.py:640` | 1 |
+| `O` | MODIFY | `            round_t0 = time.perf_counter()` (shared non-stream loop dispatch) | `openai_base.py:766` | qualify with `_run_tool_call_loop`; keep context, budget handler and usage block together |
 | `A/nova/mantle.py` | MODIFY | `    _default_model: str = "openai.gpt-oss-120b"` (new attribute goes next to it) | `mantle.py:103` | 1 |
 | `packages/ai-parrot/tests/clients/test_bedrock_credentials.py` | MODIFY | `        provider = _StaticBedrockTokenProvider("ABSK-TOKEN")` | `test_bedrock_credentials.py:152` | 1 |
 | `sdd/specs/google-tool-loop-guards.spec.md` | MODIFY | `- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.**` (line start) | `google-tool-loop-guards.spec.md:83` | 1 |
@@ -727,6 +813,7 @@ Verified against: `e8ac9cce7e`
 | `packages/ai-parrot-client-amazon/tests/unit/test_bedrock_max_iterations.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/clients/test_openai_base_max_iterations.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/clients/test_bedrock_nova_live_e2e.py` | CREATE | — | — | — |
+| `packages/ai-parrot/tests/clients/test_bedrock_nova_live_contract.py` | CREATE | — | — | — |
 | `wiki/clients/bedrock-converse.md` | CREATE | — | — | — |
 
 The `ask()` signature lines (`guardrail_version: Optional[str] = None,` and
@@ -757,13 +844,29 @@ orientation only and must not be edited.
   at the check the executed rounds are one fewer. A fallback-model retry is not a round.
 - **OpenAI wire.** In `_run_tool_call_loop` the check is the first statement of the
   `while getattr(result, "tool_calls", None):` body (`O:640`), before the assistant message is
-  appended: when the limit of tool rounds has already been executed, call
-  `_round_limit_request(messages, args)`, make one completion with its return value, take that
-  response as the result, increment `round_number` and leave the loop without inspecting
-  `tool_calls`. `args` itself is never changed. With a resolved limit of `None` the body is
-  exactly today's.
-- **Marker.** `ask()` and `resume()` of `OpenAIBaseClient` derive it from the returned
-  `round_number` (limit + 2); the Bedrock methods from their own flag.
+  appended. When the limit of tool rounds has already been executed, select
+  `_round_limit_request(messages, args)` as this iteration's request arguments and mark it
+  terminal; skip assistant/tool-message insertion and tool execution for the discarded response.
+  Otherwise run the existing tool body and select `args`. Both paths reach the **same** dispatch
+  block at `O:766-804`: advance `_BUDGET_CALL_CTX` to `round_number + 1`, phase `work`, preserving
+  `call_id`; call the completion inside its existing `try/except BudgetExhausted`; retain the
+  duration, round count and usage accumulation. On denial pass the selected request arguments to
+  `_finalize_budgeted_chat`, preserve `_BUDGET_CALL_CTX['forced']`, and retain child-scope and
+  exhausted/failed-finalization propagation. After a successful synthesis response has been
+  accumulated, set the result, check terminal completeness and break before another tool round.
+  Do not dispatch and break early at the top of the loop. The synthesis helper never mutates
+  `args`; the ordinary lazy-loading path may still update its tools as today. With a resolved
+  limit of `None`, ordinary dispatch, payloads and tool execution remain unchanged.
+- **Marker and budget precedence.** `ask()` and `resume()` of `OpenAIBaseClient` derive the
+  iteration marker from the returned `round_number == limit + 2` **and** absence of the existing
+  forced-budget flag. Both must consume that flag for denied round-limit synthesis: `resume()`
+  also sets `stop_reason="budget_exhausted"` when its replacement budget finalization supplied
+  the answer. The no-limit path retains its existing behavior. The Bedrock
+  methods require their synthesis-response flag and `not _budget_forced`. A denied synthesis
+  request is not a successful synthesis response and cannot set the marker.
+- **Terminal completeness.** In both clients' `ask()`/`resume()`, before attaching the budget
+  report, mark an active ledger incomplete if the synthesis response still requests tools (§2).
+  This check never executes those tools and never changes an incomplete ledger back to complete.
 - **Streams are out of scope.** Do not edit either `ask_stream()`.
 - **Validation first.** Resolve the limit at the top of each public method, before
   `_emit_before_call`, so a bad value never produces a lifecycle event or a request.
@@ -793,9 +896,12 @@ orientation only and must not be edited.
   kept as they are. Under extended thinking the service may reject the rewritten conversation; a
   failure of the final request propagates like any other request error. Not covered by the live
   scenarios (Nova text models do not use it there).
-- **`prepare_finalization` serialises the payload as JSON.** A payload holding raw `bytes` (an
-  attached image or document) may not serialise. This limit already exists on the token-budget
-  path; it is not widened here. See Known Shortcuts.
+- **`prepare_finalization` serialises the payload as JSON.** Its `canonical_json(default=str)`
+  converts raw `bytes` attachments into strings rather than preserving their binary content.
+  Reuse extends that existing budget-path limitation to round-limit synthesis on otherwise
+  unbudgeted calls; multimodal synthesis is not validated by these text-only live scenarios.
+  Preserve the documented deferral in Known Shortcuts; do not describe the conversion as a
+  serialization exception or claim it leaves the affected call set unchanged.
 - **`tool_choice="none"` on other OpenAI-compatible endpoints** is verified live only on Bedrock
   Mantle. An endpoint that rejects it fails only when the limit is reached, where before it would
   have kept looping.
@@ -812,7 +918,11 @@ orientation only and must not be edited.
   `/sdd-done` and records the evidence (AC 11).
 - **Credentials scope.** `AWS_NOVA_API_KEY` answers on Converse and Mantle in `us-east-2` only
   (Mantle `us-east-1` returns 403). The live module relies on the clients' configured region and
-  skips a model or endpoint the account cannot reach.
+  uses only the explicit availability allowlist in §4. A generic 403 or unknown error fails;
+  configure the reachable region rather than treating an unexplained auth failure as a skip.
+- **Live test evidence.** Broad error-text classification, implicit credential precedence and
+  an empty tool-call list must never produce passing evidence. Module 4's offline contract tests
+  cover these failure modes; they run without `PARROT_TEST_REAL_LLM=1` and without AWS access.
 - **L4 on models without prompt caching.** If a Nova model accepts the request but reports no cache
   tokens on two identical calls, record the output and mark that one parameter `xfail` with the
   evidence in the reason; do not weaken the assertion for the other models.
@@ -827,93 +937,19 @@ None. No package is added or re-pinned.
 
 | Module | Shortcut | Limit | Upgrade when |
 |---|---|---|---|
-| M2 | synthesis turn reuses `BedrockBudgetAdapter.prepare_finalization` and its fixed instruction | cannot serialise a payload with raw `bytes` attachments; one wording for budget and round-limit finalization | a round limit is hit on a call with binary attachments, or the live run shows the wording gives poor answers |
+| M2 | synthesis turn reuses `BedrockBudgetAdapter.prepare_finalization` and its fixed instruction | converts raw `bytes` attachments to strings, including on newly bounded unbudgeted calls; one wording for budget and round-limit finalization | a round limit is hit on a call with binary attachments, or the live run shows the wording gives poor answers |
 | M3 | synthesis turn relies on `tool_choice="none"` | endpoints that ignore or reject the value | a supported endpoint is found that rejects it — then drop `tools` for that client |
 
 ---
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078 evaluation_digest=sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46 rules_version=1 status=pass -->
+**Audit status**: pending regeneration after revision 0.3.
 
-Audit status: `pass` (exit 0)
-
-Findings:
-- none
-
-Diagnostics:
-- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/amazon-bedrock-fixes.spec.md; message: no fenced yaml block under '## Decisions'
-
-Coverage:
-- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
-- Unmapped tags: bedrock, botocore, mantle, nova, tool-loop
-- Targets resolved: 0/0
-- Impact complete: true
-- Inventory complete: true
-- Omitted ids: not recorded
-
-```json
-{
-  "coverage": {
-    "impact_complete": true,
-    "inventory_complete": true,
-    "omitted_ids": [],
-    "subsystems": [
-      "bots",
-      "clients",
-      "config",
-      "flows",
-      "knowledge-graphindex",
-      "knowledge-pageindex",
-      "knowledge-wiki",
-      "memory",
-      "outputs",
-      "skills",
-      "tools"
-    ],
-    "targets_resolved": 0,
-    "targets_total": 0,
-    "unmapped_tags": [
-      "bedrock",
-      "botocore",
-      "mantle",
-      "nova",
-      "tool-loop"
-    ]
-  },
-  "diagnostics": [
-    {
-      "code": "SPEC_BLOCK_MISSING",
-      "decision_id": null,
-      "message": "no fenced yaml block under '## Decisions'",
-      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/amazon-bedrock-fixes.spec.md"
-    }
-  ],
-  "evaluation_digest": "sha256:2445a05519620392b3c2da9179904ac3af90fe70889d1c943f640d87cb456d46",
-  "exit_code": 0,
-  "findings": [],
-  "input_digest": "sha256:82c88212eff9a0deea70d9472f737d3fa5ba39c8f984541e39029a2881540078",
-  "snapshot": {
-    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
-    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
-    "inventory": {
-      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
-      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
-      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
-      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
-      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
-      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
-      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
-      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
-      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
-    },
-    "rules_version": 1,
-    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
-    "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
-  },
-  "status": "pass"
-}
-```
+The bounded `wikitoolkit spec consequences render` refresh timed out after 90 seconds on
+2026-12-11 (exit 124). The previous generated result was removed so it cannot be mistaken for
+validation of this revision. The owner approved this specification independently of that
+automated check; see Revision History.
 
 ## 8. Open Questions
 
@@ -931,8 +967,9 @@ Coverage:
   the shared environment from a feature worktree (`.claude/rules/worktree-management.md` §4), and
   the overlay was exercised for this spec.
 - [ ] Which entry point did the q03 benchmark use, and where is its output? — *Owner: Jesus Lara*.
-  Does not block: every entry point is bounded by this feature, and L2 reproduces the shape of the
-  failure (a tool that always fails on an unknown id).
+  Does not block the scoped `ask()`/`resume()` fixes; `ask_stream()` is explicitly unchanged.
+  L2 must reproduce an actual failing-tool execution on `ask()` before it counts as evidence;
+  it does not prove which entry point q03 used or that the stream behavior has changed.
 - [x] Should the request after the last allowed round already be the tools-disabled turn? —
   *Resolved by Jesus Lara (2026-12-11)*: no. Google separates the synthesis turn because it cannot
   combine tool calls, structured output and synthesis in one request; other models can, but keep
@@ -968,10 +1005,13 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
     resolution and API-key (bearer) auth with the botocore versions it supports, prompt cache
     (`cachePoint` only, model families, when it is skipped), the `ask()` / `resume()` tool loop
     with `max_iterations` (default 15), the synthesis turn and the `max_iterations_reached`
-    marker, how it interacts with token budgets, and that `ask_stream()` has no such limit.
+    marker, budget-finalization precedence, `answer_complete=False` for ignored terminal tools,
+    and that `ask_stream()` has no such limit.
   - `wiki/clients/openai-compatible.md` — update: `max_iterations` on `OpenAIBaseClient` as a
     per-client default (`None` on the base; how a subclass or an instance sets one), the
     `tool_choice="none"` synthesis turn, which methods take a per-call argument, streams excluded.
+    Explain synthesis usage accounting and reservation rounds, budget-finalization precedence
+    over the iteration marker, and incomplete-answer metadata when terminal tools are ignored.
   - `wiki/clients/bedrock-mantle.md` — update: Mantle's default of 15 tool rounds on `ask()` /
     `resume()`; Mantle serves no Nova model; correct the stale "Related files" path to
     `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py`.
@@ -987,3 +1027,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial draft from `sdd/proposals/amazon-bedrock-fixes.proposal.md` |
 | 0.2 | 2026-12-11 | Jesus Lara | Owner review: separate synthesis turn as in `GoogleGenAIClient` (N + 2 requests); per-client defaults (15 on Converse and Mantle, none on `OpenAIBaseClient`); `ask_stream()` out of scope |
+| 0.3 | 2026-12-11 | Codex | Apply all six code-review findings: shared budget-aware synthesis dispatch and usage accounting; terminal completeness; strict live availability classification; isolated bearer-auth proof; required failing-tool evidence. Add offline contract tests and AC19–24; clarify existing binary-attachment and streaming limitations. Approved by Jesus Lara. |
