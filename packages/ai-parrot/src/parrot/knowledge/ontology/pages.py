@@ -42,6 +42,11 @@ class PlanePageResolver:
         self._open_lock = asyncio.Lock()
         self._ref_props: dict[str, list[str]] = {}
         self._wiki_configs: dict[str, Any] = {}
+        self._schema_dirs: dict[str, Path] = {}
+        for name, plane in self._planes.items():
+            if plane.kind == "schema":
+                plane_dir = Path(plane.path or "").expanduser()
+                self._schema_dirs[name] = plane_dir if plane_dir.is_absolute() else self._base_dir / plane_dir
 
         for entity in ontology.entities.values():
             if entity.collection is None:
@@ -87,10 +92,7 @@ class PlanePageResolver:
         else:
             from parrot.knowledge.wiki.schema.service import SchemaPlaneService
 
-            plane_dir = Path(plane.path or "").expanduser()
-            if not plane_dir.is_absolute():
-                plane_dir = self._base_dir / plane_dir
-            handle = SchemaPlaneService.from_dir(plane_dir, read_only=True)
+            handle = SchemaPlaneService.from_dir(self._schema_dirs[name], read_only=True)
 
         return handle
 

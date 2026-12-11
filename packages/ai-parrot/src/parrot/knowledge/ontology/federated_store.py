@@ -31,6 +31,10 @@ from parrot.knowledge.ontology.schema import PlaneDef, TenantContext, TraversalP
 # single store. Only connectivity/missing-plane failures follow the availability rule.
 _DETERMINISTIC_QUERY_ERRORS = (TraversalPatternUnavailable, QueryValidationError, QueryDialectMismatch)
 
+# Bookkeeping that belongs to the writable plane itself (GraphSeedLoader's marker). It is
+# never an ontology entity collection, so a plane cannot list it under `collections`.
+_SEED_STATE_COLLECTION = "bootstrap_state"
+
 
 class PlaneUnavailableError(RuntimeError):
     """A required plane, or an owner of a strict collection, could not be read."""
@@ -138,6 +142,23 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
             stores={plane: self._stores[plane]},
         )
 
+    def writable_scope(self) -> "FederatedGraphStore":
+        """Return a federation over the writable plane alone.
+
+        Seeding reads back what it wrote, so it must not see other planes' documents or markers.
+
+        Raises:
+            PlaneReadOnlyError: If no plane is writable.
+        """
+        name, _ = self._writer(None)
+        return self.scoped(name)
+
+    @contextmanager
+    def read_scope(self) -> Iterator[None]:
+        """Group several reads so ``last_skipped`` accumulates the skips of all of them."""
+        with self._read_scope():
+            yield
+
     def _plane_ctx(self, name: str, ctx: TenantContext) -> TenantContext:
         """Map a caller context to the tenant and database of one plane."""
         plane_tenant = self._planes[name].tenant.format(tenant=ctx.tenant_id)
@@ -151,11 +172,14 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
 
     def _owners(self, collection: str) -> list[str]:
         """Return collection owners from highest to lowest precedence."""
-        return [
-            name
-            for name in self._order
-            if self._planes[name].collections is None or collection in self._planes[name].collections
-        ]
+        return [name for name in self._order if self._owns(name, collection)]
+
+    def _owns(self, name: str, collection: str) -> bool:
+        """Whether a plane owns a collection; the seed state belongs to the writable plane only."""
+        plane = self._planes[name]
+        if collection == _SEED_STATE_COLLECTION:
+            return plane.writable
+        return plane.collections is None or collection in plane.collections
 
     def _failure(self, name: str, error: BaseException) -> PlaneSkip:
         """Describe one failed optional plane without exposing document data."""
@@ -239,6 +263,12 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         return self._build_winners(owners, rows_by_plane)
 
     @staticmethod
+    def _check_limit(limit: Any) -> None:
+        """Reject the limits a single store rejects; the caller's limit never reaches a backend."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError(f"limit must be a positive integer, got {limit!r}")
+
+    @staticmethod
     def _sort_value(value: Any) -> tuple[int, Any]:
         """Approximate SQLite JSON value ordering with nulls last for descending reads."""
         if value is None:
@@ -302,8 +332,7 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         if not writable:
             raise PlaneReadOnlyError("Federated graph store has no writable plane")
         name = writable[0]
-        owned = self._planes[name].collections
-        if collection is not None and owned is not None and collection not in owned:
+        if collection is not None and not self._owns(name, collection):
             raise PlaneReadOnlyError(f"Writable graph plane {name!r} does not own collection {collection!r}")
         return name, self._stores[name]
 
@@ -445,8 +474,8 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Query winner documents with backend predicates and global ordering."""
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
-            raise ValueError(f"limit must be a positive integer, got {limit!r}")
+        if limit is not None:
+            self._check_limit(limit)
 
         async def query(name: str, plane_ctx: TenantContext, active_count: int) -> list[dict[str, Any]]:
             """Run the backend predicate without a per-plane caller limit."""
@@ -566,6 +595,7 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         limit: int = 2,
     ) -> list[dict[str, Any]]:
         """Find winner documents whose ``field`` equals ``value``, ordered by ``_id``."""
+        self._check_limit(limit)
 
         async def call(plane: str, plane_ctx: TenantContext, active_count: int) -> list[dict[str, Any]]:
             """Run the backend predicate bounded by the plane's active row count."""
@@ -599,6 +629,7 @@ class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Find winner documents containing ``needle``, shortest field value first."""
+        self._check_limit(limit)
 
         async def call(plane: str, plane_ctx: TenantContext, active_count: int) -> list[dict[str, Any]]:
             """Run the backend predicate bounded by the plane's active row count."""

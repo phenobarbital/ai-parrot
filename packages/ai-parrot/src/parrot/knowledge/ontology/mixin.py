@@ -60,7 +60,10 @@ fallback) are added on top of the existing single-traversal logic.
 
 from __future__ import annotations
 
+import functools
 import logging
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from parrot.auth.exceptions import AuthorizationRequired
@@ -69,7 +72,7 @@ from .authorization import AuthorizationChecker
 from .cache import OntologyCache
 from .contracts import DynamicQuery
 from .entity_resolver import EntityAmbiguityError, EntityNotFoundError, EntityResolver
-from .federated_store import PlaneUnavailableError
+from .federated_store import FederatedGraphStore, PlaneUnavailableError
 from .intent import OntologyIntentResolver
 from .pages import HydrationResult
 from .schema import ContextEnvelope, EnrichedContext, ResolvedIntent
@@ -81,6 +84,19 @@ if TYPE_CHECKING:
     from .pages import PlanePageResolver
 
 logger = logging.getLogger("Parrot.Ontology.Mixin")
+
+
+def _in_plane_read_scope(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Run one pipeline turn as a single federated read, so no plane skip is lost between graph reads."""
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        store = getattr(self, "_ont_graph_store", None)
+        scope = store.read_scope() if isinstance(store, FederatedGraphStore) else nullcontext()
+        with scope:
+            return await method(self, *args, **kwargs)
+
+    return wrapper
 
 
 class OntologyRAGMixin:
@@ -171,6 +187,7 @@ class OntologyRAGMixin:
         dialect = getattr(self._ont_graph_store, "dialect", None)
         return dialect if isinstance(dialect, str) and dialect else "aql"
 
+    @_in_plane_read_scope
     async def ontology_process(
         self,
         query: str,
@@ -352,6 +369,8 @@ class OntologyRAGMixin:
         # authority traversal (primary → secondary) before falling back to
         # vector RAG.  All other patterns keep the existing single-traversal
         # behaviour and then fall through to the vector fallback levels.
+        # FEAT-1008: a required plane that failed makes this turn's fallback uncacheable.
+        plane_failed = False
         if not self._ont_graph_store:
             logger.warning("OntologyRAGMixin: no graph_store configured")
             # Skip straight to vector levels (3 & 4)
@@ -382,6 +401,7 @@ class OntologyRAGMixin:
                             len(graph_result),
                         )
                 except Exception as exc:
+                    plane_failed = plane_failed or isinstance(exc, PlaneUnavailableError)
                     logger.warning(
                         "Level 1 (primary) traversal failed, trying secondary: %s",
                         exc,
@@ -407,6 +427,7 @@ class OntologyRAGMixin:
                                 len(graph_result),
                             )
                     except Exception as exc:
+                        plane_failed = plane_failed or isinstance(exc, PlaneUnavailableError)
                         logger.warning(
                             "Level 2 (secondary) traversal failed, degrading to vector: %s",
                             exc,
@@ -424,6 +445,7 @@ class OntologyRAGMixin:
                         graph_result = single_result
                         graph_source = "ontology"
                 except Exception as exc:
+                    plane_failed = plane_failed or isinstance(exc, PlaneUnavailableError)
                     logger.warning(
                         "Graph traversal failed (degrading to vector_only): %s",
                         exc,
@@ -441,6 +463,7 @@ class OntologyRAGMixin:
                 graph_result=graph_result,
                 graph_source=graph_source,
                 cache_key=cache_key,
+                plane_failed=plane_failed,
             )
 
         # Level 3 — filtered vector RAG (policy/manual doc_type filter)
@@ -467,7 +490,8 @@ class OntologyRAGMixin:
                             "tenant": tenant_id,
                         },
                     )
-                    await self._ont_cache.set(cache_key, enriched)
+                    if not (plane_failed or self._planes_skipped()):
+                        await self._ont_cache.set(cache_key, enriched)
                     return ContextEnvelope(state="ok", context=enriched)
             except Exception as exc:
                 logger.warning("Level 3 (vector:filtered) search failed: %s", exc)
@@ -492,7 +516,8 @@ class OntologyRAGMixin:
                             "tenant": tenant_id,
                         },
                     )
-                    await self._ont_cache.set(cache_key, enriched)
+                    if not (plane_failed or self._planes_skipped()):
+                        await self._ont_cache.set(cache_key, enriched)
                     return ContextEnvelope(state="ok", context=enriched)
             except Exception as exc:
                 logger.warning("Level 4 (vector:plain) search failed: %s", exc)
@@ -550,6 +575,11 @@ class OntologyRAGMixin:
             ),
         )
 
+    def _planes_skipped(self) -> bool:
+        """Whether the federated store omitted an optional plane during this turn."""
+        skipped = getattr(self._ont_graph_store, "last_skipped", None)
+        return isinstance(skipped, list) and bool(skipped)
+
     async def _build_and_dispatch(
         self,
         *,
@@ -562,6 +592,7 @@ class OntologyRAGMixin:
         graph_result: list[dict[str, Any]],
         graph_source: str,
         cache_key: str,
+        plane_failed: bool = False,
     ) -> ContextEnvelope:
         """Build EnrichedContext and dispatch tool call (if configured).
 
@@ -585,8 +616,7 @@ class OntologyRAGMixin:
             (auth_required, render_error, tool_failed) if tool dispatch fails.
         """
         # FEAT-1008: snapshot graph degradation, then hydrate plane references.
-        skipped = getattr(self._ont_graph_store, "last_skipped", None)
-        graph_degraded = isinstance(skipped, list) and bool(skipped)
+        graph_degraded = plane_failed or self._planes_skipped()
         hydration = HydrationResult(rows=list(graph_result or []))
         if self._ont_pages is not None and graph_result:
             try:

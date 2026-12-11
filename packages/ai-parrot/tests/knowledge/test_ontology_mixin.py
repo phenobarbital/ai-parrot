@@ -864,6 +864,34 @@ class TestPlaneHydrationAndCache:
                 cache.set.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "graph_outcome",
+        [{"side_effect": PlaneUnavailableError("tenant down")}, {"return_value": []}],
+        ids=["required-plane-failed", "optional-plane-skipped"],
+    )
+    async def test_vector_fallback_after_plane_failure_is_not_cached(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+        user_context,
+        graph_outcome: dict[str, Any],
+    ) -> None:
+        graph_store = self._graph_store([], skipped=[])
+        graph_store.execute_pattern.configure_mock(**graph_outcome)
+        if "return_value" in graph_outcome:
+            graph_store.last_skipped = [PlaneSkip(name="tenant", owner="team", reason="unreachable")]
+        vector_store = AsyncMock()
+        vector_store.similarity_search.return_value = [{"content": "fallback"}]
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache, vector_store=vector_store)
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            result = await mixin.ontology_process("my department", user_context, "test")
+
+        assert result.context is not None
+        assert result.context.source == "vector:filtered"
+        mock_cache.set.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_caught_hydration_error_is_not_cached(
         self,
         mock_tenant_mgr,

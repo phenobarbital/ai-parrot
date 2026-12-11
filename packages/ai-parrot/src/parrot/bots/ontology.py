@@ -16,6 +16,7 @@ from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.bots.mixins.ontology_tools import OntologyTurnToolsMixin
 from parrot.knowledge.ontology.cache import OntologyCache
 from parrot.knowledge.ontology.contracts import GraphDocumentStore, create_ontology_graph_store
+from parrot.knowledge.ontology.federated_store import FederatedGraphStore
 from parrot.knowledge.ontology.governed import build_governed_context
 from parrot.knowledge.ontology.guarded_tools import GuardFactory, OntologyToolBuilder, ToolkitFactory
 from parrot.knowledge.ontology.mixin import OntologyRAGMixin
@@ -206,6 +207,8 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
         """Run GraphSeedLoader on ``seed_file`` (under assets_dir) when set; StaleSeedError propagates."""
         if self.seed_file is None:
             return
+        if isinstance(store, FederatedGraphStore):
+            store = store.writable_scope()
         await GraphSeedLoader(store, tenant_ctx).load(self.assets_dir / self.seed_file)
 
     def context_extra(self) -> dict[str, Any]:

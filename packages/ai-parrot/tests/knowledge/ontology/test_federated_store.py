@@ -995,3 +995,16 @@ async def test_missing_external_endpoint_aborts_batch(tmp_path: Path, layered_pl
             ],
         )
     assert await stores["tenant"].get_all_edges(ctx, "works_with") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_limit", [0, -1, True, 1.5])
+async def test_find_and_search_reject_invalid_limit(
+    tmp_path: Path, layered_planes: dict[str, PlaneDef], invalid_limit: object
+) -> None:
+    """The federation rejects the limits a single store rejects."""
+    federation = FederatedGraphStore(layered_planes, stores=_stores(tmp_path))
+    with pytest.raises(ValueError, match="limit"):
+        await federation.find_by_field(_make_ctx(), "people", "team", "x", limit=invalid_limit)
+    with pytest.raises(ValueError, match="limit"):
+        await federation.search_by_name(_make_ctx(), "people", "", limit=invalid_limit)

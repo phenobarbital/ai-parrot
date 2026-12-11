@@ -8,7 +8,8 @@ traversal pattern overrides.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -58,14 +59,14 @@ def _grant_signature(grant: ToolGrant) -> tuple:
 class _MergeAccumulator:
     """Running state of one merge, shared by every public entry point."""
 
-    entities: dict[str, EntityDef] = field(default_factory=dict)
-    relations: dict[str, RelationDef] = field(default_factory=dict)
-    patterns: dict[str, TraversalPattern] = field(default_factory=dict)
-    search_views: dict[str, SearchViewDef] = field(default_factory=dict)
-    planes: dict[str, PlaneDef] = field(default_factory=dict)
-    operations: dict[str, OperationDef] = field(default_factory=dict)
+    entities: dict[str, EntityDef] = dataclass_field(default_factory=dict)
+    relations: dict[str, RelationDef] = dataclass_field(default_factory=dict)
+    patterns: dict[str, TraversalPattern] = dataclass_field(default_factory=dict)
+    search_views: dict[str, SearchViewDef] = dataclass_field(default_factory=dict)
+    planes: dict[str, PlaneDef] = dataclass_field(default_factory=dict)
+    operations: dict[str, OperationDef] = dataclass_field(default_factory=dict)
     governance: GovernanceDef | None = None
-    layers: list[str] = field(default_factory=list)
+    layers: list[str] = dataclass_field(default_factory=list)
     last_name: str = "unnamed"
 
 

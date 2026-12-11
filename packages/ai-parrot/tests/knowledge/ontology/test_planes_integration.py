@@ -546,7 +546,6 @@ async def test_seed_into_writable_plane(plane_topology: dict[str, PlaneDef], tmp
     tenant = _graph_store(plane_topology["tenant"])
     shared_ctx = _plane_context(ctx, "shared")
     await _prepare_governed_plane(shared, shared_ctx)
-    await shared.ensure_collection(shared_ctx, "bootstrap_state")
     federation = FederatedGraphStore(plane_topology, stores={"shared": shared, "tenant": tenant})
     seed_path = tmp_path / "seed.json"
     seed_path.write_text(
@@ -569,7 +568,47 @@ async def test_seed_into_writable_plane(plane_topology: dict[str, PlaneDef], tmp
     assert await shared.get_document(shared_ctx, "knowledge", "seeded-guide") is None
     assert await shared.get_document(shared_ctx, "employees", "E-1") is None
     assert await tenant.get_document(ctx, "bootstrap_state", "seed") is not None
-    assert await shared.get_document(shared_ctx, "bootstrap_state", "seed") is None
+    with pytest.raises(ValueError, match="Unknown collection 'bootstrap_state'"):
+        await shared.get_document(shared_ctx, "bootstrap_state", "seed")
+
+
+def _write_seed(path: Path) -> Path:
+    """Write a minimal governed seed with one knowledge document."""
+    seed = {"revision": 1, "employees": [_employee()], "knowledge": [{"knowledge_id": "seeded-guide"}]}
+    path.write_text(json.dumps(seed), encoding="utf-8")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_seed_ignores_marker_of_another_plane(plane_topology: dict[str, PlaneDef], tmp_path: Path) -> None:
+    """A shared plane seeded by its owner does not make the tenant seed look already published."""
+    ctx = _write_assets(tmp_path / "agent", plane_topology)
+    shared = _graph_store(plane_topology["shared"])
+    tenant = _graph_store(plane_topology["tenant"])
+    shared_ctx = _plane_context(ctx, "shared")
+    seed_path = _write_seed(tmp_path / "seed.json")
+    assert await GraphSeedLoader(shared, shared_ctx).load(seed_path) is True
+    federation = FederatedGraphStore(plane_topology, stores={"shared": shared, "tenant": tenant})
+
+    assert await GraphSeedLoader(federation.writable_scope(), ctx).load(seed_path) is True
+    assert await tenant.get_document(ctx, "knowledge", "seeded-guide") is not None
+
+
+@pytest.mark.asyncio
+async def test_seed_writable_plane_with_declared_collections(
+    plane_topology: dict[str, PlaneDef], tmp_path: Path
+) -> None:
+    """A partial writable plane can still keep its seed marker."""
+    planes = dict(plane_topology)
+    planes["tenant"] = planes["tenant"].model_copy(update={"collections": ["employees", "knowledge"]})
+    ctx = _write_assets(tmp_path / "agent", planes)
+    shared = _graph_store(planes["shared"])
+    tenant = _graph_store(planes["tenant"])
+    federation = FederatedGraphStore(planes, stores={"shared": shared, "tenant": tenant})
+    seed_path = _write_seed(tmp_path / "seed.json")
+
+    assert await GraphSeedLoader(federation.writable_scope(), ctx).load(seed_path) is True
+    assert await GraphSeedLoader(federation.writable_scope(), ctx).load(seed_path) is False
 
 
 @pytest.mark.asyncio
