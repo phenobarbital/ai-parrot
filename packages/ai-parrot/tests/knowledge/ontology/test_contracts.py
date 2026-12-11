@@ -13,6 +13,8 @@ from parrot.knowledge.ontology.contracts import (
     register_ontology_backend,
 )
 from parrot.knowledge.ontology.exceptions import AQLValidationError, QueryValidationError
+from parrot.knowledge.ontology.federated_store import FederatedGraphStore
+from parrot.knowledge.ontology.schema import PlaneDef
 from parrot.knowledge.ontology.validators import validate_query
 
 
@@ -43,6 +45,18 @@ def test_external_endpoint_capability_is_separate_abc() -> None:
         GraphDocumentStore.__abstractmethods__ | OntologyTraversalStore.__abstractmethods__
     )
     assert not issubclass(GraphDocumentStore, ExternalEndpointEdgeStore)
+
+
+def test_federated_backend_is_built_in(tmp_path) -> None:
+    """The built-in "federated" branch constructs the layered store and is listed in errors."""
+    store = create_ontology_graph_store(
+        "federated",
+        planes={"p": PlaneDef(kind="graph", owner="o", options={"root": str(tmp_path)})},
+    )
+    assert isinstance(store, FederatedGraphStore)
+    assert isinstance(store, OntologyTraversalStore)
+    with pytest.raises(ValueError, match="'federated'"):
+        create_ontology_graph_store("missing-federated")
 
 
 def test_dynamic_query_defaults_and_custom_backend_registry() -> None:
