@@ -87,7 +87,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -97,8 +97,9 @@
       "parallelism_notes": "Needs PageIndexRetriever.__init__(walk_settings=...) and search(query, seeds=...) from TASK-6355 (pageindex/retriever.py); settings arrive transitively from TASK-6354.",
       "assigned_to": null,
       "started_at": "2026-12-11T17:52:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6356-pageindex-hybrid-walk-wiring.md"
+      "completed_at": "2026-12-11T18:41:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6356-pageindex-hybrid-walk-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6357",
