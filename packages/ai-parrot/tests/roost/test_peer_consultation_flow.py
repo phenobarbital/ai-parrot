@@ -26,6 +26,42 @@ from parrot.roost.performatives import CarrierKind, FailureCode
 
 WORKDAY_RULES = {"permissions": [{"action": "agent:chat", "roles": ["hr_admin"]}]}
 
+WORKDAY_FILE_POLICY = """version: "1.0"
+defaults:
+  effect: deny
+policies:
+  - name: deny_eve
+    effect: deny
+    resources:
+      - "agent:workday-agent"
+    actions:
+      - "agent:chat"
+    subjects:
+      users:
+        - workday-denied-user
+    priority: 20
+  - name: workday_hr_admin
+    effect: allow
+    resources:
+      - "agent:workday-agent"
+    actions:
+      - "agent:chat"
+    subjects:
+      roles:
+        - hr_admin
+    priority: 10
+  - name: wildcard_agents
+    effect: allow
+    resources:
+      - "agent:hr-*"
+    actions:
+      - "agent:chat"
+    subjects:
+      roles:
+        - hr_admin
+    priority: 5
+"""
+
 
 class _DummyBot(AbstractBot):
     """Registration-only bot class."""
@@ -54,6 +90,42 @@ def _registry(tmp_path: Path, carrier: CarrierKind) -> AgentRegistry:
     )
     registry._evaluator = PolicyEvaluator()
     assert registry.register_db_bot_policies("workday-agent", WORKDAY_RULES) == 1
+    return registry
+
+
+def _file_policy_registry(tmp_path: Path, carrier: CarrierKind) -> AgentRegistry:
+    """Build the two-agent registry with Workday protected by a file-only policy.
+
+    No registry policy declaration exists for either agent: the evaluator is loaded
+    exclusively from a YAML policy file, so ``has_agent_policy`` stays ``False`` and
+    enforcement depends on the guard's resource-policy lookup.
+    """
+    registry = AgentRegistry(agents_dir=tmp_path / "agents")
+    registry.register(
+        "assistant",
+        _DummyBot,
+        roost=RoostAgentConfig(
+            capabilities=["assistant.chat"],
+            carrier=carrier,
+            grant=InterAgentGrant(scopes=["hr.*"]),
+        ),
+    )
+    registry.register(
+        "workday-agent",
+        _DummyBot,
+        roost=RoostAgentConfig(
+            capabilities=["hr.people"],
+            keywords=["employee"],
+            carrier=carrier,
+        ),
+    )
+    evaluator = PolicyEvaluator()
+    policy_file = tmp_path / "policies.yaml"
+    policy_file.write_text(WORKDAY_FILE_POLICY)
+    evaluator.load_from_file(policy_file)
+    registry._evaluator = evaluator
+    assert registry.has_agent_policy("workday-agent") is False
+    assert registry.has_agent_policy("assistant") is False
     return registry
 
 
@@ -220,3 +292,81 @@ async def test_peer_over_bus_carrier_keeps_identity(tmp_path: Path) -> None:
             await peer_endpoint.stop()
         await carrier.close()
         await bus.close()
+
+
+@pytest.mark.asyncio
+async def test_file_only_policy_gates_discovery_and_serving(tmp_path: Path) -> None:
+    """File-loaded policies gate find_peers, ask_peer and direct query without a declaration."""
+    carrier = InProcessCarrier()
+    registry = _file_policy_registry(tmp_path, CarrierKind.IN_PROCESS)
+    caller_endpoint = peer_endpoint = None
+    try:
+        caller_endpoint, peer_endpoint, peer, seen = await _endpoints(
+            registry,
+            CarrierKind.IN_PROCESS,
+            carrier,
+        )
+        denied = build_principal_context(
+            "workday-denied-user",
+            channel="test",
+            tenant_id="tenant-denied",
+        )
+        token = _pctx_var.set(denied)
+        try:
+            toolkit = PeerToolkit(caller_endpoint, allowed_peers=["hr.*"])
+            # The explicit deny overrides the role allow: no discovery, no wake.
+            assert await toolkit.find_peers("hr.people") == []
+            assert await toolkit.ask_peer("workday-agent", "q") == {"status": "unavailable"}
+            with pytest.raises(RoostFailure) as failure_info:
+                await caller_endpoint.query(
+                    "q",
+                    receiver=AgentAddress(name="workday-agent"),
+                    capability="hr.people",
+                    timeout=2.0,
+                )
+            # Denied and unknown peers stay indistinguishable: the toolkit maps
+            # both the policy refusal and the grant denial to the same payload.
+            assert failure_info.value.failure.code is FailureCode.POLICY
+            assert failure_info.value.failure.detail == "not available"
+            assert await toolkit.ask_peer("unknown-agent", "q") == {"status": "unavailable"}
+            peer.ask.assert_not_awaited()
+            assert seen == []
+        finally:
+            _pctx_var.reset(token)
+
+        admin = build_principal_context(
+            "workday-admin-user",
+            channel="test",
+            tenant_id="tenant-admin",
+            roles=frozenset({"hr_admin"}),
+        )
+        token = _pctx_var.set(admin)
+        try:
+            toolkit = PeerToolkit(caller_endpoint, allowed_peers=["hr.*"])
+            # The authorized user discovers the file-protected peer and wakes it.
+            assert await toolkit.find_peers("hr.people") == [
+                {
+                    "peer": "workday-agent",
+                    "capability": "hr.people",
+                    "locality": "in_process",
+                }
+            ]
+            result = await toolkit.ask_peer("workday-agent", "q")
+            assert result["status"] == "ok"
+            assert result["answer"] == "Ana earns 10"
+            answer = await caller_endpoint.query(
+                "q",
+                receiver=AgentAddress(name="workday-agent"),
+                capability="hr.people",
+                timeout=2.0,
+            )
+            assert answer == "Ana earns 10"
+            assert [ctx.session.user_id for ctx in seen] == ["workday-admin-user"] * 2
+        finally:
+            _pctx_var.reset(token)
+    finally:
+        if caller_endpoint is not None:
+            await caller_endpoint.stop()
+        if peer_endpoint is not None:
+            await peer_endpoint.stop()
+        await carrier.close()

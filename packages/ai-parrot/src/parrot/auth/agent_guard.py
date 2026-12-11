@@ -176,6 +176,43 @@ PEER_ACTION = "agent:chat"
 """PBAC action evaluated for peer consultation — the action the HTTP chat routes evaluate."""
 
 
+def _has_agent_resource_policy(evaluator: object, bot_name: str) -> bool:
+    """Detect loaded agent resource policies; propagate lookup errors to the fail-closed guard.
+
+    Inspects the evaluator's policy index — the single documented integration seam into
+    navigator-auth internals (``PolicyEvaluator._index`` is a ``PolicyIndex`` whose ``all()``
+    returns every loaded ``ResourcePolicy``) — for any policy whose resources cover
+    ``agent:<bot_name>``. A policy covers the agent when it matches the qualified
+    ``ResourceType.AGENT`` patterns (exact, ``agent:<name>`` globs or ``agent:*``) or the
+    unqualified wildcard resource (``*``), mirroring the resources the PDP itself evaluates
+    for an agent check. ``check_access`` is never used to infer policy existence: a failed
+    subject match is not evidence that no policy covers the agent.
+
+    Args:
+        evaluator: Shared ``PolicyEvaluator`` instance (never ``None`` here).
+        bot_name: Agent name, matched as resource ``agent:<bot_name>``.
+
+    Returns:
+        ``True`` when at least one loaded policy covers the agent resource.
+
+    Raises:
+        Exception: Whatever the index lookup or ``covers_resource`` raises; the caller
+            (``agent_access_allowed``) fails closed on it.
+    """
+    from navigator_auth.abac.policies.resources import ResourceType  # noqa: PLC0415
+
+    index = getattr(evaluator, "_index", None)
+    if index is None:
+        raise ValueError("PolicyEvaluator has no policy index to inspect")
+    all_policies = index.all()
+    if not isinstance(all_policies, (list, tuple)):
+        raise ValueError("PolicyEvaluator policy index did not return a policy sequence")
+    for policy in all_policies:
+        if policy.covers_resource(ResourceType.AGENT, bot_name) or policy.covers_resource("*", bot_name):
+            return True
+    return False
+
+
 def agent_access_allowed(
     evaluator: object | None,
     bot_name: str,
@@ -199,7 +236,17 @@ def agent_access_allowed(
         otherwise the evaluator's ``allowed``.
     """
     if not has_policy:
-        return True
+        if evaluator is None:
+            # No declaration and no evaluator: the agent stays public.
+            return True
+        try:
+            has_policy = _has_agent_resource_policy(evaluator, bot_name)
+        except Exception:  # noqa: BLE001 — fail closed on policy-inspection errors (spec §7, AC 4)
+            logger.warning("PBAC PEER DENY: bot=%s (policy inspection failed)", bot_name)
+            return False
+        if not has_policy:
+            # Confirmed absence of any agent-targeting policy: public agent.
+            return True
     if evaluator is None or context is None:
         return False
     try:
