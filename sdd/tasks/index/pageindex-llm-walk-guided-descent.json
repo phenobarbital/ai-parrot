@@ -47,14 +47,14 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: uses existing adapter/framing/utilities; owns llm_walk.py, schemas.py, package exports and its new test file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6354-pageindex-bounded-llm-walk.md"
     },
@@ -65,7 +65,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -74,7 +74,7 @@
       "parallel": true,
       "parallelism_notes": "Needs llm_tree_walk, LLMWalkSettings and WalkStep from TASK-6354 (pageindex/llm_walk.py and schemas.py); modifies only retriever.py and its tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6355-pageindex-retriever-walk-delegation.md"
     },
@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -94,7 +94,7 @@
       "parallel": true,
       "parallelism_notes": "Needs PageIndexRetriever.__init__(walk_settings=...) and search(query, seeds=...) from TASK-6355 (pageindex/retriever.py); settings arrive transitively from TASK-6354.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6356-pageindex-hybrid-walk-wiring.md"
     },
@@ -105,7 +105,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -114,7 +114,7 @@
       "parallel": true,
       "parallelism_notes": "Needs HybridPageIndexSearch(walk_adapter=..., walk_settings=...) from TASK-6356 (pageindex/hybrid_search.py); retriever seeded/settings API and LLMWalkSettings are available transitively.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6357-pageindex-toolkit-walk-defaults.md"
     },
@@ -125,7 +125,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -134,7 +134,7 @@
       "parallel": true,
       "parallelism_notes": "Needs PageIndexToolkit(use_llm_walk=...) and search(use_llm_walk=None) inheritance from TASK-6357 (pageindex/toolkit.py); owns both bookstore files and their two tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6358-bookstore-opt-in-llm-walk.md"
     },
@@ -145,7 +145,7 @@
       "feature_id": "FEAT-1010",
       "feature": "pageindex-llm-walk-guided-descent",
       "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -158,7 +158,7 @@
       "parallel": true,
       "parallelism_notes": "Documents llm_tree_walk/LLMWalkSettings/WalkStep from TASK-6354, retriever seeds/settings from TASK-6355, hybrid walk options from TASK-6356, toolkit opt-in/settings from TASK-6357, and bookstore/facade opt-in from TASK-6358; these final APIs determine both wiki pages.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6359-pageindex-guided-walk-documentation.md"
     }
