@@ -116,6 +116,27 @@ def test_classify_outcome_errors_empties_and_ok() -> None:
     assert classify_tool_outcome(0) == (False, False, "ok")
 
 
+def test_authorization_required_is_neutral(strict_guard_config: ToolLoopGuardConfig) -> None:
+    """authorization_required is neither error nor empty: never cached, streak neither raised nor reset."""
+    auth = ToolResult(status="authorization_required", result=None, metadata={"provider": "jira"})
+    assert classify_tool_outcome(auth) == (False, False, "authorization_required")
+
+    guard = ToolLoopGuard(strict_guard_config)
+    guard.record_outcome("jira_search", {"q": "a"}, None)
+    guard.record_outcome("jira_search", {"q": "b"}, None)
+
+    neutral = guard.record_outcome("jira_search", {"q": "c"}, auth)
+    assert (neutral.is_error, neutral.is_empty, neutral.duplicate_blocked) == (False, False, False)
+    assert neutral.reason == "authorization_required"
+    assert neutral.consecutive_failures == 2
+    assert neutral.exhausted is False
+    # The same call may run again once the user has connected the account.
+    assert guard.check_blocked("jira_search", {"q": "c"}) is None
+
+    # The streak kept its value: one more empty call reaches the threshold of 3.
+    assert guard.record_outcome("jira_search", {"q": "d"}, None).exhausted is True
+
+
 def test_duplicate_failure_blocked_but_successful_poll_allowed(strict_guard_config: ToolLoopGuardConfig) -> None:
     """A repeated failing/empty (tool, args) is refused with duplicate_blocked; a repeated success is not."""
     guard = ToolLoopGuard(strict_guard_config)

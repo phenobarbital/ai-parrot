@@ -11,6 +11,7 @@ from parrot.clients.base import AbstractClient
 from parrot.clients.factory import LLMFactory
 from parrot.clients.tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.tools.abstract import ToolResult
 from parrot.tools.manager import ToolDefinition, ToolManager
 
 
@@ -146,6 +147,32 @@ async def test_execute_tool_exhausts_tool() -> None:
     assert third["status"] == "tool_exhausted"
     assert third["tool"] == "search_docs"
     assert client.dispatches["search_docs"] == 2
+
+
+async def test_execute_tool_authorization_required_is_not_a_failure() -> None:
+    """An authorization_required ToolResult returns the needs-auth message and its repeat is never refused."""
+    client = _client(ToolLoopGuardConfig(max_consecutive_tool_failures=2))
+    auth_dispatches: List[Dict[str, Any]] = []
+
+    async def _jira_search(**kwargs: Any) -> ToolResult:
+        auth_dispatches.append(kwargs)
+        return ToolResult(status="authorization_required", result=None, metadata={"provider": "jira"})
+
+    client.tool_manager.register_tool(
+        ToolDefinition(
+            name="jira_search",
+            description="fake jira_search tool",
+            input_schema={"type": "object", "properties": {}},
+            function=_jira_search,
+        )
+    )
+
+    outcome = await client.ask(calls=[("jira_search", {"q": "x"})] * 3)
+
+    assert len(auth_dispatches) == 3
+    for result in outcome["results"]:
+        assert isinstance(result, str)
+        assert "connect their jira account" in result
 
 
 async def test_execute_tool_reraises_and_records_errors() -> None:

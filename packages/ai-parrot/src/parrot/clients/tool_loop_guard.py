@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from parrot.tools.abstract import ToolResult
 
 _COLLECTION_KEYS: Tuple[str, ...] = ("hits", "results", "items", "documents", "rows")
+# ToolResult statuses that mean "the tool did not run" (e.g. the user must connect an account first). They are
+# neither error nor empty: never cached for duplicate blocking, and they leave the tool's streak unchanged.
+_NEUTRAL_TOOL_STATUSES: frozenset[str] = frozenset({"authorization_required"})
 
 
 class ToolLoopGuardConfig(BaseModel):
@@ -65,6 +68,8 @@ def classify_tool_outcome(result: Any) -> Tuple[bool, bool, str]:
     """Classify a raw tool result as ``(is_error, is_empty, reason)``.
 
     Error: an ``Exception``, ``ToolResult(status="error")`` or a dict with a truthy ``error``.
+    Neutral: a ``ToolResult`` whose status is in ``_NEUTRAL_TOOL_STATUSES`` (``authorization_required``) returns
+    ``(False, False, <status>)`` without looking at ``.result``.
     ``ToolResult`` with any other status is unwrapped to ``.result`` before the empty checks.
     Empty: ``None``, a whitespace-only ``str``, an empty ``list``/``dict``/``tuple``, or a dict envelope where at
     least one of ``_COLLECTION_KEYS`` / ``total`` is present, every present collection key is empty and ``total``
@@ -75,6 +80,8 @@ def classify_tool_outcome(result: Any) -> Tuple[bool, bool, str]:
     if isinstance(result, ToolResult):
         if result.status == "error":
             return True, False, "tool_result_error"
+        if result.status in _NEUTRAL_TOOL_STATUSES:
+            return False, False, result.status
         result = result.result
     if isinstance(result, Mapping):
         if result.get("error"):
@@ -174,7 +181,11 @@ class ToolLoopGuard:
     def record_outcome(
         self, tool_name: str, args: Mapping[str, Any], result: Any, *, was_blocked: bool = False
     ) -> ToolGuardDecision:
-        """Update streak, failure cache and exhaustion for one call; append the decision to the current round."""
+        """Update streak, failure cache and exhaustion for one call; append the decision to the current round.
+
+        A neutral outcome (``authorization_required``) is recorded in the round but neither caches the signature nor
+        changes the tool's consecutive-failure streak.
+        """
         is_error, is_empty, reason = classify_tool_outcome(result)
         if was_blocked:
             reason = result.get("status", reason) if isinstance(result, Mapping) else reason
@@ -193,7 +204,7 @@ class ToolLoopGuard:
             consecutive += 1
             if self._config.dedup_identical_failures:
                 self._failed_signatures.add(canonical_call_signature(tool_name, args))
-        elif not was_blocked:
+        elif not was_blocked and reason not in _NEUTRAL_TOOL_STATUSES:
             consecutive = 0
         self._consecutive[tool_name] = consecutive
         exhausted = consecutive >= self._config.max_consecutive_tool_failures

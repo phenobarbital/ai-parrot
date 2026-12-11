@@ -253,6 +253,12 @@ OpenAI, Anthropic or Bedrock `ask()` loops: this feature adds none.
   empty are refused. A repeated successful `plan_status`, `computer_screenshot`
   or any other polling call executes every time, and any non-error, non-empty
   result resets that tool's consecutive-failure counter to zero.
+- **Authorization-required is neutral.** A `ToolResult` with
+  `status="authorization_required"` (the user must connect an account before
+  the tool can run) is neither error nor empty, whatever its `.result`. It is
+  never cached for duplicate blocking, so the same call can run again once the
+  account is connected, and it leaves the tool's consecutive-failure counter
+  unchanged: it neither counts toward exhaustion nor resets it.
 - **Duplicate blocking is exact, not semantic.** `canonical_call_signature`
   sorts mapping keys and serialises values deterministically, so argument key
   order does not matter. Different arguments are a different signature; they
