@@ -13,12 +13,23 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from parrot.knowledge.ontology.contracts import (
+    DynamicQuery,
+    ExternalEndpointEdgeStore,
     GraphDocumentStore,
     OntologyTraversalStore,
     UpsertResult,
     create_ontology_graph_store,
 )
-from parrot.knowledge.ontology.schema import PlaneDef, TenantContext
+from parrot.knowledge.ontology.exceptions import (
+    QueryDialectMismatch,
+    QueryValidationError,
+    TraversalPatternUnavailable,
+)
+from parrot.knowledge.ontology.schema import PlaneDef, TenantContext, TraversalPattern
+
+# Deterministic query errors are not outages: they propagate unchanged, as from a
+# single store. Only connectivity/missing-plane failures follow the availability rule.
+_DETERMINISTIC_QUERY_ERRORS = (TraversalPatternUnavailable, QueryValidationError, QueryDialectMismatch)
 
 
 class PlaneUnavailableError(RuntimeError):
@@ -43,8 +54,8 @@ _PLANE_SKIPS: ContextVar[list[PlaneSkip] | None] = ContextVar("ontology_plane_sk
 _READ_DEPTH: ContextVar[int] = ContextVar("ontology_plane_read_depth", default=0)
 
 
-class FederatedGraphStore(GraphDocumentStore):
-    """Layered view over graph planes. Rules: spec §2 Overview table. OntologyTraversalStore joins in TASK-6338."""
+class FederatedGraphStore(GraphDocumentStore, OntologyTraversalStore):
+    """Layered view over graph planes. Rules: spec §2 Overview table."""
 
     def __init__(
         self,
@@ -330,9 +341,52 @@ class FederatedGraphStore(GraphDocumentStore):
         return await store.upsert_nodes(self._plane_ctx(name, ctx), collection, nodes, key_field)
 
     async def create_edges(self, ctx: TenantContext, edge_collection: str, edges: list[dict[str, Any]]) -> int:
-        """Create edges on the writable plane using its ordinary local checks."""
-        name, store = self._writer(edge_collection)
-        return await store.create_edges(self._plane_ctx(name, ctx), edge_collection, edges)
+        """Validate endpoints through the layered view, then write once to the writable plane.
+
+        Every ``_from``/``_to`` id must resolve to an active document somewhere in the
+        federation before anything is written. Endpoints the writable plane does not hold
+        (including ids of collections it does not own) form ``external_endpoint_ids``;
+        when that set is empty the writer's ordinary ``create_edges`` runs, otherwise the
+        writer must be an ``ExternalEndpointEdgeStore`` and is called exactly once.
+        Endpoint verification and insertion are not a cross-plane transaction.
+        """
+        endpoint_ids: list[str] = []
+        for edge in edges:
+            if not isinstance(edge, dict):
+                raise ValueError("create_edges: every edge must be a mapping")
+            from_id = edge.get("_from")
+            to_id = edge.get("_to")
+            if not from_id or not to_id:
+                raise ValueError("create_edges: every edge requires '_from' and '_to'")
+            endpoint_ids.append(str(from_id))
+            endpoint_ids.append(str(to_id))
+        with self._read_scope():
+            for endpoint_id in dict.fromkeys(endpoint_ids):
+                if await self.get_document_by_id(ctx, endpoint_id) is None:
+                    raise ValueError(f"create_edges: endpoint {endpoint_id!r} does not exist")
+            name, store = self._writer(edge_collection)
+            plane_ctx = self._plane_ctx(name, ctx)
+            owned = self._planes[name].collections
+            external: set[str] = set()
+            for endpoint_id in dict.fromkeys(endpoint_ids):
+                collection = endpoint_id.split("/", 1)[0]
+                if owned is not None and collection not in owned:
+                    external.add(endpoint_id)
+                    continue
+                if await store.get_document_by_id(plane_ctx, endpoint_id) is None:
+                    external.add(endpoint_id)
+            if not external:
+                return await store.create_edges(plane_ctx, edge_collection, edges)
+            if not isinstance(store, ExternalEndpointEdgeStore):
+                raise NotImplementedError(
+                    f"Writable graph plane {name!r} cannot accept external endpoints {sorted(external)}"
+                )
+            return await store.create_edges_with_external_endpoints(
+                plane_ctx,
+                edge_collection,
+                edges,
+                external_endpoint_ids=frozenset(external),
+            )
 
     async def get_all_nodes(self, ctx: TenantContext, collection: str) -> list[dict[str, Any]]:
         """Return active winner documents ordered by id."""
@@ -467,3 +521,213 @@ class FederatedGraphStore(GraphDocumentStore):
             target_id,
             kind,
         )
+
+    # ── OntologyTraversalStore ────────────────────────────────────────
+
+    async def get_document_by_id(self, ctx: TenantContext, doc_id: str) -> dict[str, Any] | None:
+        """Return the active document addressed by its full ``collection/key`` id.
+
+        Owners of the id's collection are checked top-down; strict collections check
+        every owner before answering.
+        """
+        if not isinstance(doc_id, str) or "/" not in doc_id:
+            raise ValueError(f"get_document_by_id: invalid document id {doc_id!r}")
+        collection, _, key = doc_id.partition("/")
+        if not key:
+            raise ValueError(f"get_document_by_id: invalid document id {doc_id!r}")
+        with self._read_scope():
+            owners = self._owners(collection)
+            if collection in self._strict:
+                documents = await self._gather(
+                    collection,
+                    {
+                        name: self._stores[name].get_document_by_id(self._plane_ctx(name, ctx), doc_id)
+                        for name in owners
+                    },
+                )
+                return next((documents[name] for name in owners if documents.get(name) is not None), None)
+            for name in owners:
+                documents = await self._gather(
+                    collection,
+                    {name: self._stores[name].get_document_by_id(self._plane_ctx(name, ctx), doc_id)},
+                )
+                if documents.get(name) is not None:
+                    return documents[name]
+            return None
+
+    async def find_by_field(
+        self,
+        ctx: TenantContext,
+        collection: str,
+        field: str,
+        value: Any,
+        *,
+        filters: Mapping[str, Any] | None = None,
+        limit: int = 2,
+    ) -> list[dict[str, Any]]:
+        """Find winner documents whose ``field`` equals ``value``, ordered by ``_id``."""
+
+        async def call(plane: str, plane_ctx: TenantContext, active_count: int) -> list[dict[str, Any]]:
+            """Run the backend predicate bounded by the plane's active row count."""
+            return await self._stores[plane].find_by_field(
+                plane_ctx,
+                collection,
+                field,
+                value,
+                filters=filters,
+                limit=max(1, active_count),
+            )
+
+        with self._read_scope():
+            return await self._select(
+                ctx,
+                collection,
+                call,
+                lambda document: document["_id"],
+                False,
+                limit,
+            )
+
+    async def search_by_name(
+        self,
+        ctx: TenantContext,
+        collection: str,
+        needle: str,
+        *,
+        field: str = "name",
+        filters: Mapping[str, Any] | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Find winner documents containing ``needle``, shortest field value first."""
+
+        async def call(plane: str, plane_ctx: TenantContext, active_count: int) -> list[dict[str, Any]]:
+            """Run the backend predicate bounded by the plane's active row count."""
+            return await self._stores[plane].search_by_name(
+                plane_ctx,
+                collection,
+                needle,
+                field=field,
+                filters=filters,
+                limit=max(1, active_count),
+            )
+
+        with self._read_scope():
+            return await self._select(
+                ctx,
+                collection,
+                call,
+                lambda document: (len(str(document.get(field) or "")), document["_id"]),
+                False,
+                limit,
+            )
+
+    async def execute_pattern(
+        self,
+        ctx: TenantContext,
+        pattern: TraversalPattern,
+        params: Mapping[str, Any],
+        collection_binds: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run a traversal pattern on one plane — never mixing rows from two planes.
+
+        A pinned ``pattern.plane`` runs only there; otherwise graph planes are tried
+        top-down and the first non-empty result wins.
+        """
+        with self._read_scope():
+            if pattern.plane is not None:
+                if pattern.plane not in self._planes:
+                    raise KeyError(f"Unknown graph plane {pattern.plane!r}")
+                return await self._stores[pattern.plane].execute_pattern(
+                    self._plane_ctx(pattern.plane, ctx),
+                    pattern,
+                    params,
+                    collection_binds,
+                )
+            for name in self._order:
+                try:
+                    rows = await self._stores[name].execute_pattern(
+                        self._plane_ctx(name, ctx),
+                        pattern,
+                        params,
+                        collection_binds,
+                    )
+                except _DETERMINISTIC_QUERY_ERRORS:
+                    raise
+                except BaseException as error:
+                    rows = self._evaluate_outcomes(pattern.description, [name], [error]).get(name, [])
+                if rows:
+                    return rows
+            return []
+
+    async def execute_query(self, ctx: TenantContext, query: DynamicQuery) -> list[dict[str, Any]]:
+        """Execute a dynamic query on the first plane returning rows — never mixed."""
+        with self._read_scope():
+            for name in self._order:
+                try:
+                    rows = await self._stores[name].execute_query(self._plane_ctx(name, ctx), query)
+                except _DETERMINISTIC_QUERY_ERRORS:
+                    raise
+                except BaseException as error:
+                    rows = self._evaluate_outcomes(f"dynamic query dialect {query.dialect!r}", [name], [error]).get(
+                        name,
+                        [],
+                    )
+                if rows:
+                    return rows
+            return []
+
+    async def is_reachable(
+        self,
+        ctx: TenantContext,
+        start_id: str,
+        target_id: str,
+        *,
+        edge_collection: str,
+        max_depth: int,
+        direction: str = "outbound",
+    ) -> bool:
+        """Return whether ``target_id`` is reachable from ``start_id`` across planes.
+
+        One breadth-first search over the federated ``edges_incident`` union; a node
+        expands only while ``get_document_by_id`` resolves it to an active document,
+        so an absent or inactive node can never bridge a path. A zero-hop match does
+        not count: a node is not reachable from itself.
+        """
+        keyword = direction.lower()
+        if keyword not in ("outbound", "inbound", "any"):
+            raise ValueError(f"Unsupported traversal direction {direction!r}")
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 10:
+            raise ValueError("max_depth must be an integer between 1 and 10")
+        with self._read_scope():
+            if await self.get_document_by_id(ctx, start_id) is None:
+                return False
+            visited = {start_id}
+            frontier = {start_id}
+            for _ in range(max_depth):
+                if not frontier:
+                    break
+                edge_rows: dict[str, list[dict[str, Any]]] = {}
+                for node_id in sorted(frontier):
+                    edge_rows[node_id] = await self.edges_incident(ctx, edge_collection, node_id)
+                neighbours: set[str] = set()
+                for edges in edge_rows.values():
+                    for edge in edges:
+                        if not edge.get("_active", True):
+                            continue
+                        from_id = edge.get("_from")
+                        to_id = edge.get("_to")
+                        if keyword in ("outbound", "any") and from_id in frontier:
+                            if isinstance(to_id, str) and to_id not in visited:
+                                neighbours.add(to_id)
+                        if keyword in ("inbound", "any") and to_id in frontier:
+                            if isinstance(from_id, str) and from_id not in visited:
+                                neighbours.add(from_id)
+                active: set[str] = set()
+                for neighbour in sorted(neighbours):
+                    if await self.get_document_by_id(ctx, neighbour) is not None:
+                        active.add(neighbour)
+                if target_id in active:
+                    return True
+                visited |= active
+                frontier = active
+            return False

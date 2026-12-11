@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import abc
 import ast
 import asyncio
 from datetime import datetime, timezone
@@ -10,12 +11,30 @@ from typing import Any, ClassVar
 
 import pytest
 
+from parrot.knowledge.ontology.contracts import (
+    DynamicQuery,
+    ExternalEndpointEdgeStore,
+    GraphDocumentStore,
+    OntologyTraversalStore,
+)
+from parrot.knowledge.ontology.exceptions import (
+    QueryDialectMismatch,
+    QueryValidationError,
+    TraversalPatternUnavailable,
+)
 from parrot.knowledge.ontology.federated_store import (
     FederatedGraphStore,
     PlaneReadOnlyError,
     PlaneUnavailableError,
 )
-from parrot.knowledge.ontology.schema import EntityDef, MergedOntology, PlaneDef, RelationDef, TenantContext
+from parrot.knowledge.ontology.schema import (
+    EntityDef,
+    MergedOntology,
+    PlaneDef,
+    RelationDef,
+    TenantContext,
+    TraversalPattern,
+)
 from parrot.knowledge.ontology.sqlite_store import SQLiteOntologyGraphStore
 
 
@@ -542,3 +561,409 @@ def test_federated_store_imports_no_backend_at_import_time() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imports.append(node.module)
     assert not any(module.startswith(prefix) for module in imports for prefix in forbidden)
+
+
+class CapabilityLessEdgeStore(GraphDocumentStore, OntologyTraversalStore):
+    """SQLite-backed store without the opt-in external-endpoint writer capability."""
+
+    dialect: ClassVar[str] = "sqlite"
+
+    def __init__(self, root: Path) -> None:
+        """Wrap a real SQLite store without inheriting its writer capability."""
+        object.__setattr__(self, "_inner", SQLiteOntologyGraphStore(root))
+
+    def __getattribute__(self, name: str) -> Any:
+        """Delegate every contract method to the wrapped SQLite store."""
+        if name.startswith("_") or name in ("dialect",):
+            return object.__getattribute__(self, name)
+        inner = object.__getattribute__(self, "_inner")
+        return getattr(inner, name)
+
+
+# The wrapper implements every abstract method by delegation.
+CapabilityLessEdgeStore.__abstractmethods__ = frozenset()
+
+
+class RecordingEdgeStore(SQLiteOntologyGraphStore):
+    """SQLite store recording how its edge writers are invoked."""
+
+    def __init__(self, root: Path) -> None:
+        """Initialize the store and its writer call log."""
+        super().__init__(root)
+        self.edge_calls: list[tuple[str, frozenset[str]]] = []
+
+    async def create_edges(self, ctx: TenantContext, edge_collection: str, edges: list[dict[str, Any]]) -> int:
+        """Record the ordinary write path."""
+        self.edge_calls.append(("create_edges", frozenset()))
+        return await super().create_edges(ctx, edge_collection, edges)
+
+    async def create_edges_with_external_endpoints(
+        self,
+        ctx: TenantContext,
+        edge_collection: str,
+        edges: list[dict[str, Any]],
+        *,
+        external_endpoint_ids: frozenset[str],
+    ) -> int:
+        """Record the external-endpoint write path."""
+        self.edge_calls.append(("create_edges_with_external_endpoints", frozenset(external_endpoint_ids)))
+        return await super().create_edges_with_external_endpoints(
+            ctx,
+            edge_collection,
+            edges,
+            external_endpoint_ids=external_endpoint_ids,
+        )
+
+
+class PatternFailingStore(SQLiteOntologyGraphStore):
+    """Store whose pattern and query execution fail with a connectivity error."""
+
+    async def execute_pattern(
+        self,
+        ctx: TenantContext,
+        pattern: TraversalPattern,
+        params: Any,
+        collection_binds: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Fail a pattern read."""
+        raise RuntimeError("plane offline")
+
+    async def execute_query(self, ctx: TenantContext, query: DynamicQuery) -> list[dict[str, Any]]:
+        """Fail a dynamic query read."""
+        raise RuntimeError("plane offline")
+
+
+def _pattern(sql: str, *, plane: str | None = None) -> TraversalPattern:
+    """Build a traversal pattern with one SQLite query template."""
+    return TraversalPattern(
+        description="test pattern",
+        query_template="FOR d IN people RETURN d",
+        query_templates={"sqlite": sql},
+        plane=plane,
+    )
+
+
+@pytest.mark.asyncio
+async def test_find_and_search_never_resurrect_shadowed_documents(
+    tmp_path: Path,
+    layered_planes: dict[str, PlaneDef],
+) -> None:
+    """A matching lower document stays hidden when its winner does not match."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "a", "team": "red", "name": "alpha"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "a", "team": "blue", "name": "beta"}])
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+
+    assert await federation.find_by_field(_make_ctx(), "people", "team", "red") == []
+    assert await federation.search_by_name(_make_ctx(), "people", "alpha") == []
+    assert [row["_key"] for row in await federation.find_by_field(_make_ctx(), "people", "team", "blue")] == ["a"]
+    assert [row["_key"] for row in await federation.search_by_name(_make_ctx(), "people", "beta")] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_find_and_search_limit_after_merge(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """Global order and the caller's limit apply after winner selection."""
+    stores = _stores(tmp_path)
+    await _seed(
+        stores["shared"],
+        _make_ctx("shared"),
+        "people",
+        [
+            {"slug": "a", "team": "x", "name": "aaaa"},
+            {"slug": "b", "team": "x", "name": "bb"},
+            {"slug": "c", "team": "x", "name": "ccc"},
+        ],
+    )
+    await _seed(
+        stores["tenant"],
+        _make_ctx(),
+        "people",
+        [{"slug": "a", "team": "y", "name": "z"}, {"slug": "d", "team": "x", "name": "ddddd"}],
+    )
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+
+    rows = await federation.find_by_field(_make_ctx(), "people", "team", "x", limit=2)
+    assert [row["_key"] for row in rows] == ["b", "c"]
+    rows = await federation.search_by_name(_make_ctx(), "people", "", limit=2)
+    assert [(row["_key"], row["name"]) for row in rows] == [("a", "z"), ("b", "bb")]
+
+
+@pytest.mark.asyncio
+async def test_get_document_by_id_layered_and_strict(tmp_path: Path, failing_store: FailingStore) -> None:
+    """Point reads by full id layer by precedence and check every strict owner."""
+    planes = {
+        "shared": PlaneDef(kind="graph", owner="platform", tenant="shared"),
+        "tenant": PlaneDef(kind="graph", owner="acme", precedence=10, writable=True),
+    }
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "a", "name": "shared"}])
+    await _seed(stores["shared"], _make_ctx("shared"), "policies", [{"slug": "p1", "name": "base"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "a", "name": "tenant"}])
+    await _seed(stores["tenant"], _make_ctx(), "policies", [])
+    federation = FederatedGraphStore(planes, stores=stores)
+
+    assert (await federation.get_document_by_id(_make_ctx(), "people/a"))["name"] == "tenant"
+    assert (await federation.get_document_by_id(_make_ctx(), "policies/p1"))["name"] == "base"
+    assert await federation.get_document_by_id(_make_ctx(), "people/missing") is None
+    with pytest.raises(ValueError):
+        await federation.get_document_by_id(_make_ctx(), "no-collection-separator")
+
+    strict = FederatedGraphStore(
+        {
+            "healthy": PlaneDef(kind="graph", owner="acme", precedence=10),
+            "broken": PlaneDef(kind="graph", owner="optional-owner", required=False),
+        },
+        strict_collections={"policies"},
+        stores={"healthy": stores["tenant"], "broken": failing_store},
+    )
+    with pytest.raises(PlaneUnavailableError):
+        await strict.get_document_by_id(_make_ctx(), "policies/p1")
+
+
+@pytest.mark.asyncio
+async def test_is_reachable_across_planes(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """A path crosses planes through shared edges and layered nodes."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "a"}, {"slug": "b"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "c"}])
+    for name, tenant in (("shared", "shared"), ("tenant", "acme")):
+        await stores[name].ensure_collection(_make_ctx(tenant), "works_with", edge=True)
+    await stores["shared"].create_edges(
+        _make_ctx("shared"),
+        "works_with",
+        [{"_from": "people/a", "_to": "people/b", "kind": "peer"}],
+    )
+    await stores["tenant"].create_edges_with_external_endpoints(
+        _make_ctx(),
+        "works_with",
+        [{"_from": "people/b", "_to": "people/c", "kind": "peer"}],
+        external_endpoint_ids=frozenset({"people/b"}),
+    )
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+    ctx = _make_ctx()
+
+    assert await federation.is_reachable(ctx, "people/a", "people/c", edge_collection="works_with", max_depth=2)
+    assert not await federation.is_reachable(ctx, "people/a", "people/c", edge_collection="works_with", max_depth=1)
+    assert await federation.is_reachable(
+        ctx, "people/c", "people/a", edge_collection="works_with", max_depth=2, direction="inbound"
+    )
+    assert not await federation.is_reachable(ctx, "people/c", "people/a", edge_collection="works_with", max_depth=2)
+
+
+@pytest.mark.asyncio
+async def test_reachability_with_one_edge_owner_and_foreign_node(
+    tmp_path: Path,
+    layered_planes: dict[str, PlaneDef],
+) -> None:
+    """One edge owner suffices; direction, depth, cycles and inactive nodes hold."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "c"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": name} for name in ("a", "b", "d")])
+    ctx = _make_ctx()
+    await stores["shared"].ensure_collection(_make_ctx("shared"), "works_with", edge=True)
+    await stores["tenant"].ensure_collection(ctx, "works_with", edge=True)
+    await stores["tenant"].create_edges_with_external_endpoints(
+        ctx,
+        "works_with",
+        [
+            {"_from": "people/a", "_to": "people/b", "kind": "peer"},
+            {"_from": "people/b", "_to": "people/c", "kind": "peer"},
+            {"_from": "people/c", "_to": "people/a", "kind": "peer"},
+            {"_from": "people/a", "_to": "people/d", "kind": "peer"},
+        ],
+        external_endpoint_ids=frozenset({"people/c"}),
+    )
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+
+    assert await federation.is_reachable(ctx, "people/a", "people/c", edge_collection="works_with", max_depth=2)
+    assert not await federation.is_reachable(ctx, "people/a", "people/c", edge_collection="works_with", max_depth=1)
+    assert await federation.is_reachable(
+        ctx, "people/c", "people/a", edge_collection="works_with", max_depth=3, direction="inbound"
+    )
+    assert await federation.is_reachable(
+        ctx, "people/b", "people/a", edge_collection="works_with", max_depth=2, direction="any"
+    )
+    # Zero hop never counts: a node is not "reachable" from itself.
+    assert not await federation.is_reachable(ctx, "people/a", "people/a", edge_collection="works_with", max_depth=1)
+    with pytest.raises(ValueError):
+        await federation.is_reachable(ctx, "people/a", "people/b", edge_collection="works_with", max_depth=0)
+    with pytest.raises(ValueError):
+        await federation.is_reachable(ctx, "people/a", "people/b", edge_collection="works_with", max_depth=11)
+    with pytest.raises(ValueError):
+        await federation.is_reachable(
+            ctx, "people/a", "people/b", edge_collection="works_with", max_depth=2, direction="sideways"
+        )
+    # Absent endpoints never bridge a path.
+    assert not await federation.is_reachable(ctx, "people/ghost", "people/b", edge_collection="works_with", max_depth=3)
+    assert not await federation.is_reachable(ctx, "people/a", "people/ghost", edge_collection="works_with", max_depth=3)
+    # An inactive node cannot bridge a path either.
+    await stores["tenant"].soft_delete_nodes(ctx, "people", ["b"])
+    assert not await federation.is_reachable(ctx, "people/a", "people/c", edge_collection="works_with", max_depth=3)
+    assert not await federation.is_reachable(ctx, "people/a", "people/b", edge_collection="works_with", max_depth=1)
+    assert await federation.is_reachable(ctx, "people/a", "people/d", edge_collection="works_with", max_depth=1)
+
+
+@pytest.mark.asyncio
+async def test_bfs_nested_reads_accumulate_skips(tmp_path: Path, failing_store: FailingStore) -> None:
+    """Nested BFS reads accumulate one skip note per failed optional plane."""
+    planes = {
+        "broken": PlaneDef(kind="graph", owner="optional-owner", required=False, precedence=10),
+        "healthy": PlaneDef(kind="graph", owner="platform", writable=True),
+    }
+    healthy = SQLiteOntologyGraphStore(tmp_path / "healthy")
+    ctx = _make_ctx()
+    await _seed(healthy, ctx, "people", [{"slug": "a"}, {"slug": "b"}])
+    await healthy.ensure_collection(ctx, "works_with", edge=True)
+    await healthy.create_edges(ctx, "works_with", [{"_from": "people/a", "_to": "people/b", "kind": "peer"}])
+    federation = FederatedGraphStore(planes, stores={"broken": failing_store, "healthy": healthy})
+
+    assert await federation.is_reachable(ctx, "people/a", "people/b", edge_collection="works_with", max_depth=1)
+    assert [skip.name for skip in federation.last_skipped] == ["broken"]
+
+
+@pytest.mark.asyncio
+async def test_execute_pattern_first_non_empty_and_explicit_plane(
+    tmp_path: Path,
+    layered_planes: dict[str, PlaneDef],
+) -> None:
+    """The first non-empty plane wins and a pinned plane is honoured."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "s", "name": "shared"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "t", "name": "tenant"}])
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+    ctx = _make_ctx()
+    sql = "SELECT document FROM documents WHERE collection = 'people' ORDER BY _id"
+
+    rows = await federation.execute_pattern(ctx, _pattern(sql), {})
+    assert [row["slug"] for row in rows] == ["t"]
+    rows = await federation.execute_pattern(ctx, _pattern(sql, plane="shared"), {})
+    assert [row["slug"] for row in rows] == ["s"]
+    with pytest.raises(KeyError):
+        await federation.execute_pattern(ctx, _pattern(sql, plane="unknown"), {})
+    empty = "SELECT document FROM documents WHERE collection = 'people' AND _key = 'nobody'"
+    assert await federation.execute_pattern(ctx, _pattern(empty), {}) == []
+
+
+@pytest.mark.asyncio
+async def test_execute_query_never_mixes_planes(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """A dynamic query returns rows from exactly one plane."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "s", "name": "shared"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "t", "name": "tenant"}])
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+    query = DynamicQuery(
+        dialect="sqlite",
+        text="SELECT document FROM documents WHERE collection = 'people' ORDER BY _id",
+    )
+
+    rows = await federation.execute_query(_make_ctx(), query)
+    assert [row["slug"] for row in rows] == ["t"]
+    empty = DynamicQuery(
+        dialect="sqlite",
+        text="SELECT document FROM documents WHERE collection = 'people' AND _key = 'nobody'",
+    )
+    assert await federation.execute_query(_make_ctx(), empty) == []
+
+
+@pytest.mark.asyncio
+async def test_query_errors_propagate_unchanged(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """Deterministic query errors are not outages; connectivity failures skip."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "s", "name": "shared"}])
+    await _seed(stores["tenant"], _make_ctx(), "people", [{"slug": "t", "name": "tenant"}])
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+    ctx = _make_ctx()
+
+    with pytest.raises(TraversalPatternUnavailable):
+        await federation.execute_pattern(
+            ctx,
+            TraversalPattern(description="aql only", query_template="FOR d IN people RETURN d"),
+            {},
+        )
+    with pytest.raises(QueryDialectMismatch):
+        await federation.execute_query(ctx, DynamicQuery(dialect="aql", text="FOR d IN people RETURN d"))
+    with pytest.raises(QueryValidationError):
+        await federation.execute_query(ctx, DynamicQuery(dialect="sqlite", text="DELETE FROM _documents"))
+
+    planes = {
+        "broken": PlaneDef(kind="graph", owner="optional-owner", required=False, precedence=10),
+        "healthy": PlaneDef(kind="graph", owner="platform", tenant="shared"),
+    }
+    degraded = FederatedGraphStore(
+        planes,
+        stores={"broken": PatternFailingStore(tmp_path / "broken"), "healthy": stores["shared"]},
+    )
+    rows = await degraded.execute_query(
+        ctx,
+        DynamicQuery(
+            dialect="sqlite",
+            text="SELECT document FROM documents WHERE collection = 'people' ORDER BY _id",
+        ),
+    )
+    assert [row["slug"] for row in rows] == ["s"]
+    assert [skip.name for skip in degraded.last_skipped] == ["broken"]
+
+
+@pytest.mark.asyncio
+async def test_external_edge_capability_is_opt_in(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """All-local batches use ordinary create_edges; foreign endpoints need the capability."""
+    shared = SQLiteOntologyGraphStore(tmp_path / "shared")
+    recording = RecordingEdgeStore(tmp_path / "tenant")
+    await _seed(shared, _make_ctx("shared"), "people", [{"slug": "s"}])
+    ctx = _make_ctx()
+    await _seed(recording, ctx, "people", [{"slug": "a"}, {"slug": "b"}])
+    await recording.ensure_collection(ctx, "works_with", edge=True)
+    federation = FederatedGraphStore(layered_planes, stores={"shared": shared, "tenant": recording})
+
+    created = await federation.create_edges(
+        ctx,
+        "works_with",
+        [{"_from": "people/a", "_to": "people/b", "kind": "peer"}],
+    )
+    assert created == 1
+    assert recording.edge_calls == [("create_edges", frozenset())]
+
+    created = await federation.create_edges(
+        ctx,
+        "works_with",
+        [{"_from": "people/a", "_to": "people/s", "kind": "peer"}],
+    )
+    assert created == 1
+    assert recording.edge_calls[-1] == ("create_edges_with_external_endpoints", frozenset({"people/s"}))
+    assert await shared.get_document(_make_ctx("shared"), "people", "s") is not None
+    assert await recording.get_document(ctx, "people", "s") is None
+
+    local_only = CapabilityLessEdgeStore(tmp_path / "local-only")
+    await _seed(local_only, ctx, "people", [{"slug": "a"}])
+    await local_only.ensure_collection(ctx, "works_with", edge=True)
+    assert not isinstance(local_only, ExternalEndpointEdgeStore)
+    refusing = FederatedGraphStore(layered_planes, stores={"shared": shared, "tenant": local_only})
+    with pytest.raises(NotImplementedError):
+        await refusing.create_edges(
+            ctx,
+            "works_with",
+            [{"_from": "people/a", "_to": "people/s", "kind": "peer"}],
+        )
+    assert await local_only.get_all_edges(ctx, "works_with") == []
+
+
+@pytest.mark.asyncio
+async def test_missing_external_endpoint_aborts_batch(tmp_path: Path, layered_planes: dict[str, PlaneDef]) -> None:
+    """An endpoint absent from every plane aborts the batch before any write."""
+    stores = _stores(tmp_path)
+    await _seed(stores["shared"], _make_ctx("shared"), "people", [{"slug": "s"}])
+    ctx = _make_ctx()
+    await _seed(stores["tenant"], ctx, "people", [{"slug": "a"}])
+    await stores["tenant"].ensure_collection(ctx, "works_with", edge=True)
+    federation = FederatedGraphStore(layered_planes, stores=stores)
+
+    with pytest.raises(ValueError, match="people/ghost"):
+        await federation.create_edges(
+            ctx,
+            "works_with",
+            [
+                {"_from": "people/a", "_to": "people/s", "kind": "peer"},
+                {"_from": "people/a", "_to": "people/ghost", "kind": "peer"},
+            ],
+        )
+    assert await stores["tenant"].get_all_edges(ctx, "works_with") == []
