@@ -17,11 +17,16 @@ references to `id`/`title`/`body`/`source`. With plane references, those documen
 this task adds the optional `pages` keyword so `knowledge()` hydrates them first, and makes ANY degradation fail the
 turn closed — even for an optional page plane (decision `governance-reads-fail-closed`, AC16).
 
-> **Cross-feature dependency — FEAT-1007.** `policy.py` and `test_policy_catalog.py` are CREATED by FEAT-1007
-> (M3) and do not exist on `dev` today. Every anchor below comes from the FEAT-1007 spec skeleton
-> (`sdd/specs/declarative-ontology-agent.spec.md` §3 Module 3) and is **unverified**: run each `grep -c` first.
-> A count of `0` means FEAT-1007 shipped a different shape — stop, fix this task's contract against the real file,
-> and only then implement. Never invent a new attachment point.
+> **Cross-feature dependency — FEAT-1007 (merged, PR #2347).** `policy.py` and `test_policy_catalog.py` are on
+> `dev`. Every anchor below was re-verified against the merged files on 2026-12-11 (both `grep -c` counts are 1).
+> Wherever a block below still says "UNVERIFIED", read it as verified on that date. Shape FEAT-1007 shipped:
+> - `knowledge()` has **no intermediate list**: it reads `rows = await self._documents.get_all_nodes(...)`, then
+>   reduces each matching row inside one `for row in rows:` loop into `documents[str(key)] = {...}`
+>   (`key = row.get(key_field)`, kept when `str(key) in wanted`). Split it: first collect the matching rows
+>   (keeping each row's key), hydrate that list as ONE batch, check the outcome, then reduce.
+> - `test_policy_catalog.py` has **no pytest fixtures and no SQLite store**: it uses the module helpers
+>   `_FakeDocuments`, `_tenant_ctx(**governance_overrides)`, `_principal(...)` and `_policy_row(**overrides)`;
+>   the existing knowledge test is `test_catalog_knowledge_reduces_and_omits_missing`. Reuse those helpers.
 
 ---
 

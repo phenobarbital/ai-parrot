@@ -23,6 +23,31 @@ finalization path (spec review recommendation 7, AC29) and adds `_merge_planes` 
 > `_validate_integrity` (:419) — it adds the merge of `operations` / `governance`. That feature must be
 > merged before this task runs. Re-read `merger.py` first: the shared path must carry **every** field
 > FEAT-1007 added (and its validation), not only the fields listed below.
+>
+> **FEAT-1007 is merged (PR #2347); re-verified 2026-12-11.** Every `grep -c` anchor of the blueprint still counts 1;
+> line numbers moved (`class OntologyMerger` :55, `merge` :80, `merge_definitions` :139, `merge_with_overlay` :190,
+> `_merge_patterns` :430, `_merge_search_views` :470, `_validate_integrity` :486) — trust the anchor text. What it
+> added, which resolves the three "FEAT-1007" FILL INs below:
+> - `.schema` imports now also bring `GovernanceDef`, `OperationDef`, `ToolGrant`; a module function `_grant_signature`
+>   sits above the class.
+> - Each of the three loops accumulates `result_operations: dict[str, OperationDef] = {}` and
+>   `result_governance: GovernanceDef | None = None`, and after `_merge_search_views(...)` runs
+>   `self._merge_operations(result_operations, layer.operations, <label>)` then
+>   `if layer.governance is not None: result_governance = layer.governance` (the last declaring layer wins).
+>   `<label>` is `str(path)` in `merge` and the YAML loop of `merge_with_overlay`, `layer.name` in
+>   `merge_definitions`, `overlay.name` for overlays — the same value `_apply_layer` receives as `label`.
+> - `_merge_operations(self, result, layer, source: str)` (:453) lives between `_merge_patterns` and
+>   `_merge_search_views`; keep it unchanged.
+> - Every `MergedOntology(...)` passes `operations=result_operations, governance=result_governance`.
+> - `_validate_integrity` now ends with `self._validate_governance(merged)`, and `_validate_governance` (:537) follows
+>   it to the end of the file. Add the plane rules inside `_validate_integrity` (before or after that call), never
+>   inside `_validate_governance`.
+>
+> So: `_MergeAccumulator` gains `operations: dict[str, OperationDef]` and `governance: GovernanceDef | None = None`;
+> `_apply_layer` runs entities, relations, patterns, search views, operations, governance, then planes; `_finalize`
+> passes `operations=` and `governance=`. FEAT-1007's merger tests
+> (`packages/ai-parrot/tests/knowledge/ontology/test_operation_schema.py`) must stay green: add
+> `pytest packages/ai-parrot/tests/knowledge/ontology/test_operation_schema.py -q` to your validation run.
 
 ---
 

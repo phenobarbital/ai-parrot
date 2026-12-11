@@ -21,6 +21,21 @@ edges are written and traversed without copied vertices (AC13, AC16, AC19, AC23,
 > **Cross-feature dependency — FEAT-1007.** The governed turn (`OntologyAgent`), `GraphSeedLoader` and
 > `PolicyCatalog` come from FEAT-1007. Reuse its test fixtures (e.g. `governed_ontology_dir` in its spec §4) after
 > reading the real test modules it shipped; do not re-implement them.
+>
+> **FEAT-1007 is merged (PR #2347); re-verified 2026-12-11.** The imports and the `GraphSeedLoader` signatures of
+> the contract below are exact. Two facts change how this task reuses FEAT-1007's tests:
+> - Its fixtures are **private to one module in another directory**: `governed_ontology_dir`, `bound_principal`,
+>   `recording_toolkit`, `_agent(...)`, `_TestOntologyAgent`, `_RecordingClient`, `_RecordingToolkit` and
+>   `_ONTOLOGY_YAML` all live in `packages/ai-parrot/tests/bots/test_ontology_agent.py`; there is no `conftest.py`
+>   for them, and the suite runs with `--import-mode=importlib`. Do not import from that test module and do not move
+>   its fixtures (it is not in this task's file list). Read it as the pattern, and build this module's own topology
+>   fixture with the same shape — an ontology YAML that declares planes is needed here anyway. This replaces
+>   "do not re-implement them" above.
+> - **Governed `invoke()` is broken on `dev` (issue:51995d235ae2)**: it raises
+>   `TypeError: create_system_prompt() got multiple values for keyword argument 'vector_context'`. Drive governed
+>   turns through `await agent.ontology_process(prompt, user_context={}, tenant_id=...)` and assert on the returned
+>   `ContextEnvelope` (`state` is one of `ok`, `denied`, `tool_failed`, …), as the Key Constraints already ask.
+>   Do not call `agent.invoke()` / `ask()` here unless that issue is closed.
 
 ---
 

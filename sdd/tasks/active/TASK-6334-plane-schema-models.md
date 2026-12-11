@@ -21,6 +21,14 @@ It implements the model half of spec Module 1 (§3); merging and integrity rules
 > (`TraversalPattern`, `OntologyDefinition`, `MergedOntology`) and must be merged into `dev` before this
 > feature's worktree is created (spec Worktree Strategy). Line numbers below were verified on `dev`
 > before FEAT-1007 landed: re-run every `grep -c` in the blueprint and trust the anchor text, not the number.
+>
+> **FEAT-1007 is merged (PR #2347); re-verified 2026-12-11.** Every anchor count in the blueprint is unchanged
+> (1, 1, 2, 2 and 1). Only line numbers moved: `PropertyDef` :18 and its `type` :30 (same), `EntityDef` :40 (same),
+> `TraversalPattern` :400, `OntologyDefinition` :560, `MergedOntology` :599, `TenantContext` :683. FEAT-1007 added
+> `ToolGrant`, `OperationDef`, `PrincipalDef`, `GovernanceDef` (:261–:399) and the fields
+> `operations: dict[str, OperationDef]` / `governance: GovernanceDef | None = None`, which now follow `search_views`
+> in both `OntologyDefinition` and `MergedOntology`. Insert `planes` directly below `search_views` as the blueprint
+> says (above `operations`) and leave the FEAT-1007 fields untouched.
 
 ---
 

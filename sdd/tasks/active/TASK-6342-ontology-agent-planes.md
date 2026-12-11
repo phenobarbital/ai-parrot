@@ -20,10 +20,31 @@ database_template=...)` instead, derives the strict collections from the governa
 `OntologyRAGMixin._ont_pages` (TASK-6340) and `PolicyCatalog(pages=...)` (TASK-6341), and closes it on shutdown.
 With no planes nothing changes (AC18, G7).
 
-> **Cross-feature dependency — FEAT-1007.** `bots/ontology.py` and `tests/bots/test_ontology_agent.py` are CREATED by
-> FEAT-1007 (M7) and do not exist on `dev` today. Anchors come from the FEAT-1007 spec skeleton
-> (`sdd/specs/declarative-ontology-agent.spec.md` §3 Module 7) and are **unverified**: grep each first; a count of `0`
-> means FEAT-1007 shipped a different shape — fix this contract against the real file before implementing.
+> **Cross-feature dependency — FEAT-1007 (merged, PR #2347).** `bots/ontology.py` and
+> `tests/bots/test_ontology_agent.py` are on `dev`. The anchors below were re-verified against the merged files on
+> 2026-12-11 (`create_ontology_graph_store(` and the `shutdown` signature each occur once). Wherever a block below
+> still says "UNVERIFIED", read it as verified on that date. Real names in `OntologyAgent.configure()`:
+> - the merged ontology is the local `ontology = tenant_ctx.ontology` (the blueprint calls it `merged`); the tenant
+>   manager is the local `manager`; the store is the local `store`, built by the single line
+>   `store = create_ontology_graph_store(self.graph_backend, **self._graph_options)`;
+> - `self._graph_options` is always a `dict` (empty when no options were passed);
+> - the ontology directory is `self.assets_dir` (a `Path`; `TenantOntologyManager(ontology_dir=self.assets_dir, ...)`);
+> - the catalog is built by the single line `policy_catalog = PolicyCatalog(store, tenant_ctx)`;
+> - `configure()` assigns `self._ont_graph_store = store` and its sibling `self._ont_*` attributes together near the
+>   end; set `self._ont_pages` there too;
+> - `shutdown()` sets `self._ontology_configured = False`, so a later `configure()` rebuilds everything.
+> - `GovernanceDef` also has `group_title_field: str = "title"` and `groups: dict[str, str]`.
+>
+> Tests: `governed_ontology_dir`, `bound_principal` and `recording_toolkit` are fixtures of `test_ontology_agent.py`;
+> the builder is the module function `_agent(assets_dir, recording_toolkit, *, client=None, **kwargs)`, which always
+> passes `graph_options={"root": assets_dir / "graph"}` — a test with graph planes must build `_TestOntologyAgent`
+> itself (no `graph_options`), or pass them only in the "rejected" test. `_read_ontology` / `_write_ontology` edit the YAML.
+>
+> **Baseline is red on `dev` (issue:51995d235ae2).** Six existing tests of `test_ontology_agent.py` fail before this
+> task with `TypeError: create_system_prompt() got multiple values for keyword argument 'vector_context'` (every
+> governed `invoke()` turn). They are not caused by this task: do not fix them here and do not count them against it.
+> If that issue is still open when you run, validate with your five new tests plus the tests that passed before,
+> and say so in the Completion Note.
 
 ---
 
