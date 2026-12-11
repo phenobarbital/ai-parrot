@@ -860,13 +860,18 @@ class ZaiClient(OpenAIBaseClient):
         # FEAT-524: no memory write — AbstractBot.save_conversation_turn is the single writer.
         yield ai_message
 
+    @request_scoped_tools
     async def resume(
         self,
         session_id: str,
         user_input: str,
         state: Dict[str, Any],
+        tools: list | None = None,
     ) -> AIMessage:
         """Resume a suspended ZaiClient execution after a HandoffTool / HITL pause.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Injects *user_input* into the suspended message history (as a ``tool``
         role message when ``state["tool_call_id"]`` is present, otherwise as a

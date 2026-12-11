@@ -943,3 +943,32 @@ async def test_graph_timeout_never_cascades_to_other_retrieval(
     assert context and "vector context" not in context
     assert [entry.routing_type for entry in trace.entries] == [RoutingType.GRAPH_PAGEINDEX]
     await agent.shutdown()
+
+
+async def test_exhaustive_mode_runs_only_the_graph_strategy(
+    governed_ontology_dir: Path, recording_toolkit: _ToolkitHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exhaustive mode must not mix other retrieval into a governed outcome."""
+    agent, _ = _agent(governed_ontology_dir, recording_toolkit)
+    await agent.configure()
+    agent.governed_only = False
+    vector_calls: list[str] = []
+
+    async def _graph(prompt: str, candidates: Any) -> str:
+        return "denied"
+
+    async def _vector(prompt: str, candidates: Any) -> str:
+        vector_calls.append(prompt)
+        return "vector context"
+
+    monkeypatch.setattr(agent, "_run_graph_pageindex", _graph)
+    monkeypatch.setattr(agent, "_run_vector_search", _vector)
+
+    context, trace = await agent._execute_exhaustive(
+        [RoutingType.GRAPH_PAGEINDEX, RoutingType.VECTOR_SEARCH], "read my records", []
+    )
+
+    assert vector_calls == []
+    assert "denied" in context
+    assert [entry.routing_type for entry in trace.entries] == [RoutingType.GRAPH_PAGEINDEX]
+    await agent.shutdown()

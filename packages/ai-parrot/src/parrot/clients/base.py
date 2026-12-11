@@ -322,10 +322,21 @@ def request_scoped_tools(method: Callable) -> Callable:
 
         @functools.wraps(method)
         async def stream_wrapper(self: "AbstractClient", *args: Any, **kwargs: Any) -> Any:
-            with self.request_tools_scope(_tools_for(self, args, kwargs)):
-                async with contextlib.aclosing(method(self, *args, **kwargs)) as stream:
-                    async for item in stream:
-                        yield item
+            tools = _tools_for(self, args, kwargs)
+            stream = method(self, *args, **kwargs)
+            try:
+                while True:
+                    # Bound around each step, not across the yield: a ContextVar set inside a generator
+                    # belongs to whichever task pulled the chunk, and interleaved streams would share it.
+                    with self.request_tools_scope(tools):
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            return
+                    yield item
+            finally:
+                with self.request_tools_scope(tools):
+                    await stream.aclose()
 
         stream_wrapper.__request_scoped_tools__ = True
         return stream_wrapper
@@ -1778,6 +1789,7 @@ $backstory
 
         # Get tools from ToolManager
         manager_tools = self._visible_tool_schemas(provider_format)
+        request_names = set(self._current_request_tools())
 
         for tool_schema in manager_tools:
             # Remove the _tool_instance for API formatting
@@ -1787,7 +1799,8 @@ $backstory
             tool_name = clean_schema.get("name")
 
             # FILTERING LOGIC
-            if filter_names is not None and tool_name not in filter_names:
+            # Request-only tools are not searchable through search_tools, so lazy loading always offers them.
+            if filter_names is not None and tool_name not in filter_names and tool_name not in request_names:
                 continue
 
             if tool_name and tool_name not in processed_tools:

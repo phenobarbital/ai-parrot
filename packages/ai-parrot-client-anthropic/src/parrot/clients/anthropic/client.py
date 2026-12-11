@@ -1075,8 +1075,12 @@ class AnthropicClient(AbstractClient):
         )
         return ai_message
 
-    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any], tools: list | None = None) -> AIMessage:
         """Resume a suspended model execution.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID

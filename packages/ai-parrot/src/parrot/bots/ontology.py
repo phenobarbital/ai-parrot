@@ -258,6 +258,17 @@ class OntologyAgent(OntologyTurnToolsMixin, IdentityMixin, IntentRouterMixin, On
             return _UNAVAILABLE
         return context
 
+    async def _execute_exhaustive(
+        self, strategies: list[RoutingType], prompt: str, candidates: list[RouterCandidate]
+    ) -> tuple[str, RoutingTrace]:
+        """Run only the graph strategy when it is available, even in exhaustive mode.
+
+        Exhaustive mode would mix other retrieval into a governed denial or failure.
+        """
+        if RoutingType.GRAPH_PAGEINDEX in strategies:
+            strategies = [RoutingType.GRAPH_PAGEINDEX]
+        return await super()._execute_exhaustive(strategies, prompt, candidates)
+
     async def _build_fallback_prompt(self, prompt: str, trace: RoutingTrace) -> str:
         """Return a terminal ontology availability message for governed-only routing."""
         if not self.governed_only:

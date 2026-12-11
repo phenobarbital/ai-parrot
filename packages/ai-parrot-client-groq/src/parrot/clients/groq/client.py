@@ -1142,8 +1142,12 @@ class GroqClient(OpenAIBaseClient):
             results.append(tc)
         return results
 
-    async def resume(self, session_id: str, user_input: str, state: dict) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: dict, tools: list | None = None) -> AIMessage:
         """Resume a suspended model execution after HandoffTool pause.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID.

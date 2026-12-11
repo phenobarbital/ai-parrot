@@ -911,12 +911,13 @@ class BedrockConverseBase(AbstractClient):
 
         tool_specs: List[Dict[str, Any]] = []
         processed: set = set()
+        request_names = set(self._current_request_tools())
         for schema in manager_tools:
             clean_schema = schema.copy()
             clean_schema.pop("_tool_instance", None)
             tool_name = clean_schema.get("toolSpec", {}).get("name")
 
-            if filter_names is not None and tool_name not in filter_names:
+            if filter_names is not None and tool_name not in filter_names and tool_name not in request_names:
                 continue
             if tool_name and tool_name not in processed:
                 tool_specs.append(clean_schema)
@@ -1911,8 +1912,12 @@ class BedrockConverseBase(AbstractClient):
         )
         yield _lc_stream_msg
 
-    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any], tools: list | None = None) -> AIMessage:
         """Resume a suspended Bedrock tool-use execution.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID.

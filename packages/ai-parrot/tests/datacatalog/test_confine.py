@@ -63,3 +63,17 @@ def test_plain_table_alias_is_still_filtered():
         "SELECT f.amount FROM finance.actuals AS f", table="finance.actuals", driver="pg", filters={"tenant_id": "acme"}
     )
     assert "tenant_id = 'acme'" in confined
+
+
+@pytest.mark.parametrize(
+    ("sql", "driver"),
+    [
+        ("SELECT * FROM finance.actuals UNPIVOT(original FOR tenant_id IN (tenant_id AS 'acme'))", "duckdb"),
+        ("SELECT * FROM finance.actuals UNPIVOT(original FOR tenant_id IN (tenant_id))", "bigquery"),
+        ("SELECT * FROM finance.actuals PIVOT(SUM(amount) FOR tenant_id IN ('other'))", "bigquery"),
+        ("SELECT * FROM finance.actuals LATERAL VIEW explode(array('acme')) x AS tenant_id", "spark"),
+    ],
+)
+def test_shapes_that_create_columns_are_denied(sql, driver):
+    with pytest.raises(CatalogAccessDenied):
+        confine_table_sql(sql, table="finance.actuals", driver=driver, filters={"tenant_id": "acme"})
