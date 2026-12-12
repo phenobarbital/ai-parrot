@@ -23,7 +23,7 @@ docs:
 **Feature ID**: FEAT-1012
 **Date**: 2026-12-11
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: 0.25.0
 
 ---
@@ -156,6 +156,27 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 ---
 
 ## 3. Module Breakdown
+
+#### Delivery Status (v0.2, 2026-12-12)
+
+PR #2359 (`3cd18dc2a2`, merged to `dev` on 2026-12-11) implemented M1 and most of M2 without a task index. Only the
+**residual scope** below is decomposed into tasks. The sections that describe the pre-PR code (§1 Problem Statement,
+the `client.py:NN` references in §2, §3 and §5, and §6 "Existing Class Signatures") are kept as the design record;
+for line numbers use §6 "Edit Sites", re-verified against `cd106a0163`.
+
+| Scope | State on `dev` |
+|---|---|
+| M1: validation, precedence, `_thinking_off`, `_build_thinking_config`, `_invoke_thinking_config` | shipped; the validator is named `_validate_thinking_budget`, not `_normalize_thinking_budget` (private, adopted as is) |
+| M2: `ask`, `ask_stream`, `invoke`, `resume`, `ask_to_image`, 3 reformat sites | shipped |
+| M2: `question()` calls `_build_thinking_config` | shipped, but its signature has no `use_thinking` / `thinking_level` / `thinking_budget` (**R1**) |
+| §4 tests | partial: `tests/clients/test_invoke_max_tokens.py` still expects `None` for unstructured `gemini-3.5-flash` and **fails on `dev`**; no test covers `ask`/`ask_stream`/`invoke` forwarding or the reformat sites (**R2**) |
+| §10 documentation page | missing (**R3**) |
+
+| Residual | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
+|---|---|---|---|---|---|
+| R1: `question()` thinking parameters | R6 | `GoogleGenAIClient._build_thinking_config` (`packages/ai-parrot-client-google/src/parrot/clients/google/client.py:384`) | G1, G5, AC1 | 3 keyword parameters forwarded at one existing call | ~12 |
+| R2: regression coverage | R6 | `_make_fake_response`, `_SampleTool`, `_RichOutput` (`packages/ai-parrot-client-google/tests/unit/test_gemini4_capabilities.py:26,36,45`) | AC5, AC6, AC7 | tests only | ~110 (tests) |
+| R3: documentation page | R6 | `sdd/templates/techwiki-page.md` | AC8 | none (docs) | 0 |
 
 #### Necessity Ladder
 
@@ -378,6 +399,7 @@ tests:
 - packages/ai-parrot/tests/clients/test_google_computer_use.py
 - tests/clients/test_invoke_max_tokens.py
 - packages/ai-parrot/tests/test_google_client.py
+- packages/ai-parrot-client-google/tests/unit/test_google_aliases_and_thinking_policy.py
 markers: none
 
 ### Test Data / Fixtures
@@ -387,13 +409,13 @@ Reuse existing mocked SDK helpers in `packages/ai-parrot-client-google/tests/uni
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC1**: `GoogleGenAIClient` exposes `_default_thinking_budget: int = 8192` and `thinking_budget: Optional[int] = None` on `__init__`, `ask`, `ask_stream`, `invoke`, `question`, `_build_thinking_config`, and `_invoke_thinking_config`.
-- [ ] **AC2**: Invalid `thinking_budget` values (booleans, non-integers, `< 0`), any `thinking_budget` on Gemini 4.x models, `thinking_budget=0` on `_rejects_zero_thinking_budget` models, and simultaneous `thinking_level` + `thinking_budget` raise `ValueError` before any SDK call.
-- [ ] **AC3**: `use_thinking=True` and `computer_use=True` on Gemini 2.5/3.x without `thinking_level` always emit an explicit `thinking_budget` (`effective_budget` or `8192`) — never an unbounded `ThinkingConfig(include_thoughts=True)`.
-- [ ] **AC4**: `_thinking_off("gemini-3.5-flash-lite")` and `_invoke_thinking_config("gemini-3.5-flash-lite", ...)` return `ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL, ...)` with `thinking_budget is None`; `_requires_thinking` Pro models still return `None`.
-- [ ] **AC5**: `_invoke_thinking_config("gemini-3.5-flash", structured=False)` and `_invoke_thinking_config("gemini-3.6-flash", structured=False)` return `ThinkingConfig(thinking_budget=0)` unless overridden by `thinking_budget` or `thinking_level`.
-- [ ] **AC6**: `resume()`, `question()`, and all three reformat call sites (`client.py:1621, 4369, 5327`) attach `thinking_config` via `_build_thinking_config()` / `_thinking_off()` so no text/tool path runs unbounded by omission.
-- [ ] **AC7**: All tests in the Validation Contract pass (`pytest` with `PYTHONPATH=packages/ai-parrot-client-google/src:packages/ai-parrot/src`) and `ruff check` passes cleanly.
+- [ ] **AC1** (only `question()` is open): `GoogleGenAIClient` exposes `_default_thinking_budget: int = 8192` and `thinking_budget: Optional[int] = None` on `__init__`, `ask`, `ask_stream`, `invoke`, `question`, `_build_thinking_config`, and `_invoke_thinking_config`.
+- [x] **AC2**: Invalid `thinking_budget` values (booleans, non-integers, `< 0`), any `thinking_budget` on Gemini 4.x models, `thinking_budget=0` on `_rejects_zero_thinking_budget` models, and simultaneous `thinking_level` + `thinking_budget` raise `ValueError` before any SDK call.
+- [x] **AC3**: `use_thinking=True` and `computer_use=True` on Gemini 2.5/3.x without `thinking_level` always emit an explicit `thinking_budget` (`effective_budget` or `8192`) — never an unbounded `ThinkingConfig(include_thoughts=True)`.
+- [x] **AC4**: `_thinking_off("gemini-3.5-flash-lite")` and `_invoke_thinking_config("gemini-3.5-flash-lite", ...)` return `ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL, ...)` with `thinking_budget is None`; `_requires_thinking` Pro models still return `None`.
+- [x] **AC5**: `_invoke_thinking_config("gemini-3.5-flash", structured=False)` and `_invoke_thinking_config("gemini-3.6-flash", structured=False)` return `ThinkingConfig(thinking_budget=0)` unless overridden by `thinking_budget` or `thinking_level`.
+- [x] **AC6**: `resume()`, `question()`, and all three reformat call sites (`client.py:1621, 4369, 5327`) attach `thinking_config` via `_build_thinking_config()` / `_thinking_off()` so no text/tool path runs unbounded by omission.
+- [ ] **AC7**: All tests in the Validation Contract pass (`pytest` with `PYTHONPATH=packages/ai-parrot-client-google/src:packages/ai-parrot/src`) and the files touched gain no `ruff check` finding over `origin/dev` (`client.py` already carries 30, 29 of them from before this feature).
 - [ ] **AC8**: Documentation page `wiki/clients/google-thinking-policy.md` declared in §10 exists under `wiki/` (`parrot sdd techwiki check`).
 - [ ] **AC9**: No breaking changes to existing public APIs (`thinking_budget` is optional with default `None`); no public symbol, file, or dependency beyond §3 Interface Skeletons, §6 Edit Sites, and §7 External Dependencies.
 
@@ -473,45 +495,25 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):  # li
 | Reformat call sites (3x) | `_thinking_off` | method call replacing inline `_rejects_zero_thinking_budget` check | `packages/ai-parrot-client-google/src/parrot/clients/google/client.py:1621,4369,5327` |
 
 ### Does NOT Exist (Anti-Hallucination)
-- ~~`GoogleGenAIClient._default_thinking_budget`~~ — does not exist (`rg -n "_default_thinking_budget" packages/ai-parrot-client-google/src/` returned 0 matches).
-- ~~`GoogleGenAIClient._normalize_thinking_budget`~~ — does not exist (`rg -n "_normalize_thinking_budget" packages/ai-parrot-client-google/src/` returned 0 matches).
-- ~~`GoogleGenAIClient.thinking_budget`~~ — does not exist (`rg -n "self\.thinking_budget" packages/ai-parrot-client-google/src/` returned 0 matches).
+- ~~`GoogleGenAIClient._normalize_thinking_budget`~~ — never shipped under that name; use `_validate_thinking_budget` (`client.py:306`).
+- ~~`GoogleGenAIClient.question(use_thinking=…, thinking_level=…, thinking_budget=…)`~~ — passing any of them raises `TypeError` until R1 lands.
+- ~~`GeminiClient.question`~~ as a separate override — `question()` is defined once, at `client.py:6517`.
 - ~~`AbstractClient.thinking_budget`~~ — does not exist (`packages/ai-parrot/src/parrot/clients/base.py` has no thinking_budget parameter).
 - ~~`wiki/clients/google-thinking-policy.md`~~ — does not exist yet (created by §10 Documentation).
 
 ### Edit Sites (Blueprint Anchors)
-Verified against: `167ac0ff9f`
+Verified against: `cd106a0163` (residual scope only; the v0.1 table covered sites PR #2359 already changed)
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `_default_reformat_model: str = GoogleModel.GEMINI_3_6_FLASH.value` | `client.py:187` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `generation_budget: Optional[GenerationBudget] = None,`<br>`thinking_level: Optional[Union[str, Any]] = None,` | `client.py:200-201` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `self.thinking_level: Optional[Union[str, Any]] = thinking_level` | `client.py:245` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `def _build_thinking_config(` | `client.py:316` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `def _thinking_off(cls, model: str, **kwargs) -> "Optional[ThinkingConfig]":` | `client.py:484` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `def _invoke_thinking_config(` | `client.py:503` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `reformat_model = self._reformat_model`<br>`if not self._rejects_zero_thinking_budget(reformat_model):`<br>`    structured_config["thinking_config"] = ThinkingConfig(thinking_budget=0)` | `client.py:1620-1622` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def ask(` | `client.py:3707` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def _ask_with_request_tools(` | `client.py:3754` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `# Configure thinking config for Gemini (uses thinking_level for Gemini 4.x`<br>`# and thinking_budget for Gemini 2.5/3.x).`<br>`thinking_config = self._build_thinking_config(` | `client.py:4005-4007` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `if not self._rejects_zero_thinking_budget(reformat_model):`<br>`    structured_config["thinking_config"] = ThinkingConfig(thinking_budget=0)`<br>`# Create a new client call without tools for structured output` | `client.py:4369-4371` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def ask_stream(` | `client.py:4698` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def _ask_stream_with_request_tools(` | `client.py:4782` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `# Configure thinking config (thinking_level on Gemini 4.x, thinking_budget on 2.5/3.x)`<br>`thinking_config = self._build_thinking_config(` | `client.py:4910-4911` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `struct_cfg["thinking_config"] = ThinkingConfig(thinking_budget=0)` | `client.py:5328` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `ThinkingConfig(thinking_budget=8192) if self._requires_thinking(model) else self._thinking_off(model)` | `client.py:6041` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def question(` | `client.py:6274` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `final_config = GenerateContentConfig(system_instruction=system_prompt, tools=tools, **generation_config)` | `client.py:6360` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> AIMessage:` | `client.py:6427` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `final_config = GenerateContentConfig(**generation_config)` | `client.py:6510` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def invoke(` | `client.py:6628` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `async def _invoke_with_request_tools(` | `client.py:6660` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `first_thinking = self._invoke_thinking_config(` | `client.py:6742` | 1 |
-| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `thinking = self._invoke_thinking_config(`<br>`    resolved_model, structured=config is not None, thinking_level=thinking_level` | `client.py:6784-6785` | 1 |
-| `packages/ai-parrot-client-google/tests/unit/test_gemini4_capabilities.py` | MODIFY | `def test_use_thinking_true_is_valid_in_sdk_v3(self) -> None:` | `test_gemini4_capabilities.py:147` | 1 |
-| `packages/ai-parrot/tests/clients/test_google_computer_use.py` | MODIFY | `def test_thinking_off_omits_config_for_rejecting_model(self):` | `test_google_computer_use.py:247` | 1 |
-| `packages/ai-parrot/tests/clients/test_google_computer_use.py` | MODIFY | `def test_invoke_thinking_config_skips_rejecting_model(self):` | `test_google_computer_use.py:260` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `use_internal_tools: bool = False,  # New parameter to control internal tools` | `client.py:6528` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `will be made available to the model. Defaults to False.` | `client.py:6545` | 1 |
+| `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` | MODIFY | `thinking_config = self._build_thinking_config(model, use_tools=use_internal_tools)` | `client.py:6572` | 1 |
+| `packages/ai-parrot-client-google/tests/unit/test_google_aliases_and_thinking_policy.py` | MODIFY | `assert client._invoke_thinking_config("gemini-4-neon", structured=False) is None` | `test_google_aliases_and_thinking_policy.py:216` | 1 |
+| `packages/ai-parrot-client-google/tests/unit/test_gemini4_capabilities.py` | MODIFY | `class TestNativeJsonSchemaForGemini4:` | `test_gemini4_capabilities.py:162` | 1 |
+| `tests/clients/test_invoke_max_tokens.py` | MODIFY | `# Free-form on a full-size model: leave the provider default alone.` | `test_invoke_max_tokens.py:649` | 1 |
 | `tests/clients/test_invoke_max_tokens.py` | MODIFY | `("gemini-3.5-flash", False, False),` | `test_invoke_max_tokens.py:650` | 1 |
+| `tests/clients/test_invoke_max_tokens.py` | MODIFY | `async def test_structured_invoke_disables_thinking(self, bind_sdk_client):` | `test_invoke_max_tokens.py:663` | 1 |
 
 ---
 
@@ -528,7 +530,7 @@ Verified against: `167ac0ff9f`
 - **Gemini 4.x Developer/Vertex API rejects `thinking_budget`**: Gemini 4.x models must never receive `thinking_budget` on any path (including `_thinking_off`, `computer_use`, `resume`, `question`, and `invoke`).
 - **`gemini-3.8-flash` server-side thinking floor**: live probe on 2026-12-11 showed `gemini-3.8-flash` rejects `ThinkingLevel.MINIMAL` with HTTP 400 and still produces ~375–497 thought tokens even when `thinking_budget=0` is accepted (`200 OK`). Do NOT route `gemini-3.8-flash` to `MINIMAL`; keep it on `thinking_budget=0` unless the caller sets `thinking_level="LOW"`.
 - **`GoogleGenAIClient.resume()` model resolution**: `state.get("agent_name", ...)` at `client.py:6445` may hold an agent name instead of a model id in some callers; `self._as_model_str(model_str)` handles unknown strings safely without raising, and `_build_thinking_config` defaults to `use_tools=True` so Flash/tool-enabled resumes remain bounded.
-- **Existing tests expecting `None`**: `test_google_computer_use.py:250,264` (expecting `None` for `gemini-3.5-flash-lite`) and `test_invoke_max_tokens.py:650` (expecting `None` for unstructured `gemini-3.5-flash` `invoke()`) must be updated in the same feature branch.
+- **Existing test expecting `None`**: `test_invoke_max_tokens.py:650` (unstructured `gemini-3.5-flash` `invoke()`) still has to be updated; PR #2359 already updated `test_google_computer_use.py`.
 
 ### External Dependencies
 
@@ -540,7 +542,8 @@ Verified against: `167ac0ff9f`
 
 ## Worktree Strategy
 - **Isolation**: ONE feature worktree per spec (`parrot sdd worktree ensure --slug google-thinking-budget-policy --feature-id FEAT-1012`).
-- **Module dependency graph**: `M2 -> M1` because M2's entry points (`ask`, `ask_stream`, `invoke`, `resume`, `question`, reformat sites) pass `thinking_budget` into M1's `_build_thinking_config`, `_invoke_thinking_config`, `_thinking_off`, and `_default_thinking_budget`.
+- **Residual task graph (v0.2)**: R1 and R2 touch disjoint files and run in parallel; R3 documents the `question()` parameters R1 adds, so it runs last.
+- **Module dependency graph** (v0.1, delivered by PR #2359): `M2 -> M1` because M2's entry points (`ask`, `ask_stream`, `invoke`, `resume`, `question`, reformat sites) pass `thinking_budget` into M1's `_build_thinking_config`, `_invoke_thinking_config`, `_thinking_off`, and `_default_thinking_budget`.
 - **Shared files**: `packages/ai-parrot-client-google/src/parrot/clients/google/client.py` is modified by both M1 and M2 (their tasks serialize cleanly).
 - **Exclusive resources**: None.
 - **Cross-feature dependencies**: None.
@@ -773,3 +776,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-11 | Jesus Lara | Initial specification for FEAT-1012 |
+| 0.2 | 2026-12-12 | Jesus Lara | Approved. Recorded that PR #2359 delivered M1 and most of M2, limited the open work to R1–R3, refreshed §6 anchors, narrowed AC7's ruff clause to no new findings, and added the policy test file to the Validation Contract |
