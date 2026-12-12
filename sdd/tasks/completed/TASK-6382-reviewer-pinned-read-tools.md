@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1014 - GitHubReviewer watches several repositories through its single multi-repo GitToolkit
 **Spec**: `sdd/specs/multirepo-git-toolkit-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6381
@@ -383,4 +383,15 @@ Path matrix: non-string, empty string, absolute path, empty component, `.`/`..`,
 
 ## Completion Note
 
-Pending implementation; no completion evidence recorded.
+
+- Task: TASK-6382
+- Feature: multirepo-git-toolkit-agent
+- Implementation SHA: 2d5219ef8baae292bf2e695d83fd33b734ef02cc
+- Closed at (UTC): 2026-12-12T01:54:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
