@@ -5,7 +5,7 @@ plain OpenAI SDK path, without SigV4 signing or the native Converse API.
 
 **Related files**:
 
-- `packages/ai-parrot/src/parrot/clients/nova/mantle.py` — `BedrockMantleClient`
+- `packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py` — `BedrockMantleClient`
 - `packages/ai-parrot/src/parrot/clients/openai_base.py` — inherited `OpenAIBaseClient` machinery (FEAT-438)
 - `packages/ai-parrot/src/parrot/clients/factory.py` — `LLMFactory` registration
 - `packages/ai-parrot/tests/clients/test_bedrock_mantle.py` — unit tests
@@ -131,3 +131,22 @@ strings — there is no `BedrockMantleModel` enum in v1.
 - No Responses API (`client.responses.create`) — chat completions only.
 - No voice/image/video modalities — text-only (use `NovaClient` for those).
 - No `BedrockMantleModel` enum/catalog — the Mantle model list is fluid.
+
+## Tool-round limits
+
+BedrockMantleClient defaults to 15 tool rounds for ask() and resume().
+Pass `max_iterations=` to the constructor to change it for one instance, or to
+`ask(..., max_iterations=N)` to change it for one call; `resume()` takes no
+argument and uses the instance value. A value that is not an `int >= 1` (or
+`None`, meaning no limit) raises `ValueError` before any request. After N tool
+rounds the next request is ordinary; if the model still asks for tools, those calls
+are not executed and one tools-disabled synthesis request is sent
+(`tool_choice="none"`), with `metadata["max_iterations_reached"] = True` on the
+answer. Budget finalization precedence, usage accounting, the incomplete-answer
+report and the other details are shared with every OpenAI-compatible client; see
+the "Tool-round limits" section of `wiki/clients/openai-compatible.md`. Callers
+whose runs need more than 15 rounds must raise the limit explicitly.
+
+ask_stream() retains its existing 25-round safety cap and has no round-limit synthesis.
+The model list verified for FEAT-1015 contains no Nova models; use Converse for Nova
+(see `wiki/clients/bedrock-converse.md`).
