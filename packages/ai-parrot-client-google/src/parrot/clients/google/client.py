@@ -6526,6 +6526,9 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         system_prompt: Optional[str] = None,
         structured_output: Union[type, StructuredOutputConfig] = None,
         use_internal_tools: bool = False,  # New parameter to control internal tools
+        use_thinking: Optional[bool] = None,
+        thinking_level: Optional[Union[str, Any]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> AIMessage:
         """
         Ask a question to Google's Generative AI in a stateless manner,
@@ -6543,6 +6546,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             session_id (Optional[str]): Optional session identifier for tracking.
             use_internal_tools (bool): If True, Gemini's built-in tools (e.g., Google Search)
                 will be made available to the model. Defaults to False.
+            use_thinking (Optional[bool]): If True, request thoughts with a bounded budget.
+            thinking_level (Optional[Union[str, Any]]): Per-call reasoning level. Excludes ``thinking_budget``.
+            thinking_budget (Optional[int]): Per-call reasoning token budget (Gemini 2.5/3.x only).
+
+        Raises:
+            ValueError: If ``thinking_level`` and ``thinking_budget`` are both given, or if the
+                model does not support the requested value.
         """
         # Store runtime context so _execute_tool can inject it into tools
         self._tool_context = {
@@ -6569,7 +6579,13 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
             generation_config["temperature"] = temperature or self.temperature
         if _max:
             generation_config["max_output_tokens"] = _max
-        thinking_config = self._build_thinking_config(model, use_tools=use_internal_tools)
+        thinking_config = self._build_thinking_config(
+            model,
+            use_thinking=use_thinking,
+            use_tools=use_internal_tools,
+            thinking_level=thinking_level,
+            thinking_budget=thinking_budget,
+        )
         if thinking_config is not None:
             generation_config["thinking_config"] = thinking_config
 
