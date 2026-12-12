@@ -71,6 +71,8 @@ class _MinimalReviewer:
     ) -> None:
         self.repository = repository
         self._repository_lc = repository.lower()
+        self.repositories = (self.repository,)
+        self._watched_list_configured = False
         self.jira_project = jira_project
         self.sdd_feature_prefix = sdd_feature_prefix
         self.enable_sdd_spec_fallback = enable_sdd_spec_fallback
@@ -220,6 +222,9 @@ class _MinimalReviewer:
     review_pr = GitHubReviewer.review_pr
     _review_pr_usage = GitHubReviewer._review_pr_usage
     _prepare_review_pr = GitHubReviewer._prepare_review_pr
+    _watches = GitHubReviewer._watches
+    _canonical_repository = GitHubReviewer._canonical_repository
+    _command_allowlist = GitHubReviewer._command_allowlist
     strict_review_pull_request = GitHubReviewer.strict_review_pull_request
     _parse_pr_target = classmethod(GitHubReviewer._parse_pr_target.__func__)
     _summarize_checks = classmethod(GitHubReviewer._summarize_checks.__func__)

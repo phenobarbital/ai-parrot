@@ -47,6 +47,9 @@ class _Reviewer:
 
     def __init__(self) -> None:
         self.repository = REPO
+        self._repository_lc = self.repository.lower()
+        self.repositories = (self.repository,)
+        self._watched_list_configured = False
         self.max_diff_bytes = 50_000
         self.logger = logging.getLogger("test.full_review")
         self.git_toolkit = MagicMock()
@@ -110,6 +113,9 @@ class _Reviewer:
     _PR_SLUG_RE = GitHubReviewer._PR_SLUG_RE
     _PR_NUMBER_RE = GitHubReviewer._PR_NUMBER_RE
     _prepare_pr_review = GitHubReviewer._prepare_pr_review
+    _watches = GitHubReviewer._watches
+    _canonical_repository = GitHubReviewer._canonical_repository
+    _command_allowlist = GitHubReviewer._command_allowlist
     full_review_pull_request = GitHubReviewer.full_review_pull_request
     pr_review = GitHubReviewer.pr_review
 
