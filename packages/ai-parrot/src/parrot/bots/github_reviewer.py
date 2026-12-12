@@ -851,6 +851,9 @@ class GitHubReviewer(Agent):
     WEBHOOK_TASKS_KEY: str = "github_review_hook_tasks"
     _WEBHOOK_STARTED_KEY: str = "github_review_hook_started"
 
+    #: Shape every watched repository slug must match: ``owner/name``.
+    _REPO_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+
     @classmethod
     def setup_webhook_route(
         cls,
@@ -1008,6 +1011,7 @@ class GitHubReviewer(Agent):
         self,
         repository: str,
         *,
+        repositories: Optional[Sequence[str]] = None,
         jira_project: str = "NAV",
         sdd_feature_prefix: str = "FEAT",
         enable_sdd_spec_fallback: bool = True,
@@ -1042,6 +1046,43 @@ class GitHubReviewer(Agent):
 
         self.repository = repository
         self._repository_lc = repository.lower()
+        # Watched set: the primary first, then the further ``repositories``
+        # slugs. Duplicates are dropped case-insensitively while the
+        # configured spelling is kept, so legacy single-repository
+        # deployments retain their defaults. This runs before any cache
+        # warm-up, listener registration or subscription work (those happen
+        # in post_configure), so an invalid set fails fast.
+        watched: List[str] = []
+        seen_slugs: set[str] = set()
+        candidates: List[Any] = [repository]
+        if repositories is not None:
+            if isinstance(repositories, (str, bytes)):
+                raise ValueError("repositories must be a sequence of 'owner/name' slugs, not a single string")
+            candidates.extend(repositories)
+        for entry in candidates:
+            if not isinstance(entry, str) or not self._REPO_SLUG_RE.match(entry):
+                raise ValueError(f"Invalid repository slug {entry!r}: expected 'owner/name'.")
+            key = entry.lower()
+            if key in seen_slugs:
+                continue
+            seen_slugs.add(key)
+            watched.append(entry)
+        # The on-disk cache layout (RepoWikiCache.paths_for) keys each watched
+        # repository by ``slug.lower().replace("/", "-")``, which is not
+        # injective: distinct slugs can share a cache key. Reject those before
+        # any cache, listener or subscription work, regardless of whether wiki
+        # enrichment is enabled.
+        seen_cache_keys: Dict[str, str] = {}
+        for slug in watched:
+            cache_key = slug.lower().replace("/", "-")
+            existing = seen_cache_keys.get(cache_key)
+            if existing is not None and existing != slug:
+                raise ValueError(
+                    f"Watched repositories {existing!r} and {slug!r} map to the same cache key {cache_key!r}."
+                )
+            seen_cache_keys[cache_key] = slug
+        self.repositories: Tuple[str, ...] = tuple(watched)
+        self._watched_list_configured: bool = len(self.repositories) > 1
         self.jira_project = jira_project
         self.sdd_feature_prefix = sdd_feature_prefix
         self.enable_sdd_spec_fallback = enable_sdd_spec_fallback
@@ -3799,13 +3840,36 @@ class GitHubReviewer(Agent):
     #: subclasses can narrow it, e.g. ``allowed_repositories = ("org/repo",)``.
     allowed_repositories: Optional[Sequence[str]] = None
 
+    def _watches(self, repository: Any) -> bool:
+        """Return whether a string names a watched repository, case-insensitively."""
+        return self._canonical_repository(repository) is not None
+
+    def _canonical_repository(self, repository: Any) -> Optional[str]:
+        """Return configured spelling for a watched slug, or None."""
+        if not isinstance(repository, str):
+            return None
+        key = repository.lower()
+        for slug in self.repositories:
+            if slug.lower() == key:
+                return slug
+        return None
+
+    def _command_allowlist(self) -> Optional[Sequence[str]]:
+        """Use explicit class allowlist, then configured watched set, then unrestricted mode."""
+        explicit = getattr(self, "allowed_repositories", None)
+        if explicit is not None:
+            return explicit
+        if self._watched_list_configured:
+            return self.repositories
+        return None
+
     async def _prepare_review_pr(self, raw: str) -> PreparedCommand:
         """Validate the existing strict PR grammar locally and reserve its dedup key."""
         repo, pr_number, error = self._parse_pr_target(raw)
         if error or pr_number is None:
             raise CommandUsageError(self._review_pr_usage(error or "no pull request given"))
         repo = repo or self.repository
-        _ensure_repository_allowed(repo, self.repository, getattr(self, "allowed_repositories", None))
+        _ensure_repository_allowed(repo, self.repository, self._command_allowlist())
         return PreparedCommand(
             kwargs={"target": raw.strip()},
             label=f"review of {repo}#{pr_number}",
@@ -3836,7 +3900,7 @@ class GitHubReviewer(Agent):
                 raise CommandUsageError("Usage: `/pr_review <PR> [JIRA-KEY] [--auto-draft] [--dry-run]`")
 
         repo = repo or self.repository
-        _ensure_repository_allowed(repo, self.repository, getattr(self, "allowed_repositories", None))
+        _ensure_repository_allowed(repo, self.repository, self._command_allowlist())
         return PreparedCommand(
             kwargs={
                 "target": tokens[0],
