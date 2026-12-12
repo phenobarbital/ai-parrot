@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,11 +18,14 @@ from parrot.flows.dev_loop.sdd_coder.complexity_collectors import (
     _collect_dependency_metrics,
     _collect_ruff_cyclomatic,
     _collect_wiki_blast,
+    _declared_qualnames,
     _extract_task_id,
+    _function_qualnames,
     _git_common_dir,
     _resolve_wiki_plane_root,
     _extract_json_object,
     _run_subprocess,
+    _scope_cyclomatic_values,
     SubprocessResult,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityContract, ComplexityPolicy, ComplexityTarget
@@ -691,6 +695,334 @@ async def test_modify_target_syntax_error_is_unknown_not_zero():
 
     assert metrics["cyclomatic_max"].state == "unknown"
     assert "src/broken.py" in metrics["cyclomatic_max"].reason
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1017 / issue:6283a59cac5d -- cyclomatic metric scoped to contract symbols
+# ---------------------------------------------------------------------------
+
+_SCOPE_SOURCE = """\
+LIMIT = 3
+
+
+def small(x):
+    return x
+
+
+def huge(x):
+    return x
+
+
+class Klass:
+    def a(self):
+        return 1
+
+    def b(self):
+        return 2
+
+
+def outer():
+    def inner():
+        return 1
+
+    return inner()
+"""
+# def lines: small=4, huge=8, Klass.a=13, Klass.b=16, outer=20, outer.inner=21
+
+
+def _c901(filename: str, name: str, value: int, row: int) -> dict:
+    """One C901 diagnostic in the shape the installed Ruff prints."""
+    return {
+        "code": "C901",
+        "message": f"`{name}` is too complex ({value} > 0)",
+        "filename": filename,
+        "location": {"row": row, "column": 5},
+    }
+
+
+async def _run_scoped(worktree: Path, contract: ComplexityContract, diagnostics: list) -> tuple:
+    """Call `_collect_ruff_cyclomatic` with Ruff mocked to print `diagnostics`."""
+    with patch(
+        "parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess",
+        AsyncMock(return_value=SubprocessResult(1, json.dumps(diagnostics), "")),
+    ):
+        return await _collect_ruff_cyclomatic(worktree, contract, ComplexityPolicy(), asyncio.Semaphore(1))
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_scoped_to_declared_function(tmp_path):
+    """Only the declared function counts; the whole-file maximum is recorded."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#small",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path, contract, [_c901("mod.py", "small", 3, 4), _c901("mod.py", "huge", 30, 8)]
+    )
+    assert metrics["cyclomatic_max"].state == "ok"
+    assert metrics["cyclomatic_max"].value == 3
+    assert metrics["cyclomatic_max"].reason.startswith("Maximum cyclomatic complexity from Ruff C901 analysis")
+    assert details == {
+        "cyclomatic_values": [3],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "symbols"},
+    }
+
+
+def test_function_qualnames_methods_nested_async_decorated():
+    """The line->qualname map covers methods, nested, async and decorated functions."""
+    source = """\
+def deco(fn):
+    return fn
+
+
+@deco
+def decorated():
+    return 1
+
+
+class Klass:
+    def method(self):
+        return 1
+
+    async def amethod(self):
+        return 2
+
+
+def outer():
+    def inner():
+        return 1
+
+    return inner()
+
+
+async def afunc():
+    return 3
+"""
+    qualnames = _function_qualnames(source)
+    assert qualnames == {
+        1: "deco",
+        6: "decorated",
+        11: "Klass.method",
+        14: "Klass.amethod",
+        18: "outer",
+        19: "outer.inner",
+        25: "afunc",
+    }
+
+
+def test_declared_qualnames_filters_by_exact_path():
+    """Only entries for the given path; None, other paths and malformed entries yield nothing."""
+    symbols = (
+        "sym:pkg/a.py#run",
+        "sym:pkg/a.py#Klass.method",
+        "sym:pkg/b.py#other",
+        "pkg/a.py#no-prefix",
+        "sym:pkg/a.py#",
+    )
+    assert _declared_qualnames(symbols, "pkg/a.py") == ("run", "Klass.method")
+    assert _declared_qualnames(symbols, "pkg/b.py") == ("other",)
+    assert _declared_qualnames(symbols, "pkg/c.py") == ()
+    assert _declared_qualnames(None, "pkg/a.py") == ()
+    assert _declared_qualnames((), "pkg/a.py") == ()
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_declared_class_covers_methods(tmp_path):
+    """Declaring a class counts its methods, not a module-level function."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#Klass",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path,
+        contract,
+        [_c901("mod.py", "a", 5, 13), _c901("mod.py", "b", 7, 16), _c901("mod.py", "huge", 30, 8)],
+    )
+    assert metrics["cyclomatic_max"].value == 7
+    assert details == {
+        "cyclomatic_values": [5, 7],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "symbols"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_declared_function_covers_nested(tmp_path):
+    """Declaring a function counts its nested functions."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#outer",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path,
+        contract,
+        [_c901("mod.py", "outer", 4, 20), _c901("mod.py", "inner", 6, 21), _c901("mod.py", "huge", 30, 8)],
+    )
+    assert metrics["cyclomatic_max"].value == 6
+    assert details == {
+        "cyclomatic_values": [4, 6],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "symbols"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_file_rule_when_no_symbol_for_file(tmp_path):
+    """Symbols declared only for another file, and `()`, give the whole-file maximum."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    diagnostics = [_c901("mod.py", "small", 3, 4), _c901("mod.py", "huge", 30, 8)]
+    for symbols in (("sym:other.py#small",), ()):
+        contract = ComplexityContract(
+            targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+            contract_symbols=symbols,
+        )
+        metrics, *_, details = await _run_scoped(tmp_path, contract, diagnostics)
+        assert metrics["cyclomatic_max"].value == 30
+        assert details == {
+            "cyclomatic_values": [3, 30],
+            "cyclomatic_file_max": 30,
+            "cyclomatic_scope": {"mod.py": "file"},
+        }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_file_rule_when_contract_symbols_none(tmp_path):
+    """A legacy contract (`contract_symbols=None`) gives the whole-file maximum."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=None,
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path, contract, [_c901("mod.py", "small", 3, 4), _c901("mod.py", "huge", 30, 8)]
+    )
+    assert metrics["cyclomatic_max"].value == 30
+    assert details == {
+        "cyclomatic_values": [3, 30],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "file"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_file_rule_when_declared_symbol_is_not_a_function(tmp_path):
+    """A declared module constant maps no diagnostic in scope -> whole-file maximum."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#LIMIT",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path, contract, [_c901("mod.py", "small", 3, 4), _c901("mod.py", "huge", 30, 8)]
+    )
+    assert metrics["cyclomatic_max"].value == 30
+    assert details == {
+        "cyclomatic_values": [3, 30],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "file"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_file_rule_when_file_unreadable(tmp_path):
+    """A MODIFY path missing from the worktree falls back to the whole-file maximum."""
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#small",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path, contract, [_c901("mod.py", "small", 3, 4), _c901("mod.py", "huge", 30, 8)]
+    )
+    assert metrics["cyclomatic_max"].state == "ok"
+    assert metrics["cyclomatic_max"].value == 30
+    assert details == {
+        "cyclomatic_values": [3, 30],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "file"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_mixed_files_takes_max_of_counted_values(tmp_path):
+    """A scoped file and an unscoped file: the metric is the max of the counted values."""
+    (tmp_path / "a.py").write_text(_SCOPE_SOURCE)
+    (tmp_path / "b.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(
+            ComplexityTarget(path="a.py", action="MODIFY"),
+            ComplexityTarget(path="b.py", action="MODIFY"),
+        ),
+        contract_symbols=("sym:a.py#small",),
+    )
+    metrics, *_, details = await _run_scoped(
+        tmp_path,
+        contract,
+        [
+            _c901("a.py", "small", 4, 4),
+            _c901("a.py", "huge", 30, 8),
+            _c901("b.py", "huge", 12, 8),
+        ],
+    )
+    assert metrics["cyclomatic_max"].value == 12
+    assert details == {
+        "cyclomatic_values": [4, 12],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"a.py": "symbols", "b.py": "file"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_absolute_filename_is_matched_to_target(tmp_path):
+    """An absolute diagnostic filename under the worktree is matched to the relative target."""
+    (tmp_path / "mod.py").write_text(_SCOPE_SOURCE)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#small",),
+    )
+    absolute = str(tmp_path / "mod.py")
+    metrics, *_, details = await _run_scoped(
+        tmp_path, contract, [_c901(absolute, "small", 3, 4), _c901(absolute, "huge", 30, 8)]
+    )
+    assert metrics["cyclomatic_max"].value == 3
+    assert details == {
+        "cyclomatic_values": [3],
+        "cyclomatic_file_max": 30,
+        "cyclomatic_scope": {"mod.py": "symbols"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cyclomatic_scope_with_real_ruff(tmp_path):
+    """Real Ruff: the diagnostic row is the `def` line, so scoping maps it to the qualname."""
+    if shutil.which("ruff") is None:
+        pytest.skip("ruff binary not on PATH")
+    source = """\
+def declared(x):
+    return x
+
+
+def complex_one(x):
+    if x > 0:
+        for i in range(x):
+            if i % 2:
+                x -= 1
+    return x
+"""
+    (tmp_path / "mod.py").write_text(source)
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="mod.py", action="MODIFY"),),
+        contract_symbols=("sym:mod.py#declared",),
+    )
+    metrics, *_, details = await _collect_ruff_cyclomatic(tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1))
+    assert metrics["cyclomatic_max"].state == "ok"
+    assert metrics["cyclomatic_max"].value == 1
+    assert details["cyclomatic_values"] == [1]
+    assert details["cyclomatic_file_max"] == 4
+    assert details["cyclomatic_scope"] == {"mod.py": "symbols"}
 
 
 # ---------------------------------------------------------------------------

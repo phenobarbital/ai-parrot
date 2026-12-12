@@ -7,6 +7,7 @@ filesystem access is limited to worktree contents and subprocess output capture.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
 import json
@@ -458,7 +459,6 @@ async def _collect_ruff_cyclomatic(
             # the installed ruff binary) -- not `{"diagnostics": [...]}`.
             try:
                 ruff_output = json.loads(result.stdout)
-                complexities = []
 
                 # A MODIFY target that fails to parse makes Ruff exit 1 with
                 # `code: "invalid-syntax"` diagnostics instead of any `C901`
@@ -490,33 +490,37 @@ async def _collect_ruff_cyclomatic(
                         {},
                     )
 
-                # Extract complexity values from diagnostics
-                for diagnostic in ruff_output:
-                    if diagnostic.get("code") == "C901":
-                        # Extract complexity value from message. Real format:
-                        # "`name` is too complex (11 > 0)" -- the value is the
-                        # first integer in the parens, not the parens' whole
-                        # content (which also has the threshold after "> ").
-                        message = diagnostic.get("message", "")
-                        match = re.search(r"\((\d+)\s*>", message)
-                        if match:
-                            complexities.append(int(match.group(1)))
-
+                # Extract complexity values from diagnostics, scoped to the
+                # functions the task's contract declares (spec §2 rules 1-6).
+                # The helper reads the MODIFY files, so it runs in a thread.
+                c901_diagnostics = [d for d in ruff_output if d.get("code") == "C901"]
+                complexities, file_max, scope_by_path = await asyncio.to_thread(
+                    _scope_cyclomatic_values, worktree, c901_diagnostics, contract
+                )
                 max_complexity = max(complexities) if complexities else 0
+                scoped_files = sum(1 for rule in scope_by_path.values() if rule == "symbols")
 
                 return (
                     {
                         "cyclomatic_max": MetricEvidence(
                             state="ok",
                             value=max_complexity,
-                            reason="Maximum cyclomatic complexity from Ruff C901 analysis",
+                            reason=(
+                                "Maximum cyclomatic complexity from Ruff C901 analysis "
+                                f"({scoped_files} of {len(scope_by_path)} MODIFY file(s) scoped to contract "
+                                f"symbols; file max {file_max})"
+                            ),
                             source="ruff_cyclomatic",
                         )
                     },
                     {},
                     {},
                     {"ruff": "unknown"},
-                    {"cyclomatic_values": complexities},
+                    {
+                        "cyclomatic_values": complexities,
+                        "cyclomatic_file_max": file_max,
+                        "cyclomatic_scope": scope_by_path,
+                    },
                 )
 
             except json.JSONDecodeError:
@@ -1199,6 +1203,152 @@ class SubprocessResult:
 
 
 _SUBPROCESS_READ_CHUNK = 65536
+
+
+def _function_qualnames(source: str) -> Dict[int, str]:
+    """Map the line of every `def` / `async def` in `source` to its dotted qualname.
+
+    Methods are `Class.method` and nested functions `outer.inner` (no `<locals>` segment).
+
+    Args:
+        source: Python source text.
+
+    Returns:
+        `{def line: qualname}` for every function in the module.
+
+    Raises:
+        SyntaxError: `source` does not parse.
+    """
+    qualnames: Dict[int, str] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qualname = f"{prefix}{child.name}"
+                if not isinstance(child, ast.ClassDef):
+                    qualnames[child.lineno] = qualname
+                visit(child, f"{qualname}.")
+            else:
+                visit(child, prefix)
+
+    visit(ast.parse(source), "")
+    return qualnames
+
+
+def _declared_qualnames(contract_symbols: Optional[Tuple[str, ...]], path: str) -> Tuple[str, ...]:
+    """Return the qualnames `contract_symbols` declares for the file `path`.
+
+    Args:
+        contract_symbols: `sym:<repo-relative-path>#<qualname>` entries, or `None` (legacy task).
+        path: Repo-relative path of one MODIFY target.
+
+    Returns:
+        The qualnames of the entries whose path part equals `path` exactly. `None`, entries
+        for other files and malformed entries yield nothing.
+    """
+    prefix = f"sym:{path}#"
+    return tuple(
+        symbol[len(prefix) :] for symbol in (contract_symbols or ()) if symbol.startswith(prefix) and symbol != prefix
+    )
+
+
+def _scope_cyclomatic_values(
+    worktree: Path, diagnostics: List[dict], contract: ComplexityContract
+) -> Tuple[List[int], int, Dict[str, str]]:
+    """Select the C901 values that count for the task.
+
+    Args:
+        worktree: Worktree root the MODIFY paths are relative to.
+        diagnostics: Ruff diagnostics with `code == "C901"`.
+        contract: The task's complexity contract.
+
+    Returns:
+        `(counted_values, file_max, scope_by_path)`: the values that count, the maximum over
+        every C901 value seen (`0` when there are none), and the rule applied to each Python
+        MODIFY path (`"symbols"` or `"file"`).
+    """
+    # Value of a diagnostic: the first integer of "`name` is too complex (N > 0)".
+    # A diagnostic with no match is skipped, as the old inline loop did.
+    valued: List[Tuple[dict, int]] = []
+    for diagnostic in diagnostics:
+        match = re.search(r"\((\d+)\s*>", diagnostic.get("message", ""))
+        if match:
+            valued.append((diagnostic, int(match.group(1))))
+    file_max = max((value for _, value in valued), default=0)
+
+    python_modify_paths = [
+        target.path
+        for target in contract.targets
+        if target.action == "MODIFY" and target.path.endswith((".py", ".pyi"))
+    ]
+
+    # Group diagnostics by MODIFY Python target. `filename` is matched as
+    # given, then relative to `worktree`, then relative to
+    # `worktree.resolve()`; a diagnostic with no `filename`, or one that
+    # matches no target, ALWAYS counts.
+    by_path: Dict[str, List[Tuple[dict, int]]] = {path: [] for path in python_modify_paths}
+    unmatched: List[Tuple[dict, int]] = []
+    for diagnostic, value in valued:
+        filename = diagnostic.get("filename")
+        matched_path: Optional[str] = None
+        if filename:
+            candidates = [filename]
+            try:
+                candidates.append(str(Path(filename).relative_to(worktree)))
+            except ValueError:
+                pass
+            try:
+                candidates.append(str(Path(filename).relative_to(worktree.resolve())))
+            except (ValueError, OSError):
+                pass
+            for candidate in candidates:
+                if candidate in by_path:
+                    matched_path = candidate
+                    break
+        if matched_path is None:
+            unmatched.append((diagnostic, value))
+        else:
+            by_path[matched_path].append((diagnostic, value))
+
+    counted: List[int] = [value for _, value in unmatched]
+    scope_by_path: Dict[str, str] = {}
+    for path in python_modify_paths:
+        file_diagnostics = by_path[path]
+        declared = _declared_qualnames(contract.contract_symbols, path)
+        rule = "file"
+        if declared:
+            try:
+                source = (worktree / path).read_text(encoding="utf-8")
+                qualnames = _function_qualnames(source)
+            except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+                logger.debug("Cyclomatic scope falls back to whole-file for %s: %s", path, exc)
+            else:
+                rows: List[int] = []
+                mappable = True
+                for diagnostic, _value in file_diagnostics:
+                    location = diagnostic.get("location") or {}
+                    row = location.get("row")
+                    if not isinstance(row, int) or row not in qualnames:
+                        mappable = False
+                        break
+                    rows.append(row)
+                if mappable:
+                    in_scope = [
+                        value
+                        for row, (_, value) in zip(rows, file_diagnostics, strict=True)
+                        if any(
+                            qualnames[row] == declared_qualname or qualnames[row].startswith(f"{declared_qualname}.")
+                            for declared_qualname in declared
+                        )
+                    ]
+                    if in_scope:
+                        rule = "symbols"
+                        counted.extend(in_scope)
+        if rule == "file":
+            counted.extend(value for _, value in file_diagnostics)
+        scope_by_path[path] = rule
+
+    return counted, file_max, scope_by_path
 
 
 async def _read_bounded(stream: asyncio.StreamReader, max_bytes: int) -> bytes:

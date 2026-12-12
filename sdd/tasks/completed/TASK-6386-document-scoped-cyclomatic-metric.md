@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1017 — sdd-coder cyclomatic metric scoped to the task's contract symbols
 **Spec**: `sdd/specs/sdd-coder-complexity-collectors-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6385
@@ -155,10 +155,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6386
+- Feature: sdd-coder-complexity-collectors-fixes-2
+- Implementation SHA: a8254807613d930157b75db2d7ff5efc2d766de0
+- Closed at (UTC): 2026-12-11T23:37:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 54s · Tokens: 489088 in / 1558 out |
