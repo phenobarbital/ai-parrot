@@ -1367,3 +1367,14 @@ def test_conf_review_repositories_defaults_to_empty_list() -> None:
     """AC3: the setting exists, is a list, and is empty by default."""
     assert isinstance(conf.GITHUB_REVIEW_REPOSITORIES, list)
     assert conf.GITHUB_REVIEW_REPOSITORIES == []
+
+
+@pytest.mark.asyncio
+async def test_warmup_skips_repository_claimed_by_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A claim loser does not warm the wiki of a repository another instance owns."""
+    reviewer = _make_reviewer(monkeypatch, "acme/primary", repositories=["acme/second"])
+    reviewer.app = {GitHubReviewer.WEBHOOK_REPOSITORIES_KEY: {"acme/second": object()}}
+    assert reviewer._claimed_by_other("acme/second") is True
+    assert reviewer._claimed_by_other("acme/primary") is False
+    reviewer.app[GitHubReviewer.WEBHOOK_REPOSITORIES_KEY]["acme/primary"] = reviewer
+    assert reviewer._claimed_by_other("acme/primary") is False

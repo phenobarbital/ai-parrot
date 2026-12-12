@@ -210,6 +210,7 @@ class _MinimalReviewer:
     _build_wiki_cache = GitHubReviewer._build_wiki_cache
     _schedule_wiki_warmup = GitHubReviewer._schedule_wiki_warmup
     _shutdown_wiki_warmup = GitHubReviewer._shutdown_wiki_warmup
+    _claimed_by_other = GitHubReviewer._claimed_by_other
     _refresh_wiki_context = GitHubReviewer._refresh_wiki_context
     _start_wiki_refresh = GitHubReviewer._start_wiki_refresh
     _await_wiki_refresh = GitHubReviewer._await_wiki_refresh

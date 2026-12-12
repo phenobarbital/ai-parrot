@@ -827,6 +827,7 @@ class _WikiPlane:
     branch: Optional[str] = None
     built_at: Optional[datetime] = None
     available: bool = False
+    store_dir: Any = None
 
 
 class GitHubReviewer(Agent):
@@ -1554,8 +1555,8 @@ class GitHubReviewer(Agent):
                 await task
             except asyncio.CancelledError:
                 pass
-            except Exception:  # noqa: BLE001 - already logged by the done callback
-                pass
+            except Exception:  # noqa: BLE001 - containment on shutdown
+                self.logger.debug("GitHubReviewer: weekly retry ended with an error", exc_info=True)
 
     def _build_wiki_cache(self) -> Optional[RepoWikiCache]:
         """Build the optional repository wiki cache from reviewer settings."""
@@ -1583,12 +1584,19 @@ class GitHubReviewer(Agent):
             return None
 
     async def _schedule_wiki_warmup(self) -> None:
-        """Own one primary-first warm-up task and register it for every watched repository."""
+        """Own one primary-first warm-up task and register it for every watched repository.
+
+        The warm-up refreshes repositories sequentially (primary first), so the first
+        delivery for the Nth watched repository may wait for the earlier ones; a
+        repository claimed by another attached instance is skipped.
+        """
         if self._wiki_cache is None or self._wiki_warmup_task is not None:
             return
 
         async def warmup() -> None:
             for slug in self.repositories:
+                if self._claimed_by_other(slug):
+                    continue
                 await self._refresh_wiki_context(slug)
 
         task = asyncio.create_task(warmup(), name=f"github-reviewer-wiki-warmup:{self._repository_lc}")
@@ -1606,6 +1614,15 @@ class GitHubReviewer(Agent):
                 self.logger.warning("GitHubReviewer: wiki warm-up failed: %s", exc, exc_info=True)
 
         task.add_done_callback(log_failure)
+
+    def _claimed_by_other(self, repository: str) -> bool:
+        """Return whether another attached instance holds this repository's webhook claim."""
+        app = getattr(self, "app", None)
+        try:
+            owner = (app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}).get(repository.lower())
+        except (AttributeError, TypeError):
+            return False
+        return owner is not None and owner is not self
 
     async def _shutdown_wiki_warmup(self) -> None:
         """Cancel and await every distinct warm-up or refresh task."""
@@ -1651,8 +1668,12 @@ class GitHubReviewer(Agent):
         else:
             # Other watched planes get their own store: their prompt context
             # must come from their own clone.
+            # A store is reused while its plane directory is unchanged, so a
+            # refresh never orphans a store a review may still be reading.
             try:
-                plane.store = create_wiki_store(paths.plane_dir, wiki_name=paths.slug, backend="sqlite")
+                if plane.store is None or plane.store_dir != paths.plane_dir:
+                    plane.store = create_wiki_store(paths.plane_dir, wiki_name=paths.slug, backend="sqlite")
+                    plane.store_dir = paths.plane_dir
             except Exception as exc:  # noqa: BLE001 - wiki enrichment must fail closed
                 plane.available = False
                 self.logger.warning("GitHubReviewer: wiki store unavailable for %s: %s", slug, exc)
@@ -3009,6 +3030,14 @@ class GitHubReviewer(Agent):
             if not inspect.iscoroutinefunction(callable_read) or not isinstance(parameters, dict):
                 self.logger.warning("GitHubReviewer: audited read %s is unavailable for review tools", method_name)
                 continue
+            # The repository is pinned at call time; hide it from the model.
+            parameters = dict(parameters)
+            if isinstance(parameters.get("properties"), dict):
+                parameters["properties"] = {
+                    key: value for key, value in parameters["properties"].items() if key != "repository"
+                }
+            if isinstance(parameters.get("required"), list):
+                parameters["required"] = [key for key in parameters["required"] if key != "repository"]
             manager.register_tool(
                 {
                     "name": name,
@@ -4131,7 +4160,12 @@ class GitHubReviewer(Agent):
         return None
 
     def _command_allowlist(self) -> Optional[Sequence[str]]:
-        """Use explicit class allowlist, then configured watched set, then unrestricted mode."""
+        """Use explicit class allowlist, then configured watched set, then unrestricted mode.
+
+        A watched list means two or more distinct repositories: a single-entry
+        ``repositories`` (or only ``repository``) is "no list" and stays unrestricted,
+        exactly as before.
+        """
         explicit = getattr(self, "allowed_repositories", None)
         if explicit is not None:
             return explicit
