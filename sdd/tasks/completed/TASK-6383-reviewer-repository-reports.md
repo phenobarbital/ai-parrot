@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1014 - GitHubReviewer watches several repositories through its single multi-repo GitToolkit
 **Spec**: `sdd/specs/multirepo-git-toolkit-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6382
@@ -311,4 +311,15 @@ async def test_shutdown_cancels_the_armed_retry(self) -> None:
 
 ## Completion Note
 
-Pending implementation; no completion evidence recorded.
+
+- Task: TASK-6383
+- Feature: multirepo-git-toolkit-agent
+- Implementation SHA: 77cd7a347ac5dc1b12f29d79cbe030d98dbec591
+- Closed at (UTC): 2026-12-12T02:10:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |

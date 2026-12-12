@@ -56,6 +56,7 @@ from parrot_tools.gittoolkit import (
 from parrot_tools.jiratoolkit import JiraToolkit
 from parrot.tools.manager import ToolManager
 
+
 class _MinimalReviewer:
     """Cheap stand-in that reuses real helpers but skips Agent.__init__."""
 
@@ -71,6 +72,8 @@ class _MinimalReviewer:
     ) -> None:
         self.repository = repository
         self._repository_lc = repository.lower()
+        self.repositories = (self.repository,)
+        self._watched_list_configured = False
         self.jira_project = jira_project
         self.sdd_feature_prefix = sdd_feature_prefix
         self.enable_sdd_spec_fallback = enable_sdd_spec_fallback
@@ -102,13 +105,24 @@ class _MinimalReviewer:
         self.alert_chat_ids: List[Any] = []
         self._wiki_cache = None
         self._wiki_warmup_task = None
-        self._wiki_refresh_task = None
+        # Per-repository wiki state (FEAT-1014 M3), keyed by lower-cased slug.
+        self._wiki_planes: Dict[str, github_reviewer._WikiPlane] = {}
+        self._wiki_refresh_tasks: Dict[str, asyncio.Task] = {}
         self._wiki_toolkits_attached = False
-        self._wiki_store = None
-        self._wiki_branch = None
-        self._wiki_built_at = None
-        self._wiki_context_available = False
+        # Per-repository weekly retry state (FEAT-1014 M5), keyed by lower-cased slug.
+        self._weekly_retry_tasks: Dict[str, asyncio.Task] = {}
+        self._weekly_retry_attempts: Dict[str, int] = {}
         self._llm = None
+        # Per-review tool isolation (FEAT-1014 M4): the production review clones this manager.
+        self.tool_manager = ToolManager(include_search_tool=False)
+        # Webhook stand-ins (FEAT-1014 M2): no app attached by default, so
+        # admission needs only watched membership; tests exercising attached
+        # routing assign a real dict and acquire claims through
+        # ``_attach_webhook_listener`` rather than fabricating agent ids.
+        self.app: Optional[Dict[str, Any]] = None
+        self.agent_id = "minimal-reviewer"
+        self.webhook_public_url: Optional[str] = None
+        self.webhook_secret: Optional[str] = None
 
     @property
     def configured_management_chat_id(self) -> Optional[ChatId]:
@@ -152,10 +166,32 @@ class _MinimalReviewer:
     _notify_review_error = GitHubReviewer._notify_review_error
     _build_wiki_context = GitHubReviewer._build_wiki_context
     _ask_llm_for_review = GitHubReviewer._ask_llm_for_review
+    _is_primary_repository = GitHubReviewer._is_primary_repository
+    _review_tool_manager = GitHubReviewer._review_tool_manager
+    _review_tool_notice = GitHubReviewer._review_tool_notice
+
+    def sync_tools(self, llm: Any = None) -> None:
+        """Point the fake client at the active manager, like ``AbstractBot.sync_tools``."""
+        if self._llm is not None:
+            self._llm.tool_manager = self.tool_manager
+
     review_pull_request = GitHubReviewer.review_pull_request
     handle_hook_event = GitHubReviewer.handle_hook_event
+    # Webhook admission / subscription helpers (FEAT-1014 M2).
+    _handles_webhook_for = GitHubReviewer._handles_webhook_for
+    _attach_webhook_listener = GitHubReviewer._attach_webhook_listener
+    _ensure_webhook_subscription = GitHubReviewer._ensure_webhook_subscription
+    _subscribe_webhook = GitHubReviewer._subscribe_webhook
+    _describe_webhook_denial = staticmethod(GitHubReviewer._describe_webhook_denial)
+    WEBHOOK_APP_KEY = GitHubReviewer.WEBHOOK_APP_KEY
+    WEBHOOK_LISTENERS_KEY = GitHubReviewer.WEBHOOK_LISTENERS_KEY
+    WEBHOOK_REPOSITORIES_KEY = GitHubReviewer.WEBHOOK_REPOSITORIES_KEY
+    _WEBHOOK_STARTED_KEY = GitHubReviewer._WEBHOOK_STARTED_KEY
     report_stale_pull_requests = GitHubReviewer.report_stale_pull_requests
+    _report_stale_pull_requests_for = GitHubReviewer._report_stale_pull_requests_for
     today_pr = GitHubReviewer.today_pr
+    _today_pr_for = GitHubReviewer._today_pr_for
+    _run_per_repository = GitHubReviewer._run_per_repository
     management_chat_is_fallback = GitHubReviewer.management_chat_is_fallback
     _chunk_digest_messages = GitHubReviewer._chunk_digest_messages
     _format_pr_digest = GitHubReviewer._format_pr_digest
@@ -165,6 +201,7 @@ class _MinimalReviewer:
     # Already bound to GitHubReviewer as a classmethod — assign it as-is.
     _is_open_pull_request = GitHubReviewer._is_open_pull_request
     report_weekly_activity = GitHubReviewer.report_weekly_activity
+    _report_weekly_activity_for = GitHubReviewer._report_weekly_activity_for
     _defer_weekly_report = GitHubReviewer._defer_weekly_report
     _shutdown_weekly_retry = GitHubReviewer._shutdown_weekly_retry
     # staticmethod(): a bare assignment would rebind it as an instance method.
@@ -173,6 +210,7 @@ class _MinimalReviewer:
     _build_wiki_cache = GitHubReviewer._build_wiki_cache
     _schedule_wiki_warmup = GitHubReviewer._schedule_wiki_warmup
     _shutdown_wiki_warmup = GitHubReviewer._shutdown_wiki_warmup
+    _claimed_by_other = GitHubReviewer._claimed_by_other
     _refresh_wiki_context = GitHubReviewer._refresh_wiki_context
     _start_wiki_refresh = GitHubReviewer._start_wiki_refresh
     _await_wiki_refresh = GitHubReviewer._await_wiki_refresh
@@ -220,6 +258,9 @@ class _MinimalReviewer:
     review_pr = GitHubReviewer.review_pr
     _review_pr_usage = GitHubReviewer._review_pr_usage
     _prepare_review_pr = GitHubReviewer._prepare_review_pr
+    _watches = GitHubReviewer._watches
+    _canonical_repository = GitHubReviewer._canonical_repository
+    _command_allowlist = GitHubReviewer._command_allowlist
     strict_review_pull_request = GitHubReviewer.strict_review_pull_request
     _parse_pr_target = classmethod(GitHubReviewer._parse_pr_target.__func__)
     _summarize_checks = classmethod(GitHubReviewer._summarize_checks.__func__)
@@ -329,13 +370,26 @@ class TestWikiLifecycle:
         assert task.cancelled()
 
     async def test_enrichment_ignores_foreign_payload_repository(self) -> None:
-        """A different payload repository cannot select another cache entry."""
+        """Unwatched payloads cannot refresh or lease a repository cache entry."""
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.ensure_fresh = AsyncMock()
+        reviewer._wiki_cache.read_lease = MagicMock()
 
         assert await reviewer._refresh_wiki_context("other/repository") is None
         reviewer._wiki_cache.ensure_fresh.assert_not_awaited()
+        assert reviewer._start_wiki_refresh("other/repository") is None
+        async with reviewer._wiki_review_lease("other/repository") as leased:
+            assert leased is False
+        reviewer._wiki_cache.read_lease.assert_not_called()
+        # The review stays diff-only: no plane, no context block.
+        assert (
+            await reviewer._build_wiki_context(
+                {"repository": "other/repository", "pr_title": "t"},
+                "diff --git a/x b/x\n",
+            )
+            is None
+        )
 
     def test_toolkits_attached_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A completed plane registers the two wiki toolkits only once."""
@@ -499,10 +553,12 @@ class TestWikiPromptContext:
     @staticmethod
     def _ready_reviewer() -> _MinimalReviewer:
         reviewer = _wire_reviewer()
-        reviewer._wiki_context_available = True
-        reviewer._wiki_store = MagicMock()
-        reviewer._wiki_branch = "release/\u03b2"
-        reviewer._wiki_built_at = datetime(2026, 10, 15, 12, 30, tzinfo=timezone.utc)
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(
+            store=MagicMock(),
+            branch="release/\u03b2",
+            built_at=datetime(2026, 10, 15, 12, 30, tzinfo=timezone.utc),
+            available=True,
+        )
         return reviewer
 
     async def test_wiki_context_respects_token_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -658,7 +714,7 @@ class TestWikiBoundedWait:
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.read_lease = read_lease
-        reviewer._wiki_context_available = True
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(available=True)
         reviewer._refresh_wiki_context = AsyncMock(return_value=None)
 
         async def fake_ticket(key):
@@ -689,15 +745,17 @@ class TestWikiBoundedWait:
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.read_lease = read_lease
-        reviewer._wiki_context_available = True
-        reviewer._wiki_store = MagicMock()
-        reviewer._wiki_branch = "main"
-        reviewer._wiki_built_at = datetime(2026, 10, 15, tzinfo=timezone.utc)
-        async with reviewer._wiki_review_lease() as leased:
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(
+            store=MagicMock(),
+            branch="main",
+            built_at=datetime(2026, 10, 15, tzinfo=timezone.utc),
+            available=True,
+        )
+        async with reviewer._wiki_review_lease("owner/repo") as leased:
             assert leased is False
         assert await reviewer._build_wiki_context({"pr_title": "t"}, "diff --git a/x b/x\n", enabled=False) is None
-        reviewer._wiki_context_available = False
-        async with reviewer._wiki_review_lease() as leased:
+        reviewer._wiki_planes["owner/repo"].available = False
+        async with reviewer._wiki_review_lease("owner/repo") as leased:
             assert leased is False
 
     async def test_shutdown_cancels_inflight_refresh(self) -> None:
@@ -712,7 +770,7 @@ class TestWikiBoundedWait:
         await asyncio.sleep(0)
         await reviewer._shutdown_wiki_warmup()
         assert task.cancelled()
-        assert reviewer._wiki_refresh_task is None
+        assert reviewer._wiki_refresh_tasks == {}
 
 
 class TestExtractTicketKey:
@@ -1778,7 +1836,10 @@ class TestNotifyTicketNotFound:
         r.git_toolkit.add_pr_comment = AsyncMock(return_value={"id": 55})
 
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result == {"id": 55}
         r.git_toolkit.add_pr_comment.assert_awaited_once()
@@ -1790,7 +1851,10 @@ class TestNotifyTicketNotFound:
         r = _wire_reviewer()
         r.git_toolkit = None
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result is None
 
@@ -1799,7 +1863,10 @@ class TestNotifyTicketNotFound:
         r.alert_chat_ids = []
         r.git_toolkit.add_pr_comment = AsyncMock(side_effect=RuntimeError("API error"))
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result is None
         r.logger.error.assert_called_once()
@@ -1810,7 +1877,10 @@ class TestNotifyTicketNotFound:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         r._alert_review_skipped.assert_awaited_once()
         call_kw = r._alert_review_skipped.await_args.kwargs
@@ -1835,7 +1905,10 @@ class TestAlertReviewSkipped:
         r._wrapper = MagicMock(bot=bot)
 
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test reason", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test reason",
+            payload=self._PAYLOAD,
         )
         assert bot.send_message.await_count == 2
         chat_ids_sent = [c.kwargs["chat_id"] for c in bot.send_message.await_args_list]
@@ -1851,7 +1924,10 @@ class TestAlertReviewSkipped:
         r.alert_chat_ids = ["111"]
         r._wrapper = None
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
 
     async def test_does_nothing_without_alert_chat_ids(self):
@@ -1861,7 +1937,10 @@ class TestAlertReviewSkipped:
         bot.send_message = AsyncMock()
         r._wrapper = MagicMock(bot=bot)
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
         bot.send_message.assert_not_awaited()
 
@@ -1873,7 +1952,10 @@ class TestAlertReviewSkipped:
         r._wrapper = MagicMock(bot=bot)
 
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
         assert bot.send_message.await_count == 2
         r.logger.warning.assert_called_once()
@@ -1895,8 +1977,11 @@ class TestNotifyReviewError:
 
         error = RuntimeError("LLM timeout")
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=error, payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=error,
+            payload=self._PAYLOAD,
         )
         r.git_toolkit.add_pr_comment.assert_awaited_once()
         body = r.git_toolkit.add_pr_comment.await_args.kwargs["body"]
@@ -1915,8 +2000,11 @@ class TestNotifyReviewError:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=ValueError("bad diff"), payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=ValueError("bad diff"),
+            payload=self._PAYLOAD,
         )
         r.logger.warning.assert_called_once()
         r._alert_review_skipped.assert_awaited_once()
@@ -1927,8 +2015,11 @@ class TestNotifyReviewError:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=RuntimeError("boom"), payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=RuntimeError("boom"),
+            payload=self._PAYLOAD,
         )
         r._alert_review_skipped.assert_awaited_once()
 
@@ -4449,8 +4540,8 @@ class TestWeeklyStatsPending:
     def _reviewer(delay: int = 0, max_retries: int = 3) -> _MinimalReviewer:
         reviewer = _wire_reviewer()
         reviewer.public_channel_id = "-4788340010"
-        reviewer._weekly_retry_task = None
-        reviewer._weekly_retry_attempt = 0
+        reviewer._weekly_retry_tasks = {}
+        reviewer._weekly_retry_attempts = {}
         reviewer._stats_retry_delay = delay
         reviewer._stats_retry_max = max_retries
         reviewer._wrapper = None
@@ -4507,7 +4598,7 @@ class TestWeeklyStatsPending:
         try:
             await reviewer.report_weekly_activity()
             await reviewer._shutdown_weekly_retry()  # drop the armed task
-            reviewer._weekly_retry_attempt = 1  # as if that retry had run
+            reviewer._weekly_retry_attempts["owner/repo"] = 1  # as if that retry had run
 
             result = await reviewer.report_weekly_activity()
 
@@ -4535,7 +4626,7 @@ class TestWeeklyStatsPending:
             )
         )
         reviewer.git_toolkit.get_code_frequency = AsyncMock(return_value=[_cf(W_CURR, 100, 20)])
-        reviewer._weekly_retry_attempt = 1  # budget already spent
+        reviewer._weekly_retry_attempts["owner/repo"] = 1  # budget already spent
         try:
             result = await reviewer.report_weekly_activity()
 
@@ -4583,7 +4674,7 @@ class TestWeeklyStatsPending:
             second = await reviewer.report_weekly_activity()
 
             assert second["already_armed"] is True
-            assert reviewer._weekly_retry_attempt == 1
+            assert reviewer._weekly_retry_attempts["owner/repo"] == 1
         finally:
             await reviewer._shutdown_weekly_retry()
 
@@ -4593,13 +4684,13 @@ class TestWeeklyStatsPending:
         try:
             await reviewer.report_weekly_activity()
             await reviewer._shutdown_weekly_retry()  # drop the armed task
-            reviewer._weekly_retry_attempt = 1  # as if that retry had run
+            reviewer._weekly_retry_attempts["owner/repo"] = 1  # as if that retry had run
 
             result = await reviewer.report_weekly_activity()
 
             assert result["status"] == "stats_pending"
             assert result["retry_scheduled"] is False
-            assert reviewer._weekly_retry_attempt == 0  # budget reset for next week
+            assert reviewer._weekly_retry_attempts.get("owner/repo", 0) == 0  # budget reset for next week
         finally:
             await reviewer._shutdown_weekly_retry()
 
@@ -4607,13 +4698,18 @@ class TestWeeklyStatsPending:
         """A pending deferral must not outlive the agent."""
         reviewer = self._reviewer(delay=3600)
         await reviewer.report_weekly_activity()
-        task = reviewer._weekly_retry_task
-        assert task is not None and not task.done()
+        task = reviewer._weekly_retry_tasks["owner/repo"]
+        assert not task.done()
+        # A second pending key (another watched repository) is cancelled too.
+        other = asyncio.create_task(asyncio.sleep(3600))
+        reviewer._weekly_retry_tasks["other/repo"] = other
 
         await reviewer._shutdown_weekly_retry()
 
         assert task.cancelled()
-        assert reviewer._weekly_retry_task is None
+        assert other.cancelled()
+        assert reviewer._weekly_retry_tasks == {}
+        assert reviewer._weekly_retry_attempts == {}
 
 
 class TestScheduledReportDecorators:
@@ -5910,9 +6006,7 @@ def _spec_text(feature_id: str, ac_body: str = "- [ ] A real requirement", *, he
 
 def _spec_result(path: str, text: Optional[str], **updates: Any) -> FileContentResult:
     """Build a ``FileContentResult`` for a spec read at ``dev``."""
-    base = FileContentResult(
-        exists=True, path=path, ref="dev", repository="owner/repo", content=text, encoding="utf-8"
-    )
+    base = FileContentResult(exists=True, path=path, ref="dev", repository="owner/repo", content=text, encoding="utf-8")
     return base.model_copy(update=updates) if updates else base
 
 

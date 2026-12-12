@@ -42,6 +42,7 @@ import re
 import shutil
 from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
@@ -85,6 +86,7 @@ from parrot.integrations.core.queued import (
 )
 from parrot.integrations.telegram import telegram_command
 from parrot.scheduler import ScheduleType, schedule, schedule_daily_report, schedule_weekly_report
+from parrot.tools.context_bound import local_attributes, tool_manager_targets
 from parrot.tools.manager import ToolManager
 from parrot_tools.gittoolkit import (
     ContributorStats,
@@ -156,6 +158,69 @@ _FULL_REVIEW_GIT_READ_TOOLS: tuple[str, ...] = (
     "search_repo_code",
 )
 _FULL_REVIEW_JIRA_READ_TOOLS: tuple[str, ...] = ("jira_get_issue",)
+
+#: Audited Git reads that take a repository-relative ``path`` the model chooses.
+#: Both review routes validate it before the toolkit is invoked.
+_REVIEW_FILE_PATH_TOOLS: frozenset[str] = frozenset({"get_file_content_at_ref", "compare_pr_versions"})
+
+
+def _validate_review_file_path(path: Any) -> str:
+    """Return a safe repository-relative path unchanged, or raise ``ValueError``.
+
+    The path is never normalized or decoded: anything that could change meaning
+    once a toolkit builds a URL from it (traversal, absolute or empty
+    components, backslashes, percent-encoding, query/fragment delimiters,
+    ASCII control characters) is rejected outright.
+
+    Args:
+        path: The value the model supplied for a file ``path`` argument.
+
+    Returns:
+        ``path`` itself when it is acceptable.
+
+    Raises:
+        ValueError: The path is not a string or contains a forbidden construct.
+    """
+    if not isinstance(path, str) or not path:
+        raise ValueError("path must be a non-empty string")
+    if path.startswith("/"):
+        raise ValueError("path must be repository-relative, not absolute")
+    if any(char in path for char in ("\\", "%", "?", "#")):
+        raise ValueError("path must not contain backslash, percent, '?' or '#'")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        raise ValueError("path must not contain control characters")
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        raise ValueError("path must not contain empty, '.' or '..' components")
+    return path
+
+
+def _pin_arguments(method: Any, pins: Dict[str, Any], *, confine_path: bool = False) -> Any:
+    """Force audited arguments and optionally validate the effective file path before dispatch.
+
+    Positional and keyword inputs are bound against the method signature first,
+    so a model cannot override a pin positionally or smuggle a second value.
+
+    Args:
+        method: The async read callable to wrap.
+        pins: Argument values forced on every call (only names the method accepts).
+        confine_path: Validate the effective ``path`` argument with
+            :func:`_validate_review_file_path` before the method runs.
+
+    Returns:
+        An async wrapper with the same signature metadata as ``method``.
+    """
+    signature = inspect.signature(method)
+    forced = {name: value for name, value in pins.items() if name in signature.parameters}
+
+    @functools.wraps(method)
+    async def pinned(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind_partial(*args, **kwargs)
+        bound.arguments.update(forced)
+        if confine_path and "path" in bound.arguments:
+            _validate_review_file_path(bound.arguments["path"])
+        return await method(*bound.args, **bound.kwargs)
+
+    return pinned
 
 
 class _FullReviewToolManager(ToolManager):
@@ -720,6 +785,14 @@ per review.
   not show. Note: this only indexes the default branch and is
   rate-limited.
 
+Every tool is pinned to the pull request's repository: any
+``repository`` argument you send is ignored, so omit it. File ``path``
+arguments must be repository-relative and plain: a path that is empty,
+absolute, contains empty, ``.`` or ``..`` components, a backslash, a
+percent sign, ``?``, ``#`` or a control character is refused before any
+request is made. Do not retry a refused path with an encoded or altered
+form; continue from the diff instead.
+
 If you are confident in your verdict from the diff alone, do not call
 any tools — return the PRReviewResult directly.
 """
@@ -744,6 +817,17 @@ _WEEKLY_LLM_SYSTEM_PROMPT = (
 # ──────────────────────────────────────────────────────────────
 # GitHubReviewer
 # ──────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _WikiPlane:
+    """Wiki state of one watched repository."""
+
+    store: Any = None
+    branch: Optional[str] = None
+    built_at: Optional[datetime] = None
+    available: bool = False
+    store_dir: Any = None
 
 
 class GitHubReviewer(Agent):
@@ -845,11 +929,18 @@ class GitHubReviewer(Agent):
     # the multi-tenant guard in handle_hook_event keeps deliveries on-topic.
     WEBHOOK_APP_KEY: str = "github_review_hook"
     WEBHOOK_LISTENERS_KEY: str = "github_review_hook_listeners"
+    #: Per-process claim registry: lower-cased watched slug -> owning instance.
+    #: Ownership is compared by object identity (``owner is self``), never by
+    #: ``agent_id`` — two distinct instances may share one.
+    WEBHOOK_REPOSITORIES_KEY: str = "github_review_hook_repositories"
     #: In-flight review tasks spawned by the dispatcher. Kept on the app so the
     #: cleanup handler — and tests — can await them instead of leaving a review
     #: half-done when the process goes away.
     WEBHOOK_TASKS_KEY: str = "github_review_hook_tasks"
     _WEBHOOK_STARTED_KEY: str = "github_review_hook_started"
+
+    #: Shape every watched repository slug must match: ``owner/name``.
+    _REPO_SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
     @classmethod
     def setup_webhook_route(
@@ -1008,6 +1099,7 @@ class GitHubReviewer(Agent):
         self,
         repository: str,
         *,
+        repositories: Optional[Sequence[str]] = None,
         jira_project: str = "NAV",
         sdd_feature_prefix: str = "FEAT",
         enable_sdd_spec_fallback: bool = True,
@@ -1042,6 +1134,43 @@ class GitHubReviewer(Agent):
 
         self.repository = repository
         self._repository_lc = repository.lower()
+        # Watched set: the primary first, then the further ``repositories``
+        # slugs. Duplicates are dropped case-insensitively while the
+        # configured spelling is kept, so legacy single-repository
+        # deployments retain their defaults. This runs before any cache
+        # warm-up, listener registration or subscription work (those happen
+        # in post_configure), so an invalid set fails fast.
+        watched: List[str] = []
+        seen_slugs: set[str] = set()
+        candidates: List[Any] = [repository]
+        if repositories is not None:
+            if isinstance(repositories, (str, bytes)):
+                raise ValueError("repositories must be a sequence of 'owner/name' slugs, not a single string")
+            candidates.extend(repositories)
+        for entry in candidates:
+            if not isinstance(entry, str) or not self._REPO_SLUG_RE.match(entry):
+                raise ValueError(f"Invalid repository slug {entry!r}: expected 'owner/name'.")
+            key = entry.lower()
+            if key in seen_slugs:
+                continue
+            seen_slugs.add(key)
+            watched.append(entry)
+        # The on-disk cache layout (RepoWikiCache.paths_for) keys each watched
+        # repository by ``slug.lower().replace("/", "-")``, which is not
+        # injective: distinct slugs can share a cache key. Reject those before
+        # any cache, listener or subscription work, regardless of whether wiki
+        # enrichment is enabled.
+        seen_cache_keys: Dict[str, str] = {}
+        for slug in watched:
+            cache_key = slug.lower().replace("/", "-")
+            existing = seen_cache_keys.get(cache_key)
+            if existing is not None and existing != slug:
+                raise ValueError(
+                    f"Watched repositories {existing!r} and {slug!r} map to the same cache key {cache_key!r}."
+                )
+            seen_cache_keys[cache_key] = slug
+        self.repositories: Tuple[str, ...] = tuple(watched)
+        self._watched_list_configured: bool = len(self.repositories) > 1
         self.jira_project = jira_project
         self.sdd_feature_prefix = sdd_feature_prefix
         self.enable_sdd_spec_fallback = enable_sdd_spec_fallback
@@ -1112,19 +1241,20 @@ class GitHubReviewer(Agent):
         self.jira_toolkit: Optional[JiraToolkit] = None
         self._wiki_cache: Optional[RepoWikiCache] = None
         self._wiki_warmup_task: Optional[asyncio.Task[None]] = None
-        self._wiki_refresh_task: Optional[asyncio.Task[Optional[Path]]] = None
+        # Per-repository wiki state, keyed by lower-cased slug: concurrently
+        # reviewed repositories never share store metadata (FEAT-1014 M3).
+        self._wiki_planes: Dict[str, _WikiPlane] = {}
+        self._wiki_refresh_tasks: Dict[str, asyncio.Task[Optional[Path]]] = {}
         # Deferred weekly retry (cold GitHub /stats/* cache). Both knobs are
         # plain attributes rather than constructor kwargs so a test can set
         # them without widening the already-wide signature.
-        self._weekly_retry_task: Optional[asyncio.Task[None]] = None
-        self._weekly_retry_attempt = 0
+        # Retry state is per watched repository (lower-cased slug) so one cold
+        # stats cache never re-sends or starves another repository's report.
+        self._weekly_retry_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._weekly_retry_attempts: Dict[str, int] = {}
         self._stats_retry_delay = conf.GITHUB_REVIEW_STATS_RETRY_DELAY
         self._stats_retry_max = conf.GITHUB_REVIEW_STATS_RETRY_MAX
         self._wiki_toolkits_attached = False
-        self._wiki_store: Any = None
-        self._wiki_branch: Optional[str] = None
-        self._wiki_built_at: Optional[datetime] = None
-        self._wiki_context_available = False
         self._wrapper = None  # Set by TelegramAgentWrapper after init
         # In-memory dedup: (repo_lc, pr_number) -> last reviewed head_sha.
         # Cheap and process-local; restart resets it (acceptable tradeoff —
@@ -1397,21 +1527,36 @@ class GitHubReviewer(Agent):
             await self._shutdown_wiki_warmup()
             await self._shutdown_weekly_retry()
         finally:
+            self._release_webhook_claims()
             await super().shutdown(**kwargs)
 
-    async def _shutdown_weekly_retry(self) -> None:
-        """Cancel and await a pending deferred weekly retry."""
-        task = self._weekly_retry_task
-        self._weekly_retry_task = None
-        self._weekly_retry_attempt = 0
-        if task is None:
+    def _release_webhook_claims(self) -> None:
+        """Drop the repository claims this very instance holds (identity match)."""
+        app = getattr(self, "app", None)
+        if app is None:
             return
-        if not task.done():
-            task.cancel()
         try:
-            await task
-        except asyncio.CancelledError:
-            pass
+            claims = app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}
+            for key in [k for k, owner in claims.items() if owner is self]:
+                del claims[key]
+        except (AttributeError, TypeError):
+            return
+
+    async def _shutdown_weekly_retry(self) -> None:
+        """Cancel and await every pending deferred weekly retry."""
+        tasks = list(self._weekly_retry_tasks.values())
+        self._weekly_retry_tasks = {}
+        self._weekly_retry_attempts = {}
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - containment on shutdown
+                self.logger.debug("GitHubReviewer: weekly retry ended with an error", exc_info=True)
 
     def _build_wiki_cache(self) -> Optional[RepoWikiCache]:
         """Build the optional repository wiki cache from reviewer settings."""
@@ -1439,16 +1584,26 @@ class GitHubReviewer(Agent):
             return None
 
     async def _schedule_wiki_warmup(self) -> None:
-        """Create a named warm-up task and log unhandled failures."""
+        """Own one primary-first warm-up task and register it for every watched repository.
+
+        The warm-up refreshes repositories sequentially (primary first), so the first
+        delivery for the Nth watched repository may wait for the earlier ones; a
+        repository claimed by another attached instance is skipped.
+        """
         if self._wiki_cache is None or self._wiki_warmup_task is not None:
             return
 
         async def warmup() -> None:
-            await self._refresh_wiki_context(self.repository)
+            for slug in self.repositories:
+                if self._claimed_by_other(slug):
+                    continue
+                await self._refresh_wiki_context(slug)
 
         task = asyncio.create_task(warmup(), name=f"github-reviewer-wiki-warmup:{self._repository_lc}")
         self._wiki_warmup_task = task
-        self._wiki_refresh_task = task  # first delivery reuses the warm-up
+        # The first delivery for any watched repository reuses the warm-up.
+        for slug in self.repositories:
+            self._wiki_refresh_tasks[slug.lower()] = task
 
         def log_failure(completed: asyncio.Task[None]) -> None:
             if completed.cancelled():
@@ -1460,14 +1615,25 @@ class GitHubReviewer(Agent):
 
         task.add_done_callback(log_failure)
 
+    def _claimed_by_other(self, repository: str) -> bool:
+        """Return whether another attached instance holds this repository's webhook claim."""
+        app = getattr(self, "app", None)
+        try:
+            owner = (app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}).get(repository.lower())
+        except (AttributeError, TypeError):
+            return False
+        return owner is not None and owner is not self
+
     async def _shutdown_wiki_warmup(self) -> None:
-        """Cancel and await the wiki warm-up task when it is still active."""
+        """Cancel and await every distinct warm-up or refresh task."""
         tasks: list[asyncio.Task[Any]] = []
-        for task in (self._wiki_warmup_task, self._wiki_refresh_task):
+        if self._wiki_warmup_task is not None:
+            tasks.append(self._wiki_warmup_task)
+        for task in self._wiki_refresh_tasks.values():
             if task is not None and task not in tasks:
                 tasks.append(task)
         self._wiki_warmup_task = None
-        self._wiki_refresh_task = None
+        self._wiki_refresh_tasks = {}
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -1479,38 +1645,62 @@ class GitHubReviewer(Agent):
                 pass
 
     async def _refresh_wiki_context(self, repository: str) -> Optional[Path]:
-        """Refresh this reviewer's wiki plane, never one selected by a payload."""
-        if self._wiki_cache is None or not isinstance(repository, str) or repository.lower() != self._repository_lc:
+        """Refresh a watched plane using its configured slug; contain enrichment failures."""
+        if self._wiki_cache is None:
             return None
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return None
+        key = slug.lower()
+        plane = self._wiki_planes.setdefault(key, _WikiPlane())
         try:
-            paths = await self._wiki_cache.ensure_fresh(self.repository)
+            paths = await self._wiki_cache.ensure_fresh(slug)
         except Exception as exc:  # noqa: BLE001 - diff-only review remains available
-            self._wiki_context_available = False
-            self.logger.warning("GitHubReviewer: wiki refresh unavailable for %s: %s", self.repository, exc)
+            plane.available = False
+            self.logger.warning("GitHubReviewer: wiki refresh unavailable for %s: %s", slug, exc)
             return None
         if paths is None:
-            self._wiki_context_available = False
+            plane.available = False
             return None
-        self._attach_wiki_toolkits(paths.clone_dir)
-        self._wiki_branch = await self._wiki_cache._git_output(
+        if key == self._repository_lc:
+            # Model-callable wiki tools exist for the primary repository only.
+            self._attach_wiki_toolkits(paths.clone_dir)
+        else:
+            # Other watched planes get their own store: their prompt context
+            # must come from their own clone.
+            # A store is reused while its plane directory is unchanged, so a
+            # refresh never orphans a store a review may still be reading.
+            try:
+                if plane.store is None or plane.store_dir != paths.plane_dir:
+                    plane.store = create_wiki_store(paths.plane_dir, wiki_name=paths.slug, backend="sqlite")
+                    plane.store_dir = paths.plane_dir
+            except Exception as exc:  # noqa: BLE001 - wiki enrichment must fail closed
+                plane.available = False
+                self.logger.warning("GitHubReviewer: wiki store unavailable for %s: %s", slug, exc)
+                return None
+        plane.branch = await self._wiki_cache._git_output(
             ["git", "-C", str(paths.clone_dir), "branch", "--show-current"]
         )
-        self._wiki_built_at = self._wiki_cache.build_runner.last_good(paths.plane_dir)
-        self._wiki_context_available = self._wiki_toolkits_attached
+        plane.built_at = self._wiki_cache.build_runner.last_good(paths.plane_dir)
+        plane.available = self._wiki_toolkits_attached if key == self._repository_lc else plane.store is not None
         return paths.clone_dir
 
     def _start_wiki_refresh(self, repository: str) -> Optional[asyncio.Task[Optional[Path]]]:
-        """Start (or reuse) the single in-flight wiki refresh for this reviewer's repository."""
-        if self._wiki_cache is None or not isinstance(repository, str) or repository.lower() != self._repository_lc:
+        """Start or reuse this watched repository's in-flight refresh."""
+        if self._wiki_cache is None:
             return None
-        current = self._wiki_refresh_task
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return None
+        key = slug.lower()
+        current = self._wiki_refresh_tasks.get(key)
         if current is not None and not current.done():
             return current
         task = asyncio.create_task(
-            self._refresh_wiki_context(self.repository),
-            name=f"github-reviewer-wiki-refresh:{self._repository_lc}",
+            self._refresh_wiki_context(slug),
+            name=f"github-reviewer-wiki-refresh:{key}",
         )
-        self._wiki_refresh_task = task
+        self._wiki_refresh_tasks[key] = task
 
         def log_failure(completed: asyncio.Task[Optional[Path]]) -> None:
             if completed.cancelled():
@@ -1537,14 +1727,16 @@ class GitHubReviewer(Agent):
         return True
 
     @asynccontextmanager
-    async def _wiki_review_lease(self) -> AsyncIterator[bool]:
-        """Hold a shared read lease on the plane for the duration of one review."""
-        if self._wiki_cache is None or not self._wiki_context_available:
+    async def _wiki_review_lease(self, repository: str) -> AsyncIterator[bool]:
+        """Hold that watched repository's read lease for one review."""
+        slug = self._canonical_repository(repository)
+        plane = self._wiki_planes.get(slug.lower()) if slug is not None else None
+        if self._wiki_cache is None or plane is None or not plane.available:
             yield False
             return
         async with AsyncExitStack() as stack:
             try:
-                paths = await stack.enter_async_context(self._wiki_cache.read_lease(self.repository, timeout=0.0))
+                paths = await stack.enter_async_context(self._wiki_cache.read_lease(slug, timeout=0.0))
             except Exception as exc:  # noqa: BLE001 - wiki enrichment must fail closed
                 self.logger.warning("GitHubReviewer: wiki read lease unavailable: %s", exc)
                 paths = None
@@ -1576,7 +1768,7 @@ class GitHubReviewer(Agent):
             wiki.exclude_tools = _read_only_excludes(LLMWikiToolkit, _WIKI_READ_TOOLS)
             self._attach_toolkit(structural, "Wiki structural")
             self._attach_toolkit(wiki, "Wiki")
-            self._wiki_store = store
+            self._wiki_planes.setdefault(self._repository_lc, _WikiPlane()).store = store
             self._wiki_toolkits_attached = True
             # Only now that the tools exist does the prompt describe them.
             self._document_wiki_tools(paths.slug)
@@ -1612,7 +1804,20 @@ class GitHubReviewer(Agent):
         self.system_prompt_template = template + _WIKI_TOOLS_PROMPT.format(wiki_name=wiki_name)
 
     async def _attach_webhook_listener(self) -> None:
-        """Hook ``self.handle_hook_event`` into the shared dispatcher."""
+        """Hook ``self.handle_hook_event`` into the shared dispatcher.
+
+        Also claims the watched repositories for this instance. For each
+        watched repository the first instance to attach holds the claim; a
+        repository already claimed by another instance is dropped from this
+        instance's webhook handling and logged at ERROR with both agent ids,
+        while startup continues. Equal agent ids do not mean equal instances:
+        ownership is stored as the owning object and compared with
+        ``owner is self``. All claim checks and writes complete before the
+        first ``await``, so two instances attaching concurrently in one event
+        loop cannot both acquire the same delivery. Re-attaching the
+        identical instance is idempotent. Without an app, every watched
+        repository is handled.
+        """
         if self.app is None:
             return
         hook = self.app.get(self.WEBHOOK_APP_KEY)
@@ -1625,6 +1830,24 @@ class GitHubReviewer(Agent):
                 self.repository,
             )
             return
+
+        # Claim the watched repositories BEFORE the first await: two attached
+        # instances must not both acquire the same delivery. The registry
+        # stores the owning object; ``is`` comparison keeps two instances
+        # that share an agent id from sharing ownership.
+        claims = self.app.setdefault(self.WEBHOOK_REPOSITORIES_KEY, {})
+        for slug in self.repositories:
+            owner = claims.get(slug.lower())
+            if owner is None:
+                claims[slug.lower()] = self
+            elif owner is not self:
+                self.logger.error(
+                    "GitHubReviewer: watched repository %s is already claimed by agent %s; "
+                    "this instance (%s) will not review or subscribe it.",
+                    slug,
+                    getattr(owner, "agent_id", None),
+                    getattr(self, "agent_id", None),
+                )
 
         listeners = self.app.setdefault(self.WEBHOOK_LISTENERS_KEY, [])
         if self.handle_hook_event not in listeners:
@@ -1641,6 +1864,23 @@ class GitHubReviewer(Agent):
                     exc,
                 )
             self.app[self._WEBHOOK_STARTED_KEY] = True
+
+    def _handles_webhook_for(self, repository: Any) -> bool:
+        """Return whether this instance handles webhook work for ``repository``.
+
+        Requires watched membership and, with an app attached, object-identity
+        ownership of the claim. Without an app, watched membership alone
+        suffices. With an app, an absent claim is not permission — only
+        :meth:`_attach_webhook_listener` may acquire one.
+        """
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return False
+        app = getattr(self, "app", None)
+        if app is None:
+            return True
+        claims = app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}
+        return claims.get(slug.lower()) is self
 
     def _attach_toolkit(self, toolkit: Any, name: str) -> None:
         """Register ``toolkit`` and extend ``self.tools`` with exports not already present."""
@@ -1816,20 +2056,33 @@ class GitHubReviewer(Agent):
         return "; ".join(parts)
 
     async def _ensure_webhook_subscription(self) -> None:
-        """Hybrid auto-subscription. No-op when ``webhook_public_url`` is unset."""
+        """Subscribe the webhook for every watched repository this instance owns.
+
+        No-op when ``webhook_public_url`` is unset or the toolkit is missing.
+        Only owned watched repositories are subscribed — a repository claimed
+        by another attached instance is skipped. A failure for one repository
+        is logged and never stops the others or blocks startup.
+        """
         if not self.webhook_public_url or self.git_toolkit is None:
             return
+        for slug in self.repositories:
+            if not self._handles_webhook_for(slug):
+                continue
+            await self._subscribe_webhook(slug)
+
+    async def _subscribe_webhook(self, repository: str) -> None:
+        """Subscribe one repository, containing any failure to that repository."""
         try:
             result = await self.git_toolkit.ensure_webhook(
                 webhook_url=self.webhook_public_url,
-                repository=self.repository,
+                repository=repository,
                 secret=self.webhook_secret,
                 events=["pull_request"],
             )
         except Exception as exc:  # noqa: BLE001 — never block startup
             self.logger.warning(
                 "GitHubReviewer: ensure_webhook raised for %s: %s",
-                self.repository,
+                repository,
                 exc,
             )
             return
@@ -1838,18 +2091,18 @@ class GitHubReviewer(Agent):
         if status == "created":
             self.logger.info(
                 "GitHubReviewer: webhook registered on %s -> %s",
-                self.repository,
+                repository,
                 self.webhook_public_url,
             )
         elif status == "already_exists":
             self.logger.info(
                 "GitHubReviewer: webhook already present on %s",
-                self.repository,
+                repository,
             )
         elif status == "no_permission":
             self.logger.warning(
                 "GitHubReviewer: cannot manage webhooks on %s (%s); " "configure the webhook manually pointing to %s.",
-                self.repository,
+                repository,
                 self._describe_webhook_denial(result),
                 self.webhook_public_url,
             )
@@ -1857,7 +2110,7 @@ class GitHubReviewer(Agent):
             self.logger.warning(
                 "GitHubReviewer: ensure_webhook returned status=%s for %s: %s",
                 status,
-                self.repository,
+                repository,
                 result.get("message"),
             )
 
@@ -1876,9 +2129,11 @@ class GitHubReviewer(Agent):
 
         payload = event.payload or {}
         # Multi-tenant guard. GitHub's full_name is canonical, but operator
-        # config may differ in case; compare lower-cased.
+        # config may differ in case; admission requires watched membership and
+        # (with an app) object-identity ownership of the claim. A delivery
+        # without a repository keeps passing the guard, as today.
         repo = payload.get("repository")
-        if repo and repo.lower() != self._repository_lc:
+        if repo and not self._handles_webhook_for(repo):
             return None
 
         return await self.review_pull_request(payload)
@@ -2090,7 +2345,10 @@ class GitHubReviewer(Agent):
                 "pr_number": pr_number,
             }
             comment = await self._notify_ticket_not_found(
-                repo=repo, pr_number=pr_number, ticket_key=ticket_key, payload=payload,
+                repo=repo,
+                pr_number=pr_number,
+                ticket_key=ticket_key,
+                payload=payload,
             )
             if comment is not None:
                 outcome["comment"] = comment
@@ -2100,7 +2358,7 @@ class GitHubReviewer(Agent):
             diff_text, diff_truncated, diff_available = await self._fetch_diff(repo, pr_number)
             await self._await_wiki_refresh(wiki_refresh)
 
-            async with self._wiki_review_lease() as wiki_leased:
+            async with self._wiki_review_lease(repo) as wiki_leased:
                 result = await self._ask_llm_for_review(
                     payload=payload,
                     ticket_key=ticket_key,
@@ -2121,8 +2379,11 @@ class GitHubReviewer(Agent):
                 exc_info=True,
             )
             await self._notify_review_error(
-                repo=repo, pr_number=pr_number, ticket_key=ticket_key,
-                error=exc, payload=payload,
+                repo=repo,
+                pr_number=pr_number,
+                ticket_key=ticket_key,
+                error=exc,
+                payload=payload,
             )
             return {
                 "status": "error",
@@ -2653,25 +2914,30 @@ class GitHubReviewer(Agent):
     async def _build_wiki_context(
         self, payload: Dict[str, Any], diff_text: str, *, enabled: bool = True
     ) -> Optional[str]:
-        """Return token-bounded local-wiki context for a pull request.
+        """Build token-bounded context from the payload repository's available plane.
 
-        The reviewer only searches the store attached after a successful
-        refresh of its own repository. Failures are deliberately contained so
-        the existing diff-only review path remains available.
+        The reviewer only searches the store of the plane refreshed for the
+        payload's own repository (the primary when the payload names none).
+        Failures are deliberately contained so the existing diff-only review
+        path remains available.
         """
+        repository = payload.get("repository") or self.repository
+        slug = self._canonical_repository(repository)
+        plane = self._wiki_planes.get(slug.lower()) if slug is not None else None
         if (
             not enabled
-            or not self._wiki_context_available
-            or self._wiki_store is None
-            or not self._wiki_branch
-            or self._wiki_built_at is None
+            or plane is None
+            or not plane.available
+            or plane.store is None
+            or not plane.branch
+            or plane.built_at is None
         ):
             return None
 
         budget_tokens = conf.GITHUB_REVIEW_WIKI_CONTEXT_TOKENS
         header = _WIKI_CONTEXT_HEADER.format(
-            branch=self._wiki_branch,
-            built_at=self._wiki_built_at.isoformat(),
+            branch=plane.branch,
+            built_at=plane.built_at.isoformat(),
         )
         if budget_tokens <= 0 or estimate_tokens(header) > budget_tokens:
             return None
@@ -2688,7 +2954,7 @@ class GitHubReviewer(Agent):
         query = "PR title: " + title_text + "\nChanged paths:\n" + "\n".join(changed_paths)
 
         try:
-            search = WikiCombinedSearch(None, None, store=self._wiki_store)
+            search = WikiCombinedSearch(None, None, store=plane.store)
             results = await search.search(query, mode="combined", top_k=10)
             if not results:
                 return None
@@ -2720,6 +2986,80 @@ class GitHubReviewer(Agent):
         except Exception as exc:  # noqa: BLE001 - context enrichment is optional
             self.logger.warning("GitHubReviewer: wiki context unavailable: %s", exc, exc_info=True)
             return None
+
+    def _is_primary_repository(self, repository: Any) -> bool:
+        """Return whether ``repository`` is this reviewer's primary (first watched) repository."""
+        return isinstance(repository, str) and repository.lower() == self._repository_lc
+
+    def _review_tool_manager(self, repository: str) -> ToolManager:
+        """Return a per-review copy of the tool manager confined to ``repository``.
+
+        The copy shares no registration with the shared manager: every ``GitToolkit``
+        tool is removed from it and only the audited reads of
+        ``_FULL_REVIEW_GIT_READ_TOOLS`` are registered again, as fresh definitions whose
+        ``repository`` argument is forced (and whose file paths are validated).  For a
+        non-primary repository the wiki and code-structure tools are dropped too, since
+        their plane belongs to the primary repository only.
+
+        Args:
+            repository: The ``owner/name`` slug of the pull request under review.
+
+        Returns:
+            The cloned, filtered manager; the shared ``self.tool_manager`` is untouched.
+        """
+        manager = self.tool_manager.clone()
+        primary = self._is_primary_repository(repository)
+        audited = set(_FULL_REVIEW_GIT_READ_TOOLS)
+        pins = {"repository": repository}
+        replacements: List[Tuple[str, Any, str, Any]] = []
+        for tool in list(manager.get_tools()):
+            bound = getattr(tool, "bound_method", None)
+            owner = getattr(bound, "__self__", None)
+            name = getattr(tool, "name", "")
+            if isinstance(owner, GitToolkit):
+                method_name = getattr(tool, "_method_name", None) or getattr(bound, "__name__", name)
+                manager.remove_tool(name)
+                if method_name in audited:
+                    replacements.append((name, tool, method_name, owner))
+            elif not primary and isinstance(owner, (LLMWikiToolkit, CodeStructuralToolkit)):
+                manager.remove_tool(name)
+        for name, tool, method_name, owner in replacements:
+            callable_read = getattr(owner, method_name, None)
+            schema = tool.get_schema()
+            parameters = schema.get("parameters")
+            if not inspect.iscoroutinefunction(callable_read) or not isinstance(parameters, dict):
+                self.logger.warning("GitHubReviewer: audited read %s is unavailable for review tools", method_name)
+                continue
+            # The repository is pinned at call time; hide it from the model.
+            parameters = dict(parameters)
+            if isinstance(parameters.get("properties"), dict):
+                parameters["properties"] = {
+                    key: value for key, value in parameters["properties"].items() if key != "repository"
+                }
+            if isinstance(parameters.get("required"), list):
+                parameters["required"] = [key for key in parameters["required"] if key != "repository"]
+            manager.register_tool(
+                {
+                    "name": name,
+                    "description": schema.get("description") or callable_read.__doc__ or f"Read via {method_name}",
+                    "parameters": parameters,
+                    "_tool_instance": _pin_arguments(
+                        callable_read,
+                        pins,
+                        confine_path=method_name in _REVIEW_FILE_PATH_TOOLS,
+                    ),
+                }
+            )
+        return manager
+
+    def _review_tool_notice(self, repository: Any) -> str:
+        """Return the prompt note that tells the model which tools a review of ``repository`` has."""
+        if self._is_primary_repository(repository):
+            return ""
+        return (
+            "Note: the codebase wiki and code-structure tools are not available for this repository; "
+            "rely on the diff and the repository read tools only.\n\n"
+        )
 
     async def _ask_llm_for_review(
         self,
@@ -2763,6 +3103,7 @@ class GitHubReviewer(Agent):
             f"{header}\n"
             f"{diff_block}\n\n"
             f"{wiki_block}"
+            f"{self._review_tool_notice(payload.get('repository') or self.repository)}"
             "Compare them and return a PRReviewResult JSON object."
         )
 
@@ -2773,11 +3114,16 @@ class GitHubReviewer(Agent):
         # the post-call tool-count check below will emit a WARNING when
         # self.max_review_tool_calls is reached.
         try:
-            response = await self.ask(
-                question=question,
-                structured_output=PRReviewResult,
-                max_iterations=self.max_review_tool_calls + 1,
-            )
+            repo = payload.get("repository") or self.repository
+            review_manager = self._review_tool_manager(repo)
+            with local_attributes(*tool_manager_targets(self)):
+                self.tool_manager = review_manager
+                self.sync_tools()
+                response = await self.ask(
+                    question=question,
+                    structured_output=PRReviewResult,
+                    max_iterations=self.max_review_tool_calls + 1,
+                )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: LLM review failed for PR %s: %s",
@@ -3522,7 +3868,7 @@ class GitHubReviewer(Agent):
         checks = await self._fetch_checks(repo, int(pr_number), str(payload.get("head_sha") or ""))
         await self._await_wiki_refresh(wiki_refresh)
 
-        async with self._wiki_review_lease() as wiki_leased:
+        async with self._wiki_review_lease(repo) as wiki_leased:
             result = await self._ask_llm_for_review(
                 payload=payload,
                 ticket_key=ticket_key,
@@ -3799,13 +4145,41 @@ class GitHubReviewer(Agent):
     #: subclasses can narrow it, e.g. ``allowed_repositories = ("org/repo",)``.
     allowed_repositories: Optional[Sequence[str]] = None
 
+    def _watches(self, repository: Any) -> bool:
+        """Return whether a string names a watched repository, case-insensitively."""
+        return self._canonical_repository(repository) is not None
+
+    def _canonical_repository(self, repository: Any) -> Optional[str]:
+        """Return configured spelling for a watched slug, or None."""
+        if not isinstance(repository, str):
+            return None
+        key = repository.lower()
+        for slug in self.repositories:
+            if slug.lower() == key:
+                return slug
+        return None
+
+    def _command_allowlist(self) -> Optional[Sequence[str]]:
+        """Use explicit class allowlist, then configured watched set, then unrestricted mode.
+
+        A watched list means two or more distinct repositories: a single-entry
+        ``repositories`` (or only ``repository``) is "no list" and stays unrestricted,
+        exactly as before.
+        """
+        explicit = getattr(self, "allowed_repositories", None)
+        if explicit is not None:
+            return explicit
+        if self._watched_list_configured:
+            return self.repositories
+        return None
+
     async def _prepare_review_pr(self, raw: str) -> PreparedCommand:
         """Validate the existing strict PR grammar locally and reserve its dedup key."""
         repo, pr_number, error = self._parse_pr_target(raw)
         if error or pr_number is None:
             raise CommandUsageError(self._review_pr_usage(error or "no pull request given"))
         repo = repo or self.repository
-        _ensure_repository_allowed(repo, self.repository, getattr(self, "allowed_repositories", None))
+        _ensure_repository_allowed(repo, self.repository, self._command_allowlist())
         return PreparedCommand(
             kwargs={"target": raw.strip()},
             label=f"review of {repo}#{pr_number}",
@@ -3836,7 +4210,7 @@ class GitHubReviewer(Agent):
                 raise CommandUsageError("Usage: `/pr_review <PR> [JIRA-KEY] [--auto-draft] [--dry-run]`")
 
         repo = repo or self.repository
-        _ensure_repository_allowed(repo, self.repository, getattr(self, "allowed_repositories", None))
+        _ensure_repository_allowed(repo, self.repository, self._command_allowlist())
         return PreparedCommand(
             kwargs={
                 "target": tokens[0],
@@ -4111,7 +4485,7 @@ class GitHubReviewer(Agent):
 
         await report_command_progress("waiting for repository wiki")
         await self._await_wiki_refresh(wiki_refresh)
-        async with self._wiki_review_lease() as wiki_leased:
+        async with self._wiki_review_lease(repo) as wiki_leased:
             context.wiki_context = await self._build_wiki_context(
                 context.payload, context.diff_text, enabled=wiki_leased
             )
@@ -4376,18 +4750,6 @@ class GitHubReviewer(Agent):
         review_agent: Optional[Agent] = None
         manager = _FullReviewToolManager(logger=self.logger)
 
-        def pin_arguments(method: Any, pins: Dict[str, Any]) -> Any:
-            """Wrap a read callable so the model cannot retarget the repository or ticket."""
-            accepted = set(inspect.signature(method).parameters)
-            forced = {name: value for name, value in pins.items() if name in accepted}
-
-            @functools.wraps(method)
-            async def pinned(*args: Any, **kwargs: Any) -> Any:
-                kwargs.update(forced)
-                return await method(*args, **kwargs)
-
-            return pinned
-
         def register_audited_tools(
             toolkit: Any,
             method_names: Sequence[str],
@@ -4420,7 +4782,15 @@ class GitHubReviewer(Agent):
                         "name": tool_name,
                         "description": schema.get("description") or callable_read.__doc__ or f"Read via {method_name}",
                         "parameters": parameters,
-                        "_tool_instance": pin_arguments(callable_read, pins) if pins else callable_read,
+                        "_tool_instance": (
+                            _pin_arguments(
+                                callable_read,
+                                pins,
+                                confine_path=method_name in _REVIEW_FILE_PATH_TOOLS,
+                            )
+                            if pins
+                            else callable_read
+                        ),
                     }
                 )
                 if tool_name not in manager.list_tools():
@@ -4429,7 +4799,8 @@ class GitHubReviewer(Agent):
         def register_attached_wiki_reads() -> None:
             """Copy only audited wiki reads already attached to the parent."""
             parent_manager = getattr(self, "tool_manager", None)
-            if parent_manager is None:
+            if parent_manager is None or not self._is_primary_repository(context.repository):
+                # Wiki/structural tools exist for the primary repository only.
                 return
             owners: Dict[int, Tuple[Any, Sequence[str]]] = {}
             for tool in parent_manager.get_tools():
@@ -4699,6 +5070,7 @@ class GitHubReviewer(Agent):
         heading: str,
         subtitle: str,
         detail: Callable[[Dict[str, Any]], str],
+        repository: Optional[str] = None,
     ) -> List[Tuple[str, int]]:
         """Render a list of PRs as ONE Telegram HTML digest message.
 
@@ -4714,6 +5086,8 @@ class GitHubReviewer(Agent):
             subtitle: Second line, typically the count and the window.
             detail: Callback returning the trailing half of a PR's second
                 line (the part after ``by {user} — ``).
+            repository: Repository named in the header; defaults to the
+                primary :attr:`repository`.
 
         Returns:
             A list of ``(text, pr_count)`` pairs — a single pair in the normal
@@ -4723,7 +5097,8 @@ class GitHubReviewer(Agent):
             that message announces, so a caller can attribute a failed send to
             the PRs it would have covered.
         """
-        header = f"<b>{heading}</b> on <code>{html.escape(self.repository)}</code>\n{subtitle}\n"
+        repo = repository or self.repository
+        header = f"<b>{heading}</b> on <code>{html.escape(repo)}</code>\n{subtitle}\n"
 
         entries: List[str] = []
         for idx, pr in enumerate(prs, start=1):
@@ -4739,7 +5114,9 @@ class GitHubReviewer(Agent):
 
         return self._chunk_digest_messages(entries, header=header)
 
-    def _format_stale_prs_digest(self, stale: List[Dict[str, Any]]) -> List[Tuple[str, int]]:
+    def _format_stale_prs_digest(
+        self, stale: List[Dict[str, Any]], *, repository: Optional[str] = None
+    ) -> List[Tuple[str, int]]:
         """Build the daily stale-PR digest (see :meth:`_format_pr_digest`)."""
         plural = "" if len(stale) == 1 else "s"
         return self._format_pr_digest(
@@ -4747,9 +5124,12 @@ class GitHubReviewer(Agent):
             heading=f"Stale PR{plural}",
             subtitle=f"{len(stale)} open PR{plural} unattended for {self.stale_after_hours}h or more",
             detail=lambda pr: f"open for {pr['age_hours']}h",
+            repository=repository,
         )
 
-    def _format_today_prs_digest(self, prs: List[Dict[str, Any]], window_hours: int) -> List[Tuple[str, int]]:
+    def _format_today_prs_digest(
+        self, prs: List[Dict[str, Any]], window_hours: int, *, repository: Optional[str] = None
+    ) -> List[Tuple[str, int]]:
         """Build the today's-PR digest (see :meth:`_format_pr_digest`)."""
         plural = "" if len(prs) == 1 else "s"
         return self._format_pr_digest(
@@ -4757,31 +5137,69 @@ class GitHubReviewer(Agent):
             heading=self._TODAY_PR_HEADING,
             subtitle=f"{len(prs)} open PR{plural} opened in the last {window_hours}h",
             detail=lambda pr: f"opened {pr['age_hours']}h ago",
+            repository=repository,
         )
+
+    async def _run_per_repository(self, runner: Callable[[str], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
+        """Run one report per watched repository, primary first and sequentially.
+
+        An ordinary failure in one repository is recorded as that repository's
+        ``status="error"`` result and never stops the others; cancellation
+        propagates untouched.
+
+        Returns:
+            The primary repository's result unchanged when one repository is
+            watched; otherwise a copy of it plus ``by_repository`` mapping each
+            slug to its own independent result.
+        """
+        results: Dict[str, Dict[str, Any]] = {}
+        for slug in self.repositories:
+            try:
+                results[slug] = await runner(slug)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - best-effort report per repository
+                self.logger.error(
+                    "GitHubReviewer: report failed for %s: %s",
+                    slug,
+                    exc,
+                    exc_info=True,
+                )
+                results[slug] = {"status": "error", "repository": slug, "reason": str(exc)}
+        primary = results[self.repositories[0]]
+        if len(self.repositories) > 1:
+            return {**primary, "by_repository": results}
+        return primary
 
     @schedule_daily_report
     async def report_stale_pull_requests(self) -> Dict[str, Any]:
-        """Scan open PRs on the configured repo and announce stale ones.
+        """Scan open PRs on every watched repo and announce stale ones.
 
         A PR is "stale" when its ``created_at`` is older than
-        :attr:`stale_after_hours` (defaults to 24h). All stale PRs are
-        announced to :attr:`public_channel_id` in a SINGLE digest message
-        (split into as few messages as fit only when the digest would
-        exceed Telegram's 4096-char limit). Returns a small dict with
-        counts (useful for tests and scheduler logs).
+        :attr:`stale_after_hours` (defaults to 24h). For each watched
+        repository (primary first) all stale PRs are announced to
+        :attr:`public_channel_id` in a SINGLE digest message (split into as
+        few messages as fit only when the digest would exceed Telegram's
+        4096-char limit). Returns the primary repository's small dict with
+        counts (useful for tests and scheduler logs); when several
+        repositories are watched it also carries ``by_repository``.
 
         Scheduled by :func:`schedule_daily_report`; override the run time
         per deployment via ``{AGENT_ID}_DAILY_REPORT`` env var (``HH:MM`` UTC).
         """
+        return await self._run_per_repository(self._report_stale_pull_requests_for)
+
+    async def _report_stale_pull_requests_for(self, repository: str) -> Dict[str, Any]:
+        """Run the stale-PR report for one watched repository."""
         if self.git_toolkit is None:
             return {"status": "error", "reason": "git_toolkit not configured"}
 
         try:
-            pulls = await self.git_toolkit.list_pull_requests(repository=self.repository, state="open", per_page=100)
+            pulls = await self.git_toolkit.list_pull_requests(repository=repository, state="open", per_page=100)
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: list_pull_requests failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
                 exc_info=True,
             )
@@ -4810,7 +5228,7 @@ class GitHubReviewer(Agent):
         if stale:
             bot = self._get_telegram_bot()
             if bot is not None and self.public_channel_id:
-                for text, covered in self._format_stale_prs_digest(stale):
+                for text, covered in self._format_stale_prs_digest(stale, repository=repository):
                     try:
                         await bot.send_message(
                             chat_id=self.public_channel_id,
@@ -4828,7 +5246,8 @@ class GitHubReviewer(Agent):
                         )
 
         self.logger.info(
-            "GitHubReviewer: daily report — %d open PR(s), %d stale, %d announced in %d message(s).",
+            "GitHubReviewer: daily report for %s — %d open PR(s), %d stale, %d announced in %d message(s).",
+            repository,
             len(pulls or []),
             len(stale),
             sent,
@@ -4836,7 +5255,7 @@ class GitHubReviewer(Agent):
         )
         return {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "open_count": len(pulls or []),
             "stale_count": len(stale),
             "announced": sent,
@@ -4886,15 +5305,24 @@ class GitHubReviewer(Agent):
         report, as its own APScheduler job (``auto_<bot>_today_pr``).
         """
         window = self._TODAY_PR_WINDOW_HOURS if window_hours is None else window_hours
+
+        async def run(repository: str) -> Dict[str, Any]:
+            return await self._today_pr_for(repository, window)
+
+        return await self._run_per_repository(run)
+
+    async def _today_pr_for(self, repository: str, window_hours: int) -> Dict[str, Any]:
+        """Run the open-PR digest for one watched repository and window."""
+        window = window_hours
         if self.git_toolkit is None:
             return {"status": "error", "reason": "git_toolkit not configured"}
 
         try:
-            pulls = await self.git_toolkit.list_pull_requests(repository=self.repository, state="open", per_page=100)
+            pulls = await self.git_toolkit.list_pull_requests(repository=repository, state="open", per_page=100)
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: list_pull_requests failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
                 exc_info=True,
             )
@@ -4926,7 +5354,7 @@ class GitHubReviewer(Agent):
 
         base = {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "window_hours": window,
             "today_count": len(today),
         }
@@ -4935,7 +5363,7 @@ class GitHubReviewer(Agent):
             # Silent exit: an empty digest is noise, so no message goes out.
             self.logger.info(
                 "GitHubReviewer: today's PR report — no open PR created on %s in the last %sh; staying silent.",
-                self.repository,
+                repository,
                 window,
             )
             return {**base, "announced": 0, "messages_sent": 0, "today": []}
@@ -4944,7 +5372,7 @@ class GitHubReviewer(Agent):
         messages_sent = 0
         bot = self._get_telegram_bot()
         if bot is not None and self.management_chat_id:
-            for text, covered in self._format_today_prs_digest(today, window):
+            for text, covered in self._format_today_prs_digest(today, window, repository=repository):
                 try:
                     await bot.send_message(
                         chat_id=self.management_chat_id,
@@ -4966,7 +5394,7 @@ class GitHubReviewer(Agent):
             "%d announced in %d message(s).",
             len(today),
             window,
-            self.repository,
+            repository,
             sent,
             messages_sent,
         )
@@ -6124,6 +6552,7 @@ class GitHubReviewer(Agent):
         threshold_weeks: int,
         top_n: int = 10,
         now: Optional[datetime] = None,
+        repository: Optional[str] = None,
     ) -> WeeklyActivitySummary:
         """Reshape raw stats into a WeeklyActivitySummary for rendering.
 
@@ -6141,6 +6570,8 @@ class GitHubReviewer(Agent):
                 is uncapped).
             now: Reference point for "current" week (defaults to
                 ``datetime.now(timezone.utc)``).
+            repository: Repository the summary describes; defaults to the
+                primary :attr:`repository`.
 
         Returns:
             A :class:`WeeklyActivitySummary` covering the most recently completed
@@ -6269,7 +6700,7 @@ class GitHubReviewer(Agent):
                 prev_total_commits += prev_slice.commits
 
         return WeeklyActivitySummary(
-            repository=self.repository,
+            repository=repository or self.repository,
             period_start=period_start,
             period_end=period_end,
             contributors_active=active,
@@ -6447,7 +6878,7 @@ class GitHubReviewer(Agent):
     # Weekly activity report orchestrator (FEAT-180, TASK-1215)
     # ------------------------------------------------------------------
 
-    def _defer_weekly_report(self, exc: StatsNotReadyError) -> Dict[str, Any]:
+    def _defer_weekly_report(self, exc: StatsNotReadyError, *, repository: Optional[str] = None) -> Dict[str, Any]:
         """Re-run the weekly report later instead of failing on a cold cache.
 
         GitHub computes ``/stats/*`` lazily, so the request that times out is
@@ -6462,33 +6893,36 @@ class GitHubReviewer(Agent):
             means the budget is spent and the deferral lane is done — the
             caller then decides between a partial digest and nothing.
         """
+        repository = repository or self.repository
+        key = repository.lower()
         pending: Dict[str, Any] = {
             "status": "stats_pending",
-            "repository": self.repository,
+            "repository": repository,
             "reason": str(exc),
             "attempts": exc.attempts,
         }
 
-        if self._weekly_retry_task is not None and not self._weekly_retry_task.done():
-            # A deferred run is already armed; never stack two.
+        armed = self._weekly_retry_tasks.get(key)
+        if armed is not None and not armed.done():
+            # A deferred run is already armed for this repository; never stack two.
             return {**pending, "retry_scheduled": True, "already_armed": True}
 
-        if self._weekly_retry_attempt >= self._stats_retry_max:
+        if self._weekly_retry_attempts.get(key, 0) >= self._stats_retry_max:
             self.logger.warning(
                 "GitHubReviewer: weekly stats for %s still not ready after %d deferred "
                 "retries; no further deferral.",
-                self.repository,
-                self._weekly_retry_attempt,
+                repository,
+                self._weekly_retry_attempts.get(key, 0),
             )
-            self._weekly_retry_attempt = 0
+            self._weekly_retry_attempts.pop(key, None)
             return {**pending, "retry_scheduled": False}
 
-        self._weekly_retry_attempt += 1
-        attempt = self._weekly_retry_attempt
+        attempt = self._weekly_retry_attempts.get(key, 0) + 1
+        self._weekly_retry_attempts[key] = attempt
         delay = self._stats_retry_delay
         self.logger.warning(
             "GitHubReviewer: weekly stats not ready for %s (%s); retrying in %ds " "(deferred attempt %d/%d).",
-            self.repository,
+            repository,
             exc,
             delay,
             attempt,
@@ -6497,13 +6931,15 @@ class GitHubReviewer(Agent):
 
         async def deferred_run() -> None:
             await asyncio.sleep(delay)
-            await self.report_weekly_activity()
+            # Only this repository's report: a cold cache here must not resend
+            # the reports of the other watched repositories.
+            await self._report_weekly_activity_for(repository)
 
         task = asyncio.create_task(
             deferred_run(),
-            name=f"github-reviewer-weekly-retry:{self._repository_lc}",
+            name=f"github-reviewer-weekly-retry:{key}",
         )
-        self._weekly_retry_task = task
+        self._weekly_retry_tasks[key] = task
 
         def log_failure(completed: asyncio.Task[None]) -> None:
             if completed.cancelled():
@@ -6513,7 +6949,7 @@ class GitHubReviewer(Agent):
             except Exception as task_exc:  # noqa: BLE001 - callback must consume failures
                 self.logger.warning(
                     "GitHubReviewer: deferred weekly retry for %s failed: %s",
-                    self.repository,
+                    repository,
                     task_exc,
                     exc_info=True,
                 )
@@ -6530,12 +6966,17 @@ class GitHubReviewer(Agent):
         (UTC, default ``MON 09:00``).
 
         Returns:
-            A status dict with keys: ``status``, ``repository``,
-            ``period_start``, ``period_end``, ``active``, ``silent``,
-            ``rendered_via``, ``telegram_sent``, ``partial`` (True when
-            ``code_frequency`` never became ready and the digest went out
-            without its week-over-week line totals).
+            The primary repository's status dict with keys: ``status``,
+            ``repository``, ``period_start``, ``period_end``, ``active``,
+            ``silent``, ``rendered_via``, ``telegram_sent``, ``partial``
+            (True when ``code_frequency`` never became ready and the digest
+            went out without its week-over-week line totals). With several
+            watched repositories it also carries ``by_repository``.
         """
+        return await self._run_per_repository(self._report_weekly_activity_for)
+
+    async def _report_weekly_activity_for(self, repository: str) -> Dict[str, Any]:
+        """Run weekly statistics, deferral and rendering for one repository."""
         if self.git_toolkit is None:
             self.logger.warning("GitHubReviewer: weekly activity report skipped — " "git_toolkit not configured.")
             return {"status": "error", "reason": "git_toolkit not configured"}
@@ -6544,8 +6985,8 @@ class GitHubReviewer(Agent):
         # on a large repo an asymmetric 202 is the normal case. A bare gather()
         # would raise on the pending one and discard the stats that did arrive.
         results = await asyncio.gather(
-            self.git_toolkit.get_contributor_stats(repository=self.repository),
-            self.git_toolkit.get_code_frequency(repository=self.repository),
+            self.git_toolkit.get_contributor_stats(repository=repository),
+            self.git_toolkit.get_code_frequency(repository=repository),
             return_exceptions=True,
         )
         contributors, code_freq = results
@@ -6564,7 +7005,7 @@ class GitHubReviewer(Agent):
         if fatal is not None:
             self.logger.error(
                 "GitHubReviewer: weekly stats fetch failed for %s: %s",
-                self.repository,
+                repository,
                 fatal,
                 exc_info=fatal,
             )
@@ -6573,10 +7014,10 @@ class GitHubReviewer(Agent):
         if isinstance(contributors, StatsNotReadyError):
             # The contributor slices carry the whole digest — there is nothing
             # to degrade to. Defer: GitHub is computing, this is not a failure.
-            return self._defer_weekly_report(contributors)
+            return self._defer_weekly_report(contributors, repository=repository)
 
         if isinstance(code_freq, StatsNotReadyError):
-            deferred = self._defer_weekly_report(code_freq)
+            deferred = self._defer_weekly_report(code_freq, repository=repository)
             if deferred["retry_scheduled"] or not contributors:
                 return deferred
             # Deferral budget spent and the contributor stats are good: publish
@@ -6587,7 +7028,7 @@ class GitHubReviewer(Agent):
                 "GitHubReviewer: publishing a partial weekly digest for %s — "
                 "code_frequency never became ready, so week-over-week line "
                 "totals are omitted.",
-                self.repository,
+                repository,
             )
             code_freq = []
 
@@ -6597,19 +7038,20 @@ class GitHubReviewer(Agent):
                 code_freq,
                 threshold_weeks=self.silent_weeks_threshold,
                 top_n=self.top_n_contributors,
+                repository=repository,
             )
         except ValueError as exc:
             # Empty repo or no historical data.
             self.logger.error(
                 "GitHubReviewer: weekly summary build failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
             )
             # Post a "no data" message to Telegram if available.
             bot = self._get_telegram_bot()
             if bot is not None and self.management_chat_id:
                 no_data_msg = (
-                    f"<b>Weekly activity — <code>{html.escape(self.repository)}</code></b>\n\n"
+                    f"<b>Weekly activity — <code>{html.escape(repository)}</code></b>\n\n"
                     "No GitHub stats data is available for this week. GitHub may still be "
                     "computing the statistics (202 Accepted). The report will be retried "
                     "next week.\n\n"
@@ -6670,7 +7112,7 @@ class GitHubReviewer(Agent):
         self.logger.info(
             "GitHubReviewer: weekly activity report — repo=%s, active=%d, "
             "silent=%d, rendered_via=%s, telegram_sent=%d, partial=%s.",
-            self.repository,
+            repository,
             len(summary.contributors_active),
             len(summary.contributors_silent),
             rendered_via,
@@ -6680,11 +7122,11 @@ class GitHubReviewer(Agent):
 
         # A completed run clears the deferral budget, so a future cold cache
         # gets its own full set of retries instead of inheriting this one's.
-        self._weekly_retry_attempt = 0
+        self._weekly_retry_attempts.pop(repository.lower(), None)
 
         return {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "period_start": summary.period_start.isoformat(),
             "period_end": summary.period_end.isoformat(),
             "active": len(summary.contributors_active),

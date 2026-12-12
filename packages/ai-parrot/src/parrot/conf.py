@@ -854,6 +854,8 @@ GITHUB_REVIEW_WEBHOOK_PUBLIC_URL: str | None = config.get("GITHUB_REVIEW_WEBHOOK
 # Default GitHub repository in 'owner/name' format watched by the default
 # GitHubReviewer subclass. Multiple repositories = multiple subclasses.
 GITHUB_REVIEW_REPOSITORY: str | None = config.get("GITHUB_REVIEW_REPOSITORY", fallback=None)
+# Further owner/name repositories watched beside the primary; empty means single-repository mode.
+GITHUB_REVIEW_REPOSITORIES: list[str] = config.getlist("GITHUB_REVIEW_REPOSITORIES", fallback=[]) or []
 # Hours an open PR must remain unattended before the daily report announces
 # it to the public Telegram channel.
 GITHUB_REVIEW_STALE_AFTER_HOURS: int = config.getint("GITHUB_REVIEW_STALE_AFTER_HOURS", fallback=24)
