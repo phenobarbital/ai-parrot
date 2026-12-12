@@ -40,14 +40,14 @@
       "feature_id": "FEAT-1018",
       "feature": "auth-agent-guard-tech-debt",
       "spec": "sdd/specs/auth-agent-guard-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; only task editing agent_guard.py and its test",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:18:53+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6387-engine-backed-agent-policy-detection.md"
     },
@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1018",
       "feature": "auth-agent-guard-tech-debt",
       "spec": "sdd/specs/auth-agent-guard-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallel": true,
       "parallelism_notes": "documents the behaviour of _has_agent_resource_policy created by TASK-6387 (packages/ai-parrot/src/parrot/auth/agent_guard.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:18:53+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6388-governed-peer-consultation-docs.md"
     }
