@@ -109,6 +109,9 @@ class _MinimalReviewer:
         self._wiki_planes: Dict[str, github_reviewer._WikiPlane] = {}
         self._wiki_refresh_tasks: Dict[str, asyncio.Task] = {}
         self._wiki_toolkits_attached = False
+        # Per-repository weekly retry state (FEAT-1014 M5), keyed by lower-cased slug.
+        self._weekly_retry_tasks: Dict[str, asyncio.Task] = {}
+        self._weekly_retry_attempts: Dict[str, int] = {}
         self._llm = None
         # Per-review tool isolation (FEAT-1014 M4): the production review clones this manager.
         self.tool_manager = ToolManager(include_search_tool=False)
@@ -185,7 +188,10 @@ class _MinimalReviewer:
     WEBHOOK_REPOSITORIES_KEY = GitHubReviewer.WEBHOOK_REPOSITORIES_KEY
     _WEBHOOK_STARTED_KEY = GitHubReviewer._WEBHOOK_STARTED_KEY
     report_stale_pull_requests = GitHubReviewer.report_stale_pull_requests
+    _report_stale_pull_requests_for = GitHubReviewer._report_stale_pull_requests_for
     today_pr = GitHubReviewer.today_pr
+    _today_pr_for = GitHubReviewer._today_pr_for
+    _run_per_repository = GitHubReviewer._run_per_repository
     management_chat_is_fallback = GitHubReviewer.management_chat_is_fallback
     _chunk_digest_messages = GitHubReviewer._chunk_digest_messages
     _format_pr_digest = GitHubReviewer._format_pr_digest
@@ -195,6 +201,7 @@ class _MinimalReviewer:
     # Already bound to GitHubReviewer as a classmethod — assign it as-is.
     _is_open_pull_request = GitHubReviewer._is_open_pull_request
     report_weekly_activity = GitHubReviewer.report_weekly_activity
+    _report_weekly_activity_for = GitHubReviewer._report_weekly_activity_for
     _defer_weekly_report = GitHubReviewer._defer_weekly_report
     _shutdown_weekly_retry = GitHubReviewer._shutdown_weekly_retry
     # staticmethod(): a bare assignment would rebind it as an instance method.
@@ -4532,8 +4539,8 @@ class TestWeeklyStatsPending:
     def _reviewer(delay: int = 0, max_retries: int = 3) -> _MinimalReviewer:
         reviewer = _wire_reviewer()
         reviewer.public_channel_id = "-4788340010"
-        reviewer._weekly_retry_task = None
-        reviewer._weekly_retry_attempt = 0
+        reviewer._weekly_retry_tasks = {}
+        reviewer._weekly_retry_attempts = {}
         reviewer._stats_retry_delay = delay
         reviewer._stats_retry_max = max_retries
         reviewer._wrapper = None
@@ -4590,7 +4597,7 @@ class TestWeeklyStatsPending:
         try:
             await reviewer.report_weekly_activity()
             await reviewer._shutdown_weekly_retry()  # drop the armed task
-            reviewer._weekly_retry_attempt = 1  # as if that retry had run
+            reviewer._weekly_retry_attempts["owner/repo"] = 1  # as if that retry had run
 
             result = await reviewer.report_weekly_activity()
 
@@ -4618,7 +4625,7 @@ class TestWeeklyStatsPending:
             )
         )
         reviewer.git_toolkit.get_code_frequency = AsyncMock(return_value=[_cf(W_CURR, 100, 20)])
-        reviewer._weekly_retry_attempt = 1  # budget already spent
+        reviewer._weekly_retry_attempts["owner/repo"] = 1  # budget already spent
         try:
             result = await reviewer.report_weekly_activity()
 
@@ -4666,7 +4673,7 @@ class TestWeeklyStatsPending:
             second = await reviewer.report_weekly_activity()
 
             assert second["already_armed"] is True
-            assert reviewer._weekly_retry_attempt == 1
+            assert reviewer._weekly_retry_attempts["owner/repo"] == 1
         finally:
             await reviewer._shutdown_weekly_retry()
 
@@ -4676,13 +4683,13 @@ class TestWeeklyStatsPending:
         try:
             await reviewer.report_weekly_activity()
             await reviewer._shutdown_weekly_retry()  # drop the armed task
-            reviewer._weekly_retry_attempt = 1  # as if that retry had run
+            reviewer._weekly_retry_attempts["owner/repo"] = 1  # as if that retry had run
 
             result = await reviewer.report_weekly_activity()
 
             assert result["status"] == "stats_pending"
             assert result["retry_scheduled"] is False
-            assert reviewer._weekly_retry_attempt == 0  # budget reset for next week
+            assert reviewer._weekly_retry_attempts.get("owner/repo", 0) == 0  # budget reset for next week
         finally:
             await reviewer._shutdown_weekly_retry()
 
@@ -4690,13 +4697,18 @@ class TestWeeklyStatsPending:
         """A pending deferral must not outlive the agent."""
         reviewer = self._reviewer(delay=3600)
         await reviewer.report_weekly_activity()
-        task = reviewer._weekly_retry_task
-        assert task is not None and not task.done()
+        task = reviewer._weekly_retry_tasks["owner/repo"]
+        assert not task.done()
+        # A second pending key (another watched repository) is cancelled too.
+        other = asyncio.create_task(asyncio.sleep(3600))
+        reviewer._weekly_retry_tasks["other/repo"] = other
 
         await reviewer._shutdown_weekly_retry()
 
         assert task.cancelled()
-        assert reviewer._weekly_retry_task is None
+        assert other.cancelled()
+        assert reviewer._weekly_retry_tasks == {}
+        assert reviewer._weekly_retry_attempts == {}
 
 
 class TestScheduledReportDecorators:

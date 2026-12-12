@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import inspect
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +20,13 @@ from parrot.clients.base import AbstractClient
 from parrot.tools.manager import ToolManager
 from parrot.tools.toolkit import AbstractToolkit
 from parrot_tools import gittoolkit as gittoolkit_module
-from parrot_tools.gittoolkit import GitToolkit
+from parrot_tools.gittoolkit import (
+    ContributorStats,
+    ContributorWeek,
+    GitToolkit,
+    StatsNotReadyError,
+    WeeklyCodeFrequency,
+)
 from parrot.integrations.core.queued import CommandUsageError
 from parrot.knowledge.wiki.repo_cache import RepoCachePaths
 
@@ -1061,3 +1067,280 @@ async def test_review_file_request_confinement_end_to_end(monkeypatch: pytest.Mo
     contents = [url for url in urls if "/contents/" in url]
     assert len(contents) == 2 and all(url.endswith(f"/contents/{safe}") for url in contents)
     assert not any("evil" in url or "%" in url for url in urls)
+
+
+# ---------------------------------------------------------------------------
+# M5: Scheduled reports and weekly retries per repository (TASK-6383)
+# ---------------------------------------------------------------------------
+
+_W_PREV = datetime(2026, 5, 10, tzinfo=timezone.utc)
+_W_CURR = datetime(2026, 5, 17, tzinfo=timezone.utc)
+_PUBLIC_CHAT = "-100-public"
+_MANAGEMENT_CHAT = "-200-management"
+
+
+def _iso_hours_ago(hours: float) -> str:
+    """Timestamp in the ISO-8601 ``Z`` form GitHub returns for ``created_at``."""
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _pull_requests(repository: str) -> list:
+    """Open PRs shaped like ``GitToolkit.list_pull_requests``: one stale, one new."""
+    owner_repo = repository.replace("/", "-")
+    return [
+        {
+            "number": 1,
+            "title": f"old work in {repository}",
+            "html_url": f"https://github.com/{repository}/pull/1",
+            "user": {"login": f"dev-{owner_repo}"},
+            "state": "open",
+            "created_at": _iso_hours_ago(100),
+        },
+        {
+            "number": 2,
+            "title": f"new work in {repository}",
+            "html_url": f"https://github.com/{repository}/pull/2",
+            "user": {"login": f"dev-{owner_repo}"},
+            "state": "open",
+            "created_at": _iso_hours_ago(1),
+        },
+    ]
+
+
+def _weekly_stats(login: str = "alice") -> list:
+    """Contributor stats built from the real ``ContributorStats`` model."""
+    weeks = [
+        ContributorWeek(week_start=_W_PREV, commits=3, additions=50, deletions=10),
+        ContributorWeek(week_start=_W_CURR, commits=5, additions=100, deletions=20),
+    ]
+    return [ContributorStats(login=login, total_commits=8, weeks=weeks)]
+
+
+def _code_frequency() -> list:
+    return [
+        WeeklyCodeFrequency(week_start=_W_PREV, additions=50, deletions=10),
+        WeeklyCodeFrequency(week_start=_W_CURR, additions=100, deletions=20),
+    ]
+
+
+def _not_ready() -> StatsNotReadyError:
+    return StatsNotReadyError(
+        "GitHub stats call returned 202 after 7 attempts; giving up.",
+        attempts=7,
+        url="https://api.github.com/repos/o/r/stats/contributors",
+    )
+
+
+def _report_env(monkeypatch: pytest.MonkeyPatch, additional: list | None = None):
+    """A real reviewer wired to a fake toolkit and a recording Telegram bot."""
+    reviewer = _make_reviewer(
+        monkeypatch, PRIMARY, repositories=additional if additional is not None else [SECOND, "acme/third"]
+    )
+    reviewer.logger = MagicMock()
+    reviewer.public_channel_id = _PUBLIC_CHAT
+    reviewer.management_chat_id = _MANAGEMENT_CHAT
+    reviewer.use_llm_summary = False
+    reviewer._stats_retry_delay = 3600
+    reviewer._stats_retry_max = 3
+
+    sent: list = []
+    bot = MagicMock()
+    bot.send_message = AsyncMock(side_effect=lambda **kwargs: sent.append(kwargs))
+    monkeypatch.setattr(reviewer, "_get_telegram_bot", lambda: bot)
+
+    calls: dict = {"pulls": [], "contributors": [], "frequency": []}
+
+    async def list_pull_requests(repository=None, state="open", per_page=100):
+        calls["pulls"].append(repository)
+        return _pull_requests(repository)
+
+    async def get_contributor_stats(repository=None):
+        calls["contributors"].append(repository)
+        return _weekly_stats()
+
+    async def get_code_frequency(repository=None):
+        calls["frequency"].append(repository)
+        return _code_frequency()
+
+    git = MagicMock()
+    git.list_pull_requests = list_pull_requests
+    git.get_contributor_stats = get_contributor_stats
+    git.get_code_frequency = get_code_frequency
+    reviewer.git_toolkit = git
+    return reviewer, git, sent, calls
+
+
+async def _drain(reviewer: GitHubReviewer) -> None:
+    await reviewer._shutdown_weekly_retry()
+
+
+@pytest.mark.asyncio
+async def test_reports_send_one_message_per_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each of the three reports sends one message per watched repository, headed with it."""
+    reviewer, _git, sent, calls = _report_env(monkeypatch)
+    try:
+        for report, chat in (
+            (reviewer.report_stale_pull_requests, _PUBLIC_CHAT),
+            (reviewer.today_pr, _MANAGEMENT_CHAT),
+            (reviewer.report_weekly_activity, _MANAGEMENT_CHAT),
+        ):
+            sent.clear()
+            result = await report()
+
+            assert [msg["chat_id"] for msg in sent] == [chat] * 3
+            for slug, msg in zip(("acme/primary", "acme/second", "acme/third"), sent, strict=True):
+                assert f"<code>{slug}</code>" in msg["text"]
+            # AC19: the primary's dict at the top level plus one independent entry per repository.
+            assert result["repository"] == "acme/primary"
+            assert list(result["by_repository"]) == ["acme/primary", "acme/second", "acme/third"]
+            for slug, entry in result["by_repository"].items():
+                assert entry["repository"] == slug
+                assert entry["status"] == "ok"
+                assert "by_repository" not in entry
+            assert {k: v for k, v in result.items() if k != "by_repository"} == result["by_repository"]["acme/primary"]
+
+        assert calls["pulls"] == ["acme/primary", "acme/second", "acme/third"] * 2
+        assert calls["contributors"] == ["acme/primary", "acme/second", "acme/third"]
+    finally:
+        await _drain(reviewer)
+
+
+@pytest.mark.asyncio
+async def test_report_single_repository_shape_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With one watched repository every report returns today's dict, without ``by_repository``."""
+    reviewer, _git, sent, _calls = _report_env(monkeypatch, additional=[])
+    try:
+        stale = await reviewer.report_stale_pull_requests()
+        today = await reviewer.today_pr()
+        weekly = await reviewer.report_weekly_activity()
+    finally:
+        await _drain(reviewer)
+
+    assert set(stale) == {"status", "repository", "open_count", "stale_count", "announced", "messages_sent", "stale"}
+    assert set(today) == {"status", "repository", "window_hours", "today_count", "announced", "messages_sent", "today"}
+    assert set(weekly) == {
+        "status",
+        "repository",
+        "period_start",
+        "period_end",
+        "active",
+        "silent",
+        "rendered_via",
+        "telegram_sent",
+        "partial",
+    }
+    for result in (stale, today, weekly):
+        assert result["status"] == "ok"
+        assert result["repository"] == PRIMARY
+        assert "by_repository" not in result
+    assert (stale["stale_count"], today["today_count"], weekly["active"]) == (1, 1, 1)
+    assert len(sent) == 3
+
+
+@pytest.mark.asyncio
+async def test_report_failure_in_one_repository_does_not_stop_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error in one repository is recorded and the others still report."""
+    reviewer, git, sent, _calls = _report_env(monkeypatch)
+    real_pulls = git.list_pull_requests
+    real_stats = git.get_contributor_stats
+    real_format = reviewer._format_stale_prs_digest
+
+    async def flaky_pulls(repository=None, state="open", per_page=100):
+        if repository == SECOND:
+            raise RuntimeError("pulls down")
+        return await real_pulls(repository=repository, state=state, per_page=per_page)
+
+    async def flaky_stats(repository=None):
+        if repository == SECOND:
+            raise RuntimeError("stats down")
+        return await real_stats(repository=repository)
+
+    git.list_pull_requests = flaky_pulls
+    git.get_contributor_stats = flaky_stats
+    try:
+        today = await reviewer.today_pr()
+        weekly = await reviewer.report_weekly_activity()
+    finally:
+        await _drain(reviewer)
+
+    for result in (today, weekly):
+        assert result["status"] == "ok"
+        assert result["by_repository"][SECOND]["status"] == "error"
+        assert result["by_repository"]["acme/third"]["status"] == "ok"
+    assert [msg["text"].count("<code>acme/second</code>") for msg in sent] == [0, 0, 0, 0]
+    assert len(sent) == 4  # primary and third, for both reports
+
+    # An exception that escapes the per-repository helper is contained as well.
+    sent.clear()
+    git.list_pull_requests = real_pulls
+
+    def exploding_digest(stale, *, repository=None):
+        if repository == SECOND:
+            raise ValueError("render failed")
+        return real_format(stale, repository=repository)
+
+    monkeypatch.setattr(reviewer, "_format_stale_prs_digest", exploding_digest)
+    stale = await reviewer.report_stale_pull_requests()
+
+    assert stale["by_repository"][SECOND] == {"status": "error", "repository": SECOND, "reason": "render failed"}
+    assert stale["by_repository"]["acme/third"]["status"] == "ok"
+    assert [msg["text"].count("<code>acme/third</code>") for msg in sent] == [0, 1]
+
+    # Cancellation is never swallowed as a per-repository error.
+    async def cancelled_pulls(repository=None, state="open", per_page=100):
+        raise asyncio.CancelledError
+
+    git.list_pull_requests = cancelled_pulls
+    with pytest.raises(asyncio.CancelledError):
+        await reviewer.report_stale_pull_requests()
+
+
+@pytest.mark.asyncio
+async def test_weekly_retry_is_per_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred retry re-runs only the repository whose stats were not ready."""
+    reviewer, git, sent, calls = _report_env(monkeypatch)
+    cold = {"left": 1}  # how many calls for SECOND still hit a cold GitHub stats cache
+    real_stats = git.get_contributor_stats
+
+    async def second_cold_once(repository=None):
+        if repository == SECOND and cold["left"] > 0:
+            cold["left"] -= 1
+            calls["contributors"].append(repository)
+            raise _not_ready()
+        return await real_stats(repository=repository)
+
+    git.get_contributor_stats = second_cold_once
+    try:
+        # Phase 1: a long delay lets us observe exactly what was armed.
+        result = await reviewer.report_weekly_activity()
+
+        assert result["by_repository"][SECOND]["status"] == "stats_pending"
+        assert result["by_repository"][SECOND]["retry_scheduled"] is True
+        assert result["by_repository"]["acme/third"]["status"] == "ok"
+        assert set(reviewer._weekly_retry_tasks) == {SECOND}
+        assert reviewer._weekly_retry_tasks[SECOND].get_name() == f"github-reviewer-weekly-retry:{SECOND}"
+        assert reviewer._weekly_retry_attempts == {SECOND: 1}
+        assert len(sent) == 2  # primary and third; nothing for the pending repository
+        armed = reviewer._weekly_retry_tasks[SECOND]
+
+        await reviewer._shutdown_weekly_retry()
+        assert armed.cancelled()
+        assert reviewer._weekly_retry_tasks == {} and reviewer._weekly_retry_attempts == {}
+
+        # Phase 2: a zero delay runs the retry; the stats are warm by then.
+        sent.clear()
+        calls["contributors"].clear()
+        reviewer._stats_retry_delay = 0
+        cold["left"] = 1
+        await reviewer.report_weekly_activity()
+        await asyncio.gather(*reviewer._weekly_retry_tasks.values())
+
+        # Only the pending repository ran a second time; the other reports were not resent.
+        assert sorted(calls["contributors"]) == sorted([PRIMARY, SECOND, SECOND, "acme/third"])
+        texts = [msg["text"] for msg in sent]
+        assert len(texts) == 3
+        for slug in (PRIMARY, SECOND, "acme/third"):
+            assert sum(f"<code>{slug}</code>" in text for text in texts) == 1
+        assert reviewer._weekly_retry_attempts == {}  # the completed retry reset its budget
+    finally:
+        await _drain(reviewer)
