@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from pathlib import Path
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+from parrot import conf
 from parrot.bots import github_reviewer
 from parrot.bots.github_reviewer import GitHubReviewer
 from parrot.integrations.core.queued import CommandUsageError
@@ -393,3 +397,149 @@ async def test_delivery_without_repository_still_passes_guard(monkeypatch: pytes
     out = await reviewer.handle_hook_event(_HookEvent("github.pr_opened", {"pr_number": 11}))
     assert out == {"status": "ok"}
     assert captured and captured[0]["pr_number"] == 11
+
+
+# ---------------------------------------------------------------------------
+# M3: Per-repository wiki context (TASK-6381)
+# ---------------------------------------------------------------------------
+
+
+def _wiki_paths(slug: str):
+    """Build a RepoCachePaths-shaped stand-in for a watched slug."""
+    key = slug.lower().replace("/", "-")
+    return github_reviewer.RepoCachePaths(
+        slug=key,
+        repository=slug.lower(),
+        clone_dir=Path(f"cache/repos/{key}"),
+        plane_dir=Path(f"cache/planes/{key}"),
+        lock_path=Path(f"cache/locks/{key}.lock"),
+    )
+
+
+def _wire_wiki_reviewer(monkeypatch: pytest.MonkeyPatch, repository: str = "acme/primary", **kwargs):
+    """A real reviewer with a mocked wiki cache and no external I/O."""
+    reviewer = _make_reviewer(monkeypatch, repository, **kwargs)
+    reviewer.logger = MagicMock()
+    reviewer._wiki_cache = MagicMock()
+    reviewer._wiki_cache.ensure_fresh = AsyncMock(side_effect=lambda slug: _wiki_paths(slug))
+    reviewer._wiki_cache._git_output = AsyncMock(return_value="main")
+    reviewer._wiki_cache.build_runner = MagicMock()
+    reviewer._wiki_cache.build_runner.last_good = MagicMock(
+        return_value=datetime(2026, 10, 15, tzinfo=timezone.utc)
+    )
+    reviewer._attach_toolkit = MagicMock()
+    reviewer.system_prompt_template = "BASE PROMPT"
+    return reviewer
+
+
+@pytest.mark.asyncio
+async def test_refresh_uses_configured_slug(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify refresh uses configured slug."""
+    reviewer = _wire_wiki_reviewer(monkeypatch, "acme/primary", repositories=["AcMe/Second"])
+    monkeypatch.setattr(github_reviewer, "create_wiki_store", MagicMock(return_value=MagicMock()))
+
+    result = await reviewer._refresh_wiki_context("ACME/SECOND")
+
+    assert result is not None
+    # ensure_fresh received the configured spelling, not the caller's case.
+    reviewer._wiki_cache.ensure_fresh.assert_awaited_once_with("AcMe/Second")
+    assert reviewer._wiki_planes["acme/second"].available is True
+
+
+@pytest.mark.asyncio
+async def test_refresh_refuses_unwatched_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify refresh refuses unwatched repository."""
+    reviewer = _wire_wiki_reviewer(monkeypatch, "acme/primary", repositories=["acme/second"])
+
+    assert await reviewer._refresh_wiki_context("other/repo") is None
+    reviewer._wiki_cache.ensure_fresh.assert_not_awaited()
+    assert reviewer._start_wiki_refresh("other/repo") is None
+    async with reviewer._wiki_review_lease("other/repo") as leased:
+        assert leased is False
+    reviewer._wiki_cache.read_lease.assert_not_called()
+    assert "other/repo" not in reviewer._wiki_planes
+
+
+@pytest.mark.asyncio
+async def test_wiki_context_selected_by_payload_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify wiki context selected by payload repository."""
+    reviewer = _wire_wiki_reviewer(monkeypatch, "acme/primary", repositories=["acme/second"])
+    primary_store = MagicMock(name="primary-store")
+    second_store = MagicMock(name="second-store")
+    reviewer._wiki_planes["acme/primary"] = github_reviewer._WikiPlane(
+        store=primary_store, branch="main",
+        built_at=datetime(2026, 10, 15, tzinfo=timezone.utc), available=True,
+    )
+    reviewer._wiki_planes["acme/second"] = github_reviewer._WikiPlane(
+        store=second_store, branch="release",
+        built_at=datetime(2026, 10, 16, tzinfo=timezone.utc), available=True,
+    )
+    search = MagicMock()
+    search.search = AsyncMock(
+        return_value=[{"concept_id": "file:src/widget.py", "title": "Widget", "summary": "Widget helpers."}]
+    )
+    search_factory = MagicMock(return_value=search)
+    monkeypatch.setattr(github_reviewer, "WikiCombinedSearch", search_factory)
+    monkeypatch.setattr(conf, "GITHUB_REVIEW_WIKI_CONTEXT_TOKENS", 4000)
+
+    context = await reviewer._build_wiki_context(
+        {"repository": "ACME/Second", "pr_title": "Add widget"},
+        "diff --git a/src/widget.py b/src/widget.py\n",
+    )
+
+    assert context is not None
+    # The search ran against the second repository's store and branch label.
+    assert search_factory.call_args.kwargs["store"] is second_store
+    assert "SNAPSHOT OF BRANCH release" in context
+
+
+@pytest.mark.asyncio
+async def test_wiki_tools_attached_for_primary_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify wiki tools attached for primary only."""
+    reviewer = _wire_wiki_reviewer(monkeypatch, "acme/primary", repositories=["acme/second"])
+    store_factory = MagicMock(side_effect=lambda *a, **k: MagicMock())
+    monkeypatch.setattr(github_reviewer, "create_wiki_store", store_factory)
+    monkeypatch.setattr(github_reviewer, "CodeStructuralToolkit", MagicMock())
+    monkeypatch.setattr(github_reviewer, "LLMWikiToolkit", MagicMock())
+
+    await reviewer._refresh_wiki_context("acme/second")
+
+    # A store was opened for the non-primary plane, but no toolkit was attached.
+    assert store_factory.call_count == 1
+    reviewer._attach_toolkit.assert_not_called()
+    assert reviewer._wiki_toolkits_attached is False
+    assert reviewer._wiki_planes["acme/second"].available is True
+
+    await reviewer._refresh_wiki_context("acme/primary")
+
+    # The primary refresh attaches the two wiki toolkits, exactly once.
+    attached = [call.args[1] for call in reviewer._attach_toolkit.call_args_list]
+    assert attached == ["Wiki structural", "Wiki"]
+    assert reviewer._wiki_toolkits_attached is True
+    assert reviewer._wiki_planes["acme/primary"].available is True
+
+
+@pytest.mark.asyncio
+async def test_warmup_refreshes_every_watched_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify warmup refreshes every watched repository."""
+    reviewer = _wire_wiki_reviewer(
+        monkeypatch, "acme/primary", repositories=["acme/second", "acme/third"]
+    )
+    monkeypatch.setattr(github_reviewer, "create_wiki_store", MagicMock(return_value=MagicMock()))
+    monkeypatch.setattr(github_reviewer, "CodeStructuralToolkit", MagicMock())
+    monkeypatch.setattr(github_reviewer, "LLMWikiToolkit", MagicMock())
+
+    await reviewer._schedule_wiki_warmup()
+    task = reviewer._wiki_warmup_task
+    assert task is not None
+    # The single warm-up task is the in-flight refresh of every watched slug.
+    for key in ("acme/primary", "acme/second", "acme/third"):
+        assert reviewer._wiki_refresh_tasks[key] is task
+    await task
+
+    refreshed = [call.args[0] for call in reviewer._wiki_cache.ensure_fresh.await_args_list]
+    assert refreshed == ["acme/primary", "acme/second", "acme/third"]
+    # Shutdown cancels the one owned task and clears the in-flight registry.
+    await reviewer._shutdown_wiki_warmup()
+    assert reviewer._wiki_warmup_task is None
+    assert reviewer._wiki_refresh_tasks == {}

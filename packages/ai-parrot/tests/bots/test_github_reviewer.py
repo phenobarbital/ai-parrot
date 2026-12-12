@@ -104,12 +104,10 @@ class _MinimalReviewer:
         self.alert_chat_ids: List[Any] = []
         self._wiki_cache = None
         self._wiki_warmup_task = None
-        self._wiki_refresh_task = None
+        # Per-repository wiki state (FEAT-1014 M3), keyed by lower-cased slug.
+        self._wiki_planes: Dict[str, github_reviewer._WikiPlane] = {}
+        self._wiki_refresh_tasks: Dict[str, asyncio.Task] = {}
         self._wiki_toolkits_attached = False
-        self._wiki_store = None
-        self._wiki_branch = None
-        self._wiki_built_at = None
-        self._wiki_context_available = False
         self._llm = None
         # Webhook stand-ins (FEAT-1014 M2): no app attached by default, so
         # admission needs only watched membership; tests exercising attached
@@ -352,13 +350,26 @@ class TestWikiLifecycle:
         assert task.cancelled()
 
     async def test_enrichment_ignores_foreign_payload_repository(self) -> None:
-        """A different payload repository cannot select another cache entry."""
+        """Unwatched payloads cannot refresh or lease a repository cache entry."""
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.ensure_fresh = AsyncMock()
+        reviewer._wiki_cache.read_lease = MagicMock()
 
         assert await reviewer._refresh_wiki_context("other/repository") is None
         reviewer._wiki_cache.ensure_fresh.assert_not_awaited()
+        assert reviewer._start_wiki_refresh("other/repository") is None
+        async with reviewer._wiki_review_lease("other/repository") as leased:
+            assert leased is False
+        reviewer._wiki_cache.read_lease.assert_not_called()
+        # The review stays diff-only: no plane, no context block.
+        assert (
+            await reviewer._build_wiki_context(
+                {"repository": "other/repository", "pr_title": "t"},
+                "diff --git a/x b/x\n",
+            )
+            is None
+        )
 
     def test_toolkits_attached_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A completed plane registers the two wiki toolkits only once."""
@@ -522,10 +533,12 @@ class TestWikiPromptContext:
     @staticmethod
     def _ready_reviewer() -> _MinimalReviewer:
         reviewer = _wire_reviewer()
-        reviewer._wiki_context_available = True
-        reviewer._wiki_store = MagicMock()
-        reviewer._wiki_branch = "release/\u03b2"
-        reviewer._wiki_built_at = datetime(2026, 10, 15, 12, 30, tzinfo=timezone.utc)
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(
+            store=MagicMock(),
+            branch="release/\u03b2",
+            built_at=datetime(2026, 10, 15, 12, 30, tzinfo=timezone.utc),
+            available=True,
+        )
         return reviewer
 
     async def test_wiki_context_respects_token_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -681,7 +694,7 @@ class TestWikiBoundedWait:
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.read_lease = read_lease
-        reviewer._wiki_context_available = True
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(available=True)
         reviewer._refresh_wiki_context = AsyncMock(return_value=None)
 
         async def fake_ticket(key):
@@ -712,15 +725,17 @@ class TestWikiBoundedWait:
         reviewer = _wire_reviewer()
         reviewer._wiki_cache = MagicMock()
         reviewer._wiki_cache.read_lease = read_lease
-        reviewer._wiki_context_available = True
-        reviewer._wiki_store = MagicMock()
-        reviewer._wiki_branch = "main"
-        reviewer._wiki_built_at = datetime(2026, 10, 15, tzinfo=timezone.utc)
-        async with reviewer._wiki_review_lease() as leased:
+        reviewer._wiki_planes["owner/repo"] = github_reviewer._WikiPlane(
+            store=MagicMock(),
+            branch="main",
+            built_at=datetime(2026, 10, 15, tzinfo=timezone.utc),
+            available=True,
+        )
+        async with reviewer._wiki_review_lease("owner/repo") as leased:
             assert leased is False
         assert await reviewer._build_wiki_context({"pr_title": "t"}, "diff --git a/x b/x\n", enabled=False) is None
-        reviewer._wiki_context_available = False
-        async with reviewer._wiki_review_lease() as leased:
+        reviewer._wiki_planes["owner/repo"].available = False
+        async with reviewer._wiki_review_lease("owner/repo") as leased:
             assert leased is False
 
     async def test_shutdown_cancels_inflight_refresh(self) -> None:
@@ -735,7 +750,7 @@ class TestWikiBoundedWait:
         await asyncio.sleep(0)
         await reviewer._shutdown_wiki_warmup()
         assert task.cancelled()
-        assert reviewer._wiki_refresh_task is None
+        assert reviewer._wiki_refresh_tasks == {}
 
 
 class TestExtractTicketKey:
