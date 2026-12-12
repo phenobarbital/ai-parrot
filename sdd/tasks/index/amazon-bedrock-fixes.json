@@ -46,7 +46,7 @@
       "feature_id": "FEAT-1015",
       "feature": "amazon-bedrock-fixes",
       "spec": "sdd/specs/amazon-bedrock-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -54,8 +54,9 @@
       "parallelism_notes": "Independent credential fix. TASK-6374 follows this task because both modify packages/ai-parrot-client-amazon/src/parrot/clients/amazon/bedrock.py.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6373-bedrock-token-provider-keywords.md"
+      "completed_at": "2026-12-12T01:02:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6373-bedrock-token-provider-keywords.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6374",
