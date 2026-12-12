@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1010 — PageIndex LLM Walk as a Bounded Guided Descent
 **Spec**: `sdd/specs/pageindex-llm-walk-guided-descent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6355
@@ -274,4 +274,15 @@ mutate the dedicated adapter. Retain all RRF, beam, generation and reranker test
 
 ## Completion Note
 
-Pending; populated by `parrot sdd task finalize` after implementation and validation.
+
+- Task: TASK-6356
+- Feature: pageindex-llm-walk-guided-descent
+- Implementation SHA: 44d516bf33fdb06a454dbb9b187901daec906ca6
+- Closed at (UTC): 2026-12-11T18:41:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 131s · Tokens: 580k/6.2k |

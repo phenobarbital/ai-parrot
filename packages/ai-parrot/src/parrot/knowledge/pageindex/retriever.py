@@ -1,9 +1,10 @@
 """PageIndex tree-search retriever for RAG."""
 from __future__ import annotations
-from typing import Optional
+from typing import Optional, Sequence
 import json
 import logging
 from .llm_adapter import PageIndexLLMAdapter
+from .llm_walk import LLMWalkSettings, llm_tree_walk
 from .schemas import TreeSearchResult
 from .utils import find_node_by_id, get_nodes
 
@@ -22,7 +23,8 @@ class PageIndexRetriever:
         adapter: PageIndexLLMAdapter,
         expert_knowledge: Optional[str] = None,
         model: Optional[str] = None,
-    ):
+        walk_settings: Optional[LLMWalkSettings] = None,
+    ) -> None:
         if isinstance(tree, dict):
             self.tree_data = tree
             self.structure = tree.get("structure", [])
@@ -33,50 +35,19 @@ class PageIndexRetriever:
         if model and getattr(self.adapter, "model", None) != model:
             self.adapter.model = model
         self.expert_knowledge = expert_knowledge
+        self.walk_settings = walk_settings
         self.logger = logging.getLogger("parrot.knowledge.pageindex.retriever")
 
-    async def search(self, query: str) -> TreeSearchResult:
-        """Execute LLM tree search to find relevant nodes."""
-        tree_str = json.dumps(self.structure, indent=2, ensure_ascii=False)
-
-        if self.expert_knowledge:
-            prompt = f"""
-You are given a question and a tree structure of a document.
-You need to find all nodes that are likely to contain the answer.
-
-Query: {query}
-
-Document tree structure: {tree_str}
-
-Expert Knowledge of relevant sections: {self.expert_knowledge}
-
-Reply in the following JSON format:
-{{
-  "thinking": <reasoning about which nodes are relevant>,
-  "node_list": [node_id1, node_id2, ...]
-}}
-"""
-        else:
-            prompt = f"""
-You are given a query and the tree structure of a document.
-You need to find all nodes that are likely to contain the answer.
-
-Query: {query}
-
-Document tree structure: {tree_str}
-
-Reply in the following JSON format:
-{{
-  "thinking": <your reasoning about which nodes are relevant>,
-  "node_list": [node_id1, node_id2, ...]
-}}
-"""
-
-        result = await self.adapter.ask_structured(prompt, TreeSearchResult)
-        if isinstance(result, TreeSearchResult):
-            return result
-        # Fallback
-        return TreeSearchResult(thinking="", node_list=[])
+    async def search(self, query: str, seeds: Optional[Sequence[str]] = None) -> TreeSearchResult:
+        """Run the bounded walk with this retriever's adapter, knowledge and settings."""
+        return await llm_tree_walk(
+            self.structure,
+            query,
+            self.adapter,
+            seeds=seeds if seeds is not None else (),
+            settings=self.walk_settings,
+            expert_knowledge=self.expert_knowledge,
+        )
 
     async def retrieve(
         self,

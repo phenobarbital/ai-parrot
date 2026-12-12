@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1010 — PageIndex LLM Walk as a Bounded Guided Descent
 **Spec**: `sdd/specs/pageindex-llm-walk-guided-descent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6354
@@ -252,4 +252,15 @@ tests to cover `TreeSearchResult` compatibility independently of the mocked dele
 
 ## Completion Note
 
-Pending; populated by `parrot sdd task finalize` after implementation and validation.
+
+- Task: TASK-6355
+- Feature: pageindex-llm-walk-guided-descent
+- Implementation SHA: 1c408cd7788fc40f24940e12af1236c6ff94988a
+- Closed at (UTC): 2026-12-11T18:36:19+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 107s · Tokens: 372k/3.8k |

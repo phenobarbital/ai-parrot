@@ -7,6 +7,7 @@ import builtins
 import os
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -62,6 +63,51 @@ def store_no_llm(locations) -> Bookstore:
 def test_toolkit_receives_grace(store: Bookstore) -> None:
     """Use the staging retention window for generation garbage collection."""
     assert store._toolkit("project")._generation_grace_s == _STAGING_MAX_AGE_S
+
+
+@pytest.mark.asyncio
+async def test_bookstore_walk_off_by_default(store: Bookstore, book_md: Path) -> None:
+    """An LLM-configured store does not walk during default searches."""
+    pytest.importorskip("bm25s")
+    card, _ = await store.add_book(book_md)
+    await _sector(store, "project", "025", "Vector search", [{"book_id": card.book_id}])
+    store.adapter.ask_structured.reset_mock()
+
+    book_hits = await store.search_book(card.book_id, "vector search")
+    library_hits = await store.find_books("vector search")
+
+    assert book_hits and all(hit["source"] == "bm25" for hit in book_hits)
+    assert library_hits["source"] == "sectors"
+    store.adapter.ask_structured.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bookstore_walk_opt_in(
+    locations: list[LibraryLocation],
+    fake_adapter: MagicMock,
+    book_md: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Store-level opt-in reaches book and notebook search with a real adapter."""
+    pytest.importorskip("bm25s")
+    store = Bookstore(locations, adapter=fake_adapter, use_llm_walk=True)
+    card, _ = await store.add_book(book_md)
+    await _sector(store, "project", "025", "Vector search", [{"book_id": card.book_id}])
+    toolkit = await store._ready_toolkit("project")
+    assert toolkit._use_llm_walk is True
+
+    book_walk = AsyncMock(return_value=[])
+    monkeypatch.setattr(toolkit._search_for(card.tree_name), "_llm_rank", book_walk)
+    await store.search_book(card.book_id, "vector search")
+    book_walk.assert_awaited_once()
+
+    notebook_walk = AsyncMock(return_value=[])
+    monkeypatch.setattr(toolkit._search_for(LIBRARY_NOTEBOOK), "_llm_rank", notebook_walk)
+    await store.find_books("vector search")
+    notebook_walk.assert_awaited_once()
+
+    no_llm = Bookstore(locations, use_llm_walk=True)
+    assert no_llm._toolkit("project")._use_llm_walk is False
 
 
 @pytest.mark.asyncio
