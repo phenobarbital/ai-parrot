@@ -213,8 +213,12 @@ class _StaticBedrockTokenProvider:
 
         self._frozen = FrozenAuthToken(token)
 
-    def load_token(self) -> _StaticBedrockTokenProvider:
-        """Return self — this provider is its own (already-loaded) token."""
+    def load_token(self, **kwargs: Any) -> _StaticBedrockTokenProvider:
+        """Return self as the already-loaded token.
+
+        Accept and ignore keywords supplied by botocore >= 1.40.61,
+        including signing_name; older versions call without arguments.
+        """
         return self
 
     async def get_frozen_token(self) -> Any:
