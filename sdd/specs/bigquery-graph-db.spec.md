@@ -15,7 +15,7 @@ docs:
 **Feature ID**: FEAT-1016
 **Date**: 2026-12-12
 **Author**: Jesus Lara (with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release after the fixed asyncdb driver is published
 **Source**: `sdd/proposals/bigquery-graph-db.brainstorm.md`, refined by
 `sdd/proposals/bigquery-graph-db.proposal.md` and its four resolved architecture decisions.
@@ -56,7 +56,7 @@ PostgreSQL and SurrealDB remain the primary default deployment direction under A
 
 ## Governing Decisions
 
-<!-- Pending consequence rendering; see the audit limitation in §9. -->
+<!-- decision-audit: input_digest=sha256:fb1f08fe16c2e3864ec09f86c31da6674f708a9c7873efeaa7ddc67d6551a105 evaluation_digest=sha256:21223617728b7964a0a79ca97f1ca9b83b58c14a9f4895574a652fa4ff2603c5 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -67,9 +67,11 @@ conformance tests. Wave 1 adds opt-in adapters using the repaired asyncdb driver
 No adapter constructs a second SDK client or implements its own thread-offload layer.
 SDK configuration objects and query parameters remain permitted, lazily imported.
 
-The four resolved proposal decisions are binding. The unresolved choices in §8
-remain approval blockers; the options described there are not silently selected by
-this draft. Module eligibility below distinguishes fixed contracts from those choices.
+The four resolved proposal decisions are binding, and so are the eight owner decisions
+recorded in §8 (2026-12-12): all six GraphIndex protocols, supported concurrent writers,
+`parrot_`/`US`/1 GiB defaults, explicit-only compaction, the proposed live-test lifecycle,
+an unconditional bulk-load switch, `cache="auto"`, and wiki attrs with ranked search.
+The only remaining gate is external: the asyncdb release that contains the driver fix.
 
 ```text
 GraphIndex registry -> DocumentStorePersistence -> BigQueryOntologyGraphStore
@@ -90,7 +92,7 @@ Dynamic bqsql -----> validator -----------------------> asyncdb directly
 |---|---|---|
 | `GraphDocumentStore` and traversal ABCs | Implement in the new ontology adapter | Full methods in §6; no abstract-method additions to existing stores |
 | `ArangoPersistence` | Extract its implementation; retain its import and factory | Own only clients created by its factory; preserve result shapes |
-| `GraphBackendSpec` | Add lazy `bigquery` entry | Advertise only capabilities selected in §8 and actually implemented |
+| `GraphBackendSpec` | Add lazy `bigquery` entry | Advertise `incremental`, `source_coherence`, `temporal`, `embeddings` and `hybrid` (§8), each backed by an implemented and tested method |
 | `WikiBackendSpec` | Add server backend with explicit `resolve_options` | Tenant/namespace/read-only options cannot disappear at factory dispatch |
 | `AsyncSourceBackendBridge` | Reuse unchanged scheduling behavior | Sync calls on its captured event-loop thread continue to fail clearly |
 | `DuckDBEngine` | Pass immutable snapshots with per-call `frames=` | Never globally register a tenant's tables |
@@ -101,8 +103,9 @@ Dynamic bqsql -----> validator -----------------------> asyncdb directly
 
 Tenant datasets are derived from a validated prefix plus the full SHA-256 of the
 UTF-8 tenant ID, avoiding lossy slug collisions. Raw tenant IDs are bound values,
-never SQL identifiers. Prefix/location defaults await §8; explicit options work
-without any default. Project and dataset identifiers have separate validators.
+never SQL identifiers. The default prefix is `parrot_` and the default location is `US`
+(§8); both are configurable and neither reuses `BIGQUERY_DATASET`, which stays the vector
+store's dataset. Project and dataset identifiers have separate validators.
 Namespace is a required bound predicate for wiki/source tables, not a second dataset.
 
 Use separate physical tables for each plane. Common publication metadata lives in
@@ -111,10 +114,20 @@ Use separate physical tables for each plane. Common publication metadata lives i
 one head row per plane before writes; it must not race through unenforced uniqueness.
 Ontology uses `ontology_documents_log`, `ontology_edges_log`, and a collection catalog.
 Graph commit headers/items remain document collections in the ontology plane, so one
-publication covers graph state and its audit record. Wiki uses `wiki_pages_log`,
+publication covers graph state and its audit record. The selected GraphIndex capabilities
+add two tables to the same plane: `graph_files_log` (source URI, mtime, SHA-1, indexed-at)
+for staleness and source coherence, and `graph_embeddings_log` (concept ID, model, the
+generation of the node version it embeds, vector). Both follow the common log-row shape
+below and publish with the graph batch that produced them. Wiki uses `wiki_pages_log`,
 `wiki_edges_log`, `wiki_sources_log`, `wiki_symbols_log`, `wiki_embeddings_log`,
-`wiki_meta_log`, and, if §8 selects attrs, `wiki_page_attrs_log`. PageIndex uses
+`wiki_meta_log` and `wiki_page_attrs_log`. PageIndex uses
 `pageindex_files_log` plus `pageindex_manifests_log`.
+
+Time travel needs no extra version table: `knowledge_batches` records the publication
+timestamp of every generation, and superseded log rows are never rewritten. The state at
+time `t` is the latest row per logical key among batches published at or before `t`,
+with tombstones filtered last. Compaction therefore never removes a superseded
+**published** row (§8 compaction decision).
 
 Every log row carries `batch_id`, its logical key, a within-batch ordinal, and a
 tombstone flag, plus the plane-specific payload. Typed key/source/collection/namespace
@@ -134,8 +147,30 @@ document-store unit of work: capture a generation, batch-read preimages, buffer
 mutations, bulk-load every touched physical table, then publish the batch and advance
 the head in one short DML transaction. A load failure leaves unpublished rows invisible.
 The publication guard checks the expected head generation; conflicting publication
-cannot silently reuse a sequence or overwrite newer preimages. The deployment policy
-and retry behavior for competing writers remain the explicit §8 choice.
+cannot silently reuse a sequence or overwrite newer preimages.
+
+**Concurrent writers are supported (§8).** Several workers may write the same tenant;
+publication is optimistic. When the guard finds a different head generation, or BigQuery
+aborts the publication transaction because of a concurrent update, the writer first
+confirms that its batch was **not** published and then raises `PublicationConflict`.
+The caller discards the whole unit of work — buffered mutations, preimages, commit items
+and the allocated sequence — and rebuilds it against the new generation under a new batch
+ID: preimages are read again and every validation runs again, including the revert
+conflict rule and wiki CAS hash check. Nothing computed against the old generation is
+replayed. Attempts are bounded by `max_publish_attempts` (default 5) with jittered
+exponential backoff through `asyncio.sleep`; when they are exhausted `PublicationConflict`
+propagates to the caller. A rebuilt operation may legitimately end differently from the
+first attempt: a revert may now be refused, a CAS may now return `False`.
+
+A known conflict and an ambiguous outcome are different cases. Only a batch proven
+unpublished may be rebuilt under a new identity; a cancelled or lost publication keeps
+its identity and is reconciled first (below). An in-process lock is an optimization
+within one worker and never a substitute for the publication guard.
+
+Provisioning is safe under concurrency as well: schema creation uses idempotent
+`IF NOT EXISTS` DDL, each plane's head row is created by an insert-if-absent statement,
+and provisioning then verifies that exactly one head row exists per plane. A duplicate
+head row is a hard error, never a state the adapter repairs by choosing one.
 
 BigQuery supports atomic multi-table DML transactions; permanent-table DDL and load
 jobs do not belong inside that transaction. Consequently provisioning happens first,
@@ -173,7 +208,7 @@ parameters. Collection placeholders are validated identifiers and rewritten thro
 SQL tokens/AST nodes, never a regex substitution inside literals or comments.
 
 Every remote query uses the resolved tenant `default_dataset`, location, and a positive
-`maximum_bytes_billed`; the proposed default is 1 GiB per query pending §8. Also bound
+`maximum_bytes_billed`; the default is 1 GiB (1,073,741,824 bytes) per query (§8). Also bound
 dynamic queries to 1,000 returned rows and a 30-second client wait, rejecting overflow
 instead of returning partial success. These are client limits, not guarantees of remote
 job termination. Fixed traversals validate depth and direction and use iterative bounded
@@ -222,42 +257,43 @@ Paths below use `C = packages/ai-parrot/src/parrot`,
 | Module | Rung | Reuses (evidence) / remaining gap | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1 shared graph primitives | R7 | Existing models/mappers in `persist_postgres.py:114,456` and `persist_sqlite.py:527`; N1 search finds no framework-free shared mapper | G2, AC1 | One extraction module, normalization glue | 160 |
-| M2 document persistence | R7 | `persist_arango.py:198`; N2 finds no generic adapter or batch/atomic seam | G2–G3, AC2 | Extraction, optional unit-of-work/batch protocols, error fixes | 240 |
+| M2 document persistence | R7 | `persist_arango.py:198`; N2 finds no generic adapter or batch/atomic seam | G2–G3, AC2 | Extraction, optional unit-of-work/batch protocols, bounded conflict rebuild, error fixes | 300 |
 | M3 SQL validation/helpers | R7 | `sqlite_validation.py:252`, `sqlite_store.py:114,370,1333`; N3 finds no validator factory or shared SQL helpers | G2, AC3 | Two shared modules and dialect instance | 170 |
 | M4 conformance cases | R7 | `T/knowledge/graphindex/persistence_conformance.py:37`; vocabulary kit covers a different contract; N4 finds no instance-store/wiki kit | G2, AC1–AC3 | Two kits and deterministic harnesses | 0 production |
-| M5 BigQuery settings/publication | R7 | `wiki/project.py:883`, asyncdb upstream; N5 finds no settings or publication functions | G1, G3, AC4–AC5 | Settings, schema/publication functions, frozen publication models | 460 |
+| M5 BigQuery settings/publication | R7 | `wiki/project.py:883`, asyncdb upstream; N5 finds no settings or publication functions | G1, G3, AC4–AC5 | Settings, schema/publication functions (including the graph files/embeddings and wiki attrs tables), frozen publication models | 500 |
 | M6 ontology adapter | R7 | `ontology/contracts.py:31,111,174`; N6 finds no BigQuery implementation | G1, AC3–AC5 | Complete adapter and fixed traversal SQL | 650 |
-| M7 GraphIndex factory | R7 | `graphindex/backends.py:95`, M2/M6; N7 finds no factory | G1, AC2, AC6 | Lazy factory/registry wiring; optional capability scope unresolved | 45 base only |
-| M8 wiki/source adapters | R7 | `wiki/store.py:872`, `sources_backend.py:67,281`; N8 finds no BigQuery implementations | G1, AC5, AC7 | Two adapters, factory/resolver wiring | 850 |
+| M7 GraphIndex factory and capabilities | R7 | `graphindex/backends.py:95`, M1/M2/M6; signatures of `persist_postgres.py:645,662,1192,1245,1271,1348,1501`; N7 finds no factory | G1, AC2, AC6 | Lazy factory/registry wiring plus the five optional protocols on the shared adapter | 520 |
+| M8 wiki/source adapters | R7 | `wiki/store.py:872,891`, `sources_backend.py:67,281`; N8 finds no BigQuery implementations | G1, AC5, AC7 | Two adapters, native attrs, candidate-local ranking, factory/resolver wiring | 950 |
 | M9 snapshot reads | R7 | `interfaces/duckdb_engine.py:153`; N9 finds no generation-aware snapshot layer | G4, AC8 | Snapshot lifecycle and fixed-query integration | 220 |
 | M10 PageIndex archive | R7 | `pageindex/locks.py:49`, existing file formats; N10 finds no BigQuery archive | G5, AC9 | Export/hydrate with verified manifests | 380 |
 | M11 existing vector store | R7 | `E/stores/bigquery.py:23`; SDK/asyncdb primitives do not perform safe adapter conversion (N11) | G6, AC10 | In-place parameterization, bulk I/O, index helpers | 280 |
 | M12 extras/docs | R7 | Existing extras and wiki layout; N12 finds neither operational page nor complete dependency declaration | G7–G8, AC11–AC12 | Two documentation pages; manifest/lock edits | 10 configuration |
 
 Totals: **12 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 ·
-new 12 · estimated new non-test LOC 3,465**. All rows are R7 because their remaining
+new 12 · estimated new non-test LOC 4,140**. All rows are R7 because their remaining
 adapter/extraction/test/documentation work creates files or symbols; the table does
 not count reused asyncdb, DuckDB, SDK or moved persistence logic as new implementation.
-Additional GraphIndex capabilities must update M7's skeleton, estimate and tests after §8.
+The M2, M5, M7 and M8 estimates include the §8 selections (conflict rebuild, extra tables,
+five optional GraphIndex protocols, wiki attrs and ranking).
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Fixed contracts / reason |
 |---|---|---|
 | M1 | yes | Existing model fields and normalization behavior preserved; wrappers retain compatibility |
-| M2 | no | Atomic seam fixed below, but competing-writer policy must be resolved with M5 |
+| M2 | no | Contracts fixed, but the conflict-rebuild loop is concurrency-critical; keep with the primary implementer |
 | M3 | yes | Closed AST policies and unchanged SQLite public API |
 | M4 | yes | Reusable cases specify observable behavior, not SQL implementation |
-| M5 | no | Dataset defaults, compaction and writer policy await §8 |
-| M6 | no | Public ABCs fixed; depends on accepted M5 publication policy |
-| M7 | no | Optional capability selection remains open |
-| M8 | no | Attrs/ranking and publication policy remain open |
-| M9 | no | Snapshot rules fixed; default cache policy remains open |
+| M5 | no | Contracts fixed; publication, reconciliation and provisioning races are concurrency-critical |
+| M6 | no | Public ABCs fixed; overlay, pinned reads and conflict translation are concurrency-critical |
+| M7 | yes | Signatures mirror the Postgres adapter; table layout, fusion formula and capability list fixed below |
+| M8 | yes | Attrs surface, ranking parameters and CAS-under-conflict behavior fixed below |
+| M9 | yes | Snapshot rules and the `auto` cache default fixed |
 | M10 | yes | Explicit export/hydrate, cold-root safety and byte-preserving format fixed |
-| M11 | no | Bulk implementation fixed; legacy streaming transition remains open |
-| M12 | no | Published asyncdb version and §8 operational decisions required |
+| M11 | yes | Unconditional bulk implementation with unchanged public signatures |
+| M12 | no | Blocked until the fixed asyncdb release is published (§8) |
 
-Eligibility is a design assessment, not authorization to implement this draft.
+Eligibility is a design assessment; M12 and every Wave 1 task also wait for the asyncdb release.
 
 ### Module 1: Shared graph primitives
 
@@ -308,10 +344,12 @@ class AtomicDocumentStore(Protocol):
         """Pin a generation, expose staged writes locally, and publish all-or-none on success."""
     def read_snapshot(self, ctx: TenantContext) -> AsyncContextManager[None]:
         """Pin one published generation for every read in the context."""
+class AtomicConflict(RuntimeError):
+    """An atomic store proved its batch unpublished because another writer advanced the tenant."""
 class DocumentStorePersistence:
     """Extract ArangoPersistence's GraphPersistence implementation without its driver factory."""
-    def __init__(self, store: GraphDocumentStore) -> None:
-        """Wrap an injected store without taking ownership of its client."""
+    def __init__(self, store: GraphDocumentStore, *, max_attempts: int = 5) -> None:
+        """Wrap an injected store without taking ownership of its client; reject max_attempts < 1."""
     async def apply_update(self, ctx: TenantContext, update: GraphUpdate) -> CommitReceipt:
         """Batch preimages/items and mutations inside the optional atomic boundary; propagate failures."""
     async def revert_commit(self, ctx: TenantContext, commit_id: str, *,
@@ -326,6 +364,15 @@ and listed in §6. Keep `ArangoPersistence = DocumentStorePersistence` and
 `create_arango_persistence` at the old import path, including any imported helper aliases
 used by existing tests. Missing-tenant reads alone map to empty results; authentication,
 transport, schema, serialization and permission failures must not be swallowed.
+
+Every write operation (`persist_graph`, `replace_document_slice`, `apply_update`,
+`revert_commit`) runs as one private attempt function inside `atomic_batch`. When the
+store raises `AtomicConflict` on leaving the boundary, the adapter runs the whole attempt
+again from its first read, up to `max_attempts`, sleeping with jittered exponential
+backoff between attempts; the last `AtomicConflict` propagates. No value read in a failed
+attempt is carried into the next one. Stores without the atomic seam never raise
+`AtomicConflict`, so Arango behavior is unchanged. `AtomicConflict` lives here because
+M2 cannot import M5; the BigQuery store (M6) translates `PublicationConflict` into it.
 
 ### Module 3: Shared SQL policies and ontology helpers
 
@@ -397,12 +444,13 @@ identifier helpers where applicable and existing `resolve_setting`.
 
 ```python
 class BigQuerySettings(BaseModel):
-    """Validated immutable options; unresolved defaults in §8 must be fixed before approval."""
+    """Validated immutable options with the §8 defaults."""
     project: str
-    dataset_prefix: str
-    location: str
-    maximum_bytes_billed: int
-    cache: Literal["auto", "none", "duckdb"]
+    dataset_prefix: str = "parrot_"
+    location: str = "US"
+    maximum_bytes_billed: int = 1073741824
+    cache: Literal["auto", "none", "duckdb"] = "auto"
+    max_publish_attempts: int = 5
 def validate_project_id(value: str) -> str:
     """Accept canonical GCP project IDs; reject dots, SQL syntax and malformed names."""
 def validate_dataset_id(value: str) -> str:
@@ -411,7 +459,7 @@ def tenant_dataset(prefix: str, tenant_id: str) -> str:
     """Validate prefix and length, then append the full tenant SHA-256 digest."""
 def resolve_bigquery_settings(*, project: str | None = None, dataset_prefix: str | None = None,
                               location: str | None = None, maximum_bytes_billed: int | None = None,
-                              cache: str | None = None,
+                              cache: str | None = None, max_publish_attempts: int | None = None,
                               project_defaults: Mapping[str, Any] | None = None) -> BigQuerySettings:
     """Use explicit/env/lazy-navconfig/project/default precedence; never import parrot.conf."""
 class PublishedBatch(BaseModel):
@@ -419,7 +467,7 @@ class PublishedBatch(BaseModel):
     batch_id: str
     generation: int
 class PublicationConflict(RuntimeError):
-    """Expected generation changed; caller must reread state before preparing another operation."""
+    """Batch proven unpublished after a head change; caller rebuilds the operation from fresh reads."""
 async def ensure_plane_schema(driver: Any, settings: BigQuerySettings, *,
                               dataset: str, plane: str) -> None:
     """Idempotently provision allowlisted schemas; reject incompatible schema versions."""
@@ -439,6 +487,24 @@ semantics, not connection pooling, credentials, SDK retries or thread offload. D
 the finite table/column schemas in this module rather than adding a schema registry.
 Compaction must never erase graph commit preimages needed by revert; completed archive
 generations are retained until an explicitly selected retention policy permits removal.
+
+Setting names, resolved in the precedence above: `BIGQUERY_PROJECT_ID` (existing),
+`BIGQUERY_KNOWLEDGE_DATASET_PREFIX`, `BIGQUERY_KNOWLEDGE_LOCATION`,
+`BIGQUERY_KNOWLEDGE_MAX_BYTES_BILLED`, `BIGQUERY_KNOWLEDGE_CACHE` and
+`BIGQUERY_KNOWLEDGE_MAX_PUBLISH_ATTEMPTS`. `BIGQUERY_DATASET` is not read by this module.
+With the default prefix a tenant dataset is `parrot_` plus 64 hexadecimal characters.
+`max_publish_attempts` must be at least 1.
+
+`publish_batch` raises `PublicationConflict` only after establishing that `batch_id` is
+absent from `knowledge_batches`: on a guard mismatch, or when BigQuery aborts the
+publication transaction for a concurrent update. If that check itself cannot complete,
+the original error propagates and the outcome stays ambiguous. `ensure_plane_schema`
+is safe to call from several workers at once and fails when a plane has more than one
+head row. `compact_plane` runs only when a caller invokes it — there is no write-path,
+threshold or background trigger (§8) — and in v1 it reclaims only unpublished batches
+whose load jobs are terminal and older than the grace period; it never removes a
+published row, superseded or not, because history, `as_of`, revert and pinned snapshots
+read them.
 
 ### Module 6: BigQuery ontology store
 
@@ -463,7 +529,7 @@ class BigQueryOntologyGraphStore(GraphDocumentStore, OntologyTraversalStore, Ext
                                documents: list[dict[str, Any]]) -> None:
         """Validate the whole batch and stage it with one load per physical table/chunk."""
     async def compact(self, ctx: TenantContext) -> int:
-        """Apply the accepted compaction policy without reviving tombstoned data."""
+        """Explicit operator call only; reclaim unpublished terminal batches, never published rows."""
     async def close(self) -> None:
         """Close only this store's owned asyncdb connection and optional cache."""
 ```
@@ -1133,7 +1199,81 @@ entries:
 
 ## Consequences
 
-<!-- Pending consequence rendering; no successful audit report is claimed. -->
+<!-- decision-audit: input_digest=sha256:fb1f08fe16c2e3864ec09f86c31da6674f708a9c7873efeaa7ddc67d6551a105 evaluation_digest=sha256:21223617728b7964a0a79ca97f1ca9b83b58c14a9f4895574a652fa4ff2603c5 rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- none
+
+Diagnostics:
+- none
+
+Coverage:
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
+- Unmapped tags: asyncdb, bigquery, duckdb, graph-backend, knowledge-plane, ontology, refactor
+- Targets resolved: 7/7
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "outputs",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 7,
+    "targets_total": 7,
+    "unmapped_tags": [
+      "asyncdb",
+      "bigquery",
+      "duckdb",
+      "graph-backend",
+      "knowledge-plane",
+      "ontology",
+      "refactor"
+    ]
+  },
+  "diagnostics": [],
+  "evaluation_digest": "sha256:21223617728b7964a0a79ca97f1ca9b83b58c14a9f4895574a652fa4ff2603c5",
+  "exit_code": 0,
+  "findings": [],
+  "input_digest": "sha256:fb1f08fe16c2e3864ec09f86c31da6674f708a9c7873efeaa7ddc67d6551a105",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:90536ed3b4172f815dac385740f84cd03cbbc41cc50f1860b3f6319cc307c63e",
+    "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
+  },
+  "status": "pass"
+}
+```
 
 ## 8. Open Questions
 
