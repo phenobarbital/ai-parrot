@@ -101,6 +101,8 @@ class BedrockMantleClient(OpenAIBaseClient):
     models: type[Enum] = AmazonModel
     deprecated_models: dict = RETIRED_MODELS
     _default_model: str = "openai.gpt-oss-120b"
+    #: Default tool rounds for ask/resume; streaming remains unchanged.
+    max_iterations: int | None = 15
     # No verified Mantle-servable fallback model exists yet. This used to be
     # "google.gemma-4-26b-a4b", but a live probe (2026-09-05) got back
     # ``400 validation_error: model 'google.gemma-4-26b-a4b' isn't supported
