@@ -79,7 +79,7 @@ constraints = [
 ]
 overrides = [
     { name = "aioboto3", specifier = "==15.5.0" },
-    { name = "aiobotocore", specifier = "==2.25.1" },
+    { name = "aiobotocore", extras = ["boto3"], specifier = "==2.25.1" },
     { name = "asyncssh", extras = ["bcrypt", "fido2", "pkcs11", "pyopenssl"], specifier = ">=2.24.0" },
     { name = "av", specifier = ">=13.0.0,<14.0.0" },
     { name = "babel", specifier = ">=2.16.0" },
@@ -2648,7 +2648,7 @@ name = "aioboto3"
 version = "15.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "aiobotocore" },
+    { name = "aiobotocore", extra = ["boto3"] },
     { name = "aiofiles" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a2/01/92e9ab00f36e2899315f49eefcd5b4685fbb19016c7f19a9edf06da80bb0/aioboto3-15.5.0.tar.gz", hash = "sha256:ea8d8787d315594842fbfcf2c4dce3bac2ad61be275bc8584b2ce9a3402a6979", size = 255069, upload-time = "2025-10-30T13:37:16.122Z" }
@@ -2672,6 +2672,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/62/94/2e4ec48cf1abb89971cb2612d86f979a6240520f0a659b53a43116d344dc/aiobotocore-2.25.1.tar.gz", hash = "sha256:ea9be739bfd7ece8864f072ec99bb9ed5c7e78ebb2b0b15f29781fbe02daedbc", size = 120560, upload-time = "2025-10-28T22:33:21.787Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/95/2a/d275ec4ce5cd0096665043995a7d76f5d0524853c76a3d04656de49f8808/aiobotocore-2.25.1-py3-none-any.whl", hash = "sha256:eb6daebe3cbef5b39a0bb2a97cffbe9c7cb46b2fcc399ad141f369f3c2134b1f", size = 86039, upload-time = "2025-10-28T22:33:19.949Z" },
+]
+
+[package.optional-dependencies]
+boto3 = [
+    { name = "boto3" },
 ]
 
 [[package]]
@@ -3422,7 +3427,7 @@ wheels = [
 
 [package.optional-dependencies]
 all = [
-    { name = "aiobotocore" },
+    { name = "aiobotocore", extra = ["boto3"] },
     { name = "aiogram" },
     { name = "azure-identity" },
     { name = "cloudpickle" },
@@ -3474,7 +3479,7 @@ server = [
     { name = "redis" },
 ]
 ses = [
-    { name = "aiobotocore" },
+    { name = "aiobotocore", extra = ["boto3"] },
 ]
 slack = [
     { name = "slack-bolt" },
@@ -3540,7 +3545,7 @@ wheels = [
 all = [
     { name = "acsylla" },
     { name = "aioboto3" },
-    { name = "aiobotocore" },
+    { name = "aiobotocore", extra = ["boto3"] },
     { name = "aiochclient", extra = ["httpx-speedups"] },
     { name = "aiocouch" },
     { name = "aiokafka" },
@@ -3606,7 +3611,7 @@ bigquery = [
 ]
 boto3 = [
     { name = "aioboto3" },
-    { name = "aiobotocore" },
+    { name = "aiobotocore", extra = ["boto3"] },
 ]
 default = [
     { name = "aiosqlite" },

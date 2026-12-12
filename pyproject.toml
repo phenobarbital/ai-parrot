@@ -122,9 +122,11 @@ override-dependencies = [
     # (prompt caching fails client-side with ParamValidationError). Remove
     # once asyncdb relaxes its exact pins.
     # aiobotocore is held at the exact version aioboto3 15.5.0 itself pins: an
-    # override replaces every requirement on the name, aioboto3's included.
+    # override replaces every requirement on the name, aioboto3's included. Keep
+    # the [boto3] extra for the same reason: aioboto3 imports boto3 but only gets
+    # it through aiobotocore[boto3], so dropping it breaks `import aioboto3`.
     "aioboto3==15.5.0",
-    "aiobotocore==2.25.1",
+    "aiobotocore[boto3]==2.25.1",
     "moviepy==2.2.1",
     "av>=13.0.0,<14.0.0",
     "watchdog>=6.0.0",
