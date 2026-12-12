@@ -12,6 +12,7 @@ from parrot import conf
 from parrot.bots import github_reviewer
 from parrot.bots.github_reviewer import GitHubReviewer
 from parrot.integrations.core.queued import CommandUsageError
+from parrot.knowledge.wiki.repo_cache import RepoCachePaths
 
 WATCHED = ("acme/primary", "acme/second", "acme/third")
 
@@ -407,7 +408,7 @@ async def test_delivery_without_repository_still_passes_guard(monkeypatch: pytes
 def _wiki_paths(slug: str):
     """Build a RepoCachePaths-shaped stand-in for a watched slug."""
     key = slug.lower().replace("/", "-")
-    return github_reviewer.RepoCachePaths(
+    return RepoCachePaths(
         slug=key,
         repository=slug.lower(),
         clone_dir=Path(f"cache/repos/{key}"),
@@ -425,6 +426,7 @@ def _wire_wiki_reviewer(monkeypatch: pytest.MonkeyPatch, repository: str = "acme
     reviewer._wiki_cache._git_output = AsyncMock(return_value="main")
     reviewer._wiki_cache.build_runner = MagicMock()
     reviewer._wiki_cache.build_runner.last_good = MagicMock(return_value=datetime(2026, 10, 15, tzinfo=timezone.utc))
+    reviewer._wiki_cache.paths_for = MagicMock(side_effect=lambda slug: _wiki_paths(slug))
     reviewer._attach_toolkit = MagicMock()
     reviewer.system_prompt_template = "BASE PROMPT"
     return reviewer
