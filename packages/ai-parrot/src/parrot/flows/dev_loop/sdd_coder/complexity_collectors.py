@@ -15,7 +15,7 @@ import logging
 import re
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Container, Dict, List, Optional, Tuple
 
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
@@ -1252,6 +1252,67 @@ def _declared_qualnames(contract_symbols: Optional[Tuple[str, ...]], path: str) 
     )
 
 
+def _match_modify_path(filename: Optional[str], worktree: Path, paths: Container[str]) -> Optional[str]:
+    """Return the MODIFY target a ruff diagnostic's `filename` names, if any.
+
+    Args:
+        filename: The diagnostic's `filename`, or `None` when it has none.
+        worktree: Worktree root the MODIFY paths are relative to.
+        paths: Repo-relative paths of the Python MODIFY targets.
+
+    Returns:
+        The first of `filename` as given, relative to `worktree`, and relative to
+        `worktree.resolve()` that is in `paths`; `None` when none is, or there is no `filename`.
+    """
+    if not filename:
+        return None
+    candidates = [filename]
+    try:
+        candidates.append(str(Path(filename).relative_to(worktree)))
+    except ValueError:
+        pass
+    try:
+        candidates.append(str(Path(filename).relative_to(worktree.resolve())))
+    except (ValueError, OSError):
+        pass
+    return next((candidate for candidate in candidates if candidate in paths), None)
+
+
+def _scope_file_values(
+    worktree: Path, path: str, file_diagnostics: List[Tuple[dict, int]], declared: Tuple[str, ...]
+) -> Optional[List[int]]:
+    """Select the C901 values of one MODIFY file that fall inside its declared symbols.
+
+    Args:
+        worktree: Worktree root `path` is relative to.
+        path: Repo-relative path of the MODIFY target.
+        file_diagnostics: `(diagnostic, value)` pairs matched to `path`.
+        declared: Qualnames the contract declares for `path`.
+
+    Returns:
+        The values of the diagnostics located in a declared symbol (or nested in one), i.e.
+        the `"symbols"` rule. `None` means the whole-file rule applies: nothing is declared,
+        the file cannot be read or parsed, a diagnostic does not map to a function, or no
+        diagnostic falls inside a declared symbol.
+    """
+    if not declared:
+        return None
+    try:
+        qualnames = _function_qualnames((worktree / path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+        logger.debug("Cyclomatic scope falls back to whole-file for %s: %s", path, exc)
+        return None
+    in_scope: List[int] = []
+    for diagnostic, value in file_diagnostics:
+        row = (diagnostic.get("location") or {}).get("row")
+        if not isinstance(row, int) or row not in qualnames:
+            return None
+        qualname = qualnames[row]
+        if any(qualname == name or qualname.startswith(f"{name}.") for name in declared):
+            in_scope.append(value)
+    return in_scope or None
+
+
 def _scope_cyclomatic_values(
     worktree: Path, diagnostics: List[dict], contract: ComplexityContract
 ) -> Tuple[List[int], int, Dict[str, str]]:
@@ -1289,22 +1350,7 @@ def _scope_cyclomatic_values(
     by_path: Dict[str, List[Tuple[dict, int]]] = {path: [] for path in python_modify_paths}
     unmatched: List[Tuple[dict, int]] = []
     for diagnostic, value in valued:
-        filename = diagnostic.get("filename")
-        matched_path: Optional[str] = None
-        if filename:
-            candidates = [filename]
-            try:
-                candidates.append(str(Path(filename).relative_to(worktree)))
-            except ValueError:
-                pass
-            try:
-                candidates.append(str(Path(filename).relative_to(worktree.resolve())))
-            except (ValueError, OSError):
-                pass
-            for candidate in candidates:
-                if candidate in by_path:
-                    matched_path = candidate
-                    break
+        matched_path = _match_modify_path(diagnostic.get("filename"), worktree, by_path)
         if matched_path is None:
             unmatched.append((diagnostic, value))
         else:
@@ -1315,38 +1361,13 @@ def _scope_cyclomatic_values(
     for path in python_modify_paths:
         file_diagnostics = by_path[path]
         declared = _declared_qualnames(contract.contract_symbols, path)
-        rule = "file"
-        if declared:
-            try:
-                source = (worktree / path).read_text(encoding="utf-8")
-                qualnames = _function_qualnames(source)
-            except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
-                logger.debug("Cyclomatic scope falls back to whole-file for %s: %s", path, exc)
-            else:
-                rows: List[int] = []
-                mappable = True
-                for diagnostic, _value in file_diagnostics:
-                    location = diagnostic.get("location") or {}
-                    row = location.get("row")
-                    if not isinstance(row, int) or row not in qualnames:
-                        mappable = False
-                        break
-                    rows.append(row)
-                if mappable:
-                    in_scope = [
-                        value
-                        for row, (_, value) in zip(rows, file_diagnostics, strict=True)
-                        if any(
-                            qualnames[row] == declared_qualname or qualnames[row].startswith(f"{declared_qualname}.")
-                            for declared_qualname in declared
-                        )
-                    ]
-                    if in_scope:
-                        rule = "symbols"
-                        counted.extend(in_scope)
-        if rule == "file":
+        in_scope = _scope_file_values(worktree, path, file_diagnostics, declared)
+        if in_scope is None:
+            scope_by_path[path] = "file"
             counted.extend(value for _, value in file_diagnostics)
-        scope_by_path[path] = rule
+        else:
+            scope_by_path[path] = "symbols"
+            counted.extend(in_scope)
 
     return counted, file_max, scope_by_path
 
