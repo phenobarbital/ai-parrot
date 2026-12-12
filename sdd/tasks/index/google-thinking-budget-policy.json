@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1012",
       "feature": "google-thinking-budget-policy",
       "spec": "sdd/specs/google-thinking-budget-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -67,8 +67,9 @@
       "parallelism_notes": "No dependency: it tests ask/ask_stream/invoke and reformat behaviour already on dev (PR #2359). Writes only tests/clients/test_invoke_max_tokens.py and test_gemini4_capabilities.py.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:46:50+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6390-thinking-policy-regression-coverage.md"
+      "completed_at": "2026-12-12T00:53:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6390-thinking-policy-regression-coverage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6391",
