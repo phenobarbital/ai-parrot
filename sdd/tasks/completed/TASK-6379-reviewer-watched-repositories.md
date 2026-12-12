@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1014 - GitHubReviewer watches several repositories through its single multi-repo GitToolkit
 **Spec**: `sdd/specs/multirepo-git-toolkit-agent.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -349,4 +349,15 @@ _command_allowlist = GitHubReviewer._command_allowlist
 
 ## Completion Note
 
-Pending implementation; no completion evidence recorded.
+
+- Task: TASK-6379
+- Feature: multirepo-git-toolkit-agent
+- Implementation SHA: db3130f29847654a106b7b7f1b7ba50bc61ddc6b
+- Closed at (UTC): 2026-12-12T00:52:54+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 354s · Tokens: 1773770 in / 9324 out |

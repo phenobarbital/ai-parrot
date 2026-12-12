@@ -41,7 +41,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No prerequisites: creates the shared multirepo tests and watched-set API; modifies reviewer, conf, the new multirepo test file and the two approved legacy fixture files. No shared external resource mutation.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6379-reviewer-watched-repositories.md"
+      "completed_at": "2026-12-12T00:52:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6379-reviewer-watched-repositories.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6380",
