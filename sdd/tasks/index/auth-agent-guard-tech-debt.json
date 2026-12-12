@@ -40,7 +40,7 @@
       "feature_id": "FEAT-1018",
       "feature": "auth-agent-guard-tech-debt",
       "spec": "sdd/specs/auth-agent-guard-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "no dependencies; only task editing agent_guard.py and its test",
       "assigned_to": null,
       "started_at": "2026-12-12T00:18:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6387-engine-backed-agent-policy-detection.md"
+      "completed_at": "2026-12-12T00:26:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6387-engine-backed-agent-policy-detection.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6388",
