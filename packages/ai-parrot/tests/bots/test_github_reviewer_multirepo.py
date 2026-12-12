@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import inspect
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 from parrot import conf
 from parrot.bots import github_reviewer
-from parrot.bots.github_reviewer import GitHubReviewer
+from parrot.bots.github_reviewer import FullPRReview, FullReviewContext, GitHubReviewer, PRReviewResult
+from parrot.clients.base import AbstractClient
+from parrot.tools.manager import ToolManager
+from parrot.tools.toolkit import AbstractToolkit
+from parrot_tools import gittoolkit as gittoolkit_module
+from parrot_tools.gittoolkit import GitToolkit
 from parrot.integrations.core.queued import CommandUsageError
 from parrot.knowledge.wiki.repo_cache import RepoCachePaths
 
@@ -545,3 +555,509 @@ async def test_warmup_refreshes_every_watched_repository(monkeypatch: pytest.Mon
     await reviewer._shutdown_wiki_warmup()
     assert reviewer._wiki_warmup_task is None
     assert reviewer._wiki_refresh_tasks == {}
+
+
+# ---------------------------------------------------------------------------
+# M4: Repository-pinned review tools and file-path confinement (TASK-6382)
+# ---------------------------------------------------------------------------
+
+PRIMARY = "acme/primary"
+SECOND = "acme/second"
+
+#: Inputs the review path policy must refuse before any toolkit call.
+_BAD_PATHS = [
+    None,
+    123,
+    "",
+    "/etc/passwd",
+    "a//b.py",
+    "a/b/",
+    ".",
+    "..",
+    "../secret",
+    "a/./b.py",
+    "a/../b.py",
+    "a\\b.py",
+    "%2e%2e/secret",
+    "%252e%252e/secret",
+    "a%2fb.py",
+    "a.py?ref=other",
+    "a.py#frag",
+    "a\x00b.py",
+    "a\nb.py",
+    "a\x1fb.py",
+    "a\x7fb.py",
+]
+
+#: Names a safe path may take; each must reach the toolkit unchanged.
+_SAFE_PATHS = ["src/a.py", ".github/workflows/ci.yml", "docs/a b/read me.md", "src/é/ü.py", "README"]
+
+
+class _Recorder:
+    """Async read tool with the real file-read signatures that records every invocation."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    async def get_file_content_at_ref(
+        self, path: str, ref: str, repository: str | None = None, start_line: int | None = None
+    ) -> dict:
+        """Record a file read."""
+        self.calls.append(("get_file_content_at_ref", path, ref, repository))
+        return {"path": path, "repository": repository}
+
+    async def compare_pr_versions(self, pr_number: int, path: str, repository: str | None = None) -> dict:
+        """Record a version comparison."""
+        self.calls.append(("compare_pr_versions", path, pr_number, repository))
+        return {"path": path, "repository": repository}
+
+
+class _FakeWikiToolkit(AbstractToolkit):
+    """Stand-in wiki toolkit exposing every audited wiki read."""
+
+    async def search_compact(self, query: str) -> list:
+        """Search the wiki."""
+        return [query]
+
+    async def read_page(self, page_id: str) -> str:
+        """Read a page."""
+        return page_id
+
+    async def expand(self, page_id: str) -> list:
+        """Expand a page."""
+        return [page_id]
+
+    async def find_related(self, page_id: str) -> list:
+        """Find related pages."""
+        return [page_id]
+
+    async def browse_pages(self, prefix: str = "") -> list:
+        """Browse pages."""
+        return [prefix]
+
+
+class _FakeStructuralToolkit(AbstractToolkit):
+    """Stand-in structural toolkit exposing every audited structural read."""
+
+    async def symbol_lookup(self, name: str) -> list:
+        """Look a symbol up."""
+        return [name]
+
+    async def outline(self, path: str) -> list:
+        """Outline a file."""
+        return [path]
+
+    async def blast_radius(self, symbol: str) -> list:
+        """Compute a blast radius."""
+        return [symbol]
+
+
+class _ProbeClient(AbstractClient):
+    """Real ``AbstractClient`` (real context-bound tool attributes) with no provider behind it."""
+
+    client_type = "probe"
+    client_name = "probe"
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("model", "probe")
+        super().__init__(**kwargs)
+
+    async def get_client(self) -> "_ProbeClient":
+        """Return this in-process client."""
+        return self
+
+    async def ask(self, prompt: Any, **kwargs: Any) -> Any:
+        """Unused: the reviewer's ``ask`` is replaced in these tests."""
+        raise NotImplementedError
+
+    async def ask_stream(self, prompt: Any, **kwargs: Any) -> Any:
+        """Unused."""
+        yield str(prompt)
+
+    async def resume(self, session_id: str, user_input: str, state: dict) -> Any:
+        """Unused."""
+        raise NotImplementedError
+
+    async def invoke(self, prompt: Any, **kwargs: Any) -> Any:
+        """Unused."""
+        raise NotImplementedError
+
+
+class _Resp:
+    """Minimal ``requests.Response`` stand-in."""
+
+    def __init__(self, payload: Any, status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.text = str(payload)
+        self.headers: dict = {}
+
+    def json(self) -> Any:
+        """Return the canned JSON body."""
+        return self._payload
+
+
+class _Http:
+    """Records every GitHub request instead of performing it."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def __call__(self, method: str, url: str, **kwargs: Any) -> _Resp:
+        self.calls.append((method, url, kwargs.get("params")))
+        if "/pulls/" in url:
+            return _Resp({"base": {"sha": "base-sha"}, "head": {"sha": "head-sha"}})
+        if url.endswith("/commits"):
+            return _Resp([])
+        ref = (kwargs.get("params") or {}).get("ref", "")
+        return _Resp({"sha": f"blob-{ref}", "size": 2, "content": base64.b64encode(b"ok").decode()})
+
+
+def _review_env(monkeypatch: pytest.MonkeyPatch, *, patch_git: _Recorder | None = None):
+    """A real reviewer whose shared manager carries a real GitToolkit and fake wiki toolkits."""
+    monkeypatch.setattr(github_reviewer, "LLMWikiToolkit", _FakeWikiToolkit)
+    monkeypatch.setattr(github_reviewer, "CodeStructuralToolkit", _FakeStructuralToolkit)
+    reviewer = _make_reviewer(monkeypatch, PRIMARY, repositories=[SECOND])
+    reviewer.logger = MagicMock()
+    git = GitToolkit(default_repository=PRIMARY, github_token="tok")
+    manager = ToolManager(include_search_tool=False)
+    manager.register_toolkit(git)
+    if patch_git is not None:
+        # After registration, so the shared tools stay owned by the real toolkit.
+        monkeypatch.setattr(git, "get_file_content_at_ref", patch_git.get_file_content_at_ref)
+        monkeypatch.setattr(git, "compare_pr_versions", patch_git.compare_pr_versions)
+    manager.register_toolkit(_FakeWikiToolkit())
+    manager.register_toolkit(_FakeStructuralToolkit())
+    reviewer.tool_manager = manager
+    reviewer.enable_tools = True
+    reviewer.git_toolkit = git
+    reviewer.jira_toolkit = None
+    reviewer._llm = _ProbeClient()
+    reviewer._llm.tool_manager = manager
+    reviewer._build_wiki_context = AsyncMock(return_value=None)
+    return reviewer, git, manager
+
+
+def _git_tool_names(manager: ToolManager) -> set:
+    return {
+        tool.name
+        for tool in manager.get_tools()
+        if isinstance(getattr(getattr(tool, "bound_method", None), "__self__", None), GitToolkit)
+    }
+
+
+def _result(summary: str = "ok") -> PRReviewResult:
+    return PRReviewResult(jira_key="NAV-1", discrepancies=[], summary=summary, approve=True)
+
+
+_STANDARD_ARGS = {
+    "ticket_key": "NAV-1",
+    "ticket": {"fields": {"summary": "S", "description": "D"}},
+    "diff_text": "diff",
+    "diff_truncated": False,
+    "diff_available": True,
+}
+
+
+def _call(name: str, tool_input: dict) -> dict:
+    return {"name": name, "input": tool_input, "id": f"call-{name}"}
+
+
+@pytest.mark.asyncio
+async def test_review_manager_pins_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify review manager pins repository."""
+    rec = _Recorder()
+    reviewer, _git, shared = _review_env(monkeypatch, patch_git=rec)
+    review = reviewer._review_tool_manager(SECOND)
+
+    for given in ({"repository": "evil/other"}, {}):
+        await review.execute_tool_call(_call("get_file_content_at_ref", {"path": "a.py", "ref": "main", **given}))
+        await review.execute_tool_call(_call("compare_pr_versions", {"pr_number": 3, "path": "a.py", **given}))
+
+    assert [call[3] for call in rec.calls] == [SECOND] * 4
+    # The shared manager's own tool is untouched by the pin.
+    assert review.get_tool("get_file_content_at_ref") is not shared.get_tool("get_file_content_at_ref")
+
+
+@pytest.mark.parametrize("route", ["standard", "full"])
+@pytest.mark.parametrize("tool_name", ["get_file_content_at_ref", "compare_pr_versions"])
+@pytest.mark.parametrize("style", ["keyword", "positional"])
+@pytest.mark.asyncio
+async def test_review_file_paths_rejected_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, route: str, tool_name: str, style: str
+) -> None:
+    """Verify review file paths rejected before dispatch."""
+    rec = _Recorder()
+    if route == "standard":
+        reviewer, _git, _shared = _review_env(monkeypatch, patch_git=rec)
+        wrapped = reviewer._review_tool_manager(SECOND).get_tool(tool_name)
+        method = getattr(wrapped, "function", None) or getattr(wrapped, "_tool_instance", None)
+    else:
+        method = github_reviewer._pin_arguments(getattr(rec, tool_name), {"repository": SECOND}, confine_path=True)
+    assert method is not None
+    for bad in _BAD_PATHS:
+        if tool_name == "get_file_content_at_ref":
+            args, kwargs = (bad, "main"), {"path": bad, "ref": "main"}
+        else:
+            args, kwargs = (4, bad), {"pr_number": 4, "path": bad}
+        with pytest.raises(ValueError):
+            await (method(*args) if style == "positional" else method(**kwargs))
+    assert rec.calls == []
+
+
+@pytest.mark.parametrize("tool_name", ["get_file_content_at_ref", "compare_pr_versions"])
+@pytest.mark.parametrize("style", ["keyword", "positional"])
+@pytest.mark.asyncio
+async def test_review_file_paths_preserve_safe_names(tool_name: str, style: str) -> None:
+    """Verify review file paths preserve safe names."""
+    rec = _Recorder()
+    method = github_reviewer._pin_arguments(getattr(rec, tool_name), {"repository": SECOND}, confine_path=True)
+    for good in _SAFE_PATHS:
+        if tool_name == "get_file_content_at_ref":
+            args, kwargs = (good, "main", "evil/other"), {"path": good, "ref": "main", "repository": "evil/other"}
+        else:
+            args, kwargs = (4, good, "evil/other"), {"pr_number": 4, "path": good, "repository": "evil/other"}
+        await (method(*args) if style == "positional" else method(**kwargs))
+    assert [call[1] for call in rec.calls] == _SAFE_PATHS
+    assert {call[3] for call in rec.calls} == {SECOND}
+    # AC17: one module-level definition serves both review routes.
+    assert "def pin_arguments" not in inspect.getsource(GitHubReviewer)
+
+
+@pytest.mark.asyncio
+async def test_review_manager_drops_non_read_git_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify review manager drops non read git tools."""
+    reviewer, _git, shared = _review_env(monkeypatch)
+    review = reviewer._review_tool_manager(PRIMARY)
+
+    assert _git_tool_names(shared) > set(github_reviewer._FULL_REVIEW_GIT_READ_TOOLS)
+    # Pinned reads are plain definitions, so ownership is checked by name.
+    audited = set(github_reviewer._FULL_REVIEW_GIT_READ_TOOLS)
+    assert audited <= set(review.list_tools())
+    assert _git_tool_names(review) == set()
+    for name in ("add_pr_comment", "submit_pr_review", "convert_pr_to_draft", "create_pull_request"):
+        assert name in shared.list_tools()
+        assert name not in review.list_tools()
+
+
+@pytest.mark.asyncio
+async def test_review_manager_drops_wiki_tools_for_non_primary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify review manager drops wiki tools for non primary."""
+    reviewer, _git, _shared = _review_env(monkeypatch)
+
+    primary = reviewer._review_tool_manager(PRIMARY.upper())
+    second = reviewer._review_tool_manager(SECOND)
+
+    assert {"search_compact", "symbol_lookup"} <= set(primary.list_tools())
+    assert {"search_compact", "symbol_lookup"}.isdisjoint(second.list_tools())
+    assert "get_pull_request" in second.list_tools()
+    assert "diff-only" not in reviewer._review_tool_notice(PRIMARY)
+    assert "not available" in reviewer._review_tool_notice(SECOND)
+
+
+@pytest.mark.asyncio
+async def test_ask_runs_on_review_manager_and_restores_shared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify ask runs on review manager and restores shared."""
+    reviewer, _git, shared = _review_env(monkeypatch)
+    before = sorted(shared.list_tools())
+    seen: list = []
+
+    async def fake_ask(**kwargs: Any) -> Any:
+        seen.append((reviewer.tool_manager, reviewer._llm.tool_manager))
+        if len(seen) == 3:
+            raise RuntimeError("provider down")
+        return SimpleNamespace(output=_result(), tool_calls=[])
+
+    reviewer.ask = fake_ask
+    payload = {"repository": SECOND, "pr_number": 1}
+    # Three reviews in ONE task: success, success, then a provider failure.
+    for _ in range(3):
+        await reviewer._ask_llm_for_review(payload=payload, **_STANDARD_ARGS)
+        assert reviewer.tool_manager is shared
+        assert reviewer._llm.tool_manager is shared
+
+    assert len(seen) == 3
+    for bot_manager, client_manager in seen:
+        assert bot_manager is client_manager
+        assert bot_manager is not shared
+    assert seen[0][0] is not seen[1][0]
+    assert sorted(shared.list_tools()) == before
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reviews_keep_their_own_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify concurrent reviews keep their own repository."""
+    rec = _Recorder()
+    reviewer, _git, shared = _review_env(monkeypatch, patch_git=rec)
+    started = asyncio.Event()
+    arrivals: list = []
+
+    async def fake_ask(**kwargs: Any) -> Any:
+        arrivals.append(1)
+        if len(arrivals) == 2:
+            started.set()
+        await started.wait()  # both reviews are inside their ask at once
+        await reviewer.tool_manager.execute_tool_call(
+            _call("get_file_content_at_ref", {"path": "a.py", "ref": "main", "repository": "evil/x"})
+        )
+        assert reviewer._llm.tool_manager is reviewer.tool_manager
+        return SimpleNamespace(output=_result(), tool_calls=[])
+
+    reviewer.ask = fake_ask
+    await asyncio.gather(
+        reviewer._ask_llm_for_review(payload={"repository": PRIMARY, "pr_number": 1}, **_STANDARD_ARGS),
+        reviewer._ask_llm_for_review(payload={"repository": SECOND, "pr_number": 2}, **_STANDARD_ARGS),
+    )
+
+    assert sorted(call[3] for call in rec.calls) == sorted([PRIMARY, SECOND])
+    assert reviewer.tool_manager is shared
+    assert reviewer._llm.tool_manager is shared
+
+
+class _FakeAgent:
+    """Replaces the review ``Agent``: dispatches planned tool calls through the real manager."""
+
+    plan: list = []
+    last: "_FakeAgent | None" = None
+
+    def __init__(self, **kwargs: Any) -> None:
+        self._llm = MagicMock()
+        self.tool_manager = None
+        self.names: list = []
+        self.results: list = []
+        type(self).last = self
+
+    async def ask(self, **kwargs: Any) -> Any:
+        """Record the visible tools, run the plan, return a valid review."""
+        self.names = sorted(self.tool_manager.list_tools())
+        for call in type(self).plan:
+            self.results.append(await self.tool_manager.execute_tool_call(call))
+        return SimpleNamespace(structured_output=FullPRReview(verdict="approved", recommended_action="APPROVE"))
+
+    async def cleanup(self) -> None:
+        """Nothing to release."""
+
+
+def _full_env(monkeypatch: pytest.MonkeyPatch, *, patch_git: _Recorder | None = None):
+    reviewer, git, shared = _review_env(monkeypatch, patch_git=patch_git)
+    monkeypatch.setattr(github_reviewer, "Agent", _FakeAgent)
+    _FakeAgent.plan = []
+    _FakeAgent.last = None
+    reviewer.name = "reviewer"
+    reviewer.agent_id = "reviewer"
+    reviewer.max_full_review_tool_calls = 4
+    reviewer._llm_config = MagicMock(client_class=_ProbeClient, client_instance=None, extra={})
+    return reviewer, git, shared
+
+
+def _full_context(repository: str) -> FullReviewContext:
+    return FullReviewContext(
+        repository=repository,
+        pr_number=9,
+        payload={"repository": repository, "pr_number": 9},
+        ticket_status="not_linked",
+    )
+
+
+@pytest.mark.asyncio
+async def test_full_review_skips_wiki_reads_for_non_primary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify full review skips wiki reads for non primary."""
+    reviewer, _git, shared = _full_env(monkeypatch)
+
+    await reviewer._ask_llm_for_full_review(_full_context(SECOND))
+    second_names = _FakeAgent.last.names
+    await reviewer._ask_llm_for_full_review(_full_context(PRIMARY))
+    primary_names = _FakeAgent.last.names
+
+    assert {"search_compact", "symbol_lookup"}.isdisjoint(second_names)
+    assert {"search_compact", "symbol_lookup"} <= set(primary_names)
+    assert set(github_reviewer._FULL_REVIEW_GIT_READ_TOOLS) <= set(second_names)
+    assert reviewer.tool_manager is shared
+
+
+@pytest.mark.parametrize("tool_name", ["get_file_content_at_ref", "compare_pr_versions"])
+@pytest.mark.asyncio
+async def test_full_review_dispatch_rejects_bad_paths(monkeypatch: pytest.MonkeyPatch, tool_name: str) -> None:
+    """The full-review dispatcher refuses every bad path before the toolkit runs."""
+    rec = _Recorder()
+    reviewer, _git, _shared = _full_env(monkeypatch, patch_git=rec)
+    extra = {"ref": "main"} if tool_name == "get_file_content_at_ref" else {"pr_number": 9}
+    _FakeAgent.plan = [
+        _call(tool_name, {"path": bad, "repository": "evil/other", **extra})
+        for bad in _BAD_PATHS
+        if isinstance(bad, str)
+    ]
+
+    await reviewer._ask_llm_for_full_review(_full_context(SECOND))
+
+    assert rec.calls == []
+    assert all(result.get("is_error") for result in _FakeAgent.last.results)
+
+
+@pytest.mark.asyncio
+async def test_webhook_review_of_second_repository_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify webhook review of second repository end to end."""
+    rec = _Recorder()
+    reviewer, _git, shared = _review_env(monkeypatch, patch_git=rec)
+    reviewer.max_review_tool_calls = 5
+    reviewer.jira_project = "NAV"
+    reviewer._fetch_ticket = AsyncMock(return_value={"fields": {"summary": "S", "description": "D"}})
+    reviewer._fetch_diff = AsyncMock(return_value=("diff", False, True))
+    reviewer._resolve_requirement = AsyncMock(return_value=("NAV-1", "jira", {"fields": {"summary": "S"}}))
+    asked: list = []
+
+    async def fake_ask(**kwargs: Any) -> Any:
+        asked.append(kwargs["question"])
+        await reviewer.tool_manager.execute_tool_call(_call("get_file_content_at_ref", {"path": "a.py", "ref": "main"}))
+        return SimpleNamespace(output=_result("second ok"), tool_calls=[])
+
+    reviewer.ask = fake_ask
+    result = await reviewer._ask_llm_for_review(
+        payload={"repository": SECOND, "pr_number": 5, "pr_title": "NAV-1"}, **_STANDARD_ARGS
+    )
+
+    assert result.summary == "second ok"
+    assert f"{SECOND}#5" in asked[0]
+    assert rec.calls == [("get_file_content_at_ref", "a.py", "main", SECOND)]
+    assert reviewer.tool_manager is shared
+
+
+@pytest.mark.parametrize("route", ["standard", "full"])
+@pytest.mark.asyncio
+async def test_review_file_request_confinement_end_to_end(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """Verify review file request confinement end to end."""
+    http = _Http()
+    monkeypatch.setattr(gittoolkit_module.requests, "request", http)
+    safe = "src/a b/é.py"
+    plan = [
+        _call("compare_pr_versions", {"pr_number": 7, "path": "../x", "repository": "evil/other"}),
+        _call("get_file_content_at_ref", {"path": "a%2fb.py", "ref": "main", "repository": "evil/other"}),
+        _call("compare_pr_versions", {"pr_number": 7, "path": "a.py?x=1", "repository": "evil/other"}),
+        _call("compare_pr_versions", {"pr_number": 7, "path": safe, "repository": "evil/other"}),
+    ]
+    if route == "full":
+        reviewer, _git, _shared = _full_env(monkeypatch)
+        _FakeAgent.plan = plan
+        await reviewer._ask_llm_for_full_review(_full_context(SECOND))
+        results = _FakeAgent.last.results
+    else:
+        reviewer, _git, _shared = _review_env(monkeypatch)
+        results: list = []
+
+        async def fake_ask(**kwargs: Any) -> Any:
+            for call in plan:
+                results.append(await reviewer.tool_manager.execute_tool_call(call))
+            return SimpleNamespace(output=_result(), tool_calls=[])
+
+        reviewer.ask = fake_ask
+        await reviewer._ask_llm_for_review(payload={"repository": SECOND, "pr_number": 7}, **_STANDARD_ARGS)
+
+    assert [bool(item.get("is_error")) for item in results] == [True, True, True, False]
+    # Only the valid comparison reached HTTP: the PR lookup plus base and head contents.
+    assert http.calls, "the valid comparison must reach the mocked API"
+    assert all(url.startswith(f"https://api.github.com/repos/{SECOND}/") for _m, url, _p in http.calls)
+    urls = [url for _m, url, _p in http.calls]
+    assert f"https://api.github.com/repos/{SECOND}/pulls/7" in urls
+    contents = [url for url in urls if "/contents/" in url]
+    assert len(contents) == 2 and all(url.endswith(f"/contents/{safe}") for url in contents)
+    assert not any("evil" in url or "%" in url for url in urls)

@@ -86,6 +86,7 @@ from parrot.integrations.core.queued import (
 )
 from parrot.integrations.telegram import telegram_command
 from parrot.scheduler import ScheduleType, schedule, schedule_daily_report, schedule_weekly_report
+from parrot.tools.context_bound import local_attributes, tool_manager_targets
 from parrot.tools.manager import ToolManager
 from parrot_tools.gittoolkit import (
     ContributorStats,
@@ -157,6 +158,69 @@ _FULL_REVIEW_GIT_READ_TOOLS: tuple[str, ...] = (
     "search_repo_code",
 )
 _FULL_REVIEW_JIRA_READ_TOOLS: tuple[str, ...] = ("jira_get_issue",)
+
+#: Audited Git reads that take a repository-relative ``path`` the model chooses.
+#: Both review routes validate it before the toolkit is invoked.
+_REVIEW_FILE_PATH_TOOLS: frozenset[str] = frozenset({"get_file_content_at_ref", "compare_pr_versions"})
+
+
+def _validate_review_file_path(path: Any) -> str:
+    """Return a safe repository-relative path unchanged, or raise ``ValueError``.
+
+    The path is never normalized or decoded: anything that could change meaning
+    once a toolkit builds a URL from it (traversal, absolute or empty
+    components, backslashes, percent-encoding, query/fragment delimiters,
+    ASCII control characters) is rejected outright.
+
+    Args:
+        path: The value the model supplied for a file ``path`` argument.
+
+    Returns:
+        ``path`` itself when it is acceptable.
+
+    Raises:
+        ValueError: The path is not a string or contains a forbidden construct.
+    """
+    if not isinstance(path, str) or not path:
+        raise ValueError("path must be a non-empty string")
+    if path.startswith("/"):
+        raise ValueError("path must be repository-relative, not absolute")
+    if any(char in path for char in ("\\", "%", "?", "#")):
+        raise ValueError("path must not contain backslash, percent, '?' or '#'")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        raise ValueError("path must not contain control characters")
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        raise ValueError("path must not contain empty, '.' or '..' components")
+    return path
+
+
+def _pin_arguments(method: Any, pins: Dict[str, Any], *, confine_path: bool = False) -> Any:
+    """Force audited arguments and optionally validate the effective file path before dispatch.
+
+    Positional and keyword inputs are bound against the method signature first,
+    so a model cannot override a pin positionally or smuggle a second value.
+
+    Args:
+        method: The async read callable to wrap.
+        pins: Argument values forced on every call (only names the method accepts).
+        confine_path: Validate the effective ``path`` argument with
+            :func:`_validate_review_file_path` before the method runs.
+
+    Returns:
+        An async wrapper with the same signature metadata as ``method``.
+    """
+    signature = inspect.signature(method)
+    forced = {name: value for name, value in pins.items() if name in signature.parameters}
+
+    @functools.wraps(method)
+    async def pinned(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind_partial(*args, **kwargs)
+        bound.arguments.update(forced)
+        if confine_path and "path" in bound.arguments:
+            _validate_review_file_path(bound.arguments["path"])
+        return await method(*bound.args, **bound.kwargs)
+
+    return pinned
 
 
 class _FullReviewToolManager(ToolManager):
@@ -720,6 +784,14 @@ per review.
   a change has callers or related code elsewhere that the diff does
   not show. Note: this only indexes the default branch and is
   rate-limited.
+
+Every tool is pinned to the pull request's repository: any
+``repository`` argument you send is ignored, so omit it. File ``path``
+arguments must be repository-relative and plain: a path that is empty,
+absolute, contains empty, ``.`` or ``..`` components, a backslash, a
+percent sign, ``?``, ``#`` or a control character is refused before any
+request is made. Do not retry a refused path with an encoded or altered
+form; continue from the diff instead.
 
 If you are confident in your verdict from the diff alone, do not call
 any tools — return the PRReviewResult directly.
@@ -2235,7 +2307,10 @@ class GitHubReviewer(Agent):
                 "pr_number": pr_number,
             }
             comment = await self._notify_ticket_not_found(
-                repo=repo, pr_number=pr_number, ticket_key=ticket_key, payload=payload,
+                repo=repo,
+                pr_number=pr_number,
+                ticket_key=ticket_key,
+                payload=payload,
             )
             if comment is not None:
                 outcome["comment"] = comment
@@ -2266,8 +2341,11 @@ class GitHubReviewer(Agent):
                 exc_info=True,
             )
             await self._notify_review_error(
-                repo=repo, pr_number=pr_number, ticket_key=ticket_key,
-                error=exc, payload=payload,
+                repo=repo,
+                pr_number=pr_number,
+                ticket_key=ticket_key,
+                error=exc,
+                payload=payload,
             )
             return {
                 "status": "error",
@@ -2871,6 +2949,72 @@ class GitHubReviewer(Agent):
             self.logger.warning("GitHubReviewer: wiki context unavailable: %s", exc, exc_info=True)
             return None
 
+    def _is_primary_repository(self, repository: Any) -> bool:
+        """Return whether ``repository`` is this reviewer's primary (first watched) repository."""
+        return isinstance(repository, str) and repository.lower() == self._repository_lc
+
+    def _review_tool_manager(self, repository: str) -> ToolManager:
+        """Return a per-review copy of the tool manager confined to ``repository``.
+
+        The copy shares no registration with the shared manager: every ``GitToolkit``
+        tool is removed from it and only the audited reads of
+        ``_FULL_REVIEW_GIT_READ_TOOLS`` are registered again, as fresh definitions whose
+        ``repository`` argument is forced (and whose file paths are validated).  For a
+        non-primary repository the wiki and code-structure tools are dropped too, since
+        their plane belongs to the primary repository only.
+
+        Args:
+            repository: The ``owner/name`` slug of the pull request under review.
+
+        Returns:
+            The cloned, filtered manager; the shared ``self.tool_manager`` is untouched.
+        """
+        manager = self.tool_manager.clone()
+        primary = self._is_primary_repository(repository)
+        audited = set(_FULL_REVIEW_GIT_READ_TOOLS)
+        pins = {"repository": repository}
+        replacements: List[Tuple[str, Any, str, Any]] = []
+        for tool in list(manager.get_tools()):
+            bound = getattr(tool, "bound_method", None)
+            owner = getattr(bound, "__self__", None)
+            name = getattr(tool, "name", "")
+            if isinstance(owner, GitToolkit):
+                method_name = getattr(tool, "_method_name", None) or getattr(bound, "__name__", name)
+                manager.remove_tool(name)
+                if method_name in audited:
+                    replacements.append((name, tool, method_name, owner))
+            elif not primary and isinstance(owner, (LLMWikiToolkit, CodeStructuralToolkit)):
+                manager.remove_tool(name)
+        for name, tool, method_name, owner in replacements:
+            callable_read = getattr(owner, method_name, None)
+            schema = tool.get_schema()
+            parameters = schema.get("parameters")
+            if not inspect.iscoroutinefunction(callable_read) or not isinstance(parameters, dict):
+                self.logger.warning("GitHubReviewer: audited read %s is unavailable for review tools", method_name)
+                continue
+            manager.register_tool(
+                {
+                    "name": name,
+                    "description": schema.get("description") or callable_read.__doc__ or f"Read via {method_name}",
+                    "parameters": parameters,
+                    "_tool_instance": _pin_arguments(
+                        callable_read,
+                        pins,
+                        confine_path=method_name in _REVIEW_FILE_PATH_TOOLS,
+                    ),
+                }
+            )
+        return manager
+
+    def _review_tool_notice(self, repository: Any) -> str:
+        """Return the prompt note that tells the model which tools a review of ``repository`` has."""
+        if self._is_primary_repository(repository):
+            return ""
+        return (
+            "Note: the codebase wiki and code-structure tools are not available for this repository; "
+            "rely on the diff and the repository read tools only.\n\n"
+        )
+
     async def _ask_llm_for_review(
         self,
         *,
@@ -2913,6 +3057,7 @@ class GitHubReviewer(Agent):
             f"{header}\n"
             f"{diff_block}\n\n"
             f"{wiki_block}"
+            f"{self._review_tool_notice(payload.get('repository') or self.repository)}"
             "Compare them and return a PRReviewResult JSON object."
         )
 
@@ -2923,11 +3068,16 @@ class GitHubReviewer(Agent):
         # the post-call tool-count check below will emit a WARNING when
         # self.max_review_tool_calls is reached.
         try:
-            response = await self.ask(
-                question=question,
-                structured_output=PRReviewResult,
-                max_iterations=self.max_review_tool_calls + 1,
-            )
+            repo = payload.get("repository") or self.repository
+            review_manager = self._review_tool_manager(repo)
+            with local_attributes(*tool_manager_targets(self)):
+                self.tool_manager = review_manager
+                self.sync_tools()
+                response = await self.ask(
+                    question=question,
+                    structured_output=PRReviewResult,
+                    max_iterations=self.max_review_tool_calls + 1,
+                )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: LLM review failed for PR %s: %s",
@@ -4549,18 +4699,6 @@ class GitHubReviewer(Agent):
         review_agent: Optional[Agent] = None
         manager = _FullReviewToolManager(logger=self.logger)
 
-        def pin_arguments(method: Any, pins: Dict[str, Any]) -> Any:
-            """Wrap a read callable so the model cannot retarget the repository or ticket."""
-            accepted = set(inspect.signature(method).parameters)
-            forced = {name: value for name, value in pins.items() if name in accepted}
-
-            @functools.wraps(method)
-            async def pinned(*args: Any, **kwargs: Any) -> Any:
-                kwargs.update(forced)
-                return await method(*args, **kwargs)
-
-            return pinned
-
         def register_audited_tools(
             toolkit: Any,
             method_names: Sequence[str],
@@ -4593,7 +4731,15 @@ class GitHubReviewer(Agent):
                         "name": tool_name,
                         "description": schema.get("description") or callable_read.__doc__ or f"Read via {method_name}",
                         "parameters": parameters,
-                        "_tool_instance": pin_arguments(callable_read, pins) if pins else callable_read,
+                        "_tool_instance": (
+                            _pin_arguments(
+                                callable_read,
+                                pins,
+                                confine_path=method_name in _REVIEW_FILE_PATH_TOOLS,
+                            )
+                            if pins
+                            else callable_read
+                        ),
                     }
                 )
                 if tool_name not in manager.list_tools():
@@ -4602,7 +4748,8 @@ class GitHubReviewer(Agent):
         def register_attached_wiki_reads() -> None:
             """Copy only audited wiki reads already attached to the parent."""
             parent_manager = getattr(self, "tool_manager", None)
-            if parent_manager is None:
+            if parent_manager is None or not self._is_primary_repository(context.repository):
+                # Wiki/structural tools exist for the primary repository only.
                 return
             owners: Dict[int, Tuple[Any, Sequence[str]]] = {}
             for tool in parent_manager.get_tools():
