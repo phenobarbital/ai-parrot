@@ -93,8 +93,10 @@ class _Reviewer:
         return "WIKI" if enabled else None
 
     @asynccontextmanager
-    async def _wiki_review_lease(self):  # noqa: ANN202 - test double
+    async def _wiki_review_lease(self, repository: str) -> AsyncIterator[bool]:
+        """Expose the lease lifecycle while accepting the review repository."""
         self.events.append("lease-enter")
+        self.lease_repository = repository
         self.lease_held = True
         try:
             yield True
@@ -437,6 +439,8 @@ async def test_wiki_refresh_wait_and_build_under_lease() -> None:
         "lease-exit",
     ]
     assert context.wiki_context == "WIKI"
+    # The lease was taken for the repository the context was gathered for.
+    assert reviewer.lease_repository == REPO
 
 
 async def test_gather_reports_progress_and_job_id(monkeypatch: pytest.MonkeyPatch) -> None:

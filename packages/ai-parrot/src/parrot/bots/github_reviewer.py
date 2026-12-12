@@ -42,6 +42,7 @@ import re
 import shutil
 from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
@@ -746,6 +747,16 @@ _WEEKLY_LLM_SYSTEM_PROMPT = (
 # ──────────────────────────────────────────────────────────────
 
 
+@dataclass
+class _WikiPlane:
+    """Wiki state of one watched repository."""
+
+    store: Any = None
+    branch: Optional[str] = None
+    built_at: Optional[datetime] = None
+    available: bool = False
+
+
 class GitHubReviewer(Agent):
     """Reviews GitHub PRs against linked Jira ticket acceptance criteria.
 
@@ -1157,7 +1168,10 @@ class GitHubReviewer(Agent):
         self.jira_toolkit: Optional[JiraToolkit] = None
         self._wiki_cache: Optional[RepoWikiCache] = None
         self._wiki_warmup_task: Optional[asyncio.Task[None]] = None
-        self._wiki_refresh_task: Optional[asyncio.Task[Optional[Path]]] = None
+        # Per-repository wiki state, keyed by lower-cased slug: concurrently
+        # reviewed repositories never share store metadata (FEAT-1014 M3).
+        self._wiki_planes: Dict[str, _WikiPlane] = {}
+        self._wiki_refresh_tasks: Dict[str, asyncio.Task[Optional[Path]]] = {}
         # Deferred weekly retry (cold GitHub /stats/* cache). Both knobs are
         # plain attributes rather than constructor kwargs so a test can set
         # them without widening the already-wide signature.
@@ -1166,10 +1180,6 @@ class GitHubReviewer(Agent):
         self._stats_retry_delay = conf.GITHUB_REVIEW_STATS_RETRY_DELAY
         self._stats_retry_max = conf.GITHUB_REVIEW_STATS_RETRY_MAX
         self._wiki_toolkits_attached = False
-        self._wiki_store: Any = None
-        self._wiki_branch: Optional[str] = None
-        self._wiki_built_at: Optional[datetime] = None
-        self._wiki_context_available = False
         self._wrapper = None  # Set by TelegramAgentWrapper after init
         # In-memory dedup: (repo_lc, pr_number) -> last reviewed head_sha.
         # Cheap and process-local; restart resets it (acceptable tradeoff —
@@ -1484,16 +1494,19 @@ class GitHubReviewer(Agent):
             return None
 
     async def _schedule_wiki_warmup(self) -> None:
-        """Create a named warm-up task and log unhandled failures."""
+        """Own one primary-first warm-up task and register it for every watched repository."""
         if self._wiki_cache is None or self._wiki_warmup_task is not None:
             return
 
         async def warmup() -> None:
-            await self._refresh_wiki_context(self.repository)
+            for slug in self.repositories:
+                await self._refresh_wiki_context(slug)
 
         task = asyncio.create_task(warmup(), name=f"github-reviewer-wiki-warmup:{self._repository_lc}")
         self._wiki_warmup_task = task
-        self._wiki_refresh_task = task  # first delivery reuses the warm-up
+        # The first delivery for any watched repository reuses the warm-up.
+        for slug in self.repositories:
+            self._wiki_refresh_tasks[slug.lower()] = task
 
         def log_failure(completed: asyncio.Task[None]) -> None:
             if completed.cancelled():
@@ -1506,13 +1519,15 @@ class GitHubReviewer(Agent):
         task.add_done_callback(log_failure)
 
     async def _shutdown_wiki_warmup(self) -> None:
-        """Cancel and await the wiki warm-up task when it is still active."""
+        """Cancel and await every distinct warm-up or refresh task."""
         tasks: list[asyncio.Task[Any]] = []
-        for task in (self._wiki_warmup_task, self._wiki_refresh_task):
+        if self._wiki_warmup_task is not None:
+            tasks.append(self._wiki_warmup_task)
+        for task in self._wiki_refresh_tasks.values():
             if task is not None and task not in tasks:
                 tasks.append(task)
         self._wiki_warmup_task = None
-        self._wiki_refresh_task = None
+        self._wiki_refresh_tasks = {}
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -1524,38 +1539,58 @@ class GitHubReviewer(Agent):
                 pass
 
     async def _refresh_wiki_context(self, repository: str) -> Optional[Path]:
-        """Refresh this reviewer's wiki plane, never one selected by a payload."""
-        if self._wiki_cache is None or not isinstance(repository, str) or repository.lower() != self._repository_lc:
+        """Refresh a watched plane using its configured slug; contain enrichment failures."""
+        if self._wiki_cache is None:
             return None
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return None
+        key = slug.lower()
+        plane = self._wiki_planes.setdefault(key, _WikiPlane())
         try:
-            paths = await self._wiki_cache.ensure_fresh(self.repository)
+            paths = await self._wiki_cache.ensure_fresh(slug)
         except Exception as exc:  # noqa: BLE001 - diff-only review remains available
-            self._wiki_context_available = False
-            self.logger.warning("GitHubReviewer: wiki refresh unavailable for %s: %s", self.repository, exc)
+            plane.available = False
+            self.logger.warning("GitHubReviewer: wiki refresh unavailable for %s: %s", slug, exc)
             return None
         if paths is None:
-            self._wiki_context_available = False
+            plane.available = False
             return None
-        self._attach_wiki_toolkits(paths.clone_dir)
-        self._wiki_branch = await self._wiki_cache._git_output(
+        if key == self._repository_lc:
+            # Model-callable wiki tools exist for the primary repository only.
+            self._attach_wiki_toolkits(paths.clone_dir)
+        else:
+            # Other watched planes get their own store: their prompt context
+            # must come from their own clone.
+            try:
+                plane.store = create_wiki_store(paths.plane_dir, wiki_name=paths.slug, backend="sqlite")
+            except Exception as exc:  # noqa: BLE001 - wiki enrichment must fail closed
+                plane.available = False
+                self.logger.warning("GitHubReviewer: wiki store unavailable for %s: %s", slug, exc)
+                return None
+        plane.branch = await self._wiki_cache._git_output(
             ["git", "-C", str(paths.clone_dir), "branch", "--show-current"]
         )
-        self._wiki_built_at = self._wiki_cache.build_runner.last_good(paths.plane_dir)
-        self._wiki_context_available = self._wiki_toolkits_attached
+        plane.built_at = self._wiki_cache.build_runner.last_good(paths.plane_dir)
+        plane.available = self._wiki_toolkits_attached if key == self._repository_lc else plane.store is not None
         return paths.clone_dir
 
     def _start_wiki_refresh(self, repository: str) -> Optional[asyncio.Task[Optional[Path]]]:
-        """Start (or reuse) the single in-flight wiki refresh for this reviewer's repository."""
-        if self._wiki_cache is None or not isinstance(repository, str) or repository.lower() != self._repository_lc:
+        """Start or reuse this watched repository's in-flight refresh."""
+        if self._wiki_cache is None:
             return None
-        current = self._wiki_refresh_task
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return None
+        key = slug.lower()
+        current = self._wiki_refresh_tasks.get(key)
         if current is not None and not current.done():
             return current
         task = asyncio.create_task(
-            self._refresh_wiki_context(self.repository),
-            name=f"github-reviewer-wiki-refresh:{self._repository_lc}",
+            self._refresh_wiki_context(slug),
+            name=f"github-reviewer-wiki-refresh:{key}",
         )
-        self._wiki_refresh_task = task
+        self._wiki_refresh_tasks[key] = task
 
         def log_failure(completed: asyncio.Task[Optional[Path]]) -> None:
             if completed.cancelled():
@@ -1582,14 +1617,16 @@ class GitHubReviewer(Agent):
         return True
 
     @asynccontextmanager
-    async def _wiki_review_lease(self) -> AsyncIterator[bool]:
-        """Hold a shared read lease on the plane for the duration of one review."""
-        if self._wiki_cache is None or not self._wiki_context_available:
+    async def _wiki_review_lease(self, repository: str) -> AsyncIterator[bool]:
+        """Hold that watched repository's read lease for one review."""
+        slug = self._canonical_repository(repository)
+        plane = self._wiki_planes.get(slug.lower()) if slug is not None else None
+        if self._wiki_cache is None or plane is None or not plane.available:
             yield False
             return
         async with AsyncExitStack() as stack:
             try:
-                paths = await stack.enter_async_context(self._wiki_cache.read_lease(self.repository, timeout=0.0))
+                paths = await stack.enter_async_context(self._wiki_cache.read_lease(slug, timeout=0.0))
             except Exception as exc:  # noqa: BLE001 - wiki enrichment must fail closed
                 self.logger.warning("GitHubReviewer: wiki read lease unavailable: %s", exc)
                 paths = None
@@ -1621,7 +1658,7 @@ class GitHubReviewer(Agent):
             wiki.exclude_tools = _read_only_excludes(LLMWikiToolkit, _WIKI_READ_TOOLS)
             self._attach_toolkit(structural, "Wiki structural")
             self._attach_toolkit(wiki, "Wiki")
-            self._wiki_store = store
+            self._wiki_planes.setdefault(self._repository_lc, _WikiPlane()).store = store
             self._wiki_toolkits_attached = True
             # Only now that the tools exist does the prompt describe them.
             self._document_wiki_tools(paths.slug)
@@ -2208,7 +2245,7 @@ class GitHubReviewer(Agent):
             diff_text, diff_truncated, diff_available = await self._fetch_diff(repo, pr_number)
             await self._await_wiki_refresh(wiki_refresh)
 
-            async with self._wiki_review_lease() as wiki_leased:
+            async with self._wiki_review_lease(repo) as wiki_leased:
                 result = await self._ask_llm_for_review(
                     payload=payload,
                     ticket_key=ticket_key,
@@ -2761,25 +2798,30 @@ class GitHubReviewer(Agent):
     async def _build_wiki_context(
         self, payload: Dict[str, Any], diff_text: str, *, enabled: bool = True
     ) -> Optional[str]:
-        """Return token-bounded local-wiki context for a pull request.
+        """Build token-bounded context from the payload repository's available plane.
 
-        The reviewer only searches the store attached after a successful
-        refresh of its own repository. Failures are deliberately contained so
-        the existing diff-only review path remains available.
+        The reviewer only searches the store of the plane refreshed for the
+        payload's own repository (the primary when the payload names none).
+        Failures are deliberately contained so the existing diff-only review
+        path remains available.
         """
+        repository = payload.get("repository") or self.repository
+        slug = self._canonical_repository(repository)
+        plane = self._wiki_planes.get(slug.lower()) if slug is not None else None
         if (
             not enabled
-            or not self._wiki_context_available
-            or self._wiki_store is None
-            or not self._wiki_branch
-            or self._wiki_built_at is None
+            or plane is None
+            or not plane.available
+            or plane.store is None
+            or not plane.branch
+            or plane.built_at is None
         ):
             return None
 
         budget_tokens = conf.GITHUB_REVIEW_WIKI_CONTEXT_TOKENS
         header = _WIKI_CONTEXT_HEADER.format(
-            branch=self._wiki_branch,
-            built_at=self._wiki_built_at.isoformat(),
+            branch=plane.branch,
+            built_at=plane.built_at.isoformat(),
         )
         if budget_tokens <= 0 or estimate_tokens(header) > budget_tokens:
             return None
@@ -2796,7 +2838,7 @@ class GitHubReviewer(Agent):
         query = "PR title: " + title_text + "\nChanged paths:\n" + "\n".join(changed_paths)
 
         try:
-            search = WikiCombinedSearch(None, None, store=self._wiki_store)
+            search = WikiCombinedSearch(None, None, store=plane.store)
             results = await search.search(query, mode="combined", top_k=10)
             if not results:
                 return None
@@ -3630,7 +3672,7 @@ class GitHubReviewer(Agent):
         checks = await self._fetch_checks(repo, int(pr_number), str(payload.get("head_sha") or ""))
         await self._await_wiki_refresh(wiki_refresh)
 
-        async with self._wiki_review_lease() as wiki_leased:
+        async with self._wiki_review_lease(repo) as wiki_leased:
             result = await self._ask_llm_for_review(
                 payload=payload,
                 ticket_key=ticket_key,
@@ -4242,7 +4284,7 @@ class GitHubReviewer(Agent):
 
         await report_command_progress("waiting for repository wiki")
         await self._await_wiki_refresh(wiki_refresh)
-        async with self._wiki_review_lease() as wiki_leased:
+        async with self._wiki_review_lease(repo) as wiki_leased:
             context.wiki_context = await self._build_wiki_context(
                 context.payload, context.diff_text, enabled=wiki_leased
             )
