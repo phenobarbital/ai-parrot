@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1020
 **Date**: 2026-12-12
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: por definir
 
 Spec A de la propuesta `sdd/proposals/data-analyst-agent.proposal.md` (FEAT-1019). La spec B (DataAnalystAgent)
