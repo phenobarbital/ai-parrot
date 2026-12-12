@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1021
 **Date**: 2026-12-12
 **Author**: Jesus Lara / Codex
-**Status**: review
+**Status**: approved
 **Target version**: next
 
 ## 1. Motivation & Business Requirements
