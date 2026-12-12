@@ -1247,8 +1247,10 @@ class GitHubReviewer(Agent):
         # Deferred weekly retry (cold GitHub /stats/* cache). Both knobs are
         # plain attributes rather than constructor kwargs so a test can set
         # them without widening the already-wide signature.
-        self._weekly_retry_task: Optional[asyncio.Task[None]] = None
-        self._weekly_retry_attempt = 0
+        # Retry state is per watched repository (lower-cased slug) so one cold
+        # stats cache never re-sends or starves another repository's report.
+        self._weekly_retry_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._weekly_retry_attempts: Dict[str, int] = {}
         self._stats_retry_delay = conf.GITHUB_REVIEW_STATS_RETRY_DELAY
         self._stats_retry_max = conf.GITHUB_REVIEW_STATS_RETRY_MAX
         self._wiki_toolkits_attached = False
@@ -1527,18 +1529,20 @@ class GitHubReviewer(Agent):
             await super().shutdown(**kwargs)
 
     async def _shutdown_weekly_retry(self) -> None:
-        """Cancel and await a pending deferred weekly retry."""
-        task = self._weekly_retry_task
-        self._weekly_retry_task = None
-        self._weekly_retry_attempt = 0
-        if task is None:
-            return
-        if not task.done():
-            task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        """Cancel and await every pending deferred weekly retry."""
+        tasks = list(self._weekly_retry_tasks.values())
+        self._weekly_retry_tasks = {}
+        self._weekly_retry_attempts = {}
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - already logged by the done callback
+                pass
 
     def _build_wiki_cache(self) -> Optional[RepoWikiCache]:
         """Build the optional repository wiki cache from reviewer settings."""
@@ -5019,6 +5023,7 @@ class GitHubReviewer(Agent):
         heading: str,
         subtitle: str,
         detail: Callable[[Dict[str, Any]], str],
+        repository: Optional[str] = None,
     ) -> List[Tuple[str, int]]:
         """Render a list of PRs as ONE Telegram HTML digest message.
 
@@ -5034,6 +5039,8 @@ class GitHubReviewer(Agent):
             subtitle: Second line, typically the count and the window.
             detail: Callback returning the trailing half of a PR's second
                 line (the part after ``by {user} — ``).
+            repository: Repository named in the header; defaults to the
+                primary :attr:`repository`.
 
         Returns:
             A list of ``(text, pr_count)`` pairs — a single pair in the normal
@@ -5043,7 +5050,8 @@ class GitHubReviewer(Agent):
             that message announces, so a caller can attribute a failed send to
             the PRs it would have covered.
         """
-        header = f"<b>{heading}</b> on <code>{html.escape(self.repository)}</code>\n{subtitle}\n"
+        repo = repository or self.repository
+        header = f"<b>{heading}</b> on <code>{html.escape(repo)}</code>\n{subtitle}\n"
 
         entries: List[str] = []
         for idx, pr in enumerate(prs, start=1):
@@ -5059,7 +5067,9 @@ class GitHubReviewer(Agent):
 
         return self._chunk_digest_messages(entries, header=header)
 
-    def _format_stale_prs_digest(self, stale: List[Dict[str, Any]]) -> List[Tuple[str, int]]:
+    def _format_stale_prs_digest(
+        self, stale: List[Dict[str, Any]], *, repository: Optional[str] = None
+    ) -> List[Tuple[str, int]]:
         """Build the daily stale-PR digest (see :meth:`_format_pr_digest`)."""
         plural = "" if len(stale) == 1 else "s"
         return self._format_pr_digest(
@@ -5067,9 +5077,12 @@ class GitHubReviewer(Agent):
             heading=f"Stale PR{plural}",
             subtitle=f"{len(stale)} open PR{plural} unattended for {self.stale_after_hours}h or more",
             detail=lambda pr: f"open for {pr['age_hours']}h",
+            repository=repository,
         )
 
-    def _format_today_prs_digest(self, prs: List[Dict[str, Any]], window_hours: int) -> List[Tuple[str, int]]:
+    def _format_today_prs_digest(
+        self, prs: List[Dict[str, Any]], window_hours: int, *, repository: Optional[str] = None
+    ) -> List[Tuple[str, int]]:
         """Build the today's-PR digest (see :meth:`_format_pr_digest`)."""
         plural = "" if len(prs) == 1 else "s"
         return self._format_pr_digest(
@@ -5077,31 +5090,69 @@ class GitHubReviewer(Agent):
             heading=self._TODAY_PR_HEADING,
             subtitle=f"{len(prs)} open PR{plural} opened in the last {window_hours}h",
             detail=lambda pr: f"opened {pr['age_hours']}h ago",
+            repository=repository,
         )
+
+    async def _run_per_repository(self, runner: Callable[[str], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
+        """Run one report per watched repository, primary first and sequentially.
+
+        An ordinary failure in one repository is recorded as that repository's
+        ``status="error"`` result and never stops the others; cancellation
+        propagates untouched.
+
+        Returns:
+            The primary repository's result unchanged when one repository is
+            watched; otherwise a copy of it plus ``by_repository`` mapping each
+            slug to its own independent result.
+        """
+        results: Dict[str, Dict[str, Any]] = {}
+        for slug in self.repositories:
+            try:
+                results[slug] = await runner(slug)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - best-effort report per repository
+                self.logger.error(
+                    "GitHubReviewer: report failed for %s: %s",
+                    slug,
+                    exc,
+                    exc_info=True,
+                )
+                results[slug] = {"status": "error", "repository": slug, "reason": str(exc)}
+        primary = results[self.repositories[0]]
+        if len(self.repositories) > 1:
+            return {**primary, "by_repository": results}
+        return primary
 
     @schedule_daily_report
     async def report_stale_pull_requests(self) -> Dict[str, Any]:
-        """Scan open PRs on the configured repo and announce stale ones.
+        """Scan open PRs on every watched repo and announce stale ones.
 
         A PR is "stale" when its ``created_at`` is older than
-        :attr:`stale_after_hours` (defaults to 24h). All stale PRs are
-        announced to :attr:`public_channel_id` in a SINGLE digest message
-        (split into as few messages as fit only when the digest would
-        exceed Telegram's 4096-char limit). Returns a small dict with
-        counts (useful for tests and scheduler logs).
+        :attr:`stale_after_hours` (defaults to 24h). For each watched
+        repository (primary first) all stale PRs are announced to
+        :attr:`public_channel_id` in a SINGLE digest message (split into as
+        few messages as fit only when the digest would exceed Telegram's
+        4096-char limit). Returns the primary repository's small dict with
+        counts (useful for tests and scheduler logs); when several
+        repositories are watched it also carries ``by_repository``.
 
         Scheduled by :func:`schedule_daily_report`; override the run time
         per deployment via ``{AGENT_ID}_DAILY_REPORT`` env var (``HH:MM`` UTC).
         """
+        return await self._run_per_repository(self._report_stale_pull_requests_for)
+
+    async def _report_stale_pull_requests_for(self, repository: str) -> Dict[str, Any]:
+        """Run the stale-PR report for one watched repository."""
         if self.git_toolkit is None:
             return {"status": "error", "reason": "git_toolkit not configured"}
 
         try:
-            pulls = await self.git_toolkit.list_pull_requests(repository=self.repository, state="open", per_page=100)
+            pulls = await self.git_toolkit.list_pull_requests(repository=repository, state="open", per_page=100)
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: list_pull_requests failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
                 exc_info=True,
             )
@@ -5130,7 +5181,7 @@ class GitHubReviewer(Agent):
         if stale:
             bot = self._get_telegram_bot()
             if bot is not None and self.public_channel_id:
-                for text, covered in self._format_stale_prs_digest(stale):
+                for text, covered in self._format_stale_prs_digest(stale, repository=repository):
                     try:
                         await bot.send_message(
                             chat_id=self.public_channel_id,
@@ -5148,7 +5199,8 @@ class GitHubReviewer(Agent):
                         )
 
         self.logger.info(
-            "GitHubReviewer: daily report — %d open PR(s), %d stale, %d announced in %d message(s).",
+            "GitHubReviewer: daily report for %s — %d open PR(s), %d stale, %d announced in %d message(s).",
+            repository,
             len(pulls or []),
             len(stale),
             sent,
@@ -5156,7 +5208,7 @@ class GitHubReviewer(Agent):
         )
         return {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "open_count": len(pulls or []),
             "stale_count": len(stale),
             "announced": sent,
@@ -5206,15 +5258,24 @@ class GitHubReviewer(Agent):
         report, as its own APScheduler job (``auto_<bot>_today_pr``).
         """
         window = self._TODAY_PR_WINDOW_HOURS if window_hours is None else window_hours
+
+        async def run(repository: str) -> Dict[str, Any]:
+            return await self._today_pr_for(repository, window)
+
+        return await self._run_per_repository(run)
+
+    async def _today_pr_for(self, repository: str, window_hours: int) -> Dict[str, Any]:
+        """Run the open-PR digest for one watched repository and window."""
+        window = window_hours
         if self.git_toolkit is None:
             return {"status": "error", "reason": "git_toolkit not configured"}
 
         try:
-            pulls = await self.git_toolkit.list_pull_requests(repository=self.repository, state="open", per_page=100)
+            pulls = await self.git_toolkit.list_pull_requests(repository=repository, state="open", per_page=100)
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "GitHubReviewer: list_pull_requests failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
                 exc_info=True,
             )
@@ -5246,7 +5307,7 @@ class GitHubReviewer(Agent):
 
         base = {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "window_hours": window,
             "today_count": len(today),
         }
@@ -5255,7 +5316,7 @@ class GitHubReviewer(Agent):
             # Silent exit: an empty digest is noise, so no message goes out.
             self.logger.info(
                 "GitHubReviewer: today's PR report — no open PR created on %s in the last %sh; staying silent.",
-                self.repository,
+                repository,
                 window,
             )
             return {**base, "announced": 0, "messages_sent": 0, "today": []}
@@ -5264,7 +5325,7 @@ class GitHubReviewer(Agent):
         messages_sent = 0
         bot = self._get_telegram_bot()
         if bot is not None and self.management_chat_id:
-            for text, covered in self._format_today_prs_digest(today, window):
+            for text, covered in self._format_today_prs_digest(today, window, repository=repository):
                 try:
                     await bot.send_message(
                         chat_id=self.management_chat_id,
@@ -5286,7 +5347,7 @@ class GitHubReviewer(Agent):
             "%d announced in %d message(s).",
             len(today),
             window,
-            self.repository,
+            repository,
             sent,
             messages_sent,
         )
@@ -6444,6 +6505,7 @@ class GitHubReviewer(Agent):
         threshold_weeks: int,
         top_n: int = 10,
         now: Optional[datetime] = None,
+        repository: Optional[str] = None,
     ) -> WeeklyActivitySummary:
         """Reshape raw stats into a WeeklyActivitySummary for rendering.
 
@@ -6461,6 +6523,8 @@ class GitHubReviewer(Agent):
                 is uncapped).
             now: Reference point for "current" week (defaults to
                 ``datetime.now(timezone.utc)``).
+            repository: Repository the summary describes; defaults to the
+                primary :attr:`repository`.
 
         Returns:
             A :class:`WeeklyActivitySummary` covering the most recently completed
@@ -6589,7 +6653,7 @@ class GitHubReviewer(Agent):
                 prev_total_commits += prev_slice.commits
 
         return WeeklyActivitySummary(
-            repository=self.repository,
+            repository=repository or self.repository,
             period_start=period_start,
             period_end=period_end,
             contributors_active=active,
@@ -6767,7 +6831,9 @@ class GitHubReviewer(Agent):
     # Weekly activity report orchestrator (FEAT-180, TASK-1215)
     # ------------------------------------------------------------------
 
-    def _defer_weekly_report(self, exc: StatsNotReadyError) -> Dict[str, Any]:
+    def _defer_weekly_report(
+        self, exc: StatsNotReadyError, *, repository: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Re-run the weekly report later instead of failing on a cold cache.
 
         GitHub computes ``/stats/*`` lazily, so the request that times out is
@@ -6782,33 +6848,36 @@ class GitHubReviewer(Agent):
             means the budget is spent and the deferral lane is done — the
             caller then decides between a partial digest and nothing.
         """
+        repository = repository or self.repository
+        key = repository.lower()
         pending: Dict[str, Any] = {
             "status": "stats_pending",
-            "repository": self.repository,
+            "repository": repository,
             "reason": str(exc),
             "attempts": exc.attempts,
         }
 
-        if self._weekly_retry_task is not None and not self._weekly_retry_task.done():
-            # A deferred run is already armed; never stack two.
+        armed = self._weekly_retry_tasks.get(key)
+        if armed is not None and not armed.done():
+            # A deferred run is already armed for this repository; never stack two.
             return {**pending, "retry_scheduled": True, "already_armed": True}
 
-        if self._weekly_retry_attempt >= self._stats_retry_max:
+        if self._weekly_retry_attempts.get(key, 0) >= self._stats_retry_max:
             self.logger.warning(
                 "GitHubReviewer: weekly stats for %s still not ready after %d deferred "
                 "retries; no further deferral.",
-                self.repository,
-                self._weekly_retry_attempt,
+                repository,
+                self._weekly_retry_attempts.get(key, 0),
             )
-            self._weekly_retry_attempt = 0
+            self._weekly_retry_attempts.pop(key, None)
             return {**pending, "retry_scheduled": False}
 
-        self._weekly_retry_attempt += 1
-        attempt = self._weekly_retry_attempt
+        attempt = self._weekly_retry_attempts.get(key, 0) + 1
+        self._weekly_retry_attempts[key] = attempt
         delay = self._stats_retry_delay
         self.logger.warning(
             "GitHubReviewer: weekly stats not ready for %s (%s); retrying in %ds " "(deferred attempt %d/%d).",
-            self.repository,
+            repository,
             exc,
             delay,
             attempt,
@@ -6817,13 +6886,15 @@ class GitHubReviewer(Agent):
 
         async def deferred_run() -> None:
             await asyncio.sleep(delay)
-            await self.report_weekly_activity()
+            # Only this repository's report: a cold cache here must not resend
+            # the reports of the other watched repositories.
+            await self._report_weekly_activity_for(repository)
 
         task = asyncio.create_task(
             deferred_run(),
-            name=f"github-reviewer-weekly-retry:{self._repository_lc}",
+            name=f"github-reviewer-weekly-retry:{key}",
         )
-        self._weekly_retry_task = task
+        self._weekly_retry_tasks[key] = task
 
         def log_failure(completed: asyncio.Task[None]) -> None:
             if completed.cancelled():
@@ -6833,7 +6904,7 @@ class GitHubReviewer(Agent):
             except Exception as task_exc:  # noqa: BLE001 - callback must consume failures
                 self.logger.warning(
                     "GitHubReviewer: deferred weekly retry for %s failed: %s",
-                    self.repository,
+                    repository,
                     task_exc,
                     exc_info=True,
                 )
@@ -6850,12 +6921,17 @@ class GitHubReviewer(Agent):
         (UTC, default ``MON 09:00``).
 
         Returns:
-            A status dict with keys: ``status``, ``repository``,
-            ``period_start``, ``period_end``, ``active``, ``silent``,
-            ``rendered_via``, ``telegram_sent``, ``partial`` (True when
-            ``code_frequency`` never became ready and the digest went out
-            without its week-over-week line totals).
+            The primary repository's status dict with keys: ``status``,
+            ``repository``, ``period_start``, ``period_end``, ``active``,
+            ``silent``, ``rendered_via``, ``telegram_sent``, ``partial``
+            (True when ``code_frequency`` never became ready and the digest
+            went out without its week-over-week line totals). With several
+            watched repositories it also carries ``by_repository``.
         """
+        return await self._run_per_repository(self._report_weekly_activity_for)
+
+    async def _report_weekly_activity_for(self, repository: str) -> Dict[str, Any]:
+        """Run weekly statistics, deferral and rendering for one repository."""
         if self.git_toolkit is None:
             self.logger.warning("GitHubReviewer: weekly activity report skipped — " "git_toolkit not configured.")
             return {"status": "error", "reason": "git_toolkit not configured"}
@@ -6864,8 +6940,8 @@ class GitHubReviewer(Agent):
         # on a large repo an asymmetric 202 is the normal case. A bare gather()
         # would raise on the pending one and discard the stats that did arrive.
         results = await asyncio.gather(
-            self.git_toolkit.get_contributor_stats(repository=self.repository),
-            self.git_toolkit.get_code_frequency(repository=self.repository),
+            self.git_toolkit.get_contributor_stats(repository=repository),
+            self.git_toolkit.get_code_frequency(repository=repository),
             return_exceptions=True,
         )
         contributors, code_freq = results
@@ -6884,7 +6960,7 @@ class GitHubReviewer(Agent):
         if fatal is not None:
             self.logger.error(
                 "GitHubReviewer: weekly stats fetch failed for %s: %s",
-                self.repository,
+                repository,
                 fatal,
                 exc_info=fatal,
             )
@@ -6893,10 +6969,10 @@ class GitHubReviewer(Agent):
         if isinstance(contributors, StatsNotReadyError):
             # The contributor slices carry the whole digest — there is nothing
             # to degrade to. Defer: GitHub is computing, this is not a failure.
-            return self._defer_weekly_report(contributors)
+            return self._defer_weekly_report(contributors, repository=repository)
 
         if isinstance(code_freq, StatsNotReadyError):
-            deferred = self._defer_weekly_report(code_freq)
+            deferred = self._defer_weekly_report(code_freq, repository=repository)
             if deferred["retry_scheduled"] or not contributors:
                 return deferred
             # Deferral budget spent and the contributor stats are good: publish
@@ -6907,7 +6983,7 @@ class GitHubReviewer(Agent):
                 "GitHubReviewer: publishing a partial weekly digest for %s — "
                 "code_frequency never became ready, so week-over-week line "
                 "totals are omitted.",
-                self.repository,
+                repository,
             )
             code_freq = []
 
@@ -6917,19 +6993,20 @@ class GitHubReviewer(Agent):
                 code_freq,
                 threshold_weeks=self.silent_weeks_threshold,
                 top_n=self.top_n_contributors,
+                repository=repository,
             )
         except ValueError as exc:
             # Empty repo or no historical data.
             self.logger.error(
                 "GitHubReviewer: weekly summary build failed for %s: %s",
-                self.repository,
+                repository,
                 exc,
             )
             # Post a "no data" message to Telegram if available.
             bot = self._get_telegram_bot()
             if bot is not None and self.management_chat_id:
                 no_data_msg = (
-                    f"<b>Weekly activity — <code>{html.escape(self.repository)}</code></b>\n\n"
+                    f"<b>Weekly activity — <code>{html.escape(repository)}</code></b>\n\n"
                     "No GitHub stats data is available for this week. GitHub may still be "
                     "computing the statistics (202 Accepted). The report will be retried "
                     "next week.\n\n"
@@ -6990,7 +7067,7 @@ class GitHubReviewer(Agent):
         self.logger.info(
             "GitHubReviewer: weekly activity report — repo=%s, active=%d, "
             "silent=%d, rendered_via=%s, telegram_sent=%d, partial=%s.",
-            self.repository,
+            repository,
             len(summary.contributors_active),
             len(summary.contributors_silent),
             rendered_via,
@@ -7000,11 +7077,11 @@ class GitHubReviewer(Agent):
 
         # A completed run clears the deferral budget, so a future cold cache
         # gets its own full set of retries instead of inheriting this one's.
-        self._weekly_retry_attempt = 0
+        self._weekly_retry_attempts.pop(repository.lower(), None)
 
         return {
             "status": "ok",
-            "repository": self.repository,
+            "repository": repository,
             "period_start": summary.period_start.isoformat(),
             "period_end": summary.period_end.isoformat(),
             "active": len(summary.contributors_active),
