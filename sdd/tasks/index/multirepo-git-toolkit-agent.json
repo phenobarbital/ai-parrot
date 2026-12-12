@@ -41,14 +41,14 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No prerequisites: creates the shared multirepo tests and watched-set API; modifies reviewer, conf, the new multirepo test file and the two approved legacy fixture files. No shared external resource mutation.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6379-reviewer-watched-repositories.md"
     },
@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -68,7 +68,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6379 must land first because both tasks modify packages/ai-parrot/src/parrot/bots/github_reviewer.py and packages/ai-parrot/tests/bots/test_github_reviewer_multirepo.py; serialize overlapping writers in ID order. Consumes repositories and watched lookup helpers created by TASK-6379 through that dependency path.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6380-reviewer-webhook-claims.md"
     },
@@ -79,7 +79,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -88,7 +88,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6380 must land first because both tasks modify packages/ai-parrot/src/parrot/bots/github_reviewer.py and packages/ai-parrot/tests/bots/test_github_reviewer_multirepo.py; serialize overlapping writers in ID order. Consumes repositories and watched lookup helpers created by TASK-6379 through that dependency path.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6381-reviewer-repository-wiki-context.md"
     },
@@ -99,7 +99,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,7 +108,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6381 must land first because both tasks modify packages/ai-parrot/src/parrot/bots/github_reviewer.py and packages/ai-parrot/tests/bots/test_github_reviewer_multirepo.py; serialize overlapping writers in ID order.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6382-reviewer-pinned-read-tools.md"
     },
@@ -119,7 +119,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -128,7 +128,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6382 must land first because both tasks modify packages/ai-parrot/src/parrot/bots/github_reviewer.py and packages/ai-parrot/tests/bots/test_github_reviewer_multirepo.py; serialize overlapping writers in ID order. Consumes repositories and watched lookup helpers created by TASK-6379 through that dependency path. Also preserves TASK-6381 wiki and TASK-6382 manager fixture edits in packages/ai-parrot/tests/bots/test_github_reviewer.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6383-reviewer-repository-reports.md"
     },
@@ -139,7 +139,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -152,7 +152,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6379 supplies documented repositories and allowlist; TASK-6380 supplies documented webhook object-identity claims; TASK-6381 supplies documented per-repository wiki planes; TASK-6382 supplies documented pinned and path-confined tools; TASK-6383 supplies documented reports and retry results; only the existing wiki page is modified.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-12T00:41:41+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6384-document-multirepo-reviewer.md"
     }
