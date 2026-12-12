@@ -4,7 +4,7 @@ Tests cover:
 - setup(app) stores app and extracts evaluator
 - register() collects and registers policies from factory.policy_rules
 - register() collects and registers policies from bot_config.policies
-- Invalid rules are logged and skipped
+- An invalid rule leaves the agent restricted: none of its rules are loaded
 - Works correctly when evaluator is None (setup not called)
 """
 import pytest
@@ -154,8 +154,8 @@ class TestRegistryPolicyCollection:
         registry.register("no_eval_bot", BotClass)
         assert registry._evaluator is None
 
-    def test_register_invalid_rule_skipped(self):
-        """Invalid policy_rules entries are logged as warnings and skipped."""
+    def test_register_invalid_rule_keeps_agent_restricted(self):
+        """One invalid entry fails the whole declaration closed, without raising."""
         registry, evaluator = self._make_registry_with_evaluator()
 
         BotClass = _make_concrete_bot_class(policy_rules=[
@@ -163,13 +163,11 @@ class TestRegistryPolicyCollection:
             {"effect": "allow"},           # invalid: missing action
         ])
 
-        # Should not raise — invalid rule is skipped
         registry.register("partial_bot", BotClass)
 
-        # load_policies should be called with only the valid rule
-        evaluator.load_policies.assert_called_once()
-        loaded = evaluator.load_policies.call_args[0][0]
-        assert len(loaded) == 1
+        # Loading only the valid rules could be more permissive than declared (e.g. a dropped deny).
+        evaluator.load_policies.assert_not_called()
+        assert registry.agent_policy_ready("partial_bot") is False
 
     def test_register_no_policies_no_load_call(self):
         """register() does not call load_policies when no policy rules."""
