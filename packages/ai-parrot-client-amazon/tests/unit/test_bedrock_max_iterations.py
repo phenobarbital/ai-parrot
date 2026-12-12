@@ -72,7 +72,15 @@ def _capture_payloads(client: Any, responses: List[Any]) -> List[Dict[str, Any]]
     return snapshots, _fake_sdk_create
 
 
-_TOOL_SPECS = [{"toolSpec": {"name": "t", "description": "test tool", "inputSchema": {"json": {"type": "object", "properties": {}}}}}]
+_TOOL_SPECS = [
+    {
+        "toolSpec": {
+            "name": "t",
+            "description": "test tool",
+            "inputSchema": {"json": {"type": "object", "properties": {}}},
+        }
+    }
+]
 
 
 def _patch_tools(client: Any) -> Any:

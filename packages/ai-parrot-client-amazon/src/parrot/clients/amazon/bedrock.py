@@ -597,14 +597,10 @@ class BedrockConverseBase(AbstractClient):
         """
         resolved = self.max_iterations if max_iterations is None else max_iterations
         if isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 1:
-            raise ValueError(
-                f"max_iterations must be an int >= 1, got {resolved!r} ({type(resolved).__name__})"
-            )
+            raise ValueError(f"max_iterations must be an int >= 1, got {resolved!r} ({type(resolved).__name__})")
         return resolved
 
-    def _round_limit_payload(
-        self, payload: Dict[str, Any], *, all_tool_calls: List[ToolCall]
-    ) -> Dict[str, Any]:
+    def _round_limit_payload(self, payload: Dict[str, Any], *, all_tool_calls: List[ToolCall]) -> Dict[str, Any]:
         """Build a copied tools-disabled request from executed evidence.
 
         Converse rejects a request that carries ``toolUse``/``toolResult``
