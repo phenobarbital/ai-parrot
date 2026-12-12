@@ -228,7 +228,7 @@ class TestBoundedThinkingConfigPolicy:
         # thinking_level case
         await client.question("hi", model="gemini-3.6-flash", thinking_level="LOW")
         cfg = sdk.aio.models.generate_content.call_args.kwargs["config"].thinking_config
-        assert cfg.thinking_level == "LOW"
+        assert cfg.thinking_level == types.ThinkingLevel.LOW
         assert cfg.thinking_budget is None
 
         # use_thinking=True case
