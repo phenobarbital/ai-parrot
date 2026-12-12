@@ -1,0 +1,16 @@
+{
+ "verified": 221,
+ "stale": [
+  [
+   "F007",
+   "packages/ai-parrot/src/parrot/models/outputs.py:529-593",
+   "`StructuredChartConfig` actual lines [372]"
+  ],
+  [
+   "F007",
+   "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/chart.py:67-67",
+   "`CHART_INSTRUCTIONS` actual lines [39]"
+  ]
+ ],
+ "missing": []
+}

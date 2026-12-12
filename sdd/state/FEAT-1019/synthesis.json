@@ -1,0 +1,996 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1019",
+  "mode": "enrichment",
+  "summary_oneline": "DataAnalystAgent tools-first como composición sobre PandasAgent: la mayor parte de lo que el informe propone construir ya existe; el trabajo real es refactor de las tools analíticas, metodología (skills + selector + verifier) y el vocabulario analítico de Chart.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "PandasAgent",
+      "lines": "492",
+      "role": "agente base de un solo loop (REPL, Prophet, ToJson, DatasetManager, router por turno); el analista deriva de él",
+      "evidence": [
+        "F001",
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "PandasAgent._get_default_tools",
+      "lines": "848-906",
+      "role": "cableado de tools por defecto; punto donde entra el bundle analítico",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "_collect_deferred_data_tools",
+      "lines": "3140",
+      "role": "bundle de tools por petición del router FEAT-931; una tool fuera de él se pierde en turnos de datos",
+      "evidence": [
+        "F001",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "_guard_answer",
+      "lines": "1835",
+      "role": "hook de veredicto de salida (FEAT-893); punto de enganche del Verifier numérico",
+      "evidence": [
+        "F001",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/data.py",
+      "symbol": "_build_pandas_prompt_builder",
+      "lines": "269-275",
+      "role": "PromptBuilder con capas de dominio; aquí va la capa de identidad de analista",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/prompts/data.py",
+      "symbol": "(prompt text)",
+      "lines": "212",
+      "role": "prompt que anuncia statsmodels/prophet para el REPL aunque el sanitizer los bloquea",
+      "evidence": [
+        "F001",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/skills/mixin.py",
+      "symbol": "SkillRegistryMixin",
+      "lines": "",
+      "role": "capa de metodología existente (skills compuestas SKILL.md + /trigger)",
+      "evidence": [
+        "F015"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/statistical_tests.py",
+      "symbol": "StatisticalTestsTool",
+      "lines": "17-74",
+      "role": "tests de hipótesis (scipy) ya existentes; devuelven prosa, sin selector ni correcciones",
+      "evidence": [
+        "F002",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/seasonaldetection.py",
+      "symbol": "SeasonalDetectionTool",
+      "lines": "90-581",
+      "role": "ADF, KPSS, seasonal_decompose e inferencia de frecuencia ya existentes",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/prophetforecast.py",
+      "symbol": "ProphetForecastTool",
+      "lines": "24-160",
+      "role": "forecasting ya cableado en PandasAgent; devuelve filas + PNG, sin baseline ni CV",
+      "evidence": [
+        "F002",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/quickeda.py",
+      "symbol": "EdaUtils.detect_outliers",
+      "lines": "798-899",
+      "role": "detección de outliers (IQR / z-score / IsolationForest) reutilizable para anomalías",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/__init__.py",
+      "symbol": "TOOL_REGISTRY",
+      "lines": "23-233",
+      "role": "registro donde ya figuran las nueve tools analíticas",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/abstract.py",
+      "symbol": "ToolResult",
+      "lines": "392-419",
+      "role": "envelope de resultado existente (result + metadata libre)",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/interfaces/artifact_store.py",
+      "symbol": "ArtifactStore",
+      "lines": "152-403",
+      "role": "almacén versionado y acotado ya existente (Protocol)",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/working_memory/tool.py",
+      "symbol": "WorkingMemoryToolkit.compute_and_store",
+      "lines": "653-714",
+      "role": "DSL declarativo sin código (filter, aggregate, join, pivot, window, correlate, describe)",
+      "evidence": [
+        "F003",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "DatasetInfo",
+      "lines": "159-225",
+      "role": "ficha del dataset para el LLM; base del DatasetCard",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "DatasetEntry",
+      "lines": "231-311",
+      "role": "entrada de catálogo; recibe chart_hint",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "DatasetManager.add_dataframe",
+      "lines": "1395-1404",
+      "role": "registro de resultados por referencia; recibe el parámetro chart_hint",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "_generate_eda_summary",
+      "lines": "2901-2971",
+      "role": "EDA y estadísticas por columna ya calculadas (duplicados, top-5)",
+      "evidence": [
+        "F004",
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "DatasetManager.add_semantic",
+      "lines": "1704-1730",
+      "role": "puente ya existente semantic layer → workspace pandas",
+      "evidence": [
+        "F004",
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "symbol": "load_catalog",
+      "lines": "2477-2515",
+      "role": "integración ya existente con el data catalog",
+      "evidence": [
+        "F004",
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/metrics/toolkit.py",
+      "symbol": "MetricsToolkit.query_metric",
+      "lines": "189-222",
+      "role": "métrica por periodo, dimensión y comparación; entradas de explain_change",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/metrics/executors.py",
+      "symbol": "executor_for",
+      "lines": "314-323",
+      "role": "semantic_metric lanza MetricSourceUnavailable: registro de métricas y capa semántica no están unidos",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/metrics/models.py",
+      "symbol": "MetricDefinition",
+      "lines": "179-210",
+      "role": "unit / format / dimensions; origen de ChartHint.units",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+      "symbol": "SemanticLayerToolkit",
+      "lines": "39-785",
+      "role": "capa semántica gobernada ya publicada (sl_query_metrics, save_result_as_dataset)",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+      "symbol": "DataCatalog",
+      "lines": "234-383",
+      "role": "data catalog ya publicado (FEAT-988), vistas por llamante",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/interfaces/duckdb_engine.py",
+      "symbol": "DuckDBEngine",
+      "lines": "94-202",
+      "role": "DuckDB in-process sobre Arrow ya existente",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/models/outputs.py",
+      "symbol": "StructuredChartConfig",
+      "lines": "372-411",
+      "role": "modelo de Chart a ampliar con bands / annotations / box",
+      "evidence": [
+        "F007",
+        "F013"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/models/outputs.py",
+      "symbol": "ChartSeriesStyle",
+      "lines": "364-369",
+      "role": "seriesStyles YA existe como dict por columna; el borrador lo redefinía como lista",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/models/outputs.py",
+      "symbol": "ChartType",
+      "lines": "304-321",
+      "role": "gana boxplot",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/chart.py",
+      "symbol": "CHART_SCHEMA",
+      "lines": "27-37",
+      "role": "schema derivado por construcción; instrucciones y lowering a ampliar",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/adapters/structured.py",
+      "symbol": "chart_to_surface",
+      "lines": "176-201",
+      "role": "constructor snapshot (trunca en silencio a row_limit)",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/builders.py",
+      "symbol": "_validate_axes",
+      "lines": "611",
+      "role": "validación de columnas en surfaces linked; añade bands y box",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/builders.py",
+      "symbol": "build_linked_surface",
+      "lines": "687",
+      "role": "constructor linked para slugs",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/renderers/__init__.py",
+      "symbol": "RendererCapabilities",
+      "lines": "51-108",
+      "role": "gana supported_chart_features",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-visualizations/src/parrot/outputs/a2ui_renderers/echarts.py",
+      "symbol": "EChartsRenderer",
+      "lines": "76-107",
+      "role": "renderer sin marks, boxplot ni seriesStyles; sin cambios desde 5f600de",
+      "evidence": [
+        "F008",
+        "F013"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/linked/dsl.py",
+      "symbol": "apply_transform",
+      "lines": "34-144",
+      "role": "DSL de transformación reutilizado por build_chart",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py",
+      "symbol": "validate_envelope",
+      "lines": "116-1232",
+      "role": "bloque de origen LLM donde se vetan las annotations",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/viz_core/__init__.py",
+      "symbol": "VIZ_CORE_INSTRUCTIONS",
+      "lines": "",
+      "role": "catálogo viz-core aceptado como destino de la semántica rica de charts; solo Graph construido",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/security/python_sanitizer.py",
+      "symbol": "_GENERAL_IMPORTS",
+      "lines": "65-86",
+      "role": "allowlist del REPL: scipy y sklearn sí; statsmodels, prophet, polars y duckdb no",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/mixins/infographic_authoring.py",
+      "symbol": "InfographicAuthoringMixin.generate_infographic",
+      "lines": "",
+      "role": "composición de informes ya existente (compose_report)",
+      "evidence": [
+        "F015"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "El data catalog (`packages/ai-parrot/src/parrot/datacatalog/catalog.py`) es la única vía a datos para las tools de consulta",
+      "evidence": [
+        "F006"
+      ],
+      "implication": "ninguna tool analítica abre fuentes por su cuenta; opera sobre frames ya materializados por DatasetManager"
+    },
+    {
+      "statement": "La vía gobernada de `SemanticLayerToolkit` falla cerrada sin permission_context",
+      "evidence": [
+        "F006"
+      ],
+      "implication": "el agente analista debe propagar el contexto de permisos en ask()"
+    },
+    {
+      "statement": "El router FEAT-931 inyecta las tools de datos por petición desde `_collect_deferred_data_tools`",
+      "evidence": [
+        "F001",
+        "F010",
+        "F015"
+      ],
+      "implication": "las tools analíticas deben formar parte de ese bundle o desaparecen en turnos de datos"
+    },
+    {
+      "statement": "`packages/ai-parrot/src/parrot/bots/data.py` recibió 47 commits en 60 días",
+      "evidence": [
+        "F011"
+      ],
+      "implication": "derivar por subclase/mixin; pocas ediciones y pequeñas sobre data.py"
+    },
+    {
+      "statement": "`seriesStyles` ya existe en `StructuredChartConfig` como dict[str, ChartSeriesStyle] con extra=forbid",
+      "evidence": [
+        "F007"
+      ],
+      "implication": "el wire del borrador (`[\"solid\",\"dashed\"]`) es inválido hoy; ChartHint debe usar la forma existente"
+    },
+    {
+      "statement": "Un test de paridad exige que todo alias de StructuredChartConfig aparezca en CHART_SCHEMA y otro que el modelo no gane drill/interactions",
+      "evidence": [
+        "F001",
+        "F008"
+      ],
+      "implication": "los campos nuevos llegan al wire solos, y deben mantener esos tests verdes"
+    },
+    {
+      "statement": "Las anclas de línea del borrador VizToolkit (5f600de) han derivado en outputs.py, chart.py, catalog/__init__.py, builders.py, linked/models.py y dataset_manager/tool.py",
+      "evidence": [
+        "F004",
+        "F007",
+        "F008",
+        "F013"
+      ],
+      "implication": "la spec debe re-anclar todo el Codebase Contract contra HEAD"
+    },
+    {
+      "statement": "El cuerpo de una skill está limitado a 1500 tokens por defecto",
+      "evidence": [
+        "F015"
+      ],
+      "implication": "skills breves con el procedimiento en assets, o skill_max_tokens en el agente"
+    },
+    {
+      "statement": "`packages/ai-parrot/src/parrot/security/python_sanitizer.py` no permite statsmodels, prophet, polars ni duckdb",
+      "evidence": [
+        "F009"
+      ],
+      "implication": "ese cálculo solo puede ocurrir en tools; el prompt que los anuncia debe corregirse"
+    },
+    {
+      "statement": "Ya existe una clase `ToolResult` en `packages/ai-parrot/src/parrot/tools/abstract.py`",
+      "evidence": [
+        "F003"
+      ],
+      "implication": "no crear otra clase con el mismo nombre; cifras citables, warnings y procedencia viajan en metadata"
+    },
+    {
+      "statement": "El brainstorm aceptado de viz-core prohíbe un segundo eje y y pide color semántico",
+      "evidence": [
+        "F008"
+      ],
+      "implication": "ampliar el Chart de Parrot es una decisión que hay que tomar de forma explícita"
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "DataAnalystAgent (SkillRegistryMixin + PandasAgent) con capa de identidad de analista y bundle analítico por defecto",
+        "if_not_built": "no existe 'el agente' pedido: cada despliegue compone a mano mixins, tools y prompt"
+      },
+      {
+        "item": "Seis skills compuestas SKILL.md (summarize-dataset, explain-metric-change, compare-groups, forecast-series, detect-anomalies, ab-test-readout)",
+        "if_not_built": "las tools existen pero el LLM improvisa el método; la prioridad a skills del pedido queda sin cubrir"
+      },
+      {
+        "item": "Selector determinista de test y validadores puros (supuestos, tamaño muestral, comparaciones múltiples)",
+        "if_not_built": "persiste el fallo silencioso que motiva el diseño: test equivocado, sin corrección ni tamaño de efecto"
+      },
+      {
+        "item": "explain_change: descomposición mix/rate sobre MetricsToolkit.query_metric",
+        "if_not_built": "'¿por qué cambió X?' cae al REPL con código libre"
+      },
+      {
+        "item": "Detección de anomalías sobre residuo de descomposición (statsmodels ya declarado) reutilizando EdaUtils.detect_outliers",
+        "if_not_built": "la skill detect-anomalies y el intent 'anomalies' de Chart no tienen productor"
+      },
+      {
+        "item": "Verifier numérico (texto final ↔ cifras en ToolResult.metadata) enganchado en _guard_answer",
+        "if_not_built": "las cifras del texto siguen sin respaldo comprobable, que es la razón de ser del enfoque tools-first"
+      },
+      {
+        "item": "ChartBand / ChartAnnotation / ChartBox + tipo boxplot en StructuredChartConfig",
+        "if_not_built": "intervalos de pronóstico, anomalías y distribuciones no se pueden expresar en el wire A2UI"
+      },
+      {
+        "item": "ChartHint, select_chart, validate_chart_data y VizToolkit.build_chart",
+        "if_not_built": "las tools analíticas siguen emitiendo PNG/HTML o el LLM elige y arma el gráfico"
+      },
+      {
+        "item": "RendererCapabilities.supported_chart_features + dibujo de bands/annotations/boxplot/seriesStyles en EChartsRenderer",
+        "if_not_built": "el renderer Python ignora en silencio las props nuevas (y ya ignora las de System A)"
+      },
+      {
+        "item": "Motor statsforecast detrás del mismo contrato de forecast, junto a Prophet (dependencia nueva en el extra forecasting)",
+        "if_not_built": "no hay modelos estadísticos clásicos (ETS, ARIMA, Theta) ni segunda opinión frente a Prophet; decisión U2 del usuario"
+      }
+    ],
+    "deferred": [
+      {
+        "item": "TSFMs (Chronos-2, TimesFM)",
+        "justify_when": "Prophet y statsforecast pierdan en la evaluación o haga falta forecasting de panel a escala"
+      },
+      {
+        "item": "QueryToolkit con SQL libre sobre DuckDB",
+        "justify_when": "una operación necesaria no sea expresable con sl_query_metrics, el DSL de working memory o TransformSpec"
+      },
+      {
+        "item": "Clases nuevas ToolResult / ArtifactRef / Provenance",
+        "justify_when": "haga falta caché o replay por clave de procedencia"
+      },
+      {
+        "item": "AnalysisPlan como DAG tipado visible/editable",
+        "justify_when": "los análisis largos necesiten revisión humana del plan"
+      },
+      {
+        "item": "Executor para SemanticMetricSource (métricas del registro sobre la capa semántica)",
+        "justify_when": "una métrica registrada deba definirse sobre un modelo semántico"
+      },
+      {
+        "item": "Vocabulario analítico en viz-core",
+        "justify_when": "exista la spec a2ui-viz-core-charts"
+      },
+      {
+        "item": "pandera, ruptures (changepoints), inferencia causal, AutoML, crew multi-agente, sandbox E2B, polars en el REPL",
+        "justify_when": "fases posteriores del roadmap del informe"
+      },
+      {
+        "item": "Harness de benchmarks públicos (DABench, BLADE, GIFT-Eval)",
+        "justify_when": "haya un set interno de preguntas con respuesta conocida"
+      },
+      {
+        "item": "Renderer Svelte, color/tamaño en scatter, outliers de boxplot, anotaciones linked",
+        "justify_when": "ya diferidos en el borrador VizToolkit"
+      },
+      {
+        "item": "Bloqueo y turno de reparación del verifier",
+        "justify_when": "la tolerancia de emparejamiento esté calibrada"
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot-tools/src/parrot_tools/statistical_tests.py",
+        "change": "cifras estructuradas en ToolResult.metadata (estadístico, p, efecto, IC, n), Levene/Welch, Holm/BH, modo auto",
+        "evidence": [
+          "F002",
+          "F010"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-tools/src/parrot_tools/prophetforecast.py",
+        "change": "baseline seasonal-naive + validación de origen rodante; registra la tabla del pronóstico como dataset con chart_hint; el PNG deja de ser la salida",
+        "evidence": [
+          "F002",
+          "F010"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-tools/src/parrot_tools/seasonaldetection.py",
+        "change": "ToolResult uniforme y componentes de la descomposición como columnas",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+        "change": "DatasetEntry.chart_hint y add_dataframe(chart_hint=); DatasetInfo/get_metadata ganan grano, claves candidatas, columna temporal y frecuencia",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/models/outputs.py",
+        "change": "bands, annotations, box, boxplot, ChartIntent, ChartHint; seriesStyles se queda como está",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/parrot/chart.py",
+        "change": "instrucciones y lowering de bandas, anotaciones y caja",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/outputs/a2ui/builders.py",
+        "change": "_validate_axes valida columnas de bands y box",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/outputs/a2ui/catalog/__init__.py",
+        "change": "validate_envelope veta annotations de origen LLM",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/prompts/data.py",
+        "change": "alinear las librerías anunciadas con la allowlist del sanitizer",
+        "evidence": [
+          "F001",
+          "F009"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/data.py",
+        "change": "mínimo: bundle analítico en _collect_deferred_data_tools y paso del Verifier en _guard_answer, sobrescritos desde la subclase cuando sea posible",
+        "evidence": [
+          "F001",
+          "F010",
+          "F011"
+        ]
+      }
+    ],
+    "untouched": [
+      "parrot.datacatalog, parrot.semantic y parrot.metrics (se consumen tal cual)",
+      "WorkingMemoryToolkit y su DSL",
+      "PythonREPLTool / sanitizer (sin ampliar la allowlist)",
+      "ArtifactStore e InfographicToolkit",
+      "parrot/clients/base.py"
+    ],
+    "patterns": [
+      {
+        "pattern": "Composición por mixins sobre PandasAgent (NarrativeMixin, AgentStudioAgent, FirefliesInsightsAgent)",
+        "evidence": [
+          "F001",
+          "F015"
+        ]
+      },
+      {
+        "pattern": "Sub-capacidad tipada junto a tool.py (contracts + compiler) en lugar de crecer el archivo de 5.8k líneas",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "pattern": "Campos de Chart opcionales con alias camelCase y schema derivado; prosa de instrucciones con segmentos condicionales",
+        "evidence": [
+          "F007",
+          "F008"
+        ]
+      },
+      {
+        "pattern": "Resultado por referencia: store_dataframe / add_dataframe / save_result_as_dataset devuelven un nombre",
+        "evidence": [
+          "F004",
+          "F006"
+        ]
+      },
+      {
+        "pattern": "Args Pydantic planos (ProphetForecastArgs): los inputs anidados ya han fallado con payloads del LLM",
+        "evidence": [
+          "F002"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Cambiar la forma de retorno de tools registradas rompe agentes que las usan",
+        "mitigation": "cambios aditivos: la prosa en result se conserva, las cifras van en metadata",
+        "evidence": [
+          "F002",
+          "F010"
+        ]
+      },
+      {
+        "risk": "Dos productores de charts con selección distinta (metrics/shapes.py y VizToolkit)",
+        "mitigation": "la spec decide si shapes.py adopta select_chart; fuera de alcance por defecto",
+        "evidence": [
+          "F010",
+          "F005"
+        ]
+      },
+      {
+        "risk": "Dos espacios de handles (nombres de DatasetManager y claves de working memory)",
+        "mitigation": "las tools analíticas resuelven solo por DatasetManager",
+        "evidence": [
+          "F003",
+          "F004"
+        ]
+      },
+      {
+        "risk": "Snapshot de filas de una fuente semántica saltándose la gobernanza",
+        "mitigation": "VizToolkit materializa siempre por DatasetEntry.materialize bajo la identidad del llamante",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "Validadores de modelo nuevos (boxplot ⇔ box) se ejecutan para todos los productores de Chart",
+        "mitigation": "campos opcionales con None y fixtures de envelopes sin diferencias",
+        "evidence": [
+          "F007",
+          "F008"
+        ]
+      },
+      {
+        "risk": "IsolationForest necesita scikit-learn, declarado solo en ai-parrot-advisors",
+        "mitigation": "anomalías por residuo + MAD sin sklearn",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "risk": "statsforecast es una dependencia nueva cuya licencia y peso (numba) no se verificaron aquí",
+        "mitigation": "extra opcional e import perezoso, como Prophet",
+        "evidence": [
+          "F002"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "PandasAgent ya cablea REPL, ProphetForecastTool, ToJson y DatasetManager, y no tiene subclases ni SkillRegistryMixin",
+      "evidence": [
+        "F001",
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "lectura directa y grep sin recorte"
+    },
+    {
+      "id": "C2",
+      "statement": "Nueve tools analíticas existen en parrot_tools y en TOOL_REGISTRY, con extras stats y forecasting declarados",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "citas con línea verificadas"
+    },
+    {
+      "id": "C3",
+      "statement": "StatisticalTestsTool devuelve prosa y no tiene selector, Levene/Welch, corrección múltiple ni IC",
+      "evidence": [
+        "F010",
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "grep directo del archivo"
+    },
+    {
+      "id": "C4",
+      "statement": "ToolResult y ArtifactStore existen; Provenance y ArtifactRef no",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "definiciones leídas; negativo con conteo sin recorte"
+    },
+    {
+      "id": "C5",
+      "statement": "La clase concreta de storage/artifacts.py implementa el Protocol ArtifactStore",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "low",
+      "reasoning": "vocabularios de métodos distintos; cuerpo no leído"
+    },
+    {
+      "id": "C6",
+      "statement": "DatasetManager ya cubre la mayor parte del DatasetCard (tipos semánticos, nulos, duplicados, top-5, calidad); faltan grano, claves candidatas, columna temporal y frecuencia",
+      "evidence": [
+        "F004",
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "campos vistos por grep y docstrings; get_metadata no leído entero"
+    },
+    {
+      "id": "C7",
+      "statement": "Data catalog (FEAT-988), capa semántica (FEAT-704) y add_semantic (FEAT-880) están publicados e integrados con DatasetManager",
+      "evidence": [
+        "F006",
+        "F014",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "código, índices completos e historial coinciden"
+    },
+    {
+      "id": "C8",
+      "statement": "El registro de métricas no ejecuta métricas definidas sobre la capa semántica",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "executor_for lanza MetricSourceUnavailable"
+    },
+    {
+      "id": "C9",
+      "statement": "query_metric devuelve filas por dimensión para ambos periodos, suficientes para una descomposición mix/rate",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "medium",
+      "reasoning": "firma leída; QueryMetricResult y executors no"
+    },
+    {
+      "id": "C10",
+      "statement": "seriesStyles ya existe en StructuredChartConfig con forma de dict y choca con M1 del borrador",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "lectura directa del modelo"
+    },
+    {
+      "id": "C11",
+      "statement": "bands, annotations, box, boxplot, ChartHint y ChartIntent no existen",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "conteo sin recorte en packages"
+    },
+    {
+      "id": "C12",
+      "statement": "Todas las funciones que VizToolkit reutiliza existen con la misma forma; solo cambiaron las anclas",
+      "evidence": [
+        "F008",
+        "F013"
+      ],
+      "confidence": "high",
+      "reasoning": "grep de firmas + diffstat"
+    },
+    {
+      "id": "C13",
+      "statement": "Ningún renderer Python dibuja seriesStyles, thresholds ni las demás props de System A",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "ausencia por grep; ssr_html e interactive_html no leídos"
+    },
+    {
+      "id": "C14",
+      "statement": "El sanitizer del REPL bloquea statsmodels, prophet, polars y duckdb mientras el prompt los anuncia",
+      "evidence": [
+        "F009",
+        "F001"
+      ],
+      "confidence": "medium",
+      "reasoning": "allowlist leída; no se comprobó qué perfil usa PandasAgent ni el modo inprocess"
+    },
+    {
+      "id": "C15",
+      "statement": "No hay trabajo en curso que colisione (ramas y PRs)",
+      "evidence": [
+        "F014"
+      ],
+      "confidence": "medium",
+      "reasoning": "refs remotas en caché, sin fetch completo"
+    },
+    {
+      "id": "C16",
+      "statement": "El DSL de working memory cubre agregaciones, pivots, ventanas y correlación sin código",
+      "evidence": [
+        "F003",
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "enum y ejecutores vistos; semántica de cada operación no leída"
+    },
+    {
+      "id": "C17",
+      "statement": "ProphetForecastTool ya devuelve las filas del pronóstico; baseline y CV son una extensión de la misma tool",
+      "evidence": [
+        "F010",
+        "F002"
+      ],
+      "confidence": "medium",
+      "reasoning": "retorno visto por grep; columnas de intervalo no confirmadas"
+    },
+    {
+      "id": "C18",
+      "statement": "Ampliar el Chart de Parrot contradice la dirección aceptada de viz-core",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "brainstorm aceptado y reglas leídas vía wiki; viz-core solo tiene Graph"
+    },
+    {
+      "id": "C19",
+      "statement": "El mecanismo de gates del catálogo A2UI debe usarse para el vocabulario nuevo",
+      "evidence": [
+        "F013",
+        "F010"
+      ],
+      "confidence": "low",
+      "reasoning": "inferido de mensajes de commit; los símbolos no se localizaron"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "¿El vocabulario analítico (bands, annotations, boxplot) se añade al Chart de Parrot (StructuredChartConfig) o se especifica en viz-core?",
+      "blocks_claims": [
+        "C18"
+      ],
+      "plausible_answers": [
+        "Chart de Parrot ahora (viz-core solo tiene Graph)",
+        "viz-core, esperando a su spec de charts"
+      ],
+      "ask_user": true,
+      "user_answer": "Chart de Parrot ahora (StructuredChartConfig); viz-core diferido"
+    },
+    {
+      "id": "U2",
+      "question": "¿El forecasting se queda en Prophet (ya cableado) ampliado con baseline y CV, o se añade statsforecast como dependencia nueva?",
+      "blocks_claims": [
+        "C17"
+      ],
+      "plausible_answers": [
+        "Prophet ampliado",
+        "statsforecast como motor adicional",
+        "statsforecast sustituye a Prophet"
+      ],
+      "ask_user": true,
+      "user_answer": "Añadir statsforecast junto a Prophet, detrás del mismo contrato"
+    },
+    {
+      "id": "U3",
+      "question": "¿Una sola feature o dos specs (vocabulario de Chart + VizToolkit por un lado, DataAnalystAgent por otro)?",
+      "blocks_claims": [],
+      "plausible_answers": [
+        "dos specs, la de Chart primero",
+        "una sola"
+      ],
+      "ask_user": true,
+      "user_answer": "Una propuesta, dos specs; Chart + VizToolkit primero"
+    },
+    {
+      "id": "U4",
+      "question": "¿El Verifier numérico bloquea la respuesta y fuerza un turno de reparación desde la v1, o empieza solo registrando el veredicto?",
+      "blocks_claims": [],
+      "plausible_answers": [
+        "solo veredicto en v1",
+        "bloqueo desde v1"
+      ],
+      "ask_user": true,
+      "user_answer": "La v1 solo registra el veredicto"
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Los documentos de referencia ya hicieron el análisis de opciones; con U1–U3 respondidas el alcance queda acotado y casi todo es extensión de código localizado."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F013",
+      "F014",
+      "F015"
+    ],
+    "findings_unused": [
+      "F012"
+    ],
+    "notes": "Seguimientos resolubles con lectura (para la spec, no para el usuario): cuerpo de get_metadata; QueryMetricResult; perfil del sanitizer que usa PandasAgent; cómo dibujan Chart ssr_html/interactive_html; símbolos del mecanismo de gates; contrato de LinkedDataSource tras FEAT-972 (Q8 del borrador). Las tres lanes superaron el límite de tiempo y la de git usó 12 llamadas de 10."
+  }
+}
