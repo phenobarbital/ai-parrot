@@ -646,8 +646,8 @@ class TestGoogleInvokeThinkingBudget:
             # Flash-lite is chosen for mechanical, low-latency work.
             ("gemini-3.1-flash-lite", False, True),
             ("gemini-3.1-flash-lite", True, True),
-            # Free-form on a full-size model: leave the provider default alone.
-            ("gemini-3.5-flash", False, False),
+            # Free-form Flash is switched off too: the provider default cost ~4.5s of reasoning (FEAT-1012).
+            ("gemini-3.5-flash", False, True),
             # Thinking-only models reject budget=0 — never send it.
             ("gemini-3.1-pro-preview", True, False),
         ],
@@ -659,6 +659,12 @@ class TestGoogleInvokeThinkingBudget:
             assert cfg is not None and cfg.thinking_budget == 0
         else:
             assert cfg is None
+
+    @pytest.mark.parametrize("structured", [True, False])
+    def test_explicit_budget_overrides_thinking_off(self, structured):
+        client = _google_client("gemini-3.5-flash")
+        cfg = client._invoke_thinking_config("gemini-3.5-flash", structured=structured, thinking_budget=2048)
+        assert cfg is not None and cfg.thinking_budget == 2048
 
     async def test_structured_invoke_disables_thinking(self, bind_sdk_client):
         from pydantic import BaseModel
