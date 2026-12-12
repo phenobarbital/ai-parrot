@@ -229,6 +229,192 @@ def test_explicit_deny_overrides_allow(tmp_path: Path) -> None:
     assert agent_access_allowed(evaluator, "workday-agent", bob, has_policy=False) is True
 
 
+@pytest.mark.parametrize("resource", ["agent:[h]r-agent", "[h]r-agent"])
+def test_bracket_pattern_policy_is_enforced(tmp_path: Path, resource: str) -> None:
+    """A bracket-class policy the Python helper misses still protects the agent (AC 1)."""
+    evaluator = _file_evaluator(
+        tmp_path,
+        f"""  - name: bracket_hr
+    effect: allow
+    resources:
+      - "{resource}"
+    actions:
+      - "agent:chat"
+    subjects:
+      roles:
+        - hr_admin
+""",
+    )
+    admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    assert agent_access_allowed(evaluator, "hr-agent", admin, has_policy=False) is True
+    assert agent_access_allowed(evaluator, "hr-agent", viewer, has_policy=False) is False
+    assert agent_access_allowed(evaluator, "hr-agent", None, has_policy=False) is False
+
+
+def test_policy_without_resources_is_enforced(tmp_path: Path) -> None:
+    """A policy with ``resources: []`` applies to everything, so it protects the agent (AC 1)."""
+    evaluator = _file_evaluator(
+        tmp_path,
+        """  - name: no_resources
+    effect: allow
+    resources: []
+    actions:
+      - "agent:chat"
+    subjects:
+      roles:
+        - hr_admin
+""",
+    )
+    admin = build_principal_context("u-1", channel="test", tenant_id="t-1", roles=frozenset({"hr_admin"}))
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    assert agent_access_allowed(evaluator, "hr-agent", admin, has_policy=False) is True
+    assert agent_access_allowed(evaluator, "hr-agent", viewer, has_policy=False) is False
+    assert agent_access_allowed(evaluator, "hr-agent", None, has_policy=False) is False
+
+
+@pytest.mark.parametrize("action", ["*", "agent:resolve", "agent:configure"])
+def test_policy_protects_whatever_its_actions(tmp_path: Path, action: str) -> None:
+    """A policy limited to another action still protects the agent from ``agent:chat`` (AC 2)."""
+    evaluator = _file_evaluator(
+        tmp_path,
+        f"""  - name: other_action
+    effect: allow
+    resources:
+      - "agent:hr-agent"
+    actions:
+      - "{action}"
+    subjects:
+      roles:
+        - hr_admin
+""",
+    )
+    viewer = build_principal_context("u-2", channel="test", tenant_id="t-1", roles=frozenset())
+    assert agent_access_allowed(evaluator, "hr-agent", viewer, has_policy=False) is False
+
+
+def test_detector_agrees_with_engine(tmp_path: Path) -> None:
+    """Every (pattern, name) pair the engine matches is detected as covered (AC 3)."""
+    from navigator_auth.abac.policies.environment import Environment
+    from navigator_auth.abac.policies.resources import ResourceType
+
+    from parrot.auth.agent_guard import _has_agent_resource_policy
+    from parrot.auth.permission import to_eval_context
+
+    patterns = [
+        "agent:hr-agent",
+        "agent:hr-*",
+        "agent:*",
+        "agent:hr-agen?",
+        "agent:[h]r-agent",
+        "agent:[^x]r-agent",
+        "agent:[!x]r-agent",
+        "agent:[hx]r-agent",
+        "*",
+        "hr-agent",
+        "[h]r-agent",
+        "tool:*",
+        "tool:hr-agent",
+        "agent:other",
+        "agent:[x]y",
+    ]
+    names = ["hr-agent", "xr-agent", "hr-agent2", "other", "y", "hr"]
+    identity = build_principal_context("u-1", channel="test", tenant_id="t-1")
+    for pattern in patterns:
+        # A fresh evaluator per pattern holds exactly the policy under test.
+        single = _file_evaluator(
+            tmp_path,
+            f"""  - name: only
+    effect: allow
+    resources:
+      - "{pattern}"
+    actions:
+      - "agent:chat"
+    subjects:
+      groups:
+        - "*"
+""",
+        )
+        for name in names:
+            result = single.check_access(
+                ctx=to_eval_context(identity),
+                resource_type=ResourceType.AGENT,
+                resource_name=name,
+                action=PEER_ACTION,
+                env=Environment(),
+            )
+            if result.allowed and result.matched_policy == "only":
+                assert _has_agent_resource_policy(single, name) is True, (pattern, name)
+
+
+def test_unrelated_policies_keep_agent_public(tmp_path: Path) -> None:
+    """Policies on other resources or other agents leave ``hr`` public (AC 5)."""
+    evaluator = _file_evaluator(
+        tmp_path,
+        """  - name: tool_only
+    effect: allow
+    resources:
+      - "tool:*"
+    actions:
+      - "tool:execute"
+    subjects:
+      groups:
+        - "*"
+  - name: other_agent
+    effect: allow
+    resources:
+      - "agent:other"
+    actions:
+      - "agent:chat"
+    subjects:
+      groups:
+        - "*"
+  - name: bracket_other
+    effect: allow
+    resources:
+      - "agent:[x]y"
+    actions:
+      - "agent:chat"
+    subjects:
+      groups:
+        - "*"
+""",
+    )
+    identity = build_principal_context("u-1", channel="test", tenant_id="t-1")
+    assert agent_access_allowed(evaluator, "hr", identity, has_policy=False) is True
+    assert agent_access_allowed(evaluator, "hr", None, has_policy=False) is True
+
+
+def test_engine_error_during_coverage_check_denies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An engine error inside the coverage check denies, without leaking details (AC 6)."""
+    evaluator = _file_evaluator(
+        tmp_path,
+        """  - name: other_agent
+    effect: allow
+    resources:
+      - "agent:other"
+    actions:
+      - "agent:chat"
+    subjects:
+      groups:
+        - "*"
+""",
+    )
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("secret")
+
+    monkeypatch.setattr("navigator_auth.abac.policies.evaluator.evaluate_single", _boom)
+    identity = build_principal_context("u-1", channel="test", tenant_id="t-1")
+    with caplog.at_level(logging.WARNING, logger="parrot.auth.agent_guard"):
+        assert agent_access_allowed(evaluator, "hr", identity, has_policy=False) is False
+    guard_records = [r for r in caplog.records if r.name == "parrot.auth.agent_guard"]
+    assert guard_records
+    assert all("secret" not in r.getMessage() for r in guard_records)
+
+
 def test_policy_inspection_error_fails_closed(ctx: PermissionContext, caplog: pytest.LogCaptureFixture) -> None:
     """A broken policy index denies and logs only the exception class (AC 4)."""
 
