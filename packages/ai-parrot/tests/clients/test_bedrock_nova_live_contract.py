@@ -72,9 +72,7 @@ def test_live_unavailability_classifier() -> None:
     # ── Positive cases: both wires, every allowlisted combination. ──
     assert _is_model_unavailable(_converse_error("AccessDeniedException", "Model access denied")) is True
     assert _is_model_unavailable(_converse_error("AccessDeniedException", "model is not authorized")) is True
-    assert _is_model_unavailable(
-        _converse_error("AccessDeniedException", "You don't have access to the model")
-    ) is True
+    assert _is_model_unavailable(_converse_error("AccessDeniedException", "You don't have access to the model")) is True
     assert _is_model_unavailable(_converse_error("ResourceNotFoundException", "model not found")) is True
     assert _is_model_unavailable(_converse_error("ResourceNotFoundException", "Model does not exist")) is True
     # Case-insensitive comparison.
@@ -88,12 +86,16 @@ def test_live_unavailability_classifier() -> None:
     # Every ValidationException — malformed tool history or promptCaching —
     # is a request bug, never an availability skip.
     assert _is_model_unavailable(_converse_error("ValidationException", "model not found")) is False
-    assert _is_model_unavailable(
-        _converse_error("ValidationException", "The toolConfig field must be defined when using toolUse")
-    ) is False
-    assert _is_model_unavailable(
-        _converse_error("ValidationException", "promptCaching is not supported for this model")
-    ) is False
+    assert (
+        _is_model_unavailable(
+            _converse_error("ValidationException", "The toolConfig field must be defined when using toolUse")
+        )
+        is False
+    )
+    assert (
+        _is_model_unavailable(_converse_error("ValidationException", "promptCaching is not supported for this model"))
+        is False
+    )
     # Allowlisted code/status without the model-specific message evidence.
     assert _is_model_unavailable(_converse_error("AccessDeniedException", "access denied")) is False
     assert _is_model_unavailable(_converse_error("ResourceNotFoundException", "not found")) is False
@@ -103,12 +105,18 @@ def test_live_unavailability_classifier() -> None:
     assert _is_model_unavailable(_converse_error("AccessDeniedException", "bucket access denied")) is False
     assert _is_model_unavailable(_converse_error("ResourceNotFoundException", "bucket not found")) is False
     # Bad credentials / authentication failures are not availability.
-    assert _is_model_unavailable(
-        _converse_error("UnrecognizedClientException", "The security token included in the request is invalid")
-    ) is False
-    assert _is_model_unavailable(
-        _converse_error("InvalidSignatureException", "The request signature we calculated does not match")
-    ) is False
+    assert (
+        _is_model_unavailable(
+            _converse_error("UnrecognizedClientException", "The security token included in the request is invalid")
+        )
+        is False
+    )
+    assert (
+        _is_model_unavailable(
+            _converse_error("InvalidSignatureException", "The request signature we calculated does not match")
+        )
+        is False
+    )
     assert _is_model_unavailable(_converse_error("ExpiredTokenException", "The security token has expired")) is False
     assert _is_model_unavailable(_mantle_error(401, "model access denied")) is False
     # Generic status codes without the allowlisted message evidence.
@@ -165,9 +173,7 @@ def test_live_failure_evidence_requires_execution() -> None:
         _assert_failing_tool_evidence([])
     # A call to another tool fails.
     with pytest.raises(AssertionError):
-        _assert_failing_tool_evidence(
-            [ToolCall(id="tu_1", name="next_clue", arguments={}, error="doc_id not found")]
-        )
+        _assert_failing_tool_evidence([ToolCall(id="tu_1", name="next_clue", arguments={}, error="doc_id not found")])
     # A successful read_segments call fails.
     with pytest.raises(AssertionError):
         _assert_failing_tool_evidence(

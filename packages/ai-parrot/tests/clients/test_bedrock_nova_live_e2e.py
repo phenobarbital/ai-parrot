@@ -172,9 +172,7 @@ def _is_model_unavailable(exc: Exception) -> bool:
     return False
 
 
-def _make_key_auth_client(
-    monkeypatch: pytest.MonkeyPatch, *, api_key: str, region: str
-) -> BedrockConverseClient:
+def _make_key_auth_client(monkeypatch: pytest.MonkeyPatch, *, api_key: str, region: str) -> BedrockConverseClient:
     """Isolate AWS_CREDENTIALS with monkeypatch and construct a client with explicit bearer key and region.
 
     No profile or static-key arguments are passed and the profile map is
@@ -211,7 +209,9 @@ def _assert_failing_tool_evidence(tool_calls: List[ToolCall]) -> None:
     for call in tool_calls:
         assert call.name == "read_segments", f"unexpected tool executed: {call.name!r}"
         assert call.error, f"read_segments call {call.id!r} recorded no error"
-        assert "doc_id not found" in call.error, f"read_segments call {call.id!r} recorded an unrelated error: {call.error!r}"
+        assert (
+            "doc_id not found" in call.error
+        ), f"read_segments call {call.id!r} recorded an unrelated error: {call.error!r}"
 
 
 def _conf_get(name: str) -> Optional[str]:
@@ -241,7 +241,9 @@ def _bedrock_api_key() -> Optional[str]:
 
 def _configured_region() -> str:
     """Return the region the clients resolve by configuration (spec verified us-east-2)."""
-    return _conf_get("BEDROCK_AWS_REGION") or _conf_get("AWS_NOVA_REGION") or _conf_get("AWS_REGION_NAME") or "us-east-1"
+    return (
+        _conf_get("BEDROCK_AWS_REGION") or _conf_get("AWS_NOVA_REGION") or _conf_get("AWS_REGION_NAME") or "us-east-1"
+    )
 
 
 def _skip_unavailable(exc: Exception, *, model: str, region: str) -> None:
@@ -260,9 +262,7 @@ def _skip_unavailable(exc: Exception, *, model: str, region: str) -> None:
     """
     if _is_model_unavailable(exc):
         code, status, message = _structured_error(exc)
-        pytest.skip(
-            f"{model} unavailable in {region}: code={code!r} status={status!r} message={message[:200]!r}"
-        )
+        pytest.skip(f"{model} unavailable in {region}: code={code!r} status={status!r} message={message[:200]!r}")
     raise exc
 
 
@@ -342,9 +342,9 @@ async def test_answer_at_max_iterations(model: str) -> None:
     assert isinstance(result.output, str) and result.output.strip(), f"{model}: empty synthesis answer"
     assert result.metadata.get("max_iterations_reached") is True, f"{model}: missing max_iterations_reached marker"
     assert len(round_events) == 3, f"{model}: expected exactly 3 executed tool rounds, got {len(round_events)}"
-    assert result.usage is not None and result.usage.extra_usage.get("rounds") == 5, (
-        f"{model}: expected 5 model requests, got {getattr(result.usage, 'extra_usage', {})!r}"
-    )
+    assert (
+        result.usage is not None and result.usage.extra_usage.get("rounds") == 5
+    ), f"{model}: expected 5 model requests, got {getattr(result.usage, 'extra_usage', {})!r}"
 
 
 @pytest.mark.parametrize("model", NOVA_MODELS)
@@ -394,9 +394,9 @@ async def test_key_auth_current_botocore(monkeypatch: pytest.MonkeyPatch) -> Non
         await client._ensure_client()
         # AC23: the bearer signature is asserted BEFORE any inference request;
         # a SigV4 selection fails the test rather than counting as key auth.
-        assert client.client.meta.config.signature_version == "bearer", (
-            f"expected bearer signing, got {client.client.meta.config.signature_version!r}"
-        )
+        assert (
+            client.client.meta.config.signature_version == "bearer"
+        ), f"expected bearer signing, got {client.client.meta.config.signature_version!r}"
         try:
             result = await asyncio.wait_for(
                 client.ask("Reply with exactly one word: PONG", model="nova-lite", max_tokens=256),
@@ -473,6 +473,6 @@ async def test_mantle_answer_at_max_iterations() -> None:
         await client.close()
 
     assert isinstance(result.output, str) and result.output.strip(), f"{MANTLE_MODEL}: empty synthesis answer"
-    assert result.metadata.get("max_iterations_reached") is True, (
-        f"{MANTLE_MODEL}: missing max_iterations_reached marker"
-    )
+    assert (
+        result.metadata.get("max_iterations_reached") is True
+    ), f"{MANTLE_MODEL}: missing max_iterations_reached marker"
