@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-11T22:59:00.565530+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-12T10:40:23+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -158,8 +158,9 @@
       "parallelism_notes": "TASK-6379 supplies documented repositories and allowlist; TASK-6380 supplies documented webhook object-identity claims; TASK-6381 supplies documented per-repository wiki planes; TASK-6382 supplies documented pinned and path-confined tools; TASK-6383 supplies documented reports and retry results; only the existing wiki page is modified.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6384-document-multirepo-reviewer.md"
+      "completed_at": "2026-12-12T10:40:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6384-document-multirepo-reviewer.md",
+      "verification": "verified"
     }
   ]
 }
