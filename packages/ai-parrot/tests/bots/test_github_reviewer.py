@@ -56,6 +56,7 @@ from parrot_tools.gittoolkit import (
 from parrot_tools.jiratoolkit import JiraToolkit
 from parrot.tools.manager import ToolManager
 
+
 class _MinimalReviewer:
     """Cheap stand-in that reuses real helpers but skips Agent.__init__."""
 
@@ -109,6 +110,8 @@ class _MinimalReviewer:
         self._wiki_refresh_tasks: Dict[str, asyncio.Task] = {}
         self._wiki_toolkits_attached = False
         self._llm = None
+        # Per-review tool isolation (FEAT-1014 M4): the production review clones this manager.
+        self.tool_manager = ToolManager(include_search_tool=False)
         # Webhook stand-ins (FEAT-1014 M2): no app attached by default, so
         # admission needs only watched membership; tests exercising attached
         # routing assign a real dict and acquire claims through
@@ -160,6 +163,15 @@ class _MinimalReviewer:
     _notify_review_error = GitHubReviewer._notify_review_error
     _build_wiki_context = GitHubReviewer._build_wiki_context
     _ask_llm_for_review = GitHubReviewer._ask_llm_for_review
+    _is_primary_repository = GitHubReviewer._is_primary_repository
+    _review_tool_manager = GitHubReviewer._review_tool_manager
+    _review_tool_notice = GitHubReviewer._review_tool_notice
+
+    def sync_tools(self, llm: Any = None) -> None:
+        """Point the fake client at the active manager, like ``AbstractBot.sync_tools``."""
+        if self._llm is not None:
+            self._llm.tool_manager = self.tool_manager
+
     review_pull_request = GitHubReviewer.review_pull_request
     handle_hook_event = GitHubReviewer.handle_hook_event
     # Webhook admission / subscription helpers (FEAT-1014 M2).
@@ -1816,7 +1828,10 @@ class TestNotifyTicketNotFound:
         r.git_toolkit.add_pr_comment = AsyncMock(return_value={"id": 55})
 
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result == {"id": 55}
         r.git_toolkit.add_pr_comment.assert_awaited_once()
@@ -1828,7 +1843,10 @@ class TestNotifyTicketNotFound:
         r = _wire_reviewer()
         r.git_toolkit = None
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result is None
 
@@ -1837,7 +1855,10 @@ class TestNotifyTicketNotFound:
         r.alert_chat_ids = []
         r.git_toolkit.add_pr_comment = AsyncMock(side_effect=RuntimeError("API error"))
         result = await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         assert result is None
         r.logger.error.assert_called_once()
@@ -1848,7 +1869,10 @@ class TestNotifyTicketNotFound:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_ticket_not_found(
-            repo="owner/repo", pr_number=10, ticket_key="NAV-99", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=10,
+            ticket_key="NAV-99",
+            payload=self._PAYLOAD,
         )
         r._alert_review_skipped.assert_awaited_once()
         call_kw = r._alert_review_skipped.await_args.kwargs
@@ -1873,7 +1897,10 @@ class TestAlertReviewSkipped:
         r._wrapper = MagicMock(bot=bot)
 
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test reason", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test reason",
+            payload=self._PAYLOAD,
         )
         assert bot.send_message.await_count == 2
         chat_ids_sent = [c.kwargs["chat_id"] for c in bot.send_message.await_args_list]
@@ -1889,7 +1916,10 @@ class TestAlertReviewSkipped:
         r.alert_chat_ids = ["111"]
         r._wrapper = None
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
 
     async def test_does_nothing_without_alert_chat_ids(self):
@@ -1899,7 +1929,10 @@ class TestAlertReviewSkipped:
         bot.send_message = AsyncMock()
         r._wrapper = MagicMock(bot=bot)
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
         bot.send_message.assert_not_awaited()
 
@@ -1911,7 +1944,10 @@ class TestAlertReviewSkipped:
         r._wrapper = MagicMock(bot=bot)
 
         await r._alert_review_skipped(
-            repo="owner/repo", pr_number=5, reason="test", payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=5,
+            reason="test",
+            payload=self._PAYLOAD,
         )
         assert bot.send_message.await_count == 2
         r.logger.warning.assert_called_once()
@@ -1933,8 +1969,11 @@ class TestNotifyReviewError:
 
         error = RuntimeError("LLM timeout")
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=error, payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=error,
+            payload=self._PAYLOAD,
         )
         r.git_toolkit.add_pr_comment.assert_awaited_once()
         body = r.git_toolkit.add_pr_comment.await_args.kwargs["body"]
@@ -1953,8 +1992,11 @@ class TestNotifyReviewError:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=ValueError("bad diff"), payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=ValueError("bad diff"),
+            payload=self._PAYLOAD,
         )
         r.logger.warning.assert_called_once()
         r._alert_review_skipped.assert_awaited_once()
@@ -1965,8 +2007,11 @@ class TestNotifyReviewError:
         r._alert_review_skipped = AsyncMock()
 
         await r._notify_review_error(
-            repo="owner/repo", pr_number=42, ticket_key="NAV-10",
-            error=RuntimeError("boom"), payload=self._PAYLOAD,
+            repo="owner/repo",
+            pr_number=42,
+            ticket_key="NAV-10",
+            error=RuntimeError("boom"),
+            payload=self._PAYLOAD,
         )
         r._alert_review_skipped.assert_awaited_once()
 
@@ -5948,9 +5993,7 @@ def _spec_text(feature_id: str, ac_body: str = "- [ ] A real requirement", *, he
 
 def _spec_result(path: str, text: Optional[str], **updates: Any) -> FileContentResult:
     """Build a ``FileContentResult`` for a spec read at ``dev``."""
-    base = FileContentResult(
-        exists=True, path=path, ref="dev", repository="owner/repo", content=text, encoding="utf-8"
-    )
+    base = FileContentResult(exists=True, path=path, ref="dev", repository="owner/repo", content=text, encoding="utf-8")
     return base.model_copy(update=updates) if updates else base
 
 

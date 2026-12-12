@@ -246,6 +246,8 @@ class _DispatchReviewer:
     def __init__(self) -> None:
         self.name = "dispatch-reviewer"
         self.agent_id = "dispatch-reviewer"
+        self.repository = REPO
+        self._repository_lc = REPO.lower()
         self.logger = logging.getLogger("test.full_review.dispatch")
         self.max_full_review_tool_calls = 4
         self.git_toolkit = _ReadToolkit()
@@ -264,6 +266,7 @@ class _DispatchReviewer:
         )
 
     _ask_llm_for_full_review = GitHubReviewer._ask_llm_for_full_review
+    _is_primary_repository = GitHubReviewer._is_primary_repository
 
 
 @pytest.fixture(autouse=True)
