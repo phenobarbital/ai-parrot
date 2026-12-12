@@ -845,6 +845,10 @@ class GitHubReviewer(Agent):
     # the multi-tenant guard in handle_hook_event keeps deliveries on-topic.
     WEBHOOK_APP_KEY: str = "github_review_hook"
     WEBHOOK_LISTENERS_KEY: str = "github_review_hook_listeners"
+    #: Per-process claim registry: lower-cased watched slug -> owning instance.
+    #: Ownership is compared by object identity (``owner is self``), never by
+    #: ``agent_id`` — two distinct instances may share one.
+    WEBHOOK_REPOSITORIES_KEY: str = "github_review_hook_repositories"
     #: In-flight review tasks spawned by the dispatcher. Kept on the app so the
     #: cleanup handler — and tests — can await them instead of leaving a review
     #: half-done when the process goes away.
@@ -1653,7 +1657,20 @@ class GitHubReviewer(Agent):
         self.system_prompt_template = template + _WIKI_TOOLS_PROMPT.format(wiki_name=wiki_name)
 
     async def _attach_webhook_listener(self) -> None:
-        """Hook ``self.handle_hook_event`` into the shared dispatcher."""
+        """Hook ``self.handle_hook_event`` into the shared dispatcher.
+
+        Also claims the watched repositories for this instance. For each
+        watched repository the first instance to attach holds the claim; a
+        repository already claimed by another instance is dropped from this
+        instance's webhook handling and logged at ERROR with both agent ids,
+        while startup continues. Equal agent ids do not mean equal instances:
+        ownership is stored as the owning object and compared with
+        ``owner is self``. All claim checks and writes complete before the
+        first ``await``, so two instances attaching concurrently in one event
+        loop cannot both acquire the same delivery. Re-attaching the
+        identical instance is idempotent. Without an app, every watched
+        repository is handled.
+        """
         if self.app is None:
             return
         hook = self.app.get(self.WEBHOOK_APP_KEY)
@@ -1666,6 +1683,24 @@ class GitHubReviewer(Agent):
                 self.repository,
             )
             return
+
+        # Claim the watched repositories BEFORE the first await: two attached
+        # instances must not both acquire the same delivery. The registry
+        # stores the owning object; ``is`` comparison keeps two instances
+        # that share an agent id from sharing ownership.
+        claims = self.app.setdefault(self.WEBHOOK_REPOSITORIES_KEY, {})
+        for slug in self.repositories:
+            owner = claims.get(slug.lower())
+            if owner is None:
+                claims[slug.lower()] = self
+            elif owner is not self:
+                self.logger.error(
+                    "GitHubReviewer: watched repository %s is already claimed by agent %s; "
+                    "this instance (%s) will not review or subscribe it.",
+                    slug,
+                    getattr(owner, "agent_id", None),
+                    getattr(self, "agent_id", None),
+                )
 
         listeners = self.app.setdefault(self.WEBHOOK_LISTENERS_KEY, [])
         if self.handle_hook_event not in listeners:
@@ -1682,6 +1717,23 @@ class GitHubReviewer(Agent):
                     exc,
                 )
             self.app[self._WEBHOOK_STARTED_KEY] = True
+
+    def _handles_webhook_for(self, repository: Any) -> bool:
+        """Return whether this instance handles webhook work for ``repository``.
+
+        Requires watched membership and, with an app attached, object-identity
+        ownership of the claim. Without an app, watched membership alone
+        suffices. With an app, an absent claim is not permission — only
+        :meth:`_attach_webhook_listener` may acquire one.
+        """
+        slug = self._canonical_repository(repository)
+        if slug is None:
+            return False
+        app = getattr(self, "app", None)
+        if app is None:
+            return True
+        claims = app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}
+        return claims.get(slug.lower()) is self
 
     def _attach_toolkit(self, toolkit: Any, name: str) -> None:
         """Register ``toolkit`` and extend ``self.tools`` with exports not already present."""
@@ -1857,20 +1909,33 @@ class GitHubReviewer(Agent):
         return "; ".join(parts)
 
     async def _ensure_webhook_subscription(self) -> None:
-        """Hybrid auto-subscription. No-op when ``webhook_public_url`` is unset."""
+        """Subscribe the webhook for every watched repository this instance owns.
+
+        No-op when ``webhook_public_url`` is unset or the toolkit is missing.
+        Only owned watched repositories are subscribed — a repository claimed
+        by another attached instance is skipped. A failure for one repository
+        is logged and never stops the others or blocks startup.
+        """
         if not self.webhook_public_url or self.git_toolkit is None:
             return
+        for slug in self.repositories:
+            if not self._handles_webhook_for(slug):
+                continue
+            await self._subscribe_webhook(slug)
+
+    async def _subscribe_webhook(self, repository: str) -> None:
+        """Subscribe one repository, containing any failure to that repository."""
         try:
             result = await self.git_toolkit.ensure_webhook(
                 webhook_url=self.webhook_public_url,
-                repository=self.repository,
+                repository=repository,
                 secret=self.webhook_secret,
                 events=["pull_request"],
             )
         except Exception as exc:  # noqa: BLE001 — never block startup
             self.logger.warning(
                 "GitHubReviewer: ensure_webhook raised for %s: %s",
-                self.repository,
+                repository,
                 exc,
             )
             return
@@ -1879,18 +1944,18 @@ class GitHubReviewer(Agent):
         if status == "created":
             self.logger.info(
                 "GitHubReviewer: webhook registered on %s -> %s",
-                self.repository,
+                repository,
                 self.webhook_public_url,
             )
         elif status == "already_exists":
             self.logger.info(
                 "GitHubReviewer: webhook already present on %s",
-                self.repository,
+                repository,
             )
         elif status == "no_permission":
             self.logger.warning(
                 "GitHubReviewer: cannot manage webhooks on %s (%s); " "configure the webhook manually pointing to %s.",
-                self.repository,
+                repository,
                 self._describe_webhook_denial(result),
                 self.webhook_public_url,
             )
@@ -1898,7 +1963,7 @@ class GitHubReviewer(Agent):
             self.logger.warning(
                 "GitHubReviewer: ensure_webhook returned status=%s for %s: %s",
                 status,
-                self.repository,
+                repository,
                 result.get("message"),
             )
 
@@ -1917,9 +1982,11 @@ class GitHubReviewer(Agent):
 
         payload = event.payload or {}
         # Multi-tenant guard. GitHub's full_name is canonical, but operator
-        # config may differ in case; compare lower-cased.
+        # config may differ in case; admission requires watched membership and
+        # (with an app) object-identity ownership of the claim. A delivery
+        # without a repository keeps passing the guard, as today.
         repo = payload.get("repository")
-        if repo and repo.lower() != self._repository_lc:
+        if repo and not self._handles_webhook_for(repo):
             return None
 
         return await self.review_pull_request(payload)
