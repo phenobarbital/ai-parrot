@@ -424,9 +424,7 @@ def _wire_wiki_reviewer(monkeypatch: pytest.MonkeyPatch, repository: str = "acme
     reviewer._wiki_cache.ensure_fresh = AsyncMock(side_effect=lambda slug: _wiki_paths(slug))
     reviewer._wiki_cache._git_output = AsyncMock(return_value="main")
     reviewer._wiki_cache.build_runner = MagicMock()
-    reviewer._wiki_cache.build_runner.last_good = MagicMock(
-        return_value=datetime(2026, 10, 15, tzinfo=timezone.utc)
-    )
+    reviewer._wiki_cache.build_runner.last_good = MagicMock(return_value=datetime(2026, 10, 15, tzinfo=timezone.utc))
     reviewer._attach_toolkit = MagicMock()
     reviewer.system_prompt_template = "BASE PROMPT"
     return reviewer
@@ -467,12 +465,16 @@ async def test_wiki_context_selected_by_payload_repository(monkeypatch: pytest.M
     primary_store = MagicMock(name="primary-store")
     second_store = MagicMock(name="second-store")
     reviewer._wiki_planes["acme/primary"] = github_reviewer._WikiPlane(
-        store=primary_store, branch="main",
-        built_at=datetime(2026, 10, 15, tzinfo=timezone.utc), available=True,
+        store=primary_store,
+        branch="main",
+        built_at=datetime(2026, 10, 15, tzinfo=timezone.utc),
+        available=True,
     )
     reviewer._wiki_planes["acme/second"] = github_reviewer._WikiPlane(
-        store=second_store, branch="release",
-        built_at=datetime(2026, 10, 16, tzinfo=timezone.utc), available=True,
+        store=second_store,
+        branch="release",
+        built_at=datetime(2026, 10, 16, tzinfo=timezone.utc),
+        available=True,
     )
     search = MagicMock()
     search.search = AsyncMock(
@@ -522,9 +524,7 @@ async def test_wiki_tools_attached_for_primary_only(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_warmup_refreshes_every_watched_repository(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify warmup refreshes every watched repository."""
-    reviewer = _wire_wiki_reviewer(
-        monkeypatch, "acme/primary", repositories=["acme/second", "acme/third"]
-    )
+    reviewer = _wire_wiki_reviewer(monkeypatch, "acme/primary", repositories=["acme/second", "acme/third"])
     monkeypatch.setattr(github_reviewer, "create_wiki_store", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(github_reviewer, "CodeStructuralToolkit", MagicMock())
     monkeypatch.setattr(github_reviewer, "LLMWikiToolkit", MagicMock())
