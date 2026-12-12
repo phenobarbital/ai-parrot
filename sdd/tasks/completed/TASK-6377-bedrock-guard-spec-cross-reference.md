@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1015 — Amazon Bedrock fixes — bounded tool loops, botocore key auth, live Nova E2E
 **Spec**: `sdd/specs/amazon-bedrock-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -143,4 +143,15 @@ No new tests for a reversible documentation-only edit. The registered parrot-tec
 
 ## Completion Note
 
-Pending implementation. Finalization writes the evidence-backed completion note.
+
+- Task: TASK-6377
+- Feature: amazon-bedrock-fixes
+- Implementation SHA: d2abe87fb4696620502eb9de0e53584cf2f39004
+- Closed at (UTC): 2026-12-12T01:02:37+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 81s · Tokens: 297321/1980 |
