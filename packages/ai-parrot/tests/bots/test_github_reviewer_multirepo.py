@@ -160,9 +160,7 @@ async def test_hook_drops_unwatched_repository(monkeypatch: pytest.MonkeyPatch) 
     await reviewer._attach_webhook_listener()
 
     reviewer.review_pull_request = AsyncMock()
-    out = await reviewer.handle_hook_event(
-        _HookEvent("github.pr_opened", {"repository": "other/repo", "pr_number": 1})
-    )
+    out = await reviewer.handle_hook_event(_HookEvent("github.pr_opened", {"repository": "other/repo", "pr_number": 1}))
     assert out is None
     reviewer.review_pull_request.assert_not_called()
 
@@ -244,9 +242,7 @@ async def test_overlap_first_instance_wins(monkeypatch: pytest.MonkeyPatch) -> N
 
     # The second instance does not handle the shared repository...
     second.review_pull_request = AsyncMock()
-    out = await second.handle_hook_event(
-        _HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 1})
-    )
+    out = await second.handle_hook_event(_HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 1}))
     assert out is None
     second.review_pull_request.assert_not_called()
 
@@ -258,17 +254,13 @@ async def test_overlap_first_instance_wins(monkeypatch: pytest.MonkeyPatch) -> N
         return {"status": "ok"}
 
     second.review_pull_request = fake_review
-    out = await second.handle_hook_event(
-        _HookEvent("github.pr_opened", {"repository": "acme/other", "pr_number": 2})
-    )
+    out = await second.handle_hook_event(_HookEvent("github.pr_opened", {"repository": "acme/other", "pr_number": 2}))
     assert out == {"status": "ok"}
     assert captured and captured[0]["pr_number"] == 2
 
     # The first instance still owns and handles the shared repository.
     first.review_pull_request = fake_review
-    out = await first.handle_hook_event(
-        _HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 3})
-    )
+    out = await first.handle_hook_event(_HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 3}))
     assert out == {"status": "ok"}
 
     # The second instance subscribes only its owned repository.
@@ -304,9 +296,7 @@ async def test_overlap_same_agent_id_still_first_instance_wins(monkeypatch: pyte
 
     # Only the first subscribes/reviews the overlapping repository.
     second.review_pull_request = AsyncMock()
-    out = await second.handle_hook_event(
-        _HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 1})
-    )
+    out = await second.handle_hook_event(_HookEvent("github.pr_opened", {"repository": "acme/shared", "pr_number": 1}))
     assert out is None
     second.review_pull_request.assert_not_called()
 
