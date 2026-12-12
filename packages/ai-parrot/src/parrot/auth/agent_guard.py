@@ -14,7 +14,7 @@ Public API:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Sequence
 
 from aiohttp import web
 
@@ -22,6 +22,8 @@ from parrot.auth.eval_context import build_eval_context as _build_eval_context_f
 from parrot.auth.models import PolicyRuleConfig
 
 if TYPE_CHECKING:
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy
+
     from parrot.auth.permission import PermissionContext
 
 logger = logging.getLogger("parrot.auth.agent_guard")
@@ -176,6 +178,67 @@ PEER_ACTION = "agent:chat"
 """PBAC action evaluated for peer consultation — the action the HTTP chat routes evaluate."""
 
 
+def _engine_covers_agent(policies: Sequence[ResourcePolicy], bot_name: str) -> bool:
+    """Ask the policy engine whether any of ``policies`` applies to ``agent:<bot_name>``.
+
+    ``ResourcePolicy.covers_resource`` does not implement the engine's pattern dialect (bracket
+    classes, policies without resources), so the engine itself is asked. Every candidate becomes a
+    deny probe for everyone, next to one lower-priority allow probe on ``agent:*``: access is
+    allowed only when no candidate matched. Only resources count: subjects, conditions, effect,
+    actions and tenant of each policy are ignored.
+
+    Args:
+        policies: Loaded policies, as returned by the evaluator's policy index.
+        bot_name: Agent name, matched as resource ``agent:<bot_name>``.
+
+    Returns:
+        ``True`` when the engine applies at least one policy to the agent. An engine error is
+        reported by ``check_access`` as not allowed, so it also counts as covered (fail closed).
+    """
+    from navigator_auth.abac.policies.abstract import PolicyEffect  # noqa: PLC0415
+    from navigator_auth.abac.policies.environment import Environment  # noqa: PLC0415
+    from navigator_auth.abac.policies.evaluator import PolicyEvaluator  # noqa: PLC0415
+    from navigator_auth.abac.policies.resource_policy import ResourcePolicy  # noqa: PLC0415
+    from navigator_auth.abac.policies.resources import ResourceType  # noqa: PLC0415
+
+    from parrot.auth.permission import build_principal_context, to_eval_context  # noqa: PLC0415
+
+    everyone = {"groups": ["*"]}
+    probes = []
+    for position, policy in enumerate(policies):
+        patterns = policy._resource_patterns
+        if patterns and all(
+            isinstance(pattern.resource_type, ResourceType) and pattern.resource_type is not ResourceType.AGENT
+            for pattern in patterns
+        ):
+            # Only other known resource types (tool:, kb:, ...): the engine never matches an agent.
+            continue
+        resources = [f"{getattr(p.resource_type, 'value', p.resource_type)}:{p.pattern}" for p in patterns]
+        probes.append(
+            ResourcePolicy(
+                name=f"covers_{position}",
+                effect=PolicyEffect.DENY,
+                resources=resources,
+                subjects=everyone,
+                priority=1,
+            )
+        )
+    if not probes:
+        return False
+    probes.append(ResourcePolicy(name="uncovered", effect=PolicyEffect.ALLOW, resources=["agent:*"], subjects=everyone))
+    probe = PolicyEvaluator()
+    probe.load_policies(probes)
+    identity = build_principal_context("policy-coverage", channel="internal", tenant_id="internal")
+    result = probe.check_access(
+        ctx=to_eval_context(identity),
+        resource_type=ResourceType.AGENT,
+        resource_name=bot_name,
+        action=PEER_ACTION,
+        env=Environment(),
+    )
+    return not result.allowed
+
+
 def _has_agent_resource_policy(evaluator: object, bot_name: str) -> bool:
     """Detect loaded agent resource policies; propagate lookup errors to the fail-closed guard.
 
@@ -187,6 +250,13 @@ def _has_agent_resource_policy(evaluator: object, bot_name: str) -> bool:
     unqualified wildcard resource (``*``), mirroring the resources the PDP itself evaluates
     for an agent check. ``check_access`` is never used to infer policy existence: a failed
     subject match is not evidence that no policy covers the agent.
+
+    When ``covers_resource`` finds nothing the engine itself is asked, because the helper does
+    not know bracket patterns (``agent:[h]r-agent``) or policies without resources, although
+    the engine applies both. The policy's actions are ignored on purpose: a policy limited to
+    another action (``agent:resolve``, ``agent:configure``, ``*``) still protects the agent,
+    because treating it as absent would make the agent public while the engine denies
+    ``agent:chat``.
 
     Args:
         evaluator: Shared ``PolicyEvaluator`` instance (never ``None`` here).
@@ -210,7 +280,7 @@ def _has_agent_resource_policy(evaluator: object, bot_name: str) -> bool:
     for policy in all_policies:
         if policy.covers_resource(ResourceType.AGENT, bot_name) or policy.covers_resource("*", bot_name):
             return True
-    return False
+    return _engine_covers_agent(all_policies, bot_name)
 
 
 def agent_access_allowed(

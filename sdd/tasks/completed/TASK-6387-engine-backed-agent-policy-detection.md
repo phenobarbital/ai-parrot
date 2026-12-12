@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1018 — agent policy detection that agrees with the policy engine
 **Spec**: `sdd/specs/auth-agent-guard-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -324,10 +324,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6387
+- Feature: auth-agent-guard-tech-debt
+- Implementation SHA: 2eec9020171ab144b3506620683b2f25f0b960a1
+- Closed at (UTC): 2026-12-12T00:26:00+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 316.9s · Tokens: 2505904 in / 22524 out |
