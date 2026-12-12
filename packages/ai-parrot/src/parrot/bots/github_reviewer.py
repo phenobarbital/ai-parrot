@@ -1526,7 +1526,20 @@ class GitHubReviewer(Agent):
             await self._shutdown_wiki_warmup()
             await self._shutdown_weekly_retry()
         finally:
+            self._release_webhook_claims()
             await super().shutdown(**kwargs)
+
+    def _release_webhook_claims(self) -> None:
+        """Drop the repository claims this very instance holds (identity match)."""
+        app = getattr(self, "app", None)
+        if app is None:
+            return
+        try:
+            claims = app.get(self.WEBHOOK_REPOSITORIES_KEY) or {}
+            for key in [k for k, owner in claims.items() if owner is self]:
+                del claims[key]
+        except (AttributeError, TypeError):
+            return
 
     async def _shutdown_weekly_retry(self) -> None:
         """Cancel and await every pending deferred weekly retry."""

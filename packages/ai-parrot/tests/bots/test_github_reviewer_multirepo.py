@@ -1344,3 +1344,26 @@ async def test_weekly_retry_is_per_repository(monkeypatch: pytest.MonkeyPatch) -
         assert reviewer._weekly_retry_attempts == {}  # the completed retry reset its budget
     finally:
         await _drain(reviewer)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_releases_only_own_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown frees this instance's claims so a replacement can attach."""
+    reviewer = _make_reviewer(monkeypatch, "acme/primary", repositories=["acme/second"])
+    reviewer.logger = MagicMock()
+    app = _attach_app(reviewer)
+    await reviewer._attach_webhook_listener()
+    other = object()
+    claims = app[GitHubReviewer.WEBHOOK_REPOSITORIES_KEY]
+    claims["acme/foreign"] = other
+
+    reviewer._release_webhook_claims()
+
+    assert "acme/primary" not in claims and "acme/second" not in claims
+    assert claims["acme/foreign"] is other
+
+
+def test_conf_review_repositories_defaults_to_empty_list() -> None:
+    """AC3: the setting exists, is a list, and is empty by default."""
+    assert isinstance(conf.GITHUB_REVIEW_REPOSITORIES, list)
+    assert conf.GITHUB_REVIEW_REPOSITORIES == []
