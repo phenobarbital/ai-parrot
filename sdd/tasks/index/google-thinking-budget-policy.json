@@ -40,7 +40,7 @@
       "feature_id": "FEAT-1012",
       "feature": "google-thinking-budget-policy",
       "spec": "sdd/specs/google-thinking-budget-policy.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -48,8 +48,9 @@
       "parallelism_notes": "No dependency: _build_thinking_config already accepts the three values on dev. Sole owner of client.py and test_google_aliases_and_thinking_policy.py.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:46:50+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6389-question-thinking-parameters.md"
+      "completed_at": "2026-12-12T00:53:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6389-question-thinking-parameters.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6390",
