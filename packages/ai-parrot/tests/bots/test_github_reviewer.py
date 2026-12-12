@@ -111,6 +111,14 @@ class _MinimalReviewer:
         self._wiki_built_at = None
         self._wiki_context_available = False
         self._llm = None
+        # Webhook stand-ins (FEAT-1014 M2): no app attached by default, so
+        # admission needs only watched membership; tests exercising attached
+        # routing assign a real dict and acquire claims through
+        # ``_attach_webhook_listener`` rather than fabricating agent ids.
+        self.app: Optional[Dict[str, Any]] = None
+        self.agent_id = "minimal-reviewer"
+        self.webhook_public_url: Optional[str] = None
+        self.webhook_secret: Optional[str] = None
 
     @property
     def configured_management_chat_id(self) -> Optional[ChatId]:
@@ -156,6 +164,16 @@ class _MinimalReviewer:
     _ask_llm_for_review = GitHubReviewer._ask_llm_for_review
     review_pull_request = GitHubReviewer.review_pull_request
     handle_hook_event = GitHubReviewer.handle_hook_event
+    # Webhook admission / subscription helpers (FEAT-1014 M2).
+    _handles_webhook_for = GitHubReviewer._handles_webhook_for
+    _attach_webhook_listener = GitHubReviewer._attach_webhook_listener
+    _ensure_webhook_subscription = GitHubReviewer._ensure_webhook_subscription
+    _subscribe_webhook = GitHubReviewer._subscribe_webhook
+    _describe_webhook_denial = staticmethod(GitHubReviewer._describe_webhook_denial)
+    WEBHOOK_APP_KEY = GitHubReviewer.WEBHOOK_APP_KEY
+    WEBHOOK_LISTENERS_KEY = GitHubReviewer.WEBHOOK_LISTENERS_KEY
+    WEBHOOK_REPOSITORIES_KEY = GitHubReviewer.WEBHOOK_REPOSITORIES_KEY
+    _WEBHOOK_STARTED_KEY = GitHubReviewer._WEBHOOK_STARTED_KEY
     report_stale_pull_requests = GitHubReviewer.report_stale_pull_requests
     today_pr = GitHubReviewer.today_pr
     management_chat_is_fallback = GitHubReviewer.management_chat_is_fallback
