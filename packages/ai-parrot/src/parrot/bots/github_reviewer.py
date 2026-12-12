@@ -6831,9 +6831,7 @@ class GitHubReviewer(Agent):
     # Weekly activity report orchestrator (FEAT-180, TASK-1215)
     # ------------------------------------------------------------------
 
-    def _defer_weekly_report(
-        self, exc: StatsNotReadyError, *, repository: Optional[str] = None
-    ) -> Dict[str, Any]:
+    def _defer_weekly_report(self, exc: StatsNotReadyError, *, repository: Optional[str] = None) -> Dict[str, Any]:
         """Re-run the weekly report later instead of failing on a cold cache.
 
         GitHub computes ``/stats/*`` lazily, so the request that times out is

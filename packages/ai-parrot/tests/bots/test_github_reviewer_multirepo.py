@@ -1133,7 +1133,9 @@ def _not_ready() -> StatsNotReadyError:
 
 def _report_env(monkeypatch: pytest.MonkeyPatch, additional: list | None = None):
     """A real reviewer wired to a fake toolkit and a recording Telegram bot."""
-    reviewer = _make_reviewer(monkeypatch, PRIMARY, repositories=additional if additional is not None else [SECOND, "acme/third"])
+    reviewer = _make_reviewer(
+        monkeypatch, PRIMARY, repositories=additional if additional is not None else [SECOND, "acme/third"]
+    )
     reviewer.logger = MagicMock()
     reviewer.public_channel_id = _PUBLIC_CHAT
     reviewer.management_chat_id = _MANAGEMENT_CHAT
