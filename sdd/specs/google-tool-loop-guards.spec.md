@@ -80,7 +80,7 @@ Two conclusions drive this revision:
 - **G7 — Live evidence.** `benchmarks/tool_surface_xclient` gains a switch for the core guard, and the feature is accepted only with a cross-provider run that reproduces the damage limit without the recovery loss (see §5).
 
 ### Non-Goals (explicitly out of scope)
-- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.** They get G1/G2 (blocking and in-band refusals) but not G3. A tools-disabled final attempt exists in `OpenAIBaseClient` and `BedrockConverseBase` only as part of the FEAT-550 token-budget path, and `AnthropicClient` has none; reusing or generalising that path needs its own research. It will be added as an extension of this spec once M1 and M2 have landed (§8); it is not designed here.
+- **Tool disabling, forced final turn and a round limit in the OpenAI, Anthropic and Bedrock clients.** They get G1/G2 (blocking and in-band refusals) but not G3. A tools-disabled final attempt exists in `OpenAIBaseClient` and `BedrockConverseBase` only as part of the FEAT-550 token-budget path, and `AnthropicClient` has none; reusing or generalising that path needs its own research. It will be added as an extension of this spec once M1 and M2 have landed (§8); it is not designed here. FEAT-1015 owns the round limit and tools-disabled final turn for BedrockConverseBase and OpenAIBaseClient; this extension retains AnthropicClient halting and guard adoption.
 - **Guided tool errors as an `AbstractTool` contract** (an error envelope carrying valid values and a hint) and **composite / plan-as-tool facades**. The cross-provider run shows they are what raises the pass rate; they are toolkit-authoring features, complementary to loop guards.
 - Modifying `GeminiClient` (v4 Interactions API) loops; it inherits G1/G2 through `AbstractClient` and nothing else.
 - Blocking or deduplicating successful identical tool calls.
@@ -802,7 +802,7 @@ Coverage:
 ## 8. Open Questions
 
 - [x] **Default of `max_consecutive_tool_failures`: `5` or `3`?** — *Resolved by Jesus Lara (2026-12-11)*: `5`. This supersedes the "keep `3`" resolution of revision 0.2, which predates the cross-provider run: `3` would have cut 10 of 64 real recoveries, `4` would have cut 2 and `5` none, while `5` still removes about 45% of the wasted searches in the unrecoverable case (§1). Strict search agents can still lower it per client via `ToolLoopGuardConfig(max_consecutive_tool_failures=...)`.
-- [x] **Follow-up for the non-Google clients** (round limit + tools-disabled final turn in `OpenAIBaseClient`, `AnthropicClient`, `BedrockConverseBase`) — *Resolved by Jesus Lara (2026-12-11)*: an extension of this spec, written once M1 and M2 have landed; not a separate spec.
+- [x] **Follow-up for the non-Google clients** (round limit + tools-disabled final turn in `OpenAIBaseClient`, `AnthropicClient`, `BedrockConverseBase`) — *Resolved by Jesus Lara (2026-12-11)*: an extension of this spec, written once M1 and M2 have landed; not a separate spec. FEAT-1015 now owns the BedrockConverseBase and OpenAIBaseClient round limits and final turns, leaving AnthropicClient halting and guard adoption to this extension.
 
 ---
 
@@ -839,3 +839,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.2 | 2026-12-11 | Jesus Lara | Assigned FEAT-1013; resolved the open question (`max_consecutive_tool_failures` default stays `3`); status → approved |
 | 0.3 | 2026-12-11 | Jesus Lara | Re-scoped after the 224-cell cross-provider run (`benchmarks/tool_surface_xclient/results/latest.md`): guard and its wiring move to core (`parrot.clients.tool_loop_guard`, `AbstractClient`), Google keeps spiral halt and `ask_stream()` parity, non-Google halting deferred; default threshold `3` → `5` and the question reopened; anchors re-verified at `8beeacba9d`; live validation criterion added; status → draft pending re-approval |
 | 0.4 | 2026-12-11 | Jesus Lara | Resolved both open questions: default `max_consecutive_tool_failures` is `5`; the non-Google halting work will extend this spec after M1/M2 land; status → approved |
+| 0.5 | 2026-12-11 | Codex | Cross-reference FEAT-1015 ownership of Converse/OpenAI round limits and final turns; retain Anthropic halting and guard adoption in the extension. |
