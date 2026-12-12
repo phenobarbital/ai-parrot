@@ -213,8 +213,12 @@ class _StaticBedrockTokenProvider:
 
         self._frozen = FrozenAuthToken(token)
 
-    def load_token(self) -> _StaticBedrockTokenProvider:
-        """Return self — this provider is its own (already-loaded) token."""
+    def load_token(self, **kwargs: Any) -> _StaticBedrockTokenProvider:
+        """Return self as the already-loaded token.
+
+        Accept and ignore keywords supplied by botocore >= 1.40.61,
+        including signing_name; older versions call without arguments.
+        """
         return self
 
     async def get_frozen_token(self) -> Any:
@@ -251,6 +255,12 @@ class BedrockConverseBase(AbstractClient):
     # question budgets on all four public text methods (spec §2.1 capability gate).
     budget_supported_methods = frozenset({"ask", "ask_stream", "resume", "invoke"})
 
+    #: This client's default number of tool rounds per ask()/resume() call
+    #: (FEAT-1015 §2). After this many executed tool rounds, a response that
+    #: still requests tools is discarded and one tools-disabled synthesis turn
+    #: is sent instead. ``ask_stream()`` has no limit (Non-Goals).
+    max_iterations: int = 15
+
     def __init__(
         self,
         aws_id: Optional[str] = None,
@@ -265,6 +275,7 @@ class BedrockConverseBase(AbstractClient):
         aws_secret_key: Optional[str] = None,
         aws_session_token: Optional[str] = None,
         aws_bearer_token: Optional[str] = None,
+        max_iterations: Optional[int] = None,
         **kwargs,
     ):
         """Initialise a Bedrock Converse API client.
@@ -314,9 +325,15 @@ class BedrockConverseBase(AbstractClient):
                 resolution step ``None`` to instead rely on
                 ``AWS_BEARER_TOKEN_BEDROCK`` already set in the process
                 environment (the SDK's own default).
+            max_iterations: Per-instance override of the class-level tool-round
+                limit (FEAT-1015 §2). ``None`` keeps the class default (15);
+                any other value must be an ``int >= 1`` — anything else raises
+                ``ValueError`` at construction, before any request.
             **kwargs: Forwarded to
                 :class:`~parrot.clients.base.AbstractClient`.
         """
+        if max_iterations is not None:
+            self.max_iterations = self._resolve_max_iterations(max_iterations)
         self._aws_id = aws_id
         # FEAT-315 (TASK-1806) fix: the previous implementation read
         # ``access_key``/``secret_key``/``session_token``/``region`` from
@@ -562,6 +579,58 @@ class BedrockConverseBase(AbstractClient):
                 if isinstance(block, dict) and "text" in block:
                     parts.append(block["text"])
         return "".join(parts)
+
+    def _resolve_max_iterations(self, max_iterations: Optional[int]) -> int:
+        """Resolve the client default and reject non-positive integers and bool.
+
+        Args:
+            max_iterations: The per-call or constructor value; ``None`` falls
+                back to the instance/class ``max_iterations`` attribute.
+
+        Returns:
+            The resolved tool-round limit (always an ``int >= 1`` on this
+            client — the class default is never ``None``).
+
+        Raises:
+            ValueError: When the resolved value is a ``bool``, not an ``int``,
+                or is less than 1 — before any request or lifecycle event.
+        """
+        resolved = self.max_iterations if max_iterations is None else max_iterations
+        if isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 1:
+            raise ValueError(f"max_iterations must be an int >= 1, got {resolved!r} ({type(resolved).__name__})")
+        return resolved
+
+    def _round_limit_payload(self, payload: Dict[str, Any], *, all_tool_calls: List[ToolCall]) -> Dict[str, Any]:
+        """Build a copied tools-disabled request from executed evidence.
+
+        Converse rejects a request that carries ``toolUse``/``toolResult``
+        blocks without ``toolConfig``, so the synthesis turn reuses the
+        token-budget finalization rewrite (FEAT-1015 §2): the payload as it
+        stands after the last executed round is deep-copied, ``toolConfig``
+        is removed, every tool block becomes text and the finalization
+        instruction is appended. The caller's payload is never mutated.
+
+        Args:
+            payload: The request payload after the last executed round (the
+                discarded over-limit response was never appended to it).
+            all_tool_calls: Tool calls executed so far; successful ones are
+                matched against rewritten ``toolUse`` blocks by id.
+
+        Returns:
+            A new payload dict produced by
+            :meth:`BedrockBudgetAdapter.prepare_finalization`.
+        """
+        frame = {
+            "payload": payload,
+            "completed_tool_calls": [
+                tc.model_dump() if hasattr(tc, "model_dump") else vars(tc)
+                for tc in all_tool_calls
+                if getattr(tc, "error", None) is None
+            ],
+            "pending_tool_calls": [],
+            "answer_text": "",
+        }
+        return self._get_budget_adapter().prepare_finalization(frame)
 
     async def _finalize_budgeted(
         self,
@@ -1269,6 +1338,7 @@ class BedrockConverseBase(AbstractClient):
         prompt_cache: bool = False,
         guardrail_id: Optional[str] = None,
         guardrail_version: Optional[str] = None,
+        max_iterations: Optional[int] = None,
     ) -> AIMessage:
         """Ask Bedrock a question via the Converse API, with tool-use loop.
 
@@ -1320,7 +1390,15 @@ class BedrockConverseBase(AbstractClient):
                 to the identifier passed to ``__init__``.
             guardrail_version: Per-call guardrail version override. Falls
                 back to the version passed to ``__init__``.
+            max_iterations: Per-call tool-round limit (FEAT-1015 §2). ``None``
+                uses the client default (15). After that many executed tool
+                rounds, a response still requesting tools is discarded and one
+                tools-disabled synthesis turn produces the answer, marked via
+                ``metadata["max_iterations_reached"]``.
         """
+        # FEAT-1015 §7: resolve the round limit before any lifecycle event or
+        # request so an invalid value fails fast.
+        _max_tool_rounds = self._resolve_max_iterations(max_iterations)
         await self._ensure_client()
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
@@ -1422,6 +1500,10 @@ class BedrockConverseBase(AbstractClient):
         # FEAT-550 §2.3: True once a final tools-disabled attempt forced the
         # answer (owner's ordinary work was denied by the ledger).
         _budget_forced = False
+        # FEAT-1015 §2: executed tool rounds so far, and True once the
+        # tools-disabled round-limit synthesis turn has been dispatched.
+        _executed_tool_rounds = 0
+        _synthesis_dispatched = False
 
         while True:
             # FEAT-404: time this round's SDK call (including a fallback
@@ -1551,7 +1633,33 @@ class BedrockConverseBase(AbstractClient):
             message = result.get("output", {}).get("message", {})
             content_blocks = message.get("content", [])
 
+            if _synthesis_dispatched:
+                # FEAT-1015 §2: the synthesis turn ends the loop whatever the
+                # stop reason; its tool calls are never executed. An active
+                # budget ledger is marked incomplete when tools remain.
+                bedrock_messages.append({"role": "assistant", "content": content_blocks})
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and (
+                    result.get("stopReason") == "tool_use"
+                    or any(isinstance(b, dict) and "toolUse" in b for b in content_blocks)
+                ):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
             if result.get("stopReason") == "tool_use":
+                if _executed_tool_rounds >= _max_tool_rounds:
+                    # FEAT-1015 §2: the limit of tool rounds has been executed
+                    # and the model still asks for tools — discard this
+                    # response (its usage above is already accumulated) and
+                    # continue with one tools-disabled synthesis turn through
+                    # the existing loop dispatch.
+                    self.logger.warning(
+                        "Bedrock ask(): max_iterations=%d reached; sending one tools-disabled synthesis turn.",
+                        _max_tool_rounds,
+                    )
+                    payload = self._round_limit_payload(payload, all_tool_calls=all_tool_calls)
+                    _synthesis_dispatched = True
+                    continue
                 tool_result_blocks = []
                 _lc_round_tool_names: List[str] = []
 
@@ -1620,6 +1728,8 @@ class BedrockConverseBase(AbstractClient):
 
                     all_tool_calls.append(tc)
                     _lc_round_tool_names.append(tool_name)
+
+                _executed_tool_rounds += 1
 
                 # FEAT-404: emit ClientRoundEvent after tool execution for
                 # this round (mirrors AnthropicClient.ask(), claude.py:640-650).
@@ -1691,6 +1801,12 @@ class BedrockConverseBase(AbstractClient):
             ai_message.metadata["used_fallback_model"] = True
             ai_message.metadata["original_model"] = resolved_model
             ai_message.metadata["fallback_model"] = self._fallback_model
+
+        # FEAT-1015 §2 (G4): the marker belongs only to an answer produced by
+        # the round-limit synthesis response; budget-forced termination takes
+        # precedence and never carries it.
+        if _synthesis_dispatched and not _budget_forced:
+            ai_message.metadata["max_iterations_reached"] = True
 
         # FEAT-404: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round calls (no tool use), the
@@ -2119,6 +2235,10 @@ class BedrockConverseBase(AbstractClient):
             is intentional (completeness over parity); do not remove it in
             a future consistency sweep.
         """
+        # FEAT-1015 §2: resume() has no per-call limit argument (Non-Goals) —
+        # resolve the client-level default before any lifecycle event or
+        # request so an invalid value fails fast.
+        _max_tool_rounds = self._resolve_max_iterations(None)
         await self._ensure_client()
 
         # Code-review fix (FEAT-302): copy rather than alias state["messages"]
@@ -2184,6 +2304,10 @@ class BedrockConverseBase(AbstractClient):
         # attempt reserves anew (spec §2.2/§2.4).
         _budget_call_id_r = str(uuid.uuid4())
         _budget_forced = False
+        # FEAT-1015 §2: executed tool rounds so far, and True once the
+        # tools-disabled round-limit synthesis turn has been dispatched.
+        _executed_tool_rounds = 0
+        _synthesis_dispatched = False
 
         while True:
             # FEAT-404: time this round's SDK call for the round event's
@@ -2270,7 +2394,33 @@ class BedrockConverseBase(AbstractClient):
             message = result.get("output", {}).get("message", {})
             content_blocks = message.get("content", [])
 
+            if _synthesis_dispatched:
+                # FEAT-1015 §2: the synthesis turn ends the loop whatever the
+                # stop reason; its tool calls are never executed. An active
+                # budget ledger is marked incomplete when tools remain.
+                bedrock_messages.append({"role": "assistant", "content": content_blocks})
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and (
+                    result.get("stopReason") == "tool_use"
+                    or any(isinstance(b, dict) and "toolUse" in b for b in content_blocks)
+                ):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
             if result.get("stopReason") == "tool_use":
+                if _executed_tool_rounds >= _max_tool_rounds:
+                    # FEAT-1015 §2: the limit of tool rounds has been executed
+                    # and the model still asks for tools — discard this
+                    # response (its usage above is already accumulated) and
+                    # continue with one tools-disabled synthesis turn through
+                    # the existing loop dispatch.
+                    self.logger.warning(
+                        "Bedrock resume(): max_iterations=%d reached; sending one tools-disabled synthesis turn.",
+                        _max_tool_rounds,
+                    )
+                    payload = self._round_limit_payload(payload, all_tool_calls=all_tool_calls)
+                    _synthesis_dispatched = True
+                    continue
                 tool_result_blocks = []
                 _lc_round_tool_names: List[str] = []
 
@@ -2340,6 +2490,8 @@ class BedrockConverseBase(AbstractClient):
                     all_tool_calls.append(tc)
                     _lc_round_tool_names.append(tool_name)
 
+                _executed_tool_rounds += 1
+
                 # FEAT-404: emit ClientRoundEvent after tool execution for
                 # this round (mirrors ask(), TASK-2094).
                 self._emit_round_event(
@@ -2368,6 +2520,12 @@ class BedrockConverseBase(AbstractClient):
             turn_id=turn_id,
             tool_calls=all_tool_calls,
         )
+
+        # FEAT-1015 §2 (G4): the marker belongs only to an answer produced by
+        # the round-limit synthesis response; budget-forced termination takes
+        # precedence and never carries it.
+        if _synthesis_dispatched and not _budget_forced:
+            ai_message.metadata["max_iterations_reached"] = True
 
         # FEAT-404: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round resumes (no further tool
