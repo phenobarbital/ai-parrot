@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1015",
       "feature": "amazon-bedrock-fixes",
       "spec": "sdd/specs/amazon-bedrock-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -93,8 +93,9 @@
       "parallelism_notes": "Independent writer of packages/ai-parrot/src/parrot/clients/openai_base.py, packages/ai-parrot-client-amazon/src/parrot/clients/amazon/nova/mantle.py and its new test module. Consumes existing budget hooks, not symbols created by the Converse task.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6375-openai-mantle-round-limit.md"
+      "completed_at": "2026-12-12T01:02:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6375-openai-mantle-round-limit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6376",
