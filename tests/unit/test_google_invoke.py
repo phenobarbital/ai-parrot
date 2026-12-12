@@ -133,8 +133,9 @@ class TestGoogleInvoke:
         mock_google_client.client.aio.models.generate_content = AsyncMock(
             return_value=_make_mock_response("ok")
         )
-        result = await mock_google_client.invoke("test", model="gemini-2.5-pro")
-        assert result.model == "gemini-2.5-pro"
+        # A live model id: retired ones (e.g. gemini-2.5-pro) are rewritten by OBSOLETE_MODEL_ALIASES.
+        result = await mock_google_client.invoke("test", model="gemini-3.6-flash")
+        assert result.model == "gemini-3.6-flash"
 
     async def test_structured_output_generation_config(self, mock_google_client):
         """invoke() uses generation_config with response_schema for structured output."""
