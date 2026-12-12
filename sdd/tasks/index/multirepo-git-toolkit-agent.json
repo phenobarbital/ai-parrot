@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1014",
       "feature": "multirepo-git-toolkit-agent",
       "spec": "sdd/specs/multirepo-git-toolkit-agent.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "TASK-6379 must land first because both tasks modify packages/ai-parrot/src/parrot/bots/github_reviewer.py and packages/ai-parrot/tests/bots/test_github_reviewer_multirepo.py; serialize overlapping writers in ID order. Consumes repositories and watched lookup helpers created by TASK-6379 through that dependency path.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6380-reviewer-webhook-claims.md"
+      "completed_at": "2026-12-12T01:01:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6380-reviewer-webhook-claims.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6381",
