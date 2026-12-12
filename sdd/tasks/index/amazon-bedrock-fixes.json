@@ -105,7 +105,7 @@
       "feature_id": "FEAT-1015",
       "feature": "amazon-bedrock-fixes",
       "spec": "sdd/specs/amazon-bedrock-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "Consumes max_iterations, synthesis marker and bounded ask/resume behavior from TASK-6374 (bedrock.py, including TASK-6373 token fix) and TASK-6375 (openai_base.py and nova/mantle.py). Owns only the two new live/offline test files; no shared conftest or environment mutation.",
       "assigned_to": null,
       "started_at": "2026-12-12T00:41:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6376-bedrock-nova-live-e2e.md"
+      "completed_at": "2026-12-12T01:22:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6376-bedrock-nova-live-e2e.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6377",
