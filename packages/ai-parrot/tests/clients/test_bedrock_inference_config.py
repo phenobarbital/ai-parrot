@@ -31,7 +31,18 @@ ERGO_IDS = [
     "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.amazon.ergo-1.0",
 ]
 
+KIMI_K3_IDS = [
+    "moonshotai.kimi-k3",
+    "us.moonshotai.kimi-k3",
+    "global.moonshotai.kimi-k3",
+    "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.moonshotai.kimi-k3",
+]
+
 NO_SAMPLING_IDS = [
+    "anthropic.claude-haiku-5-5",
+    "global.anthropic.claude-haiku-5-5",
+    "us.anthropic.claude-haiku-5-5-v1:0",
+    "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-haiku-5-5",
     "us.anthropic.claude-opus-5",
     "global.anthropic.claude-fable-5",
     "anthropic.claude-opus-4-8",
@@ -39,6 +50,7 @@ NO_SAMPLING_IDS = [
     "anthropic.claude-sonnet-5",
     "anthropic.claude-mythos-5",
     *ERGO_IDS,
+    *KIMI_K3_IDS,
 ]
 
 SAMPLING_IDS = [
@@ -48,6 +60,7 @@ SAMPLING_IDS = [
     "anthropic.claude-sonnet-4-6-20260115-v1:0",
     "amazon.nova-2-lite-v1:0",
     "minimax.minimax-m2.5",
+    "moonshotai.kimi-k2.5",
 ]
 
 
@@ -112,6 +125,15 @@ def test_ergo_omits_default_and_explicit_temperature(model_id: str, temperature:
     assert _requires_adaptive_thinking(model_id) is False
 
 
+@pytest.mark.parametrize("model_id", KIMI_K3_IDS)
+@pytest.mark.parametrize("temperature", [None, 0.0, 0.7, 1.0])
+def test_kimi_k3_omits_default_and_explicit_temperature(model_id: str, temperature: float | None) -> None:
+    """Converse answers any Kimi K3 temperature, 1 included, with a 400."""
+    client = BedrockConverseClient(temperature=0.3)
+    assert client._inference_config(model_id, 256, temperature) == {"maxTokens": 256}
+    assert _requires_adaptive_thinking(model_id) is False
+
+
 def test_nova_preserves_explicit_temperature() -> None:
     """Ergo's restriction must not suppress sampling on Amazon Nova."""
     client = BedrockConverseClient()
@@ -123,9 +145,16 @@ def test_nova_preserves_explicit_temperature() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-async def test_ergo_request_omits_temperature(stream: bool) -> None:
+@pytest.mark.parametrize(
+    ("model", "resolved_model"),
+    [("ergo-1.0", "us.amazon.ergo-1.0"), ("claude-haiku-5-5", "us.anthropic.claude-haiku-5-5")],
+)
+@pytest.mark.parametrize("temperature", [None, 0.0, 0.7])
+async def test_request_omits_temperature(
+    stream: bool, model: str, resolved_model: str, temperature: float | None
+) -> None:
     """Both public chat routes must drop temperature after translating an alias."""
-    client = BedrockConverseClient(model="ergo-1.0", region_prefix="us", fallback_model=None)
+    client = BedrockConverseClient(model=model, region_prefix="us", fallback_model=None)
     captured: list[dict[str, Any]] = []
 
     async def create(payload: dict[str, Any], handle: Any = None) -> dict[str, Any]:
@@ -152,12 +181,12 @@ async def test_ergo_request_omits_temperature(stream: bool) -> None:
         patch.object(client, "_sdk_stream", side_effect=create_stream),
     ):
         if stream:
-            async for _ in client.ask_stream("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False):
+            async for _ in client.ask_stream("Reply PONG", max_tokens=256, temperature=temperature, use_tools=False):
                 pass
         else:
-            response = await client.ask("Reply PONG", max_tokens=256, temperature=0.7, use_tools=False)
+            response = await client.ask("Reply PONG", max_tokens=256, temperature=temperature, use_tools=False)
             assert response.output == "PONG"
 
     assert len(captured) == 1
-    assert captured[0]["modelId"] == "us.amazon.ergo-1.0"
+    assert captured[0]["modelId"] == resolved_model
     assert captured[0]["inferenceConfig"] == {"maxTokens": 256}

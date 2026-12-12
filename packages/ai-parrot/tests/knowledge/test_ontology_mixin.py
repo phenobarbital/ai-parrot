@@ -5,7 +5,9 @@ Existing assertions migrated from result.X → result.context.X.
 New tests added for entity resolution, authorization, tool dispatch states.
 """
 
+import asyncio
 from datetime import datetime, timezone
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,8 +18,10 @@ from parrot.knowledge.ontology.entity_resolver import (
     EntityAmbiguityError,
     EntityNotFoundError,
 )
+from parrot.knowledge.ontology.federated_store import PlaneSkip, PlaneUnavailableError
 from parrot.knowledge.ontology.graph_store import ArangoOntologyGraphStore
 from parrot.knowledge.ontology.mixin import OntologyRAGMixin
+from parrot.knowledge.ontology.pages import HydrationResult
 from parrot.knowledge.ontology.schema import (
     AuthorizationRule,
     AuthorizationSpec,
@@ -788,6 +792,203 @@ class TestOntologyProcessStates:
         assert result.context is not None
         assert result.context.source == "ontology"
         assert result.tool_result == {"issues": [{"key": "TROC-1"}]}
+
+
+class TestPlaneHydrationAndCache:
+    """FEAT-1008: hydration before EnrichedContext and the degraded-read cache guard."""
+
+    @staticmethod
+    def _graph_store(
+        rows: list[dict[str, Any]],
+        *,
+        skipped: list[PlaneSkip] | None = None,
+    ) -> AsyncMock:
+        store = AsyncMock()
+        store.dialect = "aql"
+        store.execute_pattern.return_value = rows
+        if skipped is not None:
+            store.last_skipped = skipped
+        return store
+
+    @pytest.mark.asyncio
+    async def test_hydrated_rows_reach_enriched_context(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+        user_context,
+    ) -> None:
+        graph_rows = [{"_id": "knowledge/1", "page": "handbook::page:one"}]
+        hydrated_rows = [{**graph_rows[0], "title": "One", "body": "Hydrated"}]
+        graph_store = self._graph_store(graph_rows, skipped=[])
+        resolver = AsyncMock()
+        resolver.hydrate.return_value = HydrationResult(rows=hydrated_rows)
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache)
+        mixin._ont_pages = resolver
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            result = await mixin.ontology_process("my department", user_context, "test")
+
+        resolver.hydrate.assert_awaited_once_with(graph_rows)
+        assert result.context is not None
+        assert result.context.graph_context == hydrated_rows
+        mock_cache.set.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_degraded_read_is_not_cached(
+        self,
+        mock_tenant_mgr,
+        user_context,
+    ) -> None:
+        graph_rows = [{"_id": "knowledge/1", "page": "handbook::page:one"}]
+        cases = [
+            (
+                [PlaneSkip(name="tenant", owner="team", reason="unreachable")],
+                HydrationResult(rows=graph_rows),
+            ),
+            ([], HydrationResult(rows=graph_rows, degraded=True)),
+            ([], HydrationResult(rows=[{**graph_rows[0], "page_unavailable": True}])),
+        ]
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            for skipped, hydration in cases:
+                cache = AsyncMock(spec=OntologyCache)
+                cache.get.return_value = None
+                graph_store = self._graph_store(graph_rows, skipped=skipped)
+                resolver = AsyncMock()
+                resolver.hydrate.return_value = hydration
+                mixin = _make_mixin(mock_tenant_mgr, graph_store, cache)
+                mixin._ont_pages = resolver
+
+                await mixin.ontology_process("my department", user_context, "test")
+
+                cache.set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "graph_outcome",
+        [{"side_effect": PlaneUnavailableError("tenant down")}, {"return_value": []}],
+        ids=["required-plane-failed", "optional-plane-skipped"],
+    )
+    async def test_vector_fallback_after_plane_failure_is_not_cached(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+        user_context,
+        graph_outcome: dict[str, Any],
+    ) -> None:
+        graph_store = self._graph_store([], skipped=[])
+        graph_store.execute_pattern.configure_mock(**graph_outcome)
+        if "return_value" in graph_outcome:
+            graph_store.last_skipped = [PlaneSkip(name="tenant", owner="team", reason="unreachable")]
+        vector_store = AsyncMock()
+        vector_store.similarity_search.return_value = [{"content": "fallback"}]
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache, vector_store=vector_store)
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            result = await mixin.ontology_process("my department", user_context, "test")
+
+        assert result.context is not None
+        assert result.context.source == "vector:filtered"
+        mock_cache.set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_caught_hydration_error_is_not_cached(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+    ) -> None:
+        graph_rows = [{"_id": "knowledge/1", "page": "handbook::missing"}]
+        hydrated_rows = [{**graph_rows[0], "title": "Recovered", "body": "Available"}]
+        graph_store = self._graph_store(graph_rows, skipped=[])
+        resolver = AsyncMock()
+        resolver.hydrate.side_effect = [
+            PlaneUnavailableError("missing page"),
+            HydrationResult(rows=hydrated_rows),
+        ]
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache)
+        mixin._ont_pages = resolver
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            failed = await mixin.ontology_process(
+                "my department",
+                {"user_id": "failed"},
+                "test",
+            )
+            healthy = await mixin.ontology_process(
+                "my department",
+                {"user_id": "healthy"},
+                "test",
+            )
+
+        assert failed.context is not None
+        assert failed.context.graph_context == graph_rows
+        assert healthy.context is not None
+        assert healthy.context.graph_context == hydrated_rows
+        mock_cache.set.assert_awaited_once()
+        assert ":healthy:" in mock_cache.set.await_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_hydration_status_is_turn_local(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+    ) -> None:
+        graph_store = self._graph_store([], skipped=[])
+
+        async def execute_pattern(
+            _ctx: Any,
+            _pattern: Any,
+            params: dict[str, Any],
+            _collection_binds: Any,
+        ) -> list[dict[str, Any]]:
+            await asyncio.sleep(0)
+            status = params["user_id"]
+            return [{"_id": f"knowledge/{status}", "status": status}]
+
+        async def hydrate(rows: list[dict[str, Any]]) -> HydrationResult:
+            await asyncio.sleep(0)
+            status = rows[0]["status"]
+            return HydrationResult(
+                rows=[{**rows[0], "body": status}],
+                degraded=status == "degraded",
+            )
+
+        graph_store.execute_pattern.side_effect = execute_pattern
+        resolver = AsyncMock()
+        resolver.hydrate.side_effect = hydrate
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache)
+        mixin._ont_pages = resolver
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            degraded, healthy = await asyncio.gather(
+                mixin.ontology_process("my department", {"user_id": "degraded"}, "test"),
+                mixin.ontology_process("my department", {"user_id": "healthy"}, "test"),
+            )
+
+        assert degraded.context is not None
+        assert healthy.context is not None
+        mock_cache.set.assert_awaited_once()
+        cache_key, cached_context = mock_cache.set.await_args.args
+        assert ":healthy:" in cache_key
+        assert cached_context.graph_context == [{"_id": "knowledge/healthy", "status": "healthy", "body": "healthy"}]
+
+    @pytest.mark.asyncio
+    async def test_no_resolver_keeps_legacy_cache_write(
+        self,
+        mock_tenant_mgr,
+        mock_cache,
+        user_context,
+    ) -> None:
+        graph_rows = [{"_id": "knowledge/1", "body": "Existing"}]
+        graph_store = self._graph_store(graph_rows)
+        mixin = _make_mixin(mock_tenant_mgr, graph_store, mock_cache)
+
+        with patch.object(OntologyRAGMixin, "_is_ontology_enabled", return_value=True):
+            result = await mixin.ontology_process("my department", user_context, "test")
+
+        assert result.context is not None
+        assert result.context.graph_context == graph_rows
+        mock_cache.set.assert_awaited_once()
 
 
 class TestGraphDialectForwarding:

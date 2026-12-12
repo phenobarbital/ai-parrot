@@ -153,3 +153,12 @@ class TestBearerTokenResolution:
         frozen = await provider.load_token().get_frozen_token()
 
         assert frozen.token == "ABSK-TOKEN"
+
+    def test_load_token_accepts_signing_name(self) -> None:
+        """Token loading accepts legacy calls and future SDK keywords."""
+        from parrot.clients.amazon.bedrock import _StaticBedrockTokenProvider
+
+        provider = _StaticBedrockTokenProvider("ABSK-TOKEN")
+        assert provider.load_token() is provider
+        assert provider.load_token(signing_name="bedrock") is provider
+        assert provider.load_token(signing_name="bedrock", sdk_extra=True) is provider

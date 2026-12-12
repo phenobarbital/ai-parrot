@@ -794,6 +794,37 @@ async def test_policy_revision_changes_authorized_plane(tmp_path: Path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_company_graph_is_layered_over_shared_and_tenant_planes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seed lives in the read-only shared plane; writes land in the tenant overlay and shadow it."""
+    from parrot.knowledge.ontology.contracts import create_ontology_graph_store
+    from parrot.knowledge.ontology.federated_store import FederatedGraphStore
+
+    _module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
+    ctx = agent._ontology_tenant_ctx
+    assert isinstance(agent._ont_graph_store, FederatedGraphStore)
+
+    shared = create_ontology_graph_store("sqlite", root=tmp_path / "graph" / "shared")
+    tenant = create_ontology_graph_store("sqlite", root=tmp_path / "graph" / "tenants")
+    shared_ctx = ctx.model_copy(update={"tenant_id": "shared"})
+    assert await shared.get_document(shared_ctx, "policies", "policy-finance-overview") is not None
+    assert await tenant.get_all_nodes(ctx, "policies") == []
+
+    policy = await agent._ont_graph_store.get_document(ctx, "policies", "policy-finance-overview")
+    assert policy is not None
+    policy.update({"revision": 3})
+    await agent._ont_graph_store.upsert_nodes(ctx, "policies", [policy], "policy_id")
+
+    assert [doc["revision"] for doc in await tenant.get_all_nodes(ctx, "policies")] == [3]
+    seeded = await shared.get_document(shared_ctx, "policies", "policy-finance-overview")
+    assert seeded is not None and seeded["revision"] == 2
+    merged = await agent._ont_graph_store.get_document(ctx, "policies", "policy-finance-overview")
+    assert merged is not None and merged["revision"] == 3
+    await agent.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_terminal_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Graph failures terminate without PageIndex, vector fallback, or leaking driver secrets."""
     _module, agent, _client = await _configured_agent(tmp_path, monkeypatch)

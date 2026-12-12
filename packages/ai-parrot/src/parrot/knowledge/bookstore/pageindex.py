@@ -122,6 +122,8 @@ class LibraryPageIndexToolkit(AbstractToolkit):
             retrieve run BM25-only.
         lightweight_model: Optional cheap model id (same provider as ``llm_client``).
         max_result_chars: Upper bound on the text :meth:`retrieve` returns; ``None`` = unbounded.
+        use_llm_walk: Whether searches inherit an opt-in to the LLM tree walk.
+            Defaults to ``False`` even when an LLM client is configured.
         **kwargs: Forwarded to :class:`AbstractToolkit`.
     """
 
@@ -135,6 +137,8 @@ class LibraryPageIndexToolkit(AbstractToolkit):
         llm_client: Optional[Any] = None,
         lightweight_model: Optional[str] = None,
         max_result_chars: Optional[int] = None,
+        *,
+        use_llm_walk: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -146,7 +150,12 @@ class LibraryPageIndexToolkit(AbstractToolkit):
 
             adapter = PageIndexLLMAdapter(llm_client, model=getattr(llm_client, "model", None))
         cwd = Path(project_root).expanduser() if project_root is not None else None
-        self._store = Bookstore(resolve_locations(cwd), adapter=adapter, lightweight_model=lightweight_model)
+        self._store = Bookstore(
+            resolve_locations(cwd),
+            adapter=adapter,
+            lightweight_model=lightweight_model,
+            use_llm_walk=use_llm_walk,
+        )
         self._max_result_chars = max_result_chars
 
     # ------------------------------------------------------------------
@@ -348,7 +357,8 @@ class LibraryPageIndexToolkit(AbstractToolkit):
         ``source`` is one of ``"bm25"``, ``"llm"``, ``"fused"``, ``"reranked"``.
 
         Args:
-            use_llm_walk: Run the LLM tree walk; defaults to whether this server has an LLM configured.
+            use_llm_walk: Per-call walk override. ``None`` inherits the
+                constructor setting; explicit booleans take precedence.
             categories: When set, candidates whose node does NOT carry
                 **all** of the listed categories are filtered out
                 (AND-semantics).
@@ -356,9 +366,9 @@ class LibraryPageIndexToolkit(AbstractToolkit):
                 does not have ``metadata[k] == v`` for every ``(k, v)``
                 in the dict are filtered out (equality-only).
         """
-        if use_llm_walk is None:
-            use_llm_walk = self._store.has_llm
         toolkit = await self._toolkit_for(tree_name)
+        if use_llm_walk is True and top_k > 0 and not self._store.has_llm:
+            raise RuntimeError("No LLM configured for the bookstore")
         return await toolkit.search(
             tree_name,
             query,
@@ -384,14 +394,14 @@ class LibraryPageIndexToolkit(AbstractToolkit):
         """
         scope, _, _ = await self._aclassify(tree_name)
         toolkit = await self._store._ready_toolkit(scope)
-        # BM25 (+ the LLM walk only when a real model is configured: Bookstore's toolkits carry a
-        # _NullAdapter otherwise, which would make PageIndex's own retrieve attempt the walk and fail).
+        # ``None`` inherits the Bookstore's opt-in setting, which is already
+        # gated off when its adapter is the no-LLM sentinel.
         candidates = await toolkit.search(
             tree_name,
             query,
             top_k=top_k,
             use_bm25=True,
-            use_llm_walk=self._store.has_llm,
+            use_llm_walk=None,
             rerank=False,
         )
         if not candidates:

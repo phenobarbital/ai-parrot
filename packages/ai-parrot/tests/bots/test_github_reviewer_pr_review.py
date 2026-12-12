@@ -47,6 +47,9 @@ class _Reviewer:
 
     def __init__(self) -> None:
         self.repository = REPO
+        self._repository_lc = self.repository.lower()
+        self.repositories = (self.repository,)
+        self._watched_list_configured = False
         self.max_diff_bytes = 50_000
         self.logger = logging.getLogger("test.full_review")
         self.git_toolkit = MagicMock()
@@ -90,8 +93,10 @@ class _Reviewer:
         return "WIKI" if enabled else None
 
     @asynccontextmanager
-    async def _wiki_review_lease(self):  # noqa: ANN202 - test double
+    async def _wiki_review_lease(self, repository: str) -> AsyncIterator[bool]:
+        """Expose the lease lifecycle while accepting the review repository."""
         self.events.append("lease-enter")
+        self.lease_repository = repository
         self.lease_held = True
         try:
             yield True
@@ -110,6 +115,9 @@ class _Reviewer:
     _PR_SLUG_RE = GitHubReviewer._PR_SLUG_RE
     _PR_NUMBER_RE = GitHubReviewer._PR_NUMBER_RE
     _prepare_pr_review = GitHubReviewer._prepare_pr_review
+    _watches = GitHubReviewer._watches
+    _canonical_repository = GitHubReviewer._canonical_repository
+    _command_allowlist = GitHubReviewer._command_allowlist
     full_review_pull_request = GitHubReviewer.full_review_pull_request
     pr_review = GitHubReviewer.pr_review
 
@@ -238,6 +246,8 @@ class _DispatchReviewer:
     def __init__(self) -> None:
         self.name = "dispatch-reviewer"
         self.agent_id = "dispatch-reviewer"
+        self.repository = REPO
+        self._repository_lc = REPO.lower()
         self.logger = logging.getLogger("test.full_review.dispatch")
         self.max_full_review_tool_calls = 4
         self.git_toolkit = _ReadToolkit()
@@ -256,6 +266,7 @@ class _DispatchReviewer:
         )
 
     _ask_llm_for_full_review = GitHubReviewer._ask_llm_for_full_review
+    _is_primary_repository = GitHubReviewer._is_primary_repository
 
 
 @pytest.fixture(autouse=True)
@@ -431,6 +442,8 @@ async def test_wiki_refresh_wait_and_build_under_lease() -> None:
         "lease-exit",
     ]
     assert context.wiki_context == "WIKI"
+    # The lease was taken for the repository the context was gathered for.
+    assert reviewer.lease_repository == REPO
 
 
 async def test_gather_reports_progress_and_job_id(monkeypatch: pytest.MonkeyPatch) -> None:

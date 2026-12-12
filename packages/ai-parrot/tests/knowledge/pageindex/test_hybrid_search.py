@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from parrot.knowledge.pageindex.hybrid_search import HybridPageIndexSearch, key_item_text
+from parrot.knowledge.pageindex.llm_walk import LLMWalkSettings
 from parrot.knowledge.pageindex.schemas import TreeSearchResult
 
 
@@ -80,8 +81,10 @@ async def test_bm25_and_embedding_see_key_items():
 
 @pytest.mark.asyncio
 async def test_llm_only_returns_walk_order(monkeypatch):
-    async def fake_search(self, query):
+
+    async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0002", "0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -94,9 +97,119 @@ async def test_llm_only_returns_walk_order(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_hybrid_llm_walk_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default search returns lexical results with no adapter call."""
+    adapter = _adapter()
+    adapter.ask_structured = AsyncMock(
+        side_effect=AssertionError("adapter must not be called when use_llm_walk is off"),
+    )
+    engine = HybridPageIndexSearch(tree=_fixture_tree(), adapter=adapter, default_bm25_k=5)
+
+    results = await engine.search("late fee payment", top_k=3)
+
+    assert results
+    assert results[0]["source"] == "bm25"
+    adapter.ask_structured.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_hybrid_walk_seeded_from_bm25_and_vec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seeds preserve BM25-first order, remove duplicates, and honor the cap."""
+    execution_order: list[str] = []
+    captured: dict = {}
+
+    def fake_bm25(self, query, top_k):
+        execution_order.append("bm25")
+        return ["0001", "0002", "0003"]
+
+    def fake_vec(self, query, top_k):
+        execution_order.append("vec")
+        return ["0002", "0004"]
+
+    async def fake_search(self, query, seeds=()):
+        execution_order.append("llm")
+        captured["seeds"] = list(seeds)
+        return TreeSearchResult(thinking="", node_list=["0001"])
+
+    monkeypatch.setattr(
+        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._bm25_rank",
+        fake_bm25,
+    )
+    monkeypatch.setattr(
+        "parrot.knowledge.pageindex.hybrid_search.HybridPageIndexSearch._vec_rank",
+        fake_vec,
+    )
+    monkeypatch.setattr(
+        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search",
+        fake_search,
+    )
+
+    engine = HybridPageIndexSearch(
+        tree=_fixture_tree(),
+        adapter=_adapter(),
+        walk_settings=LLMWalkSettings(max_seed_nodes=3),
+    )
+    results = await engine.search(
+        "anything",
+        top_k=5,
+        use_bm25=True,
+        use_vec=True,
+        use_llm_walk=True,
+    )
+
+    # Both candidate signals run before the walk; the duplicate "0002" is
+    # removed and the BM25-first order is capped at max_seed_nodes=3.
+    assert execution_order == ["bm25", "vec", "llm"]
+    assert captured["seeds"] == ["0001", "0002", "0003"]
+    assert results
+    assert results[0]["source"] == "fused"
+
+
+@pytest.mark.asyncio
+async def test_hybrid_walk_uses_walk_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dedicated adapter's model survives a different main model."""
+    main_adapter = _adapter()
+    main_adapter.model = "heavy"
+    walk_adapter = _adapter()
+    walk_adapter.model = "light"
+    captured: dict = {}
+
+    async def fake_search(self, query, seeds=()):
+        captured["adapter"] = self.adapter
+        captured["model"] = self.adapter.model
+        captured["walk_settings"] = self.walk_settings
+        return TreeSearchResult(thinking="", node_list=["0002"])
+
+    monkeypatch.setattr(
+        "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search",
+        fake_search,
+    )
+
+    engine = HybridPageIndexSearch(
+        tree=_fixture_tree(),
+        adapter=main_adapter,
+        model="override",
+        walk_adapter=walk_adapter,
+    )
+    results = await engine.search("refund", top_k=5, use_bm25=False, use_llm_walk=True)
+
+    # The dedicated adapter wins and its model is never mutated by the
+    # retriever constructor, even with a main-model override in place.
+    assert captured["adapter"] is walk_adapter
+    assert captured["model"] == "light"
+    assert walk_adapter.model == "light"
+    assert main_adapter.model == "heavy"
+    assert isinstance(captured["walk_settings"], LLMWalkSettings)
+    assert [r["node_id"] for r in results] == ["0002"]
+    assert results[0]["source"] == "llm"
+
+
+@pytest.mark.asyncio
 async def test_fused_combines_both_signals(monkeypatch):
-    async def fake_search(self, query):
+
+    async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0003", "0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -263,8 +376,9 @@ async def test_hybrid_search_content_loader_enriches_reranker(monkeypatch):
     def loader(node_id: str):
         return bodies.get(node_id, "")
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0001"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )
@@ -298,8 +412,10 @@ async def test_hybrid_search_content_loader_enriches_reranker(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_reranker_invoked_when_requested(monkeypatch):
-    async def fake_search(self, query):
+
+    async def fake_search(self, query, seeds=()):
         return TreeSearchResult(thinking="", node_list=["0001", "0002"])
+
     monkeypatch.setattr(
         "parrot.knowledge.pageindex.hybrid_search.PageIndexRetriever.search", fake_search,
     )

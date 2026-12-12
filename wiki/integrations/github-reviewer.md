@@ -13,10 +13,21 @@ semantics, but is now asynchronous; `/pr_review` produces a structured report
 against a Jira ticket in the background and sends the result back to the
 requesting chat.
 
+One reviewer instance can watch several repositories through its single
+`GitToolkit`: the primary `repository` plus further `owner/name` slugs passed
+in the `repositories` keyword. All watched repositories share the reviewer's
+GitHub credential (token or App installation), Jira project and chats. The
+single-repository form keeps working unchanged. See
+[Watching multiple repositories](#watching-multiple-repositories).
+
 ## Public API
 
-- `GitHubReviewer` provides
+- [GitHubReviewer](ref:parrot.bots.github_reviewer) provides
   `review_pr`, `pr_review`, and `full_review_pull_request`.
+- `GitHubReviewer(repository, *, repositories=None, ...)` exposes
+  `self.repositories`, a tuple with the primary repository first and the
+  further watched slugs after it. `repositories` is empty (the single
+  repository form) by default.
 - `JobManager` supplies the lifecycle behind the
   queued commands; see [Queued chat commands](queued-commands.md) for platform
   controls and delivery behavior.
@@ -35,8 +46,13 @@ review's `GITHUB_REVIEW_MIN_CHECK_PASS_RATIO` and
 /pr_review <PR> [JIRA-KEY] [--auto-draft] [--dry-run]
 ```
 
-`<PR>` may be a PR URL, `owner/repo#123`, or a bare number for the configured
-repository. Smart-quote dash variants before the two flags are normalized.
+`<PR>` may be a PR URL, `owner/repo#123`, or a bare number for the primary
+repository. When a watched list is configured (`repositories` names at least
+one slug besides the primary), both `/review_pr` and `/pr_review` accept only
+watched repositories and refuse any other with the usual "not enabled for this
+command" message. An explicit `allowed_repositories` class attribute still
+wins; with neither a watched list nor that attribute, any repository the token
+reaches is accepted, as before. Smart-quote dash variants before the two flags are normalized.
 `--dry-run` takes precedence over `--auto-draft`: it sends the full report to
 chat and performs no GitHub write.
 
@@ -69,6 +85,13 @@ For both commands, concurrency and deduplication are local to the accepting
 wrapper; use `/jobs`, `/job_status`, and `/job_cancel` as described in the
 queued-command documentation.
 
+Multi-repository deployments add a few constraints; the details are in
+[Watching multiple repositories](#watching-multiple-repositories): the base
+class never reads `GITHUB_REVIEW_REPOSITORIES` itself, a repository belongs to
+the first reviewer object that attaches to the app, watched slugs whose cache
+keys collide are rejected at construction, and the model's file tools refuse
+filenames containing `%`, `?`, `#` or a backslash.
+
 ## Related
 
 - [Queued chat commands](queued-commands.md) — declaration, platform setup,
@@ -88,8 +111,9 @@ deviates from the ticket, and alerts the team through Telegram.
 
 The agent is shipped as `parrot.bots.github_reviewer.GitHubReviewer`
 and follows the same pattern as `JiraSpecialist`: deployments subclass it
-(one subclass per watched repository) and register the subclass with
-`@register_agent`. Save the reference subclass below as
+(one subclass per deployment; it can watch several repositories, see
+[Watching multiple repositories](#watching-multiple-repositories)) and register
+the subclass with `@register_agent`. Save the reference subclass below as
 `agents/github_reviewer.py` in your deployment (`agents/` is gitignored
 on purpose):
 
@@ -208,10 +232,17 @@ set at least `GITHUB_TOKEN`, `GITHUB_REVIEW_REPOSITORY`,
 `GITHUB_REVIEW_TELEGRAM_CHAT_IDS`, `GITHUB_REVIEW_PUBLIC_CHANNEL_ID` and
 `GITHUB_MANAGEMENT_TELEGRAM_CHAT_ID`.
 
+`GITHUB_REVIEW_REPOSITORIES` lists further `owner/name` repositories next to
+`GITHUB_REVIEW_REPOSITORY`, but **the base class does not read it**: like
+`GITHUB_REVIEW_REPOSITORY`, a deployment subclass must pass it explicitly as
+`repositories=`. Wiki settings (`GITHUB_REVIEW_CLONE_BRANCH`,
+`GITHUB_REVIEW_CACHE_MAX_BYTES`) are shared by every watched repository.
+
 | Variable                                  | Description                                                                 |
 | ----------------------------------------- | --------------------------------------------------------------------------- |
 | `GITHUB_TOKEN`                            | PAT with `repo` scope; auto-subscription also needs hook write (`admin:repo_hook` classic / `repository_hooks=write` fine-grained) **and the admin role on the repo** |
-| `GITHUB_REVIEW_REPOSITORY`             | Default `owner/name` watched by the bundled subclass                        |
+| `GITHUB_REVIEW_REPOSITORY`             | Default `owner/name` watched by the bundled subclass (the primary repository) |
+| `GITHUB_REVIEW_REPOSITORIES`           | Comma-separated further `owner/name` repositories (empty by default = single-repository mode). Parsed in `parrot.conf` only; the subclass must pass it as `repositories=` |
 | `GITHUB_REVIEW_TELEGRAM_CHAT_IDS`      | Comma-separated chat IDs alerted on discrepancies                           |
 | `GITHUB_REVIEW_PUBLIC_CHANNEL_ID`      | Telegram chat/channel for the daily stale-PR summary                        |
 | `GITHUB_MANAGEMENT_TELEGRAM_CHAT_ID`   | Telegram chat/channel for the management reports — `today_pr()`, the weekly activity digest, `report_jira_tickets()` and the monthly ticket pie; falls back to the public channel when unset |
@@ -226,9 +257,9 @@ set at least `GITHUB_TOKEN`, `GITHUB_REVIEW_REPOSITORY`,
 | `GITHUB_REVIEWER_DAILY_REPORT`         | Run-time of the daily stale-PR report, format `HH:MM` UTC (default `08:00`) |
 | `GITHUB_REVIEW_WIKI_ENABLED`           | Opt in to codebase context from a local clone and wiki; default `false`     |
 | `GITHUB_REVIEW_CACHE_DIR`              | Cache root; default `~/.cache/parrot/github-reviewer`                       |
-| `GITHUB_REVIEW_CLONE_BRANCH`           | Branch to track; default is the remote's default `HEAD` branch              |
+| `GITHUB_REVIEW_CLONE_BRANCH`           | Branch to track; default is each remote's default `HEAD` branch. When set it applies to **every** watched repository, so each one must have a branch of that name |
 | `GITHUB_REVIEW_CLONE_DEPTH`            | Clone depth; default is full history                                        |
-| `GITHUB_REVIEW_CACHE_MAX_BYTES`        | Soft cache cap, default 5 GiB, enforced by LRU eviction                     |
+| `GITHUB_REVIEW_CACHE_MAX_BYTES`        | Soft cache cap, default 5 GiB, enforced by LRU eviction; one cap shared by all watched repositories |
 | `GITHUB_REVIEW_BUILD_TIMEOUT`          | Wiki build timeout in seconds; default `900`                                |
 | `GITHUB_REVIEW_WIKI_CONTEXT_TOKENS`    | Token budget of the injected context block; default `4000`                  |
 | `GITHUB_REVIEW_WIKI_WAIT`              | Max seconds a delivery waits for the wiki refresh before reviewing without fresh context; default `120` |
@@ -315,8 +346,26 @@ Private repositories use the same authentication as the rest of the toolkit
 (GitHub App or token); the token is scrubbed from logs. The `git` and
 `wikitoolkit` executables must be available locally.
 
+**Several repositories.** Every watched repository gets its own clone, its own
+plane and its own `=== Codebase context ===` block: a review of a PR draws the
+block from the plane of the PR's repository, and a failed refresh leaves that
+review diff-only. One warm-up task refreshes the watched repositories in turn,
+primary first, so a delivery that arrives meanwhile waits at most
+`GITHUB_REVIEW_WIKI_WAIT`. The cache is handed the configured `owner/name`
+spelling, and a repository that is not watched can never select a cache entry.
+All watched repositories share one `GITHUB_REVIEW_CACHE_MAX_BYTES` cap, so size
+it for the whole set (an evicted repository is re-cloned and rebuilt on its next
+review), and a configured `GITHUB_REVIEW_CLONE_BRANCH` must exist in every one
+of them.
+
+**Primary-only wiki tools.** The model-callable tools below are bound to the
+**primary** repository's plane only. In a review of any other watched repository
+they are not offered to the model, and the review question says so; the
+per-repository context block above is what that review gets instead.
+
 **Read-only tool surface.** Once a build completes, `_attach_wiki_toolkits()`
-registers exactly eight tools and nothing else:
+registers exactly eight tools and nothing else (attached once, for the primary
+repository):
 
 | Tool | Purpose |
 |---|---|
@@ -424,9 +473,10 @@ by the task's done callback if it escapes), never silently dropped.
 ### `handle_hook_event(event: HookEvent) -> dict | None`
 
 Routes hook events emitted by `GitHubWebhookHook`. Ignores events for
-repositories other than the one this instance watches (`self.repository`),
-so a deployment that runs several `GitHubReviewer` subclasses against a
-single webhook endpoint is safe.
+repositories this instance does not watch (`self.repositories`) or does not
+hold the webhook claim for, so a deployment that runs several `GitHubReviewer`
+instances against a single webhook endpoint is safe. A delivery without a
+repository still passes the guard.
 
 Invoked automatically by the orchestrator. Returns the same dict produced
 by `review_pull_request`.
@@ -639,8 +689,9 @@ the designed signal, not a silent pass.
 
 ### `report_stale_pull_requests() -> dict`
 
-Decorated with `@schedule_daily_report`. Lists every open PR on
-`self.repository`, computes the age from `created_at`, and announces
+Decorated with `@schedule_daily_report`. Runs once per watched repository
+(primary first; see [Scheduled reports](#scheduled-reports-per-repository)).
+Lists every open PR on that repository, computes the age from `created_at`, and announces
 every PR older than `stale_after_hours` to `public_channel_id` as a
 **single** Telegram digest message (numbered list, one line per PR).
 The digest is split into as few messages as still fit only when it
@@ -878,27 +929,121 @@ the refused call, so a caller can log the real cause instead of guessing:
 
 ## Watching multiple repositories
 
-A single subclass watches one repository. To watch several, subclass once
-per repo. Each subclass needs its own `agent_id` and registration name:
+One reviewer can watch a primary repository plus additional repositories
+reachable with the same credential. It builds a single `GitToolkit` and never
+passes `repositories=` to it: every watched repository is reached with the
+reviewer's one token or GitHub App installation. The base class intentionally
+does **not** read `GITHUB_REVIEW_REPOSITORIES`; like `GITHUB_REVIEW_REPOSITORY`,
+the deployment subclass passes it explicitly, so two legacy
+one-repository-per-subclass deployments never pick the list up by accident.
 
 ```python
-@register_agent(name="github_reviewer_navigator", at_startup=True)
-class NavigatorReviewer(GitHubReviewer):
-    agent_id: str = "github_reviewer_navigator"
+from typing import Any
 
-    def __init__(self, **kwargs):
-        kwargs.setdefault("repository", "phenobarbital/navigator")
-        kwargs.setdefault("jira_project", "NAV")
-        kwargs.setdefault("alert_chat_ids", GITHUB_REVIEW_TELEGRAM_CHAT_IDS)
-        kwargs.setdefault("public_channel_id", GITHUB_REVIEW_PUBLIC_CHANNEL_ID)
-        kwargs.setdefault("management_chat_id", GITHUB_MANAGEMENT_TELEGRAM_CHAT_ID)
+from parrot.bots.github_reviewer import GitHubReviewer
+from parrot.conf import (
+    GITHUB_REVIEW_REPOSITORIES,
+    GITHUB_REVIEW_REPOSITORY,
+)
+from parrot.registry import register_agent
+
+
+@register_agent(name="github_reviewer_team", at_startup=True)
+class TeamReviewer(GitHubReviewer):
+    """Review the repositories configured for one deployment."""
+
+    agent_id: str = "github_reviewer_team"
+
+    def __init__(self, **kwargs: Any) -> None:
+        if not GITHUB_REVIEW_REPOSITORY:
+            raise ValueError("Set GITHUB_REVIEW_REPOSITORY to the primary owner/name")
+        kwargs.setdefault("repository", GITHUB_REVIEW_REPOSITORY)
+        kwargs.setdefault("repositories", GITHUB_REVIEW_REPOSITORIES)
         super().__init__(**kwargs)
 ```
 
-Wire each subclass to its own `GitHubWebhookHook` (e.g.
-`/api/v1/hooks/github/navigator`) targeting the matching `agent_id`, or
-share one endpoint and let the `repository` guard inside
-`handle_hook_event` route events to the right instance.
+Set `GITHUB_REVIEW_REPOSITORY=acme/primary` and
+`GITHUB_REVIEW_REPOSITORIES=acme/second,acme/third`. Register the subclass and
+wire its webhook, Telegram wrapper and alert/management chats exactly as in the
+reference subclass at the top of this page (kwargs such as `alert_chat_ids`,
+`public_channel_id` and `management_chat_id` are passed the same way); nothing
+changes in the deployment's `agents/` tree layout. `self.repositories` is then
+`("acme/primary", "acme/second", "acme/third")`.
+
+**Same credential, Jira project and chats.** All watched repositories share the
+reviewer's GitHub credential, Jira project and Telegram chats; there is no
+per-repository credential, Jira project or chat inside one reviewer. When
+repositories need different credentials, Jira projects or chats, run **separate
+reviewers**: one subclass per group, each with its own `agent_id` and
+registration name and, if you like, its own `GitHubWebhookHook` endpoint.
+
+**Validation at construction.** The primary comes first; duplicates are dropped
+case-insensitively and the configured spelling is kept (`["o/b", "O/A"]` beside
+primary `o/a` yields `("o/a", "o/b")`). Each entry must match `owner/name`,
+otherwise `ValueError`. The on-disk cache keys a repository as
+`slug.lower().replace("/", "-")`, which is not unique, so distinct watched
+slugs whose cache keys collide are rejected with a `ValueError` naming both
+slugs, before any cache, listener or subscription work and whether or not wiki
+enrichment is enabled. For example `acme-tools/service` and `acme/tools-service`
+cannot be watched together, while `acme/service` and `ACME/SERVICE` simply
+deduplicate.
+
+**Webhook claims.** The shared webhook route fans every delivery out to every
+reviewer. Each watched repository is claimed by the **first reviewer object that
+attaches** to the app; claims compare the owning object by identity, never by
+`agent_id`, so two instances of one subclass (which share the default
+`agent_id`) still compete and only the first reviews and subscribes the
+overlapping repository. A later instance drops that repository from its webhook
+handling, logs an `ERROR` naming both agent ids and keeps its other
+repositories; startup is not blocked. Re-attaching the same object is
+idempotent. The claim covers webhook handling only, so two instances that list
+the same repository would both still run its scheduled reports.
+
+**Webhook subscription.** With `webhook_public_url` set, the webhook is
+subscribed once for every repository the instance holds the claim for. A
+failing subscription is logged and does not stop the others or block startup.
+`/review_pr` and `/pr_review` accept only watched repositories (see
+[Usage Examples](#usage-examples) above).
+
+**Reviews are pinned to the PR's repository.** The webhook review and
+`/review_pr` run the model on a per-review copy of the tool manager. The copy
+exposes only the nine audited `GitToolkit` read tools the full review uses
+(`get_pull_request`, `get_pull_request_diff`, `list_pull_request_files`,
+`list_pull_request_comments`, `list_pull_request_reviews`,
+`list_pull_request_review_comments`, `get_file_content_at_ref`,
+`compare_pr_versions`, `search_repo_code`) in both standard and full reviews,
+each forced to the PR's repository: a `repository` argument sent by the model is
+ignored. Every other `GitToolkit` tool is left out, and the shared tool manager
+is unchanged afterwards, with concurrent reviews each keeping their own pin. The
+reviewer's own code still posts comments through direct toolkit calls. In a
+review of a non-primary repository the wiki and code-structure tools are not
+offered (see [Codebase context](#codebase-context-local-clone--wiki)).
+
+**File-name restrictions.** Both `get_file_content_at_ref` and
+`compare_pr_versions` validate the path before the toolkit is called, in
+standard and full reviews. A path is rejected when it is empty, absolute, has an
+empty or `.`/`..` component, or contains a backslash, `%`, `?`, `#` or an ASCII
+control character; percent-encoded traversal (`%2e%2e`, `%252e%252e`, `%2f`) is
+rejected too, and nothing is decoded or repaired. The call returns a validation
+error without any request, and the review continues from the supplied diff;
+there is no unguarded retry. Ordinary nested paths, dotfiles, spaces and Unicode
+names pass unchanged. A file whose own name contains `%`, `?`, `#` or a
+backslash therefore cannot be read by the model and is reviewed diff-only.
+
+### Scheduled reports per repository
+
+`report_stale_pull_requests`, `today_pr` and `report_weekly_activity` run once
+for each watched repository, primary first, and send **one message per
+repository** in the usual layout, with that repository named in the header (the
+shared chat therefore receives as many messages as there are watched
+repositories). A failure in one repository is logged, recorded as
+`{"status": "error", ...}` for it and does not stop the others. With a single
+watched repository the return value is exactly the one described below, with no
+`by_repository` key; with several, the top-level dict is still the primary
+repository's result and carries `by_repository` (configured slug to that
+repository's own result dict). A deferred weekly retry (cold GitHub stats cache)
+is tracked per repository and re-runs only the repository whose stats were not
+ready; shutdown cancels every pending retry.
 
 ---
 
@@ -959,7 +1104,11 @@ share one endpoint and let the `repository` guard inside
 
 `GitHubReviewer` exposes three on-demand code-retrieval tools to the LLM so
 it can pull additional repository context during a PR review when the diff
-alone is insufficient.
+alone is insufficient. In standard and full reviews the model's Git tools are
+the nine audited read tools only, each pinned to the PR's repository (a
+`repository` argument from the model is ignored), and the two file tools below
+refuse unsafe or URL-like paths; see
+[Watching multiple repositories](#watching-multiple-repositories).
 
 The tools are registered automatically during `post_configure()` via
 `_attach_toolkit(git_toolkit, "Git")`. If the LLM is confident in its verdict
@@ -972,10 +1121,15 @@ tools.
   full file body at a given commit, branch, or tag. Supports line slicing for
   large files via `start_line` / `end_line`. Results are SHA-keyed in a
   two-tier cache (in-process LRU + optional Redis) so repeated requests for
-  the same ref within a session cost no extra HTTP calls.
+  the same ref within a session cost no extra HTTP calls. The path is
+  validated first: traversal, absolute paths, backslashes, `%`, `?`, `#` and
+  control characters are rejected without any request.
 - **`compare_pr_versions(pr_number, path)`** — base and head versions of a
   single file in the PR, both as full content. Use when the diff hunk is too
   small to see the full before/after of a refactored function or class.
+  Like `get_file_content_at_ref`, it rejects a path containing `%`, `?`, `#`,
+  a backslash, a control character, `.`/`..` components or an absolute path
+  before any request is made, and the review continues diff-only.
 - **`search_repo_code(query)`** — GitHub Code Search restricted to the PR's
   own repository on its default branch. Use when you suspect a changed symbol
   has callers or related code that are not shown in the diff. Note: rate-limited
@@ -1026,7 +1180,10 @@ activity digest to the management channel
 channel that gets the stale-PR nag.
 
 The digest is produced by `report_weekly_activity()`, decorated with
-`@schedule_weekly_report`.
+`@schedule_weekly_report`. With several watched repositories one digest is sent
+per repository, each headed with its repository, and a cold-stats retry is
+tracked and re-run per repository (see
+[Scheduled reports per repository](#scheduled-reports-per-repository)).
 
 ### Schedule override
 

@@ -1,4 +1,4 @@
-"""Company ontology example: governed tools declared in company.ontology.yaml (FEAT-1007)."""
+"""Company ontology example: governed tools (FEAT-1007) over layered graph planes (FEAT-1008)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from parrot.bots.ontology import OntologyAgent
-from parrot.knowledge.ontology.contracts import GraphDocumentStore
+from parrot.knowledge.ontology.contracts import GraphDocumentStore, create_ontology_graph_store
+from parrot.knowledge.ontology.federated_store import FederatedGraphStore
 from parrot.knowledge.ontology.principal import Principal
-from parrot.knowledge.ontology.schema import TenantContext
+from parrot.knowledge.ontology.schema import MergedOntology, TenantContext
+from parrot.knowledge.ontology.tenant import TenantOntologyManager
 from parrot.registry import register_agent
 
 # agents/ is on sys.path when the example is loaded
@@ -42,18 +44,45 @@ class CompanyOntologyAgent(OntologyAgent):
         kwargs.setdefault("name", "Company Ontology Agent")
         super().__init__(
             tenant_id=config.tenant_id,
-            graph_options={"root": config.graph_root},
             toolkit_factories=company_toolkit_factories(config, _ASSETS_DIR),
             guard_factories=company_guard_factories(),
             **kwargs,
         )
         self._company_config = config
 
+    def _build_graph_store(self, merged: MergedOntology, manager: TenantOntologyManager) -> GraphDocumentStore:
+        """Point the YAML-declared planes at ``graph_root`` and build the federation."""
+        root = self._company_config.graph_root
+        roots = {"shared": root / "shared", "tenant": root / "tenants"}
+        planes = {
+            name: plane.model_copy(update={"options": {"root": roots[name]}}) if name in roots else plane
+            for name, plane in merged.planes.items()
+        }
+        return super()._build_graph_store(merged.model_copy(update={"planes": planes}), manager)
+
     async def seed_graph(self, store: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
-        """Seed through the loader; a stale demo database is recreated."""
+        """Seed the read-only shared plane and prepare the writable tenant overlay.
+
+        The shared plane is outside the federation's write path, so the seed goes through a plain
+        SQLite store over the same files. A stale demo database is recreated; the tenant overlay
+        holds user data and is never recreated.
+        """
+        if not isinstance(store, FederatedGraphStore):
+            raise TypeError("CompanyOntologyAgent requires the federated store built from its planes")
+        # SQLite derives the file from tenant_id alone (arango_db is unused).
+        shared_ctx = tenant_ctx.model_copy(update={"tenant_id": "shared"})
+        shared_store = create_ontology_graph_store("sqlite", root=self._company_config.graph_root / "shared")
         await bootstrap_company_graph(
-            store, tenant_ctx, self.assets_dir, recreate_stale=self._company_config.mode == "demo"
+            shared_store, shared_ctx, self.assets_dir, recreate_stale=self._company_config.mode == "demo"
         )
+
+        overlay = store.writable_scope()
+        ontology = tenant_ctx.ontology
+        await overlay.initialize_tenant(tenant_ctx)
+        for entity in ontology.entities.values():
+            await overlay.ensure_collection(tenant_ctx, entity.collection)
+        for relation in ontology.relations.values():
+            await overlay.ensure_collection(tenant_ctx, relation.edge_collection, edge=True)
 
     def context_extra(self) -> dict[str, Any]:
         """Include the runtime mode in ``graph_context[0]``."""

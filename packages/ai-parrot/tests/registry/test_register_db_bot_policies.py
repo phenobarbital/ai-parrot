@@ -106,6 +106,113 @@ def test_incomplete_conversion_does_not_load_partial_policies(
 
     assert registry._evaluator._index.all() == []
     assert "Not all agent policy rules could be converted" in caplog.text
+    # The partial declaration stays unready: the agent is not public (AC 2).
+    assert registry.agent_policy_ready("cve-analyst") is False
+
+
+@pytest.mark.parametrize("source", ["db", "yaml", "class"])
+def test_declaration_readiness_lifecycle(source: str) -> None:
+    """Non-empty declarations restrict before loading; only their own success clears them."""
+    rules = [{"action": "agent:resolve", "groups": ["security"]}]
+
+    class Factory:
+        policy_rules = rules if source == "class" else []
+
+    def declare(registry: AgentRegistry, name: str) -> None:
+        if source == "db":
+            assert registry.register_db_bot_policies(name, {"permissions": rules}) == 1
+        else:
+            config = (
+                BotConfig(
+                    name=name,
+                    class_name="parrot.bots.agent.BasicAgent",
+                    module="parrot.bots.agent",
+                    policies=[PolicyRuleConfig(**rule) for rule in rules],
+                )
+                if source == "yaml"
+                else None
+            )
+            registry._collect_and_register_policies(name, Factory, config)
+
+    # Absent evaluator: the declaration is recorded unready before the early exit.
+    registry = AgentRegistry()
+    registry._evaluator = None
+    if source == "db":
+        assert registry.register_db_bot_policies("cve-analyst", {"permissions": rules}) == 0
+    else:
+        registry._collect_and_register_policies(
+            "cve-analyst",
+            Factory,
+            (
+                None
+                if source == "class"
+                else BotConfig(
+                    name="cve-analyst",
+                    class_name="parrot.bots.agent.BasicAgent",
+                    module="parrot.bots.agent",
+                    policies=[PolicyRuleConfig(**rule) for rule in rules],
+                )
+            ),
+        )
+    assert registry.agent_policy_ready("cve-analyst") is False
+    assert registry.has_agent_policy("cve-analyst") is False
+
+    # A successful retry of the same source restores readiness.
+    registry._evaluator = PolicyEvaluator()
+    declare(registry, "cve-analyst")
+    assert registry.agent_policy_ready("cve-analyst") is True
+    assert registry.has_agent_policy("cve-analyst") is True
+
+
+def test_independent_source_failures() -> None:
+    """A successful load for one source cannot erase another source's failure (AC 3)."""
+    registry = AgentRegistry()
+    registry._evaluator = PolicyEvaluator()
+    rules = [{"action": "agent:resolve", "groups": ["security"]}]
+
+    # DB source fails to load; class/config source succeeds.
+    registry._evaluator.load_policies = MagicMock(side_effect=[RuntimeError("boom"), None])
+    assert registry.register_db_bot_policies("cve-analyst", {"permissions": rules}) == 0
+    assert registry.agent_policy_ready("cve-analyst") is False
+
+    class Factory:
+        policy_rules = rules
+
+    registry._collect_and_register_policies("cve-analyst", Factory, None)
+    assert registry.has_agent_policy("cve-analyst") is True
+    # The DB failure is still outstanding despite the class/config success.
+    assert registry.agent_policy_ready("cve-analyst") is False
+
+    # A successful retry of the failed DB source restores readiness.
+    registry._evaluator.load_policies = MagicMock(return_value=None)
+    assert registry.register_db_bot_policies("cve-analyst", {"permissions": rules}) == 1
+    assert registry.agent_policy_ready("cve-analyst") is True
+
+
+def test_malformed_declaration_marks_unready_and_raises() -> None:
+    """A malformed non-empty DB declaration records the failure, then raises ValueError (AC 4)."""
+    registry = AgentRegistry()
+    registry._evaluator = PolicyEvaluator()
+    with pytest.raises(ValueError):
+        registry.register_db_bot_policies("cve-analyst", {"permissions": "not-a-list"})
+    assert registry.agent_policy_ready("cve-analyst") is False
+    assert registry.has_agent_policy("cve-analyst") is False
+
+
+def test_empty_declarations_stay_ready() -> None:
+    """Empty declarations never mark a source unready: the agent stays public (AC 4)."""
+    registry = AgentRegistry()
+    registry._evaluator = PolicyEvaluator()
+    assert registry.register_db_bot_policies("cve-analyst", None) == 0
+    assert registry.register_db_bot_policies("cve-analyst", {}) == 0
+    assert registry.register_db_bot_policies("cve-analyst", {"permissions": []}) == 0
+
+    class Factory:
+        policy_rules = []
+
+    registry._collect_and_register_policies("cve-analyst", Factory, None)
+    assert registry.agent_policy_ready("cve-analyst") is True
+    assert registry.has_agent_policy("cve-analyst") is False
 
 
 def test_policy_conditions_preserved(registry_with_mock_evaluator: AgentRegistry) -> None:

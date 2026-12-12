@@ -43,6 +43,10 @@ if TYPE_CHECKING:
 #:     return msg.reply(Performative.INFORM, content=answer, tokens=usage.total_tokens)
 WakeCallback = Callable[[RoostMessage, Dispatch], Awaitable[Optional[RoostMessage]]]
 
+#: Host veto evaluated before an LLM wake or a served tool call: return a refusal detail, or ``None`` to serve.
+#: Must not raise; the endpoint treats an exception as a refusal.
+ServeGuard = Callable[[RoostMessage], Optional[str]]
+
 
 def _is_wire_identifier(value: object) -> bool:
     """Return whether *value* is safe as a caller-supplied identifier on the wire and in audit entries.
@@ -84,6 +88,7 @@ class RoostEndpoint:
         ledger: Optional[RoostAuditLedger] = None,
         working_memory: Optional["WorkingMemoryToolkit"] = None,
         wake: Optional[WakeCallback] = None,
+        serve_guard: Optional[ServeGuard] = None,
         registry: Optional["AgentRegistry"] = None,
         grant: Optional[GrantPolicy] = None,
         permission_context: Any = None,
@@ -95,6 +100,7 @@ class RoostEndpoint:
         self.carriers, self.tool_manager, self.blackboard = dict(carriers), tool_manager, blackboard
         self.ledger = ledger or RoostAuditLedger()
         self.working_memory, self.wake, self.registry = working_memory, wake, registry
+        self.serve_guard = serve_guard
         self.grant = grant or GrantPolicy()
         self._permission_context, self._auth_token = permission_context, auth_token
         self._pending: dict[str, asyncio.Future[Any]] = {}
@@ -291,7 +297,9 @@ class RoostEndpoint:
         return task
 
     async def _serve_wake(self, msg: RoostMessage, dispatch: Dispatch) -> None:
-        """Wake the local agent for *msg*, deliver its reply, and charge the conversation budget."""
+        """Veto via *serve_guard* if set; otherwise wake the local agent, deliver its reply, and charge the budget."""
+        if await self._vetoed(msg):
+            return
         if self.wake is not None:
             response = await self.wake(msg, dispatch)
             if response is not None:
@@ -346,8 +354,32 @@ class RoostEndpoint:
             msg.reply(Performative.FAILURE, failure=FailureInfo(code=FailureCode.POLICY, detail=detail))
         )
 
+    async def _vetoed(self, msg: RoostMessage) -> bool:
+        """Apply *serve_guard* to *msg*, refusing it when the guard returns a detail or raises.
+
+        Args:
+            msg: The inbound message about to be served (LLM wake or tool call).
+
+        Returns:
+            ``True`` when the message was refused and must not be served.
+        """
+        if self.serve_guard is None:
+            return False
+        try:
+            detail = self.serve_guard(msg)
+        except Exception as exc:  # noqa: BLE001 — a failing guard refuses (fail closed)
+            self.logger.error("Roost serve guard for %s failed: %s", self.agent_name, type(exc).__name__)
+            detail = "not available"
+        if detail is None:
+            return False
+        await self._refuse(msg, detail)
+        await self._resolve_pending(msg)
+        return True
+
     async def _run_tool(self, msg: RoostMessage) -> None:
-        """Run a deterministic serving tool through the manager's policy guard."""
+        """Run a deterministic serving tool through *serve_guard* and the manager's policy guard."""
+        if await self._vetoed(msg):
+            return
         content = msg.content if isinstance(msg.content, dict) else {}
         authority = squawk_bridge.resolve_authority(msg)
         if authority is None:
@@ -625,21 +657,25 @@ class RoostEndpoint:
         hops: int = 0,
         trace_id: str | None = None,
         conversation_id: Optional[str] = None,
+        capability: Optional[str] = None,
     ) -> Any:
         """Execute a Query conversation without an agreement phase.
 
         Args:
             question: Free-form query content.
-            receiver: Target agent; its name is checked against the caller's grant (fail-closed).
+            receiver: Target agent; checked against the caller's grant (fail-closed) unless authorized
+                via *capability*.
             timeout: Seconds to wait; also becomes the envelope budget.
             expected_schema: Optional JSON Schema the answer must satisfy (``FailureCode.SCHEMA`` otherwise).
             hops: Chain depth of the caller seeding the hop budget.
             trace_id: Exact application trace identifier to retain in LocalEnvelope audit entries.
             conversation_id: Identifier to open the conversation under, so the caller can correlate the
                 outcome (success or failure) with audit entries. A fresh one is minted when omitted.
+            capability: Capability id the grant may authorize instead of the receiver name; the receiver
+                must advertise it in the registry. Not sent on the wire.
 
         Raises:
-            GrantDenied: *receiver* is outside the caller's grant.
+            GrantDenied: Neither *receiver* nor an advertised *capability* is covered by the caller's grant.
             ValueError: *trace_id* or *conversation_id* is empty, non-string, whitespace, or contains
                 control/format characters.
             ConversationExistsError: *conversation_id* already names a conversation on this endpoint's
@@ -649,7 +685,13 @@ class RoostEndpoint:
             raise ValueError("trace_id must be a non-empty string without whitespace or control characters")
         if conversation_id is not None and not _is_wire_identifier(conversation_id):
             raise ValueError("conversation_id must be a non-empty string without whitespace or control characters")
-        if not self.grant.allows(self.config, receiver.name):
+        allowed = self.grant.allows(self.config, receiver.name)
+        if not allowed and capability is not None and self.registry is not None:
+            if self.grant.allows(self.config, capability):
+                metadata = self.registry.get_metadata(receiver.name)
+                roost = metadata.roost if metadata is not None else None
+                allowed = roost is not None and capability in roost.capabilities
+        if not allowed:
             raise GrantDenied(receiver.name)
         conversation_id = conversation_id or uuid.uuid4().hex
         trace = TraceContext(trace_id=trace_id, span_id=secrets.token_hex(8)) if trace_id is not None else None

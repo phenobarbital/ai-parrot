@@ -2,7 +2,7 @@
 
 __title__ = "ai-parrot-tools"
 __description__ = "Tools and toolkits for AI-Parrot agents."
-__version__ = "2.3.0"
+__version__ = "3.0.0"
 __author__ = "Jesus Lara"
 __author_email__ = "jesuslara@phenobarbital.info"
 __license__ = "MIT"

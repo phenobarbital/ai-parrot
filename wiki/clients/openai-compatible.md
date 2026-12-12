@@ -353,3 +353,65 @@ import the main checkout's code. Prepend the worktree's own `src` dirs via
 (`parrot/utils/types*.so`, etc.) exist under the worktree (copy them from the
 main checkout if missing) before trusting smoke results as evidence about
 worktree code.
+
+---
+
+## Tool-round limits
+
+OpenAIBaseClient.max_iterations defaults to None. A provider subclass or an instance
+may opt into a positive limit; BedrockMantleClient defaults to 15.
+
+A subclass sets a class default, and any instance can override it with a
+constructor keyword:
+
+```python
+from parrot.clients.openai_base import OpenAIBaseClient
+
+
+class MyGatewayClient(OpenAIBaseClient):
+    max_iterations = 10  # subclass default; None keeps the loop unbounded
+
+
+async def run() -> None:
+    client = MyGatewayClient(max_iterations=5)  # this instance: 5 rounds
+    async with client:
+        await client.ask("Research the topic with tools.", max_iterations=3)  # this call: 3
+```
+
+Resolution per call: the `ask()` argument, else the instance value, else the
+class attribute. A resolved `None` means no limit and the loop behaves exactly as
+before this feature. A resolved value that is neither `None` nor an `int >= 1`
+(a `bool` included) raises `ValueError` before any request is sent. `resume()`
+takes no argument and uses the instance default. Only `OpenAIBaseClient.ask()`
+takes the per-call argument and sets the marker: the `ask()` overrides of
+`OpenAIClient` and `MetaClient` have neither, and stay unbounded unless the client
+is built with `max_iterations=`.
+
+A model that still requests tools on ordinary request N+1 receives a separate
+tools-disabled synthesis request N+2. The request keeps tools and sets tool_choice="none".
+Discarded response content never enters history; its billed usage remains included.
+The tool calls of the discarded response are not executed, and no assistant message
+is appended for it. One user message carries the instruction "Answer from the
+information already available. Do not request tools." When the request has no
+`tools`, only that message is added. The call therefore makes at most N+2 requests.
+
+The synthesis request uses the same dispatch block as every other round, so it
+keeps the original `call_id`, is reserved as round N+2 in phase `work`, and is
+subject to the same budget admission. With usage tracking on, the totals and
+`usage.extra_usage["rounds"]` include the executed rounds, the discarded response
+and the synthesis response, each exactly once.
+
+If admission denies the synthesis request, the existing owner-only budget
+finalization runs instead (once, with its reserved allowance). The answer then has
+`stop_reason="budget_exhausted"` and the iteration marker is omitted. Child scopes,
+an already claimed finalization or a failed final request propagate
+`BudgetExhausted` as before. If the synthesis response still carries tool calls,
+they are not executed, the text returned may be empty, and an active budget report
+has `answer_complete=False`. Calls without a budget scope gain no report.
+`metadata["max_iterations_reached"]` is `True` only for a returned synthesis answer.
+
+`ask_stream()` has no `max_iterations` argument and retains its existing safety cap
+of 25 rounds, with no synthesis request.
+
+`tool_choice="none"` is verified live only on Bedrock Mantle. An endpoint that
+rejects it fails when the limit is reached, where before it kept looping.

@@ -159,6 +159,95 @@ class TestThinkingLevelAndConfig:
         assert cfg.thinking_level == types.ThinkingLevel.HIGH
 
 
+def _wired_client(text: str = "ok", *, with_tool: bool = False, **kwargs):
+    """Return ``(client, sdk, chat)``; the chat answers ``text`` and generate_content answers valid JSON."""
+    client = GoogleGenAIClient(api_key="fake", **kwargs)
+    if with_tool:
+        client.register_tool(_SampleTool())
+
+    async def _stream():
+        yield _make_fake_response(text)
+
+    chat = MagicMock()
+    chat.send_message = AsyncMock(return_value=_make_fake_response(text))
+    chat.send_message_stream = AsyncMock(side_effect=lambda *args, **kw: _stream())
+    sdk = MagicMock()
+    sdk.aio.chats.create = MagicMock(return_value=chat)
+    sdk.aio.models.generate_content = AsyncMock(return_value=_make_fake_response('{"title": "T", "items": []}'))
+    client.get_client = AsyncMock(return_value=sdk)
+    return client, sdk, chat
+
+
+class TestThinkingBudgetForwarding:
+    """A per-call ``thinking_budget`` reaches the SDK config on every text entry point (FEAT-1012)."""
+
+    @pytest.mark.asyncio
+    async def test_ask_forwards_budget(self) -> None:
+        client, _sdk, chat = _wired_client()
+        await client.ask("hi", model="gemini-3.6-flash", use_tools=False, thinking_budget=1024)
+        cfg = chat.send_message.call_args.kwargs["config"].thinking_config
+        assert cfg.thinking_budget == 1024
+        assert cfg.include_thoughts is False
+
+    @pytest.mark.asyncio
+    async def test_ask_stream_forwards_budget(self) -> None:
+        client, sdk, _chat = _wired_client()
+        async for _ in client.ask_stream("hi", model="gemini-3.6-flash", use_tools=False, thinking_budget=1024):
+            pass
+        cfg = sdk.aio.chats.create.call_args.kwargs["config"].thinking_config
+        assert cfg.thinking_budget == 1024
+        assert cfg.include_thoughts is False
+
+    @pytest.mark.asyncio
+    async def test_invoke_forwards_budget_single_call(self) -> None:
+        client, sdk, _chat = _wired_client()
+        await client.invoke("hi", model="gemini-3.6-flash", thinking_budget=512)
+        cfg = sdk.aio.models.generate_content.call_args.kwargs["config"].thinking_config
+        assert cfg.thinking_budget == 512
+
+    @pytest.mark.asyncio
+    async def test_invoke_forwards_budget_two_call(self) -> None:
+        client, _sdk, chat = _wired_client('{"title": "T", "items": []}', with_tool=True)
+        result = await client.invoke(
+            "hi", output_type=_RichOutput, model="gemini-3.8-flash", use_tools=True, thinking_budget=512
+        )
+        assert result.output.title == "T"
+        cfg = chat.send_message.call_args_list[0].kwargs["config"]
+        assert cfg.response_schema is None  # proves the tool phase of the two-call path
+        assert cfg.thinking_config.thinking_budget == 512
+
+
+class TestReformatThinkingOff:
+    """Every reformat site sends MINIMAL to a model that rejects ``thinking_budget=0`` (FEAT-1012)."""
+
+    @staticmethod
+    def _assert_minimal(sdk: MagicMock) -> None:
+        call = sdk.aio.models.generate_content.call_args.kwargs
+        assert call["model"] == "gemini-3.5-flash-lite"
+        assert call["config"].thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+        assert call["config"].thinking_config.thinking_budget is None
+
+    @pytest.mark.asyncio
+    async def test_reformat_helper(self) -> None:
+        client, sdk, _chat = _wired_client(reformat_model="gemini-3.5-flash-lite")
+        await client._reformat_to_structured("a is one", _RichOutput)
+        self._assert_minimal(sdk)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_two_phase_inline_sites(self, stream: bool) -> None:
+        client, sdk, _chat = _wired_client("plain prose", with_tool=True, reformat_model="gemini-3.5-flash-lite")
+        client._reformat_to_structured = AsyncMock(wraps=client._reformat_to_structured)
+        kwargs = {"model": "gemini-3.8-flash", "use_tools": True, "structured_output": _RichOutput}
+        if stream:
+            async for _ in client.ask_stream("hi", **kwargs):
+                pass
+        else:
+            await client.ask("hi", **kwargs)
+        client._reformat_to_structured.assert_not_awaited()
+        self._assert_minimal(sdk)
+
+
 class TestNativeJsonSchemaForGemini4:
     """Gemini 4 uses response_json_schema and parameters_json_schema; 3.x keeps cleaned schema."""
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import time
 import uuid
@@ -53,6 +54,8 @@ from ...conf import (
     BEDROCK_AWS_REGION,
     AWS_NOVA_API_KEY,
 )
+from ...core.events.lifecycle import TraceContext
+from ...core.events.lifecycle.events import PromptCacheAppliedEvent, PromptCacheSkippedEvent
 from ...core.exceptions import BudgetAccountingError, BudgetError, BudgetExhausted
 from ...exceptions import InvokeError
 from ...models.basic import CompletionUsage, ToolCall
@@ -68,6 +71,7 @@ ADAPTIVE_THINKING_MODEL_FAMILIES: tuple[str, ...] = (
     "claude-mythos-5",
     "claude-opus-5",
     "claude-sonnet-5",
+    "claude-haiku-5-5",
     "claude-opus-4-8",
     "claude-opus-4-7",
 )
@@ -83,6 +87,8 @@ NO_SAMPLING_MODEL_FAMILIES: tuple[str, ...] = (
     *ADAPTIVE_THINKING_MODEL_FAMILIES,
     # Ergo Converse rejects temperature, but does not use Claude adaptive thinking.
     "amazon.ergo-1.0",
+    # Kimi K3 rejects temperature and topP on Converse only; bedrock-runtime's OpenAI route accepts temperature.
+    "moonshotai.kimi-k3",
 )
 
 
@@ -122,6 +128,32 @@ def _requires_adaptive_thinking(model_id: str) -> bool:
         instead of ``budget_tokens`` for this model.
     """
     return any(family in (model_id or "") for family in ADAPTIVE_THINKING_MODEL_FAMILIES)
+
+
+# Model families whose Converse requests accept a ``cachePoint`` block. Other
+# families reject the block, so it is only sent for these.
+PROMPT_CACHE_MODEL_FAMILIES: tuple[str, ...] = (
+    "anthropic.claude",
+    "amazon.nova",
+)
+
+# Converse accepts at most this many cache checkpoints per request.
+MAX_CACHE_POINTS = 4
+
+_CACHE_POINT_BLOCK: Dict[str, Any] = {"cachePoint": {"type": "default"}}
+
+
+def supports_prompt_cache(model_id: str) -> bool:
+    """Return True when *model_id* accepts ``cachePoint`` blocks.
+
+    Args:
+        model_id: A Bedrock model ID, already translated (it may carry a
+            region prefix, a version suffix, or be a full ARN).
+
+    Returns:
+        ``True`` when a ``cachePoint`` block may be sent to this model.
+    """
+    return any(family in (model_id or "") for family in PROMPT_CACHE_MODEL_FAMILIES)
 
 
 @dataclass
@@ -181,8 +213,12 @@ class _StaticBedrockTokenProvider:
 
         self._frozen = FrozenAuthToken(token)
 
-    def load_token(self) -> _StaticBedrockTokenProvider:
-        """Return self — this provider is its own (already-loaded) token."""
+    def load_token(self, **kwargs: Any) -> _StaticBedrockTokenProvider:
+        """Return self as the already-loaded token.
+
+        Accept and ignore keywords supplied by botocore >= 1.40.61,
+        including signing_name; older versions call without arguments.
+        """
         return self
 
     async def get_frozen_token(self) -> Any:
@@ -219,6 +255,12 @@ class BedrockConverseBase(AbstractClient):
     # question budgets on all four public text methods (spec §2.1 capability gate).
     budget_supported_methods = frozenset({"ask", "ask_stream", "resume", "invoke"})
 
+    #: This client's default number of tool rounds per ask()/resume() call
+    #: (FEAT-1015 §2). After this many executed tool rounds, a response that
+    #: still requests tools is discarded and one tools-disabled synthesis turn
+    #: is sent instead. ``ask_stream()`` has no limit (Non-Goals).
+    max_iterations: int = 15
+
     def __init__(
         self,
         aws_id: Optional[str] = None,
@@ -233,6 +275,7 @@ class BedrockConverseBase(AbstractClient):
         aws_secret_key: Optional[str] = None,
         aws_session_token: Optional[str] = None,
         aws_bearer_token: Optional[str] = None,
+        max_iterations: Optional[int] = None,
         **kwargs,
     ):
         """Initialise a Bedrock Converse API client.
@@ -282,9 +325,15 @@ class BedrockConverseBase(AbstractClient):
                 resolution step ``None`` to instead rely on
                 ``AWS_BEARER_TOKEN_BEDROCK`` already set in the process
                 environment (the SDK's own default).
+            max_iterations: Per-instance override of the class-level tool-round
+                limit (FEAT-1015 §2). ``None`` keeps the class default (15);
+                any other value must be an ``int >= 1`` — anything else raises
+                ``ValueError`` at construction, before any request.
             **kwargs: Forwarded to
                 :class:`~parrot.clients.base.AbstractClient`.
         """
+        if max_iterations is not None:
+            self.max_iterations = self._resolve_max_iterations(max_iterations)
         self._aws_id = aws_id
         # FEAT-315 (TASK-1806) fix: the previous implementation read
         # ``access_key``/``secret_key``/``session_token``/``region`` from
@@ -530,6 +579,58 @@ class BedrockConverseBase(AbstractClient):
                 if isinstance(block, dict) and "text" in block:
                     parts.append(block["text"])
         return "".join(parts)
+
+    def _resolve_max_iterations(self, max_iterations: Optional[int]) -> int:
+        """Resolve the client default and reject non-positive integers and bool.
+
+        Args:
+            max_iterations: The per-call or constructor value; ``None`` falls
+                back to the instance/class ``max_iterations`` attribute.
+
+        Returns:
+            The resolved tool-round limit (always an ``int >= 1`` on this
+            client — the class default is never ``None``).
+
+        Raises:
+            ValueError: When the resolved value is a ``bool``, not an ``int``,
+                or is less than 1 — before any request or lifecycle event.
+        """
+        resolved = self.max_iterations if max_iterations is None else max_iterations
+        if isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 1:
+            raise ValueError(f"max_iterations must be an int >= 1, got {resolved!r} ({type(resolved).__name__})")
+        return resolved
+
+    def _round_limit_payload(self, payload: Dict[str, Any], *, all_tool_calls: List[ToolCall]) -> Dict[str, Any]:
+        """Build a copied tools-disabled request from executed evidence.
+
+        Converse rejects a request that carries ``toolUse``/``toolResult``
+        blocks without ``toolConfig``, so the synthesis turn reuses the
+        token-budget finalization rewrite (FEAT-1015 §2): the payload as it
+        stands after the last executed round is deep-copied, ``toolConfig``
+        is removed, every tool block becomes text and the finalization
+        instruction is appended. The caller's payload is never mutated.
+
+        Args:
+            payload: The request payload after the last executed round (the
+                discarded over-limit response was never appended to it).
+            all_tool_calls: Tool calls executed so far; successful ones are
+                matched against rewritten ``toolUse`` blocks by id.
+
+        Returns:
+            A new payload dict produced by
+            :meth:`BedrockBudgetAdapter.prepare_finalization`.
+        """
+        frame = {
+            "payload": payload,
+            "completed_tool_calls": [
+                tc.model_dump() if hasattr(tc, "model_dump") else vars(tc)
+                for tc in all_tool_calls
+                if getattr(tc, "error", None) is None
+            ],
+            "pending_tool_calls": [],
+            "answer_text": "",
+        }
+        return self._get_budget_adapter().prepare_finalization(frame)
 
     async def _finalize_budgeted(
         self,
@@ -858,6 +959,149 @@ class BedrockConverseBase(AbstractClient):
                 converted.append({"role": role, "content": blocks})
         return converted
 
+    def _sdk_accepts_cache_point(self) -> bool:
+        """Whether the installed botocore knows the ``cachePoint`` system block.
+
+        An older botocore rejects the block in its local parameter validation,
+        before any request is sent. When the service model cannot be read the
+        block is assumed to be accepted.
+
+        Returns:
+            ``False`` only when the loaded service model has a
+            ``SystemContentBlock`` shape without a ``cachePoint`` member.
+        """
+        try:
+            members = self.client.meta.service_model.shape_for("SystemContentBlock").members
+        except Exception:  # noqa: BLE001 - no client yet, or an unexpected service model
+            return True
+        return "cachePoint" in members if isinstance(members, dict) else True
+
+    @staticmethod
+    def _as_segments(system_prompt: Any, *, cacheable: bool) -> list:
+        """Normalize a system prompt to a list of ``CacheableSegment``.
+
+        Args:
+            system_prompt: A plain string or a list of
+                :class:`~parrot.bots.prompts.segments.CacheableSegment`.
+            cacheable: Cache eligibility given to a plain-string prompt.
+
+        Returns:
+            The segments; blank ones are dropped (Converse rejects an empty
+            text block).
+        """
+        from ...bots.prompts.segments import CacheableSegment
+
+        if isinstance(system_prompt, list):
+            return [seg for seg in system_prompt if seg.text and seg.text.strip()]
+        if not system_prompt:
+            return []
+        return [CacheableSegment(text=system_prompt, cacheable=cacheable)]
+
+    @staticmethod
+    def _append_system_text(system_prompt: Any, extra: str) -> Any:
+        """Append *extra* to a system prompt that is a string or a segment list.
+
+        Args:
+            system_prompt: A plain string, a list of ``CacheableSegment``, or ``None``.
+            extra: Text to add after the existing prompt.
+
+        Returns:
+            A string for a string/empty prompt; for a segment list, a new list
+            ending with *extra* as a non-cacheable segment.
+        """
+        if isinstance(system_prompt, list):
+            from ...bots.prompts.segments import CacheableSegment
+
+            return [*system_prompt, CacheableSegment(text=extra, cacheable=False)]
+        return f"{system_prompt}\n\n{extra}" if system_prompt else extra
+
+    def _apply_cache_hints(
+        self,
+        payload: Dict[str, Any],
+        segments: list,
+        trace_context: Optional[TraceContext] = None,
+    ) -> Dict[str, Any]:
+        """Write the Converse ``system`` blocks, with ``cachePoint`` checkpoints.
+
+        FEAT-181 — overrides the :class:`AbstractClient` no-op. Consecutive
+        cacheable segments merge into one text block and a ``cachePoint`` block
+        follows each cacheable block (the last :data:`MAX_CACHE_POINTS` of them).
+        A checkpoint in ``system`` also covers ``toolConfig``, which precedes
+        the system prompt in the cached prefix.
+
+        No checkpoint is written when no segment is cacheable, when the model
+        does not accept the block (:func:`supports_prompt_cache`) or when the
+        installed botocore does not know it; the text blocks are still written.
+
+        Args:
+            payload: The Converse request payload; ``modelId`` must be set.
+            segments: List of
+                :class:`~parrot.bots.prompts.segments.CacheableSegment` objects.
+            trace_context: Optional trace context for the cache lifecycle event.
+
+        Returns:
+            ``payload``, with ``system`` set when there is any segment text.
+        """
+        segments = self._as_segments(segments, cacheable=False)
+        if not segments:
+            return payload
+        model = str(payload.get("modelId", ""))
+        wanted = any(seg.cacheable for seg in segments)
+        enabled = wanted and supports_prompt_cache(model) and self._sdk_accepts_cache_point()
+
+        # Each group is (cacheable, texts); one group becomes one text block.
+        groups: List[tuple] = []
+        for seg in segments:
+            if seg.cacheable and groups and groups[-1][0]:
+                groups[-1][1].append(seg.text)
+            else:
+                groups.append((seg.cacheable, [seg.text]))
+        cacheable_groups = sum(1 for cacheable, _ in groups if cacheable)
+        unmarked = max(cacheable_groups - MAX_CACHE_POINTS, 0)
+
+        blocks: List[Dict[str, Any]] = []
+        marked = 0
+        seen_cacheable = 0
+        for cacheable, texts in groups:
+            blocks.append({"text": "\n\n".join(texts)})
+            if not (enabled and cacheable):
+                continue
+            seen_cacheable += 1
+            if seen_cacheable > unmarked:
+                blocks.append(copy.deepcopy(_CACHE_POINT_BLOCK))
+                marked += 1
+        payload["system"] = blocks
+
+        if not wanted:
+            return payload
+        tc = trace_context if trace_context is not None else TraceContext.new_root()
+        if not enabled:
+            self.events.emit_nowait(
+                PromptCacheSkippedEvent(
+                    trace_context=tc,
+                    client_name=self.client_name,
+                    model=model,
+                    reason="provider_unsupported",
+                    source_type="client",
+                    source_name="bedrock",
+                )
+            )
+            return payload
+        cacheable_segs = [seg for seg in segments if seg.cacheable]
+        self.events.emit_nowait(
+            PromptCacheAppliedEvent(
+                trace_context=tc,
+                client_name=self.client_name,
+                model=model,
+                blocks_marked=marked,
+                est_tokens=sum(len(seg.text) // 4 for seg in cacheable_segs),
+                segment_hashes=tuple(hashlib.sha256(seg.text.encode()).hexdigest() for seg in cacheable_segs),
+                source_type="client",
+                source_name="bedrock",
+            )
+        )
+        return payload
+
     def _inference_config(
         self,
         model_id: str,
@@ -1094,6 +1338,7 @@ class BedrockConverseBase(AbstractClient):
         prompt_cache: bool = False,
         guardrail_id: Optional[str] = None,
         guardrail_version: Optional[str] = None,
+        max_iterations: Optional[int] = None,
     ) -> AIMessage:
         """Ask Bedrock a question via the Converse API, with tool-use loop.
 
@@ -1125,10 +1370,13 @@ class BedrockConverseBase(AbstractClient):
                 Pydantic/dataclass type via
                 :class:`~parrot.models.outputs.StructuredOutputConfig`) —
                 use this when you only have a raw JSON Schema, not a type.
-            prompt_cache: When ``True``, marks the system prompt as a cache
-                point (Module 5) via ``system=[{"text": ...},
-                {"cachePoint": {"type": "default"}}]`` and
-                ``additionalModelRequestFields.promptCaching``. Cache hit/miss
+            prompt_cache: When ``True``, marks a plain-string system prompt
+                as a cache point (Module 5) via ``system=[{"text": ...},
+                {"cachePoint": {"type": "default"}}]``. A segmented system
+                prompt (``List[CacheableSegment]``, sent by a bot with
+                ``prompt_caching`` on) is cached by its own flags, whatever
+                this argument says — see :meth:`_apply_cache_hints`, which
+                also lists when the checkpoint is left out. Cache hit/miss
                 metrics arrive via ``cacheReadInputTokens`` /
                 ``cacheWriteInputTokens`` in ``CompletionUsage.extra_usage``
                 (already surfaced by ``CompletionUsage.from_bedrock()``,
@@ -1142,7 +1390,15 @@ class BedrockConverseBase(AbstractClient):
                 to the identifier passed to ``__init__``.
             guardrail_version: Per-call guardrail version override. Falls
                 back to the version passed to ``__init__``.
+            max_iterations: Per-call tool-round limit (FEAT-1015 §2). ``None``
+                uses the client default (15). After that many executed tool
+                rounds, a response still requesting tools is discarded and one
+                tools-disabled synthesis turn produces the answer, marked via
+                ``metadata["max_iterations_reached"]``.
         """
+        # FEAT-1015 §7: resolve the round limit before any lifecycle event or
+        # request so an invalid value fails fast.
+        _max_tool_rounds = self._resolve_max_iterations(max_iterations)
         await self._ensure_client()
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
@@ -1177,16 +1433,12 @@ class BedrockConverseBase(AbstractClient):
         output_config = self._get_structured_config(structured_output)
         if output_config:
             schema_instruction = output_config.format_schema_instruction()
-            resolved_system_prompt = (
-                f"{resolved_system_prompt}\n\n{schema_instruction}" if resolved_system_prompt else schema_instruction
-            )
+            resolved_system_prompt = self._append_system_text(resolved_system_prompt, schema_instruction)
         elif output_schema:
             # Module 5: schema-in-system-prompt structured output from a raw
             # JSON Schema dict (no Pydantic/dataclass type available).
             schema_instruction = "Respond with valid JSON matching this schema: " f"{json.dumps(output_schema)}"
-            resolved_system_prompt = (
-                f"{resolved_system_prompt}\n\n{schema_instruction}" if resolved_system_prompt else schema_instruction
-            )
+            resolved_system_prompt = self._append_system_text(resolved_system_prompt, schema_instruction)
 
         payload: Dict[str, Any] = {
             "modelId": resolved_model,
@@ -1194,13 +1446,11 @@ class BedrockConverseBase(AbstractClient):
             "inferenceConfig": self._inference_config(resolved_model, max_tokens, temperature),
         }
         if resolved_system_prompt:
-            if prompt_cache:
-                payload["system"] = [
-                    {"text": resolved_system_prompt},
-                    {"cachePoint": {"type": "default"}},
-                ]
-            else:
-                payload["system"] = [{"text": resolved_system_prompt}]
+            payload = self._apply_cache_hints(
+                payload,
+                self._as_segments(resolved_system_prompt, cacheable=prompt_cache),
+                trace_context=_lc_tc,
+            )
 
         additional_fields: Dict[str, Any] = {}
         if thinking_budget:
@@ -1219,8 +1469,6 @@ class BedrockConverseBase(AbstractClient):
                     "type": "enabled",
                     "budget_tokens": thinking_budget,
                 }
-        if prompt_cache:
-            additional_fields["promptCaching"] = {"cachePoint": {"type": "default"}}
         if additional_fields:
             payload["additionalModelRequestFields"] = additional_fields
 
@@ -1252,6 +1500,10 @@ class BedrockConverseBase(AbstractClient):
         # FEAT-550 §2.3: True once a final tools-disabled attempt forced the
         # answer (owner's ordinary work was denied by the ledger).
         _budget_forced = False
+        # FEAT-1015 §2: executed tool rounds so far, and True once the
+        # tools-disabled round-limit synthesis turn has been dispatched.
+        _executed_tool_rounds = 0
+        _synthesis_dispatched = False
 
         while True:
             # FEAT-404: time this round's SDK call (including a fallback
@@ -1381,7 +1633,33 @@ class BedrockConverseBase(AbstractClient):
             message = result.get("output", {}).get("message", {})
             content_blocks = message.get("content", [])
 
+            if _synthesis_dispatched:
+                # FEAT-1015 §2: the synthesis turn ends the loop whatever the
+                # stop reason; its tool calls are never executed. An active
+                # budget ledger is marked incomplete when tools remain.
+                bedrock_messages.append({"role": "assistant", "content": content_blocks})
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and (
+                    result.get("stopReason") == "tool_use"
+                    or any(isinstance(b, dict) and "toolUse" in b for b in content_blocks)
+                ):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
             if result.get("stopReason") == "tool_use":
+                if _executed_tool_rounds >= _max_tool_rounds:
+                    # FEAT-1015 §2: the limit of tool rounds has been executed
+                    # and the model still asks for tools — discard this
+                    # response (its usage above is already accumulated) and
+                    # continue with one tools-disabled synthesis turn through
+                    # the existing loop dispatch.
+                    self.logger.warning(
+                        "Bedrock ask(): max_iterations=%d reached; sending one tools-disabled synthesis turn.",
+                        _max_tool_rounds,
+                    )
+                    payload = self._round_limit_payload(payload, all_tool_calls=all_tool_calls)
+                    _synthesis_dispatched = True
+                    continue
                 tool_result_blocks = []
                 _lc_round_tool_names: List[str] = []
 
@@ -1450,6 +1728,8 @@ class BedrockConverseBase(AbstractClient):
 
                     all_tool_calls.append(tc)
                     _lc_round_tool_names.append(tool_name)
+
+                _executed_tool_rounds += 1
 
                 # FEAT-404: emit ClientRoundEvent after tool execution for
                 # this round (mirrors AnthropicClient.ask(), claude.py:640-650).
@@ -1522,6 +1802,12 @@ class BedrockConverseBase(AbstractClient):
             ai_message.metadata["original_model"] = resolved_model
             ai_message.metadata["fallback_model"] = self._fallback_model
 
+        # FEAT-1015 §2 (G4): the marker belongs only to an answer produced by
+        # the round-limit synthesis response; budget-forced termination takes
+        # precedence and never carries it.
+        if _synthesis_dispatched and not _budget_forced:
+            ai_message.metadata["max_iterations_reached"] = True
+
         # FEAT-404: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round calls (no tool use), the
         # accumulated total equals the last (only) round's usage, so this
@@ -1574,6 +1860,7 @@ class BedrockConverseBase(AbstractClient):
         thinking_budget: Optional[int] = None,
         guardrail_id: Optional[str] = None,
         guardrail_version: Optional[str] = None,
+        prompt_cache: bool = False,
         **kwargs,
     ) -> AsyncIterator[Union[str, AIMessage]]:
         """Stream a Bedrock Converse response with tool-use support.
@@ -1602,6 +1889,8 @@ class BedrockConverseBase(AbstractClient):
                 to the identifier passed to ``__init__``.
             guardrail_version: Per-call guardrail version override. Falls
                 back to the version passed to ``__init__``.
+            prompt_cache: See :meth:`ask` — caches a plain-string system
+                prompt; a segmented one is cached by its own flags.
         """
         await self._ensure_client()
 
@@ -1627,7 +1916,10 @@ class BedrockConverseBase(AbstractClient):
             "inferenceConfig": self._inference_config(resolved_model, max_tokens, temperature),
         }
         if resolved_system_prompt:
-            payload["system"] = [{"text": resolved_system_prompt}]
+            payload = self._apply_cache_hints(
+                payload,
+                self._as_segments(resolved_system_prompt, cacheable=prompt_cache),
+            )
 
         if thinking_budget:
             if _requires_adaptive_thinking(resolved_model):
@@ -1658,7 +1950,7 @@ class BedrockConverseBase(AbstractClient):
             client_name=self.client_name,
             model=resolved_model,
             temperature=temperature if temperature is not None else self.temperature,
-            system_prompt=system_prompt,
+            system_prompt=self._resolve_system_prompt(system_prompt),
             has_tools=bool(use_tools and self.enable_tools),
             parent_trace=None,
         )
@@ -1943,6 +2235,10 @@ class BedrockConverseBase(AbstractClient):
             is intentional (completeness over parity); do not remove it in
             a future consistency sweep.
         """
+        # FEAT-1015 §2: resume() has no per-call limit argument (Non-Goals) —
+        # resolve the client-level default before any lifecycle event or
+        # request so an invalid value fails fast.
+        _max_tool_rounds = self._resolve_max_iterations(None)
         await self._ensure_client()
 
         # Code-review fix (FEAT-302): copy rather than alias state["messages"]
@@ -2008,6 +2304,10 @@ class BedrockConverseBase(AbstractClient):
         # attempt reserves anew (spec §2.2/§2.4).
         _budget_call_id_r = str(uuid.uuid4())
         _budget_forced = False
+        # FEAT-1015 §2: executed tool rounds so far, and True once the
+        # tools-disabled round-limit synthesis turn has been dispatched.
+        _executed_tool_rounds = 0
+        _synthesis_dispatched = False
 
         while True:
             # FEAT-404: time this round's SDK call for the round event's
@@ -2094,7 +2394,33 @@ class BedrockConverseBase(AbstractClient):
             message = result.get("output", {}).get("message", {})
             content_blocks = message.get("content", [])
 
+            if _synthesis_dispatched:
+                # FEAT-1015 §2: the synthesis turn ends the loop whatever the
+                # stop reason; its tool calls are never executed. An active
+                # budget ledger is marked incomplete when tools remain.
+                bedrock_messages.append({"role": "assistant", "content": content_blocks})
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and (
+                    result.get("stopReason") == "tool_use"
+                    or any(isinstance(b, dict) and "toolUse" in b for b in content_blocks)
+                ):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
             if result.get("stopReason") == "tool_use":
+                if _executed_tool_rounds >= _max_tool_rounds:
+                    # FEAT-1015 §2: the limit of tool rounds has been executed
+                    # and the model still asks for tools — discard this
+                    # response (its usage above is already accumulated) and
+                    # continue with one tools-disabled synthesis turn through
+                    # the existing loop dispatch.
+                    self.logger.warning(
+                        "Bedrock resume(): max_iterations=%d reached; sending one tools-disabled synthesis turn.",
+                        _max_tool_rounds,
+                    )
+                    payload = self._round_limit_payload(payload, all_tool_calls=all_tool_calls)
+                    _synthesis_dispatched = True
+                    continue
                 tool_result_blocks = []
                 _lc_round_tool_names: List[str] = []
 
@@ -2164,6 +2490,8 @@ class BedrockConverseBase(AbstractClient):
                     all_tool_calls.append(tc)
                     _lc_round_tool_names.append(tool_name)
 
+                _executed_tool_rounds += 1
+
                 # FEAT-404: emit ClientRoundEvent after tool execution for
                 # this round (mirrors ask(), TASK-2094).
                 self._emit_round_event(
@@ -2192,6 +2520,12 @@ class BedrockConverseBase(AbstractClient):
             turn_id=turn_id,
             tool_calls=all_tool_calls,
         )
+
+        # FEAT-1015 §2 (G4): the marker belongs only to an answer produced by
+        # the round-limit synthesis response; budget-forced termination takes
+        # precedence and never carries it.
+        if _synthesis_dispatched and not _budget_forced:
+            ai_message.metadata["max_iterations_reached"] = True
 
         # FEAT-404: replace the last-round-only usage with the accumulated
         # multi-round total. For single-round resumes (no further tool
@@ -2267,7 +2601,7 @@ class BedrockConverseBase(AbstractClient):
         try:
             await self._ensure_client()
 
-            resolved_prompt = self._resolve_invoke_system_prompt(system_prompt)
+            resolved_prompt = self._resolve_system_prompt(self._resolve_invoke_system_prompt(system_prompt))
             config = self._build_invoke_structured_config(output_type, structured_output)
             resolved_model = self._translate_model(self._resolve_invoke_model(model))
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)

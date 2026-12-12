@@ -8,9 +8,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from typing import TYPE_CHECKING
+
 from parrot.knowledge.ontology.contracts import GraphDocumentStore
+from parrot.knowledge.ontology.federated_store import PlaneUnavailableError
 from parrot.knowledge.ontology.principal import Principal
 from parrot.knowledge.ontology.schema import AuthorizationSpec, TenantContext
+
+if TYPE_CHECKING:
+    from parrot.knowledge.ontology.pages import PlanePageResolver
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +75,19 @@ class GraphPolicy(BaseModel):
 class PolicyCatalog:
     """Reads policies, knowledge and group titles of one tenant graph."""
 
-    def __init__(self, documents: GraphDocumentStore, tenant_ctx: TenantContext) -> None:
+    def __init__(
+        self,
+        documents: GraphDocumentStore,
+        tenant_ctx: TenantContext,
+        *,
+        pages: PlanePageResolver | None = None,
+    ) -> None:
         """Bind the store and tenant.
+
+        Args:
+            documents: The graph document store.
+            tenant_ctx: The tenant context.
+            pages: Optional resolver for plane_ref knowledge (FEAT-1008); None keeps FEAT-1007 behaviour.
 
         Raises:
             PolicyGraphError: When the merged ontology has no governance section.
@@ -81,6 +98,7 @@ class PolicyCatalog:
         self._documents = documents
         self._tenant_ctx = tenant_ctx
         self._governance = governance
+        self._pages = pages
 
     def _collection(self, entity_name: str) -> str:
         """Collection of a declared entity; PolicyGraphError when undeclared or without one."""
@@ -162,10 +180,21 @@ class PolicyCatalog:
         rows = await self._documents.get_all_nodes(
             self._tenant_ctx, self._collection(self._governance.knowledge_entity)
         )
+        docs: list[dict[str, Any]] = [
+            row for row in rows if row.get(key_field) is not None and str(row.get(key_field)) in wanted
+        ]
+        if self._pages is not None and docs:
+            try:
+                result = await self._pages.hydrate(docs)
+            except PlaneUnavailableError as exc:
+                raise PolicyGraphError("knowledge page unavailable for a governed operation") from exc
+            if result.degraded or any(row.get("page_unavailable") for row in result.rows):
+                raise PolicyGraphError("knowledge page unavailable for a governed operation")
+            docs = result.rows
         documents: dict[str, dict[str, Any]] = {}
-        for row in rows:
+        for row in docs:
             key = row.get(key_field)
-            if key is None or str(key) not in wanted:
+            if key is None:
                 continue
             documents[str(key)] = {
                 "id": row.get("id"),

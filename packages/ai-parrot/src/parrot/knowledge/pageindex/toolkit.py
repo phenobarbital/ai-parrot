@@ -42,6 +42,7 @@ from .generation import StaleGenerationError, WriteTransaction, generation_of
 from .hybrid_search import HybridPageIndexSearch
 from .ingest import IngestedMarkdown, TwoStepIngester
 from .llm_adapter import PageIndexLLMAdapter
+from .llm_walk import LLMWalkSettings
 from .md_builder import md_to_tree
 from .optimizer import (
     OptimizeReport,
@@ -226,7 +227,8 @@ class PageIndexToolkit(AbstractToolkit):
 
     Args:
         adapter: Heavy LLM adapter. Used for Step-2 markdown generation,
-            tree-walk search, and node summarisation via :func:`md_to_tree`.
+            node summarisation via :func:`md_to_tree`, and tree-walk search
+            when no lightweight model is configured.
             Optional: without one (and without ``llm_client``) the toolkit
             runs deterministically (BM25 search, offline markdown ingest).
         storage_dir: Filesystem directory where each tree is persisted as
@@ -234,7 +236,8 @@ class PageIndexToolkit(AbstractToolkit):
         reranker: Optional :class:`AbstractReranker` instance applied to
             the fused candidate set when ``rerank=True`` is requested.
         lightweight_model: Model id used for the cheaper helper calls —
-            Step-1 Chain-of-Thought analysis during text ingest, and during
+            LLM-guided tree walks, Step-1 Chain-of-Thought analysis during
+            text ingest, and during
             ``import_pdf``: TOC-page detection, per-node summaries, doc
             description, title verification, and TOC accuracy checks. A
             second :class:`PageIndexLLMAdapter` is built with this model,
@@ -263,6 +266,11 @@ class PageIndexToolkit(AbstractToolkit):
             ``None`` = unbounded.
         read_only: Hide every tool in :attr:`write_tools` from :meth:`get_tools`
             and refuse direct write calls with :class:`PageIndexWriteDenied`.
+        use_llm_walk: Whether toolkit search, retrieve, and agentic stage-1
+            search use the LLM-guided walk by default. Per-call search options
+            can override this default.
+        llm_walk_settings: Validated walk budgets, or a dictionary used to
+            construct :class:`LLMWalkSettings`.
     """
 
     name = "pageindex"
@@ -331,6 +339,8 @@ class PageIndexToolkit(AbstractToolkit):
         llm_client: Optional[AbstractClient] = None,
         max_result_chars: Optional[int] = None,
         read_only: bool = False,
+        use_llm_walk: bool = False,
+        llm_walk_settings: Optional["LLMWalkSettings | dict"] = None,
         **kwargs: Any,
     ):
         super().__init__(**kwargs)
@@ -363,6 +373,12 @@ class PageIndexToolkit(AbstractToolkit):
         self._folder_concurrency = max(1, folder_concurrency)
         self._use_vec_rank = use_vec_rank
         self._use_embedding_walk = use_embedding_walk
+        self._use_llm_walk = use_llm_walk
+        self._llm_walk_settings = (
+            LLMWalkSettings.model_validate(llm_walk_settings or {})
+            if isinstance(llm_walk_settings, dict) or llm_walk_settings is None
+            else llm_walk_settings
+        )
         self._max_result_chars = max_result_chars
         self._agentic_client_override = agentic_client
         self._agentic_budget_chars = agentic_budget_chars
@@ -641,6 +657,8 @@ class PageIndexToolkit(AbstractToolkit):
                 embed_fn=self._embed_fn,
                 use_vec_rank=self._use_vec_rank,
                 use_embedding_walk=self._use_embedding_walk,
+                walk_adapter=self._light_adapter,
+                walk_settings=self._llm_walk_settings,
                 tree_name=tree_name,
                 generation_id=generation_id,
             )
@@ -1264,6 +1282,8 @@ class PageIndexToolkit(AbstractToolkit):
             embed_fn=self._embed_fn,
             use_vec_rank=self._use_vec_rank,
             use_embedding_walk=self._use_embedding_walk,
+            walk_adapter=self._light_adapter,
+            walk_settings=self._llm_walk_settings,
             tree_name=tree_name,
             generation_id=generation_id,
         )
@@ -1456,7 +1476,7 @@ class PageIndexToolkit(AbstractToolkit):
                         query=query,
                         top_k=top_k,
                         use_bm25=True,
-                        use_llm_walk=self._adapter is not None,
+                        use_llm_walk=self._use_llm_walk and self._adapter is not None,
                         use_vec=self._use_vec_rank,
                     ),
                     timeout=remaining,
@@ -1801,7 +1821,7 @@ class PageIndexToolkit(AbstractToolkit):
         query: str,
         top_k: int = 10,
         use_bm25: bool = True,
-        use_llm_walk: bool = True,
+        use_llm_walk: Optional[bool] = None,
         rerank: bool = False,
         categories: Optional[list[str]] = None,
         metadata_filter: Optional[dict[str, Any]] = None,
@@ -1812,6 +1832,8 @@ class PageIndexToolkit(AbstractToolkit):
         ``source`` is one of ``"bm25"``, ``"llm"``, ``"fused"``, ``"reranked"``.
 
         Args:
+            use_llm_walk: Per-call walk override. ``None`` inherits the
+                toolkit constructor setting; explicit booleans take precedence.
             categories: When set, candidates whose node does NOT carry
                 **all** of the listed categories are filtered out
                 (AND-semantics).
@@ -1820,6 +1842,7 @@ class PageIndexToolkit(AbstractToolkit):
                 in the dict are filtered out (equality-only).
         """
         engine = self._search_for(tree_name)
+        use_llm_walk = self._use_llm_walk if use_llm_walk is None else use_llm_walk
         llm_walk = use_llm_walk and self._adapter is not None
         if use_llm_walk and not llm_walk and not (use_bm25 or self._use_vec_rank or self._use_embedding_walk):
             raise ValueError("LLM walk requested but no LLM is configured for this toolkit")
@@ -1883,7 +1906,7 @@ class PageIndexToolkit(AbstractToolkit):
             query=query,
             top_k=top_k,
             use_bm25=True,
-            use_llm_walk=self._adapter is not None,
+            use_llm_walk=self._use_llm_walk and self._adapter is not None,
             use_vec=self._use_vec_rank,
             rerank=False,
         )
@@ -1975,8 +1998,9 @@ class PageIndexToolkit(AbstractToolkit):
             tree = self._load_tree(tree_name)
             retriever = PageIndexRetriever(
                 tree=tree,
-                adapter=self._adapter,
-                model=self._model,
+                adapter=self._light_adapter if self._light_adapter is not None else self._adapter,
+                model=None if self._light_adapter is not None else self._model,
+                walk_settings=self._llm_walk_settings,
             )
             search_result = await retriever.search(query)
 

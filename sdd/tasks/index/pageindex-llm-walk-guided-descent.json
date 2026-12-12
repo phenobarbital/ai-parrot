@@ -1,0 +1,172 @@
+{
+  "feature": "pageindex-llm-walk-guided-descent",
+  "feature_id": "FEAT-1010",
+  "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-11T17:39:27.656578+00:00",
+  "completed_at": "2026-12-11T19:38:13+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/pageindex/test_llm_walk.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_retriever.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_hybrid_search.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_toolkit.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_toolkit_no_llm.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_agentic_retrieval.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_generation_integration.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_segment_integration.py",
+          "packages/ai-parrot/tests/knowledge/bookstore/test_library.py",
+          "packages/ai-parrot/tests/knowledge/bookstore/test_pageindex_facade.py",
+          "packages/ai-parrot/tests/knowledge/bookstore/test_agentic_retrieval.py",
+          "packages/ai-parrot-tools/tests/procedures/test_retrieval.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c45d6e27d9b3816359e6bb4f3630f65a394e217e9656ac1961c61549b1aa7f28"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6354",
+      "slug": "pageindex-bounded-llm-walk",
+      "title": "Implement the bounded LLM tree walk",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: uses existing adapter/framing/utilities; owns llm_walk.py, schemas.py, package exports and its new test file.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T18:31:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6354-pageindex-bounded-llm-walk.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6355",
+      "slug": "pageindex-retriever-walk-delegation",
+      "title": "Delegate retriever search to the bounded walk",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6354"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs llm_tree_walk, LLMWalkSettings and WalkStep from TASK-6354 (pageindex/llm_walk.py and schemas.py); modifies only retriever.py and its tests.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T18:36:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6355-pageindex-retriever-walk-delegation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6356",
+      "slug": "pageindex-hybrid-walk-wiring",
+      "title": "Seed and configure the opt-in hybrid walk",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6355"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs PageIndexRetriever.__init__(walk_settings=...) and search(query, seeds=...) from TASK-6355 (pageindex/retriever.py); settings arrive transitively from TASK-6354.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T18:41:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6356-pageindex-hybrid-walk-wiring.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6357",
+      "slug": "pageindex-toolkit-walk-defaults",
+      "title": "Make toolkit walks opt-in and route the light adapter",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6356"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs HybridPageIndexSearch(walk_adapter=..., walk_settings=...) from TASK-6356 (pageindex/hybrid_search.py); retriever seeded/settings API and LLMWalkSettings are available transitively.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T19:00:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6357-pageindex-toolkit-walk-defaults.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6358",
+      "slug": "bookstore-opt-in-llm-walk",
+      "title": "Make bookstore walks opt-in",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6357"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs PageIndexToolkit(use_llm_walk=...) and search(use_llm_walk=None) inheritance from TASK-6357 (pageindex/toolkit.py); owns both bookstore files and their two tests.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T19:30:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6358-bookstore-opt-in-llm-walk.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6359",
+      "slug": "pageindex-guided-walk-documentation",
+      "title": "Documentation — wiki/knowledge/pageindex.md, wiki/knowledge/pageindex-local-mcp.md",
+      "feature_id": "FEAT-1010",
+      "feature": "pageindex-llm-walk-guided-descent",
+      "spec": "sdd/specs/pageindex-llm-walk-guided-descent.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6354",
+        "TASK-6355",
+        "TASK-6356",
+        "TASK-6357",
+        "TASK-6358"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents llm_tree_walk/LLMWalkSettings/WalkStep from TASK-6354, retriever seeds/settings from TASK-6355, hybrid walk options from TASK-6356, toolkit opt-in/settings from TASK-6357, and bookstore/facade opt-in from TASK-6358; these final APIs determine both wiki pages.",
+      "assigned_to": null,
+      "started_at": "2026-12-11T17:52:06+00:00",
+      "completed_at": "2026-12-11T19:38:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6359-pageindex-guided-walk-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

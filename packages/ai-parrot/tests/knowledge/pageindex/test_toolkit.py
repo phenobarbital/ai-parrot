@@ -12,8 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from parrot.knowledge.pageindex.ingest import IngestedMarkdown
+from parrot.knowledge.pageindex.llm_walk import LLMWalkSettings
 from parrot.knowledge.pageindex.locks import lock_path
-from parrot.knowledge.pageindex.schemas import TreeSearchResult
+from parrot.knowledge.pageindex.schemas import TreeSearchResult, WalkStep
 from parrot.knowledge.pageindex.toolkit import PageIndexToolkit, _REPLACED_MARKER
 from parrot.knowledge.pageindex.utils import structure_to_list
 from parrot.knowledge.okf.utils import flatten_concept_id_for_filename
@@ -30,6 +31,7 @@ def _adapter() -> MagicMock:
     client_response.structured_output = None
     a.client = MagicMock()
     a.client.ask = AsyncMock(return_value=client_response)
+    a.client.invoke = AsyncMock()
     a.client.default_model = "test-model"
     a.ask = AsyncMock(return_value="cot analysis")
     a.ask_structured = AsyncMock(
@@ -244,7 +246,8 @@ async def test_create_tree_rejects_duplicate(toolkit: PageIndexToolkit):
 
 @pytest.mark.asyncio
 async def test_insert_markdown_then_search(monkeypatch, toolkit: PageIndexToolkit):
-    async def fake_search(self, query):
+
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=[])
 
     monkeypatch.setattr(
@@ -424,7 +427,7 @@ async def test_toolkit_retrieve_returns_markdown_not_summary(
     pdf.write_bytes(b"%PDF-1.4 stub")
     _fake_build_pdf(monkeypatch)
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -449,7 +452,7 @@ async def test_toolkit_retrieve_falls_back_to_summary_when_no_content(
     pdf.write_bytes(b"%PDF-1.4 stub")
     _fake_build_pdf(monkeypatch)
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -542,7 +545,7 @@ async def test_toolkit_search_filters_by_categories(
     pdf.write_bytes(b"%PDF-1.4 stub")
     _fake_build_pdf(monkeypatch)
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=[])
 
     monkeypatch.setattr(
@@ -582,7 +585,7 @@ async def test_toolkit_search_filters_by_metadata(
     pdf.write_bytes(b"%PDF-1.4 stub")
     _fake_build_pdf(monkeypatch)
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=[])
 
     monkeypatch.setattr(
@@ -1097,7 +1100,7 @@ async def test_search_documents_scoped_single_tree(
 ):
     await _seed_scoped_tree(monkeypatch, toolkit, tmp_path, "kb1", "policy.md", "TOKEN1")
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="found it", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -1129,7 +1132,7 @@ async def test_search_documents_scoped_multiple_trees_fan_out(
     await _seed_scoped_tree(monkeypatch, toolkit, tmp_path, "kb2", "b.md", "BETA")
     await _seed_scoped_tree(monkeypatch, toolkit, tmp_path, "kb3", "c.md", "GAMMA")
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="t", node_list=["0001"])
 
     monkeypatch.setattr(
@@ -1154,7 +1157,7 @@ async def test_search_documents_scoped_missing_tree_skipped(
 ):
     await _seed_scoped_tree(monkeypatch, toolkit, tmp_path, "real", "real.md", "X")
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="t", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -1193,7 +1196,7 @@ async def test_search_documents_scoped_include_tree_context(
 ):
     await _seed_scoped_tree(monkeypatch, toolkit, tmp_path, "kb", "doc.md", "X")
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -1226,7 +1229,7 @@ async def test_search_documents_scoped_respects_max_trees(
             f"T{i}",
         )
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=[])
 
     monkeypatch.setattr(
@@ -1253,7 +1256,7 @@ async def test_search_documents_scoped_falls_back_to_summary_when_no_sidecar(
     toolkit._content_store.body_path("kb", node["body_ref"]).unlink()
     toolkit._content_store._cache.clear()
 
-    async def fake_search(self, query):
+    async def fake_search(self, query, seeds=None):
         return TreeSearchResult(thinking="", node_list=["0000"])
 
     monkeypatch.setattr(
@@ -1652,3 +1655,217 @@ def test_doc_ids_in_is_awaited_everywhere() -> None:
     source = inspect.getsource(PageIndexToolkit)
     calls = re.findall(r"(await )?self\._doc_ids_in\(", source)
     assert calls and all(prefix == "await " for prefix in calls), calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("constructor_default", "call_override", "expected"),
+    [
+        (False, None, False),
+        (False, False, False),
+        (False, True, True),
+        (True, None, True),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+async def test_toolkit_search_tristate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    constructor_default: bool,
+    call_override: bool | None,
+    expected: bool,
+) -> None:
+    """None inherits constructor configuration while explicit booleans win."""
+    tk = PageIndexToolkit(
+        adapter=_adapter(),
+        storage_dir=tmp_path,
+        use_llm_walk=constructor_default,
+        optimize_on_import=False,
+    )
+    await tk.create_tree("docs")
+    engine = tk._search_for("docs")
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(engine, "search", search)
+
+    await tk.search("docs", "question", use_llm_walk=call_override)
+
+    assert search.await_args.kwargs["use_llm_walk"] is expected
+
+
+@pytest.mark.asyncio
+async def test_toolkit_retrieve_walk_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default retrieval avoids the walk despite a configured adapter."""
+    adapter = _adapter()
+    tk = PageIndexToolkit(adapter=adapter, storage_dir=tmp_path, optimize_on_import=False)
+    await tk.create_tree("docs")
+    engine = tk._search_for("docs")
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(engine, "search", search)
+
+    assert await tk.retrieve("docs", "question") == ""
+
+    assert search.await_args.kwargs["use_llm_walk"] is False
+    adapter.client.invoke.assert_not_awaited()
+
+
+def test_toolkit_walk_settings_from_dict(tmp_path: Path) -> None:
+    """A settings dictionary validates once and reaches both engine constructors."""
+    tk = PageIndexToolkit(
+        adapter=_adapter(),
+        storage_dir=tmp_path / "dict",
+        llm_walk_settings={"max_steps": 2, "max_frontier_nodes": 7},
+    )
+    tree = {"doc_name": "Docs", "structure": []}
+    tk._store.save("docs", tree)
+
+    cached = tk._search_for("docs")
+    request_local = tk._agentic_search("docs", tree)
+
+    assert isinstance(tk._llm_walk_settings, LLMWalkSettings)
+    assert tk._llm_walk_settings.max_steps == 2
+    assert cached._walk_settings is tk._llm_walk_settings
+    assert request_local._walk_settings is tk._llm_walk_settings
+
+    settings = LLMWalkSettings(max_selected=3)
+    model_tk = PageIndexToolkit(
+        adapter=_adapter(),
+        storage_dir=tmp_path / "model",
+        llm_walk_settings=settings,
+    )
+    assert model_tk._llm_walk_settings is settings
+
+    with pytest.raises(ValueError):
+        PageIndexToolkit(
+            adapter=_adapter(),
+            storage_dir=tmp_path / "invalid",
+            llm_walk_settings={"max_steps": 0},
+        )
+
+
+@pytest.mark.asyncio
+async def test_toolkit_search_walk_enabled_end_to_end(tmp_path: Path) -> None:
+    """A real walk plus BM25 returns fused results over a multilevel tree."""
+    pytest.importorskip("bm25s")
+    adapter = _adapter()
+    response = MagicMock()
+    response.output = WalkStep(thinking="quartz is in the child", select=["child"], expand=[])
+    adapter.client.invoke.return_value = response
+    tk = PageIndexToolkit(
+        adapter=adapter,
+        storage_dir=tmp_path,
+        model="heavy",
+        lightweight_model="light",
+        use_llm_walk=True,
+        optimize_on_import=False,
+    )
+    tk._store.save(
+        "docs",
+        {
+            "doc_name": "Docs",
+            "structure": [
+                {
+                    "node_id": "root",
+                    "title": "Reference",
+                    "summary": "General reference material.",
+                    "nodes": [
+                        {
+                            "node_id": "child",
+                            "title": "Quartz procedure",
+                            "summary": "The quartz calibration procedure and tolerances.",
+                            "nodes": [],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    results = await tk.search("docs", "quartz calibration")
+
+    assert results[0]["node_id"] == "child"
+    assert results[0]["source"] == "fused"
+    adapter.ask_structured.assert_not_awaited()
+    adapter.client.invoke.assert_awaited_once()
+    assert adapter.client.invoke.await_args.kwargs["model"] == "light"
+    assert adapter.model == "heavy"
+    assert tk._light_adapter is not None and tk._light_adapter.model == "light"
+
+
+@pytest.mark.asyncio
+async def test_search_documents_scoped_bounded(tmp_path: Path) -> None:
+    """Scoped search obeys configured walk budgets on a large tree."""
+    adapter = _adapter()
+    response = MagicMock()
+    response.output = WalkStep(thinking="first bounded node", select=["n0"], expand=[])
+    adapter.client.invoke.return_value = response
+    tk = PageIndexToolkit(
+        adapter=adapter,
+        storage_dir=tmp_path,
+        model="heavy",
+        lightweight_model="light",
+        llm_walk_settings={
+            "max_steps": 1,
+            "max_frontier_nodes": 5,
+            "max_expand_per_step": 1,
+            "max_selected": 1,
+            "max_seed_nodes": 0,
+            "full_outline_max_chars": 0,
+        },
+    )
+    tk._store.save(
+        "large",
+        {
+            "doc_name": "Large",
+            "structure": [
+                {
+                    "node_id": f"n{index}",
+                    "title": f"Node {index}",
+                    "summary": f"Summary {index}",
+                    "nodes": [],
+                }
+                for index in range(1106)
+            ],
+        },
+    )
+
+    result = await tk.search_documents_scoped(["large"], "bounded question")
+
+    assert result["scoped_results"][0]["node_list"] == ["n0"]
+    prompt = adapter.client.invoke.await_args.kwargs["prompt"]
+    assert "[n4]" in prompt
+    assert "[n5]" not in prompt
+    assert adapter.client.invoke.await_args.kwargs["model"] == "light"
+    assert adapter.model == "heavy"
+    assert tk._light_adapter is not None and tk._light_adapter.model == "light"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("constructor_default", [False, True])
+async def test_toolkit_agentic_stage1_walk_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    constructor_default: bool,
+) -> None:
+    """Agentic stage-1 inherits the walk default without suppressing reasoning."""
+    runner = MagicMock()
+    bundle = MagicMock()
+    bundle.model_dump.return_value = {"status": "complete"}
+    runner.run = AsyncMock(return_value=bundle)
+    monkeypatch.setattr("parrot.knowledge.pageindex.toolkit.AgenticRetriever", MagicMock(return_value=runner))
+
+    tk = PageIndexToolkit(
+        adapter=_adapter(),
+        storage_dir=tmp_path / str(constructor_default),
+        agentic_client=MagicMock(),
+        use_llm_walk=constructor_default,
+    )
+    tk._store.save("docs", {"doc_name": "Docs", "structure": []})
+    engine = MagicMock()
+    engine.search = AsyncMock(return_value=[])
+    monkeypatch.setattr(tk, "_agentic_search", MagicMock(return_value=engine))
+
+    assert await tk.agentic_retrieve("docs", "question") == {"status": "complete"}
+
+    assert engine.search.await_args.kwargs["use_llm_walk"] is constructor_default
+    runner.run.assert_awaited_once()
