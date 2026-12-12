@@ -67,6 +67,9 @@ quiet_http_loggers()
 # FEAT-550: per-call attempt context set by the public loops (TASK-3143) and read by _chat_completion.
 _BUDGET_CALL_CTX: ContextVar[dict[str, Any] | None] = ContextVar("parrot_openai_budget_call", default=None)
 
+#: Instruction appended for the tools-disabled round-limit synthesis turn.
+ROUND_LIMIT_INSTRUCTION: str = "Answer from the information already available. Do not request tools."
+
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -84,6 +87,10 @@ class OpenAIBaseClient(AbstractClient):
 
     # Per-call ``tools=`` are bound by @request_scoped_tools, never registered.
     supports_enforced_request_tools: bool = True
+
+    #: Per-client default number of tool rounds. ``None`` preserves the
+    #: unbounded behavior of OpenAI-compatible clients that do not opt in.
+    max_iterations: int | None = None
 
     tool_format: ToolFormat = ToolFormat.OPENAI
     # Intentionally NO _default_model / _fallback_model / _lightweight_model
@@ -130,7 +137,8 @@ class OpenAIBaseClient(AbstractClient):
                 May include ``model`` (normalized via :meth:`_normalize_model`
                 before being forwarded) and ``timeout`` (SDK request timeout,
                 defaulting to this class's :attr:`_default_timeout`, which
-                subclasses raise for slower endpoints).
+                subclasses raise for slower endpoints). ``max_iterations``
+                overrides the subclass default when it is not ``None``.
         """
         self.api_key = api_key
         self.base_url = base_url
@@ -139,9 +147,49 @@ class OpenAIBaseClient(AbstractClient):
             "Authorization": f"Bearer {self.api_key}",
         }
         self._timeout = kwargs.pop("timeout", self._default_timeout)
+        max_iterations = kwargs.pop("max_iterations", None)
+        if max_iterations is not None:
+            self.max_iterations = self._resolve_max_iterations(max_iterations)
         if "model" in kwargs:
             kwargs["model"] = self._normalize_model(kwargs["model"])
         super().__init__(**kwargs)
+
+    def _resolve_max_iterations(self, max_iterations: int | None) -> int | None:
+        """Resolve and validate the tool-round limit for one call.
+
+        Args:
+            max_iterations: Per-call override, or ``None`` to use the client
+                instance/class default.
+
+        Returns:
+            A positive tool-round limit, or ``None`` for an unbounded loop.
+
+        Raises:
+            ValueError: If the resolved value is not ``None`` or a positive,
+                non-boolean integer.
+        """
+        resolved = self.max_iterations if max_iterations is None else max_iterations
+        if resolved is not None and (isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 1):
+            raise ValueError("max_iterations must be None or a positive integer")
+        return resolved
+
+    @staticmethod
+    def _round_limit_request(messages: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
+        """Append the final-answer instruction and disable configured tools.
+
+        Args:
+            messages: Mutable, protocol-valid OpenAI conversation history.
+            args: Completion arguments to copy.
+
+        Returns:
+            A shallow copy of ``args`` with ``tool_choice='none'`` when tools
+            are configured. The input mapping is never mutated.
+        """
+        messages.append({"role": "user", "content": ROUND_LIMIT_INSTRUCTION})
+        selected_args = args.copy()
+        if "tools" in selected_args:
+            selected_args["tool_choice"] = "none"
+        return selected_args
 
     async def get_client(self) -> Any:
         """Build the default OpenAI-SDK-shaped async client.
@@ -551,8 +599,9 @@ class OpenAIBaseClient(AbstractClient):
         on_round: Callable | None = None,
         record_malformed_tool_calls: bool = True,
         default_tool_name: str | None = None,
+        max_iterations: int | None = None,
     ) -> tuple:
-        """Shared tool-calling loop for ``ask()``/``resume()`` (FEAT-438 Module 2).
+        """Run the shared, optionally bounded tool loop for ``ask()``/``resume()``.
 
         Replaces the two inline, duplicated while-loops that previously
         lived in :class:`~parrot.clients.openai.OpenAIClient`'s ``ask()``
@@ -610,16 +659,19 @@ class OpenAIBaseClient(AbstractClient):
                 ``getattr(tool_call.function, "name", default_tool_name)``
                 (``resume()`` semantics: ``"unknown"``); if ``None``, use
                 ``tool_call.function.name`` directly (``ask()`` semantics).
+            max_iterations: Per-call tool-round limit, or ``None`` to use the
+                client default. A resolved ``None`` leaves the loop unbounded.
 
         Returns:
             A 5-tuple ``(result, response, all_tool_calls, accumulated_usage,
-            round_number)``: the final assistant message (with no further
-            ``tool_calls``), the final full SDK response, the list of
+            round_number)``: the terminal assistant message, the final full
+            SDK response, the list of
             executed :class:`ToolCall` objects across all rounds, the
             accumulated :class:`CompletionUsage` (``None`` when
             ``track_usage`` is ``False`` or no usage was ever reported), and
             the 1-indexed number of completion rounds observed.
         """
+        resolved_max_iterations = self._resolve_max_iterations(max_iterations)
         if call_completion is None:
             call_completion = self._chat_completion
         if active_tool_names is None:
@@ -631,6 +683,7 @@ class OpenAIBaseClient(AbstractClient):
         accumulated_usage: CompletionUsage | None = None
         round_usage: CompletionUsage | None = None
         round_raw_usage: dict | None = None
+        executed_tool_rounds = 0
 
         if track_usage:
             round_usage, round_raw_usage = self._extract_completion_usage(response)
@@ -638,31 +691,43 @@ class OpenAIBaseClient(AbstractClient):
                 accumulated_usage = round_usage
 
         while getattr(result, "tool_calls", None):
-            round_tool_names: list[str] = []
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": result.content,
-                    "tool_calls": [
-                        (
-                            tc.model_dump()
-                            if hasattr(tc, "model_dump")
-                            else {
-                                "id": tc.id,
-                                "function": {
-                                    "name": getattr(tc.function, "name", None),
-                                    "arguments": getattr(tc.function, "arguments", "{}"),
-                                },
-                            }
-                        )
-                        for tc in result.tool_calls
-                    ],
-                }
+            terminal_request = (
+                resolved_max_iterations is not None and executed_tool_rounds == resolved_max_iterations
             )
+            selected_args = args
+            if terminal_request:
+                self.logger.warning(
+                    "Tool round limit %s reached; requesting a final answer without tools",
+                    resolved_max_iterations,
+                )
+                selected_args = self._round_limit_request(messages, args)
+
+            round_tool_names: list[str] = []
+            if not terminal_request:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": result.content,
+                        "tool_calls": [
+                            (
+                                tc.model_dump()
+                                if hasattr(tc, "model_dump")
+                                else {
+                                    "id": tc.id,
+                                    "function": {
+                                        "name": getattr(tc.function, "name", None),
+                                        "arguments": getattr(tc.function, "arguments", "{}"),
+                                    },
+                                }
+                            )
+                            for tc in result.tool_calls
+                        ],
+                    }
+                )
 
             found_new_tools = False
 
-            for tool_call in result.tool_calls:
+            for tool_call in () if terminal_request else result.tool_calls:
                 if default_tool_name is not None:
                     tool_name = getattr(tool_call.function, "name", default_tool_name)
                 else:
@@ -760,13 +825,21 @@ class OpenAIBaseClient(AbstractClient):
             if lazy_loading and found_new_tools:
                 args["tools"] = self._prepare_tools(filter_names=list(active_tool_names))
 
-            if on_round is not None:
+            if on_round is not None and not terminal_request:
                 on_round(round_number, round_usage, round_raw_usage, round_tool_names, round_duration_ms)
+
+            if not terminal_request:
+                executed_tool_rounds += 1
 
             round_t0 = time.perf_counter()
             _BUDGET_CALL_CTX.set({**(_BUDGET_CALL_CTX.get() or {}), "round_number": round_number + 1, "phase": "work"})
             try:
-                response = await call_completion(model=model_str, messages=messages, use_tools=use_tools, **args)
+                response = await call_completion(
+                    model=model_str,
+                    messages=messages,
+                    use_tools=use_tools,
+                    **selected_args,
+                )
             except BudgetExhausted:
                 # Collect partial text from messages
                 partial_text = ""
@@ -776,7 +849,7 @@ class OpenAIBaseClient(AbstractClient):
                 response = await self._finalize_budgeted_chat(
                     messages,
                     model_str=model_str,
-                    args=args,
+                    args=selected_args,
                     all_tool_calls=all_tool_calls,
                     pending_tool_calls=[],
                     partial_text=partial_text,
@@ -803,6 +876,12 @@ class OpenAIBaseClient(AbstractClient):
 
             result = response.choices[0].message
 
+            if terminal_request:
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and getattr(result, "tool_calls", None):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
         return result, response, all_tool_calls, accumulated_usage, round_number
 
     @request_scoped_tools
@@ -819,6 +898,7 @@ class OpenAIBaseClient(AbstractClient):
         tools: list[dict[str, Any]] | None = None,
         use_tools: bool | None = None,
         lazy_loading: bool = False,
+        max_iterations: int | None = None,
     ) -> AIMessage:
         """Ask the OpenAI-compatible endpoint a question with optional conversation memory.
 
@@ -844,15 +924,19 @@ class OpenAIBaseClient(AbstractClient):
             tools: Tools to register for this call.
             use_tools: Whether to use tools; defaults to ``self.enable_tools``.
             lazy_loading: If ``True``, enable dynamic tool searching.
+            max_iterations: Per-call tool-round limit, or ``None`` to use the
+                client default.
 
         Returns:
             The response from the model.
 
         Raises:
+            ValueError: If the resolved tool-round limit is invalid.
             NotImplementedError: If the resolved model requires Responses-API
                 routing (:meth:`_is_responses_model`) and this class does not
                 override ``ask()`` to handle it.
         """
+        _resolved_max_iterations = self._resolve_max_iterations(max_iterations)
         turn_id = str(uuid.uuid4())
         original_prompt = prompt
         _use_tools = use_tools if use_tools is not None else self.enable_tools
@@ -1030,6 +1114,7 @@ class OpenAIBaseClient(AbstractClient):
                 track_usage=True,
                 initial_duration_ms=_round_duration_ms,
                 on_round=_on_round,
+                max_iterations=_resolved_max_iterations,
             )
         # Either the pre-loop call or a round inside the loop may have forced
         # finalization (spec §2.3) — the loop signals it via _BUDGET_CALL_CTX
@@ -1087,6 +1172,12 @@ class OpenAIBaseClient(AbstractClient):
             ai_message.usage = accumulated_usage
 
         ai_message.tool_calls = all_tool_calls
+        if (
+            _resolved_max_iterations is not None
+            and round_number == _resolved_max_iterations + 2
+            and not _budget_forced
+        ):
+            ai_message.metadata["max_iterations_reached"] = True
         if _used_fallback:
             ai_message.metadata["used_fallback_model"] = True
             ai_message.metadata["original_model"] = _original_model
@@ -1118,7 +1209,7 @@ class OpenAIBaseClient(AbstractClient):
 
     @request_scoped_tools
     async def resume(self, session_id: str, user_input: str, state: dict[str, Any], tools: list | None = None) -> AIMessage:
-        """Resume a suspended model execution.
+        """Resume a suspended model execution using the client tool-round limit.
 
         ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
 
@@ -1130,7 +1221,11 @@ class OpenAIBaseClient(AbstractClient):
 
         Returns:
             The response from the model.
+
+        Raises:
+            ValueError: If the client tool-round limit is invalid.
         """
+        _resolved_max_iterations = self._resolve_max_iterations(None)
         await self._ensure_client()
 
         # FEAT-550 §2.6: deep-copy (never mutate the caller's stored suspended
@@ -1149,6 +1244,8 @@ class OpenAIBaseClient(AbstractClient):
 
         turn_id = str(uuid.uuid4())
 
+        _BUDGET_CALL_CTX.set({"call_id": str(uuid.uuid4()), "round_number": 1, "phase": "work"})
+
         response = await self._chat_completion(model=model_str, messages=messages, use_tools=True)
         result = response.choices[0].message
 
@@ -1164,7 +1261,9 @@ class OpenAIBaseClient(AbstractClient):
             record_malformed_tool_calls=False,
             default_tool_name="unknown",
             track_usage=_track_usage,
+            max_iterations=_resolved_max_iterations,
         )
+        _budget_forced = bool((_BUDGET_CALL_CTX.get() or {}).get("forced"))
 
         ai_message = AIMessageFactory.from_openai(
             response=response,
@@ -1175,10 +1274,19 @@ class OpenAIBaseClient(AbstractClient):
             turn_id=turn_id,
         )
         ai_message.tool_calls = all_tool_calls
+        if (
+            _resolved_max_iterations is not None
+            and _round_number == _resolved_max_iterations + 2
+            and not _budget_forced
+        ):
+            ai_message.metadata["max_iterations_reached"] = True
 
         # FEAT-550: Attach accumulated usage and budget report
         if accumulated_usage is not None and _scope is not None:
             ai_message.usage = accumulated_usage
+        if _scope is not None:
+            if _budget_forced:
+                ai_message.stop_reason = "budget_exhausted"
             ai_message.metadata["token_budget"] = (await _scope.ledger.report()).model_dump()
 
         return ai_message
