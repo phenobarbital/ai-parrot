@@ -691,9 +691,7 @@ class OpenAIBaseClient(AbstractClient):
                 accumulated_usage = round_usage
 
         while getattr(result, "tool_calls", None):
-            terminal_request = (
-                resolved_max_iterations is not None and executed_tool_rounds == resolved_max_iterations
-            )
+            terminal_request = resolved_max_iterations is not None and executed_tool_rounds == resolved_max_iterations
             selected_args = args
             if terminal_request:
                 self.logger.warning(
@@ -1172,11 +1170,7 @@ class OpenAIBaseClient(AbstractClient):
             ai_message.usage = accumulated_usage
 
         ai_message.tool_calls = all_tool_calls
-        if (
-            _resolved_max_iterations is not None
-            and round_number == _resolved_max_iterations + 2
-            and not _budget_forced
-        ):
+        if _resolved_max_iterations is not None and round_number == _resolved_max_iterations + 2 and not _budget_forced:
             ai_message.metadata["max_iterations_reached"] = True
         if _used_fallback:
             ai_message.metadata["used_fallback_model"] = True

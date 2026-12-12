@@ -56,7 +56,7 @@ def _response(
             )
         ],
         usage=usage,
-        model_dump=lambda: {},
+        model_dump=dict,
     )
 
 
@@ -163,7 +163,9 @@ class _CallContextDouble:
 @pytest.mark.asyncio
 async def test_loop_synthesis_after_max_iterations() -> None:
     """The fifth completion synthesizes after exactly three executed tool rounds."""
-    client = _OfflineClient(lambda number, kwargs: _response(number + 1, tool_calls=kwargs.get("tool_choice") != "none"))
+    client = _OfflineClient(
+        lambda number, kwargs: _response(number + 1, tool_calls=kwargs.get("tool_choice") != "none")
+    )
     initial = _response(1, tool_calls=True)
     messages = [{"role": "user", "content": "question"}]
     args = {"tools": client._prepare_tools(), "tool_choice": "auto", "temperature": 0.2}
@@ -261,7 +263,9 @@ def test_round_limit_request_without_tools() -> None:
 async def test_loop_synthesis_accumulates_usage_and_advances_budget_round() -> None:
     """Discarded and synthesis usage count once under one call id and work phase."""
     context = _CallContextDouble({"call_id": "original-call", "round_number": 1, "phase": "work"})
-    client = _OfflineClient(lambda number, kwargs: _response(number + 1, tool_calls=kwargs.get("tool_choice") != "none"))
+    client = _OfflineClient(
+        lambda number, kwargs: _response(number + 1, tool_calls=kwargs.get("tool_choice") != "none")
+    )
     initial = _response(1, tool_calls=True)
 
     with patch("parrot.clients.openai_base._BUDGET_CALL_CTX", context):
@@ -508,7 +512,11 @@ async def test_per_client_defaults() -> None:
     with (
         patch.object(client, "_chat_completion", AsyncMock(side_effect=completion)),
         patch.object(client, "_execute_tool", AsyncMock(return_value="tool-result")) as execute_tool,
-        patch.object(client, "_prepare_tools", return_value=_OfflineClient(lambda n, k: _response(n, tool_calls=False))._prepare_tools()),
+        patch.object(
+            client,
+            "_prepare_tools",
+            return_value=_OfflineClient(lambda n, k: _response(n, tool_calls=False))._prepare_tools(),
+        ),
     ):
         answer = await client.ask("question", use_tools=True)
 
