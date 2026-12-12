@@ -1,4 +1,5 @@
 """Multi-repository GitHubReviewer regression tests (FEAT-1014)."""
+
 from __future__ import annotations
 
 import pytest
