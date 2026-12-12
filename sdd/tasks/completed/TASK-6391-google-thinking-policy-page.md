@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1012 — GoogleGenAIClient Bounded Thinking Budget Policy
 **Spec**: `sdd/specs/google-thinking-budget-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6389
@@ -208,10 +208,15 @@ No code tests. Run the check above and read its output; it exits 0 even when a p
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6391
+- Feature: google-thinking-budget-policy
+- Implementation SHA: bb9c8c343f40f9c8bc461701d12f903976169f62
+- Closed at (UTC): 2026-12-12T00:56:57+00:00
+- Fix commits: none
 
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 144.0s · Tokens: 2218944 in / 7925 out |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1012 — GoogleGenAIClient Bounded Thinking Budget Policy
 **Spec**: `sdd/specs/google-thinking-budget-policy.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -259,10 +259,15 @@ See the second blueprint file: one forwarding test with three cases and one para
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6389
+- Feature: google-thinking-budget-policy
+- Implementation SHA: 15830e984dce2fb604592bf8857ff3abfeed73b1
+- Closed at (UTC): 2026-12-12T00:53:10+00:00
+- Fix commits: none
 
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 121.4s · Tokens: 2811262 in / 4580 out |

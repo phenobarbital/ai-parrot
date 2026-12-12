@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-12T00:43:52Z",
-  "completed_at": null,
+  "completed_at": "2026-12-12T00:56:57+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-1012",
       "feature": "google-thinking-budget-policy",
       "spec": "sdd/specs/google-thinking-budget-policy.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: _build_thinking_config already accepts the three values on dev. Sole owner of client.py and test_google_aliases_and_thinking_policy.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6389-question-thinking-parameters.md"
+      "started_at": "2026-12-12T00:46:50+00:00",
+      "completed_at": "2026-12-12T00:53:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6389-question-thinking-parameters.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6390",
@@ -58,16 +59,17 @@
       "feature_id": "FEAT-1012",
       "feature": "google-thinking-budget-policy",
       "spec": "sdd/specs/google-thinking-budget-policy.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: it tests ask/ask_stream/invoke and reformat behaviour already on dev (PR #2359). Writes only tests/clients/test_invoke_max_tokens.py and test_gemini4_capabilities.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6390-thinking-policy-regression-coverage.md"
+      "started_at": "2026-12-12T00:46:50+00:00",
+      "completed_at": "2026-12-12T00:53:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6390-thinking-policy-regression-coverage.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6391",
@@ -76,7 +78,7 @@
       "feature_id": "FEAT-1012",
       "feature": "google-thinking-budget-policy",
       "spec": "sdd/specs/google-thinking-budget-policy.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -85,9 +87,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the use_thinking/thinking_level/thinking_budget parameters of question() added by TASK-6389 (packages/ai-parrot-client-google/src/parrot/clients/google/client.py). Writes only the wiki page.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6391-google-thinking-policy-page.md"
+      "started_at": "2026-12-12T00:46:50+00:00",
+      "completed_at": "2026-12-12T00:56:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6391-google-thinking-policy-page.md",
+      "verification": "verified"
     }
   ]
 }

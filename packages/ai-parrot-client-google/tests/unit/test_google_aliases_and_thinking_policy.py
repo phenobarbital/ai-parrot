@@ -216,6 +216,45 @@ class TestBoundedThinkingConfigPolicy:
         assert client._invoke_thinking_config("gemini-4-neon", structured=False) is None
 
     @pytest.mark.asyncio
+    async def test_question_forwards_per_call_thinking_controls(self) -> None:
+        """question() accepts the same thinking controls as ask()."""
+        client, sdk, _chat = _mock_google_client()
+
+        await client.question("hi", model="gemini-3.6-flash", thinking_budget=1024)
+        cfg = sdk.aio.models.generate_content.call_args.kwargs["config"].thinking_config
+        assert cfg.thinking_budget == 1024
+        assert cfg.include_thoughts is False
+
+        # thinking_level case
+        await client.question("hi", model="gemini-3.6-flash", thinking_level="LOW")
+        cfg = sdk.aio.models.generate_content.call_args.kwargs["config"].thinking_config
+        assert cfg.thinking_level == types.ThinkingLevel.LOW
+        assert cfg.thinking_budget is None
+
+        # use_thinking=True case
+        await client.question("hi", model="gemini-3.6-flash", use_thinking=True)
+        cfg = sdk.aio.models.generate_content.call_args.kwargs["config"].thinking_config
+        assert cfg.include_thoughts is True
+        assert cfg.thinking_budget == GoogleGenAIClient._default_thinking_budget
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "kwargs", "match"),
+        [
+            ("gemini-3.6-flash", {"thinking_level": "LOW", "thinking_budget": 1024}, "Cannot specify both"),
+            ("gemini-4-neon", {"thinking_budget": 1024}, "not supported for Gemini 4.x"),
+            ("gemini-3.5-flash-lite", {"thinking_budget": 0}, "thinking_budget=0 is rejected"),
+        ],
+    )
+    async def test_question_rejects_invalid_thinking_controls(self, model: str, kwargs: dict, match: str) -> None:
+        """Invalid combinations fail before the SDK is called."""
+        client, sdk, _chat = _mock_google_client()
+        with pytest.raises(ValueError, match=match):
+            await client.question("hi", model=model, **kwargs)
+        # sdk.aio.models.generate_content was not awaited
+        assert not sdk.aio.models.generate_content.called
+
+    @pytest.mark.asyncio
     async def test_question_and_resume_apply_thinking_config(self) -> None:
         client, sdk, chat = _mock_google_client(model="gemini-3.6-flash")
 
