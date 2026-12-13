@@ -66,7 +66,9 @@ def _add_employees(inputs, params):
     return {"result": pd.concat([frame, pd.DataFrame(rows)], ignore_index=True)}
 
 
-def _registration(version: str = "1", code_digest: str = DIGEST, params_model=HireParams) -> CuratedTransformRegistration:
+def _registration(
+    version: str = "1", code_digest: str = DIGEST, params_model=HireParams
+) -> CuratedTransformRegistration:
     registered = TransformerRegistry().register(
         NAME,
         _add_employees,
@@ -145,7 +147,7 @@ def _definition() -> ScenarioDefinition:
                     params={"count": 2, "monthly_salary": 3000},
                 ),
             )
-        ]
+        ],
     )
 
 

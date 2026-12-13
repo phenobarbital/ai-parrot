@@ -208,7 +208,9 @@ def _rebuild_catalog(
     for pin in pins:
         registration = catalog.get(pin.transformer)
         if not isinstance(registration, CuratedTransformRegistration) or registration.name != pin.transformer:
-            raise ValueError(f"TRANSFORM_NOT_AVAILABLE: Transformer '{pin.transformer}' is not available in this scope.")
+            raise ValueError(
+                f"TRANSFORM_NOT_AVAILABLE: Transformer '{pin.transformer}' is not available in this scope."
+            )
         if (
             registration.version != pin.version
             or registration.code_digest != pin.code_digest
