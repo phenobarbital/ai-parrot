@@ -2,17 +2,26 @@
 What-If Scenario Analysis Tool for AI-Parrot
 Supports derived metrics, constraints, and optimization
 """
-from typing import Dict, List, Optional, Tuple, Type, Any, Annotated
+from typing import Dict, List, Optional, Set, Tuple, Type, Any, Annotated
 from itertools import combinations
 from dataclasses import dataclass
 from enum import Enum
+import ast
+import math
+import operator
 import traceback
 import json
 from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 import pandas as pd
 import numpy as np
 from .abstract import AbstractTool, ToolResult
-from parrot_tools.whatif_models import PythonTransformRef, RowFilter, ScenarioAction
+from parrot_tools.whatif_models import (
+    MetricDefinition,
+    PythonTransformRef,
+    RowFilter,
+    ScenarioAction,
+    ScenarioSummary,
+)
 
 # ===== Enums =====
 
@@ -111,17 +120,27 @@ def _percentage_steps(
 
 @dataclass
 class ScenarioResult:
-    """Result of an optimized scenario"""
+    """Internal result with base_df, result_df, actions and a cached ScenarioSummary."""
     scenario_name: str
     base_df: pd.DataFrame
     result_df: pd.DataFrame
     actions: List[Action]
     optimizer: 'ScenarioOptimizer'
     calculator: 'MetricsCalculator'
+    projection_df: Optional[pd.DataFrame] = None
+    summary_cache: Optional[ScenarioSummary] = None
+    _metrics_cache: Optional[Dict[str, Dict]] = None
 
     def compare(self) -> Dict:
-        """Compare scenario with baseline"""
-        metrics = self.optimizer.evaluate_scenario(self.result_df)
+        """Return the legacy comparison shape plus status from the cached evaluation.
+
+        The metrics mapping is computed once and cached on the result; repeated
+        calls (table, verdict, visualization) never trigger another calculation.
+        """
+        metrics = self._metrics_cache
+        if metrics is None:
+            metrics = self.optimizer.evaluate_scenario(self.result_df)
+            self._metrics_cache = metrics
 
         comparison = {
             'scenario_name': self.scenario_name,
@@ -138,7 +157,13 @@ class ScenarioResult:
                 'total_cost': sum(a.cost for a in self.actions)
             }
         }
-
+        if self.summary_cache is not None:
+            comparison["status"] = {
+                "execution_status": self.summary_cache.execution_status,
+                "feasible": self.summary_cache.feasible,
+                "search_complete": self.summary_cache.search_complete,
+                "optimal": self.summary_cache.optimal,
+            }
         return comparison
 
     def visualize(self) -> str:
@@ -361,55 +386,411 @@ class WhatIfInput(BaseModel):
 
 # ===== Metrics Calculator =====
 
+# Formula resource limits (spec §2): 4.096 characters, 256 nodes, depth 32.
+_FORMULA_MAX_CHARS = 4096
+_FORMULA_MAX_NODES = 256
+_FORMULA_MAX_DEPTH = 32
+
+# Enumerated vectorized functions; ``np.<name>`` is an exact validated alias.
+_FORMULA_FUNCTIONS = {
+    "abs": np.abs,
+    "minimum": np.minimum,
+    "maximum": np.maximum,
+    "where": np.where,
+    "clip": np.clip,
+    "sqrt": np.sqrt,
+    "log": np.log,
+    "exp": np.exp,
+}
+
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+
+_UNARY_OPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+_CMP_OPS = {
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+}
+
+# Aggregations that combine two columns instead of reducing one.
+_TWO_COLUMN_AGGREGATIONS = {"ratio_of_sums", "weighted_mean"}
+
+
+def _formula_depth(node: ast.AST, depth: int = 0) -> int:
+    """Return the maximum nesting depth of an AST node."""
+    children = list(ast.iter_child_nodes(node))
+    if not children:
+        return depth
+    return max(_formula_depth(child, depth + 1) for child in children)
+
+
+class _FormulaValidator(ast.NodeVisitor):
+    """Reject every node outside the restricted formula allowlist."""
+
+    def __init__(self) -> None:
+        self.names: Set[str] = set()
+
+    def visit_Expression(self, node: ast.Expression) -> None:
+        self.visit(node.body)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        if type(node.op) not in _BIN_OPS:
+            raise ValueError(f"FORMULA_REJECTED: operator {type(node.op).__name__} is not allowed")
+        self.visit(node.left)
+        self.visit(node.right)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
+        if type(node.op) not in _UNARY_OPS:
+            raise ValueError(f"FORMULA_REJECTED: unary {type(node.op).__name__} is not allowed")
+        self.visit(node.operand)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        for op in node.ops:
+            if type(op) not in _CMP_OPS:
+                raise ValueError(f"FORMULA_REJECTED: comparison {type(op).__name__} is not allowed")
+        self.visit(node.left)
+        for comparator in node.comparators:
+            self.visit(comparator)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.names.add(node.id)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ValueError("FORMULA_REJECTED: only numeric constants are allowed")
+        if not math.isfinite(node.value):
+            raise ValueError("FORMULA_REJECTED: constants must be finite")
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Name):
+            name = func.id
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "np":
+            name = func.attr
+        else:
+            raise ValueError("FORMULA_REJECTED: only enumerated functions are callable")
+        if name not in _FORMULA_FUNCTIONS:
+            raise ValueError(f"FORMULA_REJECTED: function '{name}' is not allowed")
+        if node.keywords:
+            raise ValueError("FORMULA_REJECTED: keyword arguments are not allowed")
+        for arg in node.args:
+            self.visit(arg)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        raise ValueError(f"FORMULA_REJECTED: node {type(node).__name__} is not allowed")
+
+
+class _FormulaEvaluator:
+    """Evaluate a validated AST against a column context; never uses eval."""
+
+    def __init__(self, context: Dict[str, Any]):
+        self._context = context
+
+    def evaluate(self, node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return self.evaluate(node.body)
+        if isinstance(node, ast.BinOp):
+            return _BIN_OPS[type(node.op)](self.evaluate(node.left), self.evaluate(node.right))
+        if isinstance(node, ast.UnaryOp):
+            return _UNARY_OPS[type(node.op)](self.evaluate(node.operand))
+        if isinstance(node, ast.Compare):
+            left = self.evaluate(node.left)
+            for op, comparator in zip(node.ops, node.comparators):
+                right = self.evaluate(comparator)
+                result = _CMP_OPS[type(op)](left, right)
+                left = right
+            return result
+        if isinstance(node, ast.Name):
+            return self._context[node.id]
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else func.attr
+            args = [self.evaluate(arg) for arg in node.args]
+            return _FORMULA_FUNCTIONS[name](*args)
+        raise ValueError(f"FORMULA_REJECTED: node {type(node).__name__} is not allowed")
+
+
+def _parse_formula(formula: str) -> Tuple[ast.Expression, Set[str]]:
+    """Parse and validate a formula; return its AST and referenced names.
+
+    Raises a coded ``ValueError`` for oversize expressions, unknown nodes,
+    arbitrary calls/attributes and non-finite constants — before any
+    evaluation happens.
+    """
+    if not isinstance(formula, str) or not formula.strip():
+        raise ValueError("FORMULA_REJECTED: formula must be a non-empty string")
+    if len(formula) > _FORMULA_MAX_CHARS:
+        raise ValueError(f"FORMULA_REJECTED: formula exceeds {_FORMULA_MAX_CHARS} characters")
+    try:
+        tree = ast.parse(formula, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"FORMULA_REJECTED: invalid syntax: {exc.msg}") from exc
+    nodes = list(ast.walk(tree))
+    if len(nodes) > _FORMULA_MAX_NODES:
+        raise ValueError(f"FORMULA_REJECTED: formula exceeds {_FORMULA_MAX_NODES} nodes")
+    if _formula_depth(tree) > _FORMULA_MAX_DEPTH:
+        raise ValueError(f"FORMULA_REJECTED: formula exceeds depth {_FORMULA_MAX_DEPTH}")
+    validator = _FormulaValidator()
+    validator.visit(tree)
+    return tree, validator.names
+
+
 class MetricsCalculator:
-    """Calculates derived metrics on DataFrames"""
+    """Validate formulas and compute dependency-ordered metrics with declared aggregation."""
 
     def __init__(self):
         self.formulas: Dict[str, str] = {}
         self.descriptions: Dict[str, str] = {}
+        self.definitions: Dict[str, MetricDefinition] = {}
+        self._parsed: Dict[str, Tuple[ast.Expression, Set[str]]] = {}
+        self._order: Optional[List[str]] = None
 
     def register_metric(self, name: str, formula: str, description: str = ""):
-        """Register a derived metric"""
+        """Register a derived metric (legacy entry point, additive ``sum``)."""
         self.formulas[name] = formula
         self.descriptions[name] = description
+        self._parsed[name] = _parse_formula(formula)
+        self._order = None
+
+    def register_definition(self, definition: MetricDefinition) -> None:
+        """Register a validated metric; reject cycles/unknown dependencies when preparing the schema."""
+        name = definition.name
+        self.definitions[name] = definition
+        if definition.formula is not None:
+            self.formulas[name] = definition.formula
+            self.descriptions[name] = definition.unit or ""
+            self._parsed[name] = _parse_formula(definition.formula)
+        self._order = None
+        # Fail fast: cycles and unknown references are schema errors, not
+        # runtime surprises; validate now so nothing mutates later.
+        self._topological_order()
+
+    def _topological_order(self) -> List[str]:
+        """Return derived metric names in dependency order; reject cycles."""
+        if self._order is not None:
+            return self._order
+        order: List[str] = []
+        state: Dict[str, int] = {}  # 0=unvisited, 1=in stack, 2=done
+
+        def visit(name: str, stack: Tuple[str, ...]) -> None:
+            mark = state.get(name, 0)
+            if mark == 2:
+                return
+            if mark == 1:
+                cycle = " -> ".join(stack + (name,))
+                raise ValueError(f"METRIC_CYCLE: dependency cycle detected: {cycle}")
+            state[name] = 1
+            for dep in self._parsed.get(name, (None, set()))[1]:
+                if dep in self._parsed:
+                    visit(dep, stack + (name,))
+            state[name] = 2
+            order.append(name)
+
+        for name in self._parsed:
+            visit(name, ())
+        self._order = order
+        return order
+
+    def _check_columns(self, df: pd.DataFrame) -> None:
+        """Reject duplicate column names; they make alignment ambiguous."""
+        if df.columns.duplicated().any():
+            dupes = sorted({str(c) for c in df.columns[df.columns.duplicated()]})
+            raise ValueError(f"DUPLICATE_COLUMN: duplicated column names: {dupes}")
+
+    def _check_nulls(self, df: pd.DataFrame, columns: Set[str]) -> None:
+        """Default null policy: error for columns used in formulas."""
+        for col in sorted(columns):
+            if col in df.columns and df[col].isna().any():
+                raise ValueError(f"NULL_VALUES: column '{col}' contains null values")
 
     def calculate(self, df: pd.DataFrame, metric_name: str) -> pd.Series:
-        """Calculate a derived metric"""
+        """Calculate a derived metric through the restricted evaluator."""
         if metric_name not in self.formulas:
             # If not derived, return column directly
             if metric_name in df.columns:
                 return df[metric_name]
             raise ValueError(f"Metric '{metric_name}' not found in DataFrame or formulas")
 
-        formula = self.formulas[metric_name]
+        tree, names = self._parsed[metric_name]
+        unknown = {n for n in names if n not in df.columns and n not in self._parsed}
+        if unknown:
+            raise ValueError(f"UNKNOWN_REFERENCE: metric '{metric_name}' references unknown columns: {sorted(unknown)}")
+        self._check_nulls(df, {n for n in names if n in df.columns})
 
-        # Evaluate formula safely
-        # Create safe context with DataFrame columns
         context = {col: df[col] for col in df.columns}
-        context['np'] = np  # Allow numpy functions
+        # Materialize dependencies first so chained formulas see them.
+        for dep in self._topological_order():
+            if dep in names and dep not in context:
+                context[dep] = self.calculate(df, dep)
 
         try:
-            result = eval(formula, {"__builtins__": {}}, context)
-            return pd.Series(result, index=df.index)
+            result = _FormulaEvaluator(context).evaluate(tree)
+        except ValueError:
+            raise
         except Exception as e:
             raise ValueError(
                 f"Error calculating '{metric_name}': {str(e)}"
             ) from e
+        return pd.Series(result, index=df.index)
 
     def add_to_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Add all derived metrics to DataFrame"""
+        """Materialize all derived columns in a copy, in topological order.
+
+        Pre-existing derived columns are replaced so published data and
+        reported metrics always agree; index alignment is preserved.
+        """
+        self._check_columns(df)
         df_copy = df.copy()
-        for metric_name in self.formulas:
-            df_copy[metric_name] = self.calculate(df, metric_name)
+        for metric_name in self._topological_order():
+            df_copy[metric_name] = self.calculate(df_copy, metric_name)
         return df_copy
 
-    def get_base_value(self, df: pd.DataFrame, metric_name: str) -> float:
-        """Get total value of a metric (derived or not)"""
-        if metric_name in df.columns:
-            return df[metric_name].sum()
+    def _aggregation_column(self, definition: MetricDefinition, df: pd.DataFrame) -> str:
+        """Return the column an aggregation reduces.
 
+        A formula-backed metric reduces its own materialized column. A
+        formula-less metric reduces its declared ``numerator``; when no
+        numerator is declared and ``name`` is not itself a column, the value
+        column must be the single remaining numeric base column that is not
+        the weight/denominator — otherwise the declaration is ambiguous and
+        rejected with a coded error instead of guessing.
+        """
+        if definition.aggregation in _TWO_COLUMN_AGGREGATIONS and definition.numerator:
+            return definition.numerator
+        if definition.formula is not None:
+            return definition.name
+        if definition.numerator:
+            return definition.numerator
+        if definition.name in df.columns:
+            return definition.name
+        excluded = {definition.weight_column, definition.denominator} - {None}
+        candidates = [
+            col
+            for col in df.columns
+            if col not in excluded
+            and col not in self.definitions
+            and col not in self.formulas
+            and (pd.api.types.is_numeric_dtype(df[col]) or bool(df[col].isna().all()))
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+        # Null policy is checked before rejecting an ambiguous declaration so a
+        # dataframe that already violates it fails with the coded null error.
+        if definition.null_policy == "error":
+            for col in candidates:
+                if df[col].isna().any():
+                    raise ValueError(f"NULL_VALUES: column '{col}' contains null values")
+        raise ValueError(
+            f"MISSING_AGGREGATION: metric '{definition.name}' has no formula and no declared "
+            "numerator; declare numerator (the value column the aggregation reduces) so the "
+            "aggregation is explicit"
+        )
+
+    def aggregate(self, df: pd.DataFrame, metric_name: str) -> Optional[float]:
+        """Aggregate a materialized metric according to its definition.
+
+        A metric with division (ratio) is never summed by inference: it
+        requires an explicit aggregation declaration. Returns ``None`` when
+        the value is undefined (all values skipped, zero denominator).
+        """
+        definition = self.definitions.get(metric_name)
+        if definition is None:
+            if metric_name in self.formulas:
+                raise ValueError(
+                    f"MISSING_AGGREGATION: metric '{metric_name}' has no declared aggregation; "
+                    "register it with register_definition and an explicit aggregation "
+                    "(e.g. ratio_of_sums with numerator/denominator) instead of summing a ratio"
+                )
+            if metric_name in df.columns:
+                series = df[metric_name]
+                if series.isna().any():
+                    raise ValueError(f"NULL_VALUES: column '{metric_name}' contains null values")
+                return float(series.sum())
+            raise ValueError(f"Metric '{metric_name}' not found in DataFrame or formulas")
+
+        materialized = self.add_to_dataframe(df)
+        column = self._aggregation_column(definition, df)
+        if column not in materialized.columns:
+            raise ValueError(f"UNKNOWN_REFERENCE: aggregation column '{column}' not materialized")
+        series = materialized[column]
+        if not isinstance(series, pd.Series):
+            series = pd.Series(series, index=materialized.index)
+        if definition.formula is None and column in df.columns:
+            # Aggregate the raw base column so null policy applies to source values.
+            series = df[column]
+
+        omitted = 0
+        if definition.null_policy == "skip":
+            omitted = int(series.isna().sum())
+            series = series.dropna()
+            if series.empty:
+                return None  # all nulls -> undefined
+        elif series.isna().any():
+            raise ValueError(f"NULL_VALUES: column '{column}' contains null values")
+
+        agg = definition.aggregation
+        if agg == "sum":
+            return float(series.sum())
+        if agg == "mean":
+            return float(series.mean())
+        if agg == "count":
+            return float(len(series))
+        if agg == "nunique":
+            return float(series.nunique())
+        if agg == "last":
+            return float(series.iloc[-1])
+        if agg == "weighted_mean":
+            weights = materialized[definition.weight_column]
+            if definition.null_policy == "skip":
+                weights = weights.loc[series.index]
+            if weights.isna().any():
+                raise ValueError(f"NULL_VALUES: weight column '{definition.weight_column}' contains null values")
+            total_weight = float(weights.sum())
+            if total_weight == 0:
+                return None  # zero total weight -> undefined
+            return float((series * weights).sum() / total_weight)
+        if agg == "ratio_of_sums":
+            denominator = materialized[definition.denominator]
+            if definition.null_policy == "skip":
+                denominator = denominator.loc[series.index]
+            if denominator.isna().any():
+                raise ValueError(f"NULL_VALUES: denominator column '{definition.denominator}' contains null values")
+            denom_sum = float(denominator.sum())
+            if denom_sum == 0:
+                return None  # zero denominator -> undefined, never NaN/Inf
+            return float(series.sum() / denom_sum)
+        raise ValueError(f"MISSING_AGGREGATION: unsupported aggregation '{agg}'")
+
+    def get_base_value(self, df: pd.DataFrame, metric_name: str) -> float:
+        """Legacy entry point over the same evaluator; undefined values raise a coded ValueError."""
+        if metric_name in self.definitions:
+            value = self.aggregate(df, metric_name)
+            if value is None:
+                raise ValueError(f"UNDEFINED_METRIC: metric '{metric_name}' is undefined")
+            return value
+        if metric_name in df.columns and metric_name not in self.formulas:
+            series = df[metric_name]
+            if series.isna().any():
+                raise ValueError(f"NULL_VALUES: column '{metric_name}' contains null values")
+            return float(series.sum())
         series = self.calculate(df, metric_name)
-        return series.sum()
+        if series.isna().any():
+            raise ValueError(f"NULL_VALUES: metric '{metric_name}' produced null values")
+        return float(series.sum())
 
 
 # ===== Scenario Optimizer =====
@@ -431,25 +812,66 @@ class ScenarioOptimizer:
                     'sum': self.base_with_derived[col].sum(),
                     'mean': self.base_with_derived[col].mean(),
                 }
+        # Baseline values through the same declared aggregations.
+        self.base_values: Dict[str, Optional[float]] = {}
+        for col in self.base_with_derived.columns:
+            if not pd.api.types.is_numeric_dtype(self.base_with_derived[col]):
+                continue
+            if col in calculator.definitions or col in calculator.formulas:
+                try:
+                    self.base_values[col] = calculator.aggregate(self.base_df, col)
+                except ValueError:
+                    self.base_values[col] = self.base_metrics[col]["sum"]
+            else:
+                self.base_values[col] = self.base_metrics[col]["sum"]
 
     def evaluate_scenario(self, df: pd.DataFrame) -> Dict[str, Dict]:
-        """Evaluate metrics of a scenario (including derived)"""
+        """Evaluate metrics of a scenario (including derived).
+
+        Values come from the declared aggregation of each metric; pct_change
+        follows the spec policy: ``(scenario - baseline) / abs(baseline) * 100``,
+        zero baseline with zero change -> 0, zero baseline with non-zero change
+        -> ``None`` (``ZERO_BASELINE``). NaN/Inf are never emitted.
+        """
         # Add derived metrics
         df_with_derived = self.calculator.add_to_dataframe(df)
 
         scenario_metrics = {}
         for col in df_with_derived.columns:
-            if pd.api.types.is_numeric_dtype(df_with_derived[col]):
-                base_sum = self.base_metrics.get(col, {}).get('sum', 0)
-                scenario_sum = df_with_derived[col].sum()
+            if not pd.api.types.is_numeric_dtype(df_with_derived[col]):
+                continue
+            if col in self.calculator.definitions or col in self.calculator.formulas:
+                try:
+                    scenario_value: Optional[float] = self.calculator.aggregate(df, col)
+                except ValueError:
+                    scenario_value = float(df_with_derived[col].sum())
+            else:
+                scenario_value = float(df_with_derived[col].sum())
 
+            base_value = self.base_values.get(col, 0)
+            if scenario_value is None or base_value is None:
                 scenario_metrics[col] = {
-                    'value': scenario_sum,
-                    'change': scenario_sum - base_sum,
-                    'pct_change': (
-                        (scenario_sum - base_sum) / base_sum * 100
-                    ) if base_sum != 0 else 0
+                    "value": scenario_value,
+                    "change": None,
+                    "pct_change": None,
+                    "reason": "UNDEFINED_METRIC",
                 }
+                continue
+            change = scenario_value - base_value
+            if base_value == 0:
+                pct_change: Optional[float] = 0.0 if change == 0 else None
+                reason = None if change == 0 else "ZERO_BASELINE"
+            else:
+                pct_change = change / abs(base_value) * 100
+                reason = None
+            entry = {
+                "value": scenario_value,
+                "change": change,
+                "pct_change": pct_change,
+            }
+            if reason:
+                entry["reason"] = reason
+            scenario_metrics[col] = entry
 
         return scenario_metrics
 
