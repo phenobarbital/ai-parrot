@@ -31,6 +31,7 @@ Implement spawn lifecycle and wire toolkit simulation. Statistical analyze is ad
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_runtime.py` | CREATE | Bounded job-level process runtime |
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_toolkit.py` | MODIFY | Private runtime dispatch and lifecycle cleanup |
 | `packages/ai-parrot-tools/tests/test_whatif_runtime.py` | CREATE | Behavioral tests and independent oracles |
+| `packages/ai-parrot-tools/tests/test_whatif_lifecycle.py` | MODIFY | Make curated-config test visible to spawned children (orchestrator-approved scope extension) |
 
 ## Codebase Contract (Anti-Hallucination)
 
