@@ -286,10 +286,16 @@ async def test_explicit_salary_burden_reconciles_metric_chain() -> None:
     summary = _mapping(run["summary"])
     metrics = _mapping(summary["metrics"])
 
+    expected_burden = result["payroll"] * 0.30
+    expected_cost = result["payroll"] + expected_burden
+    expected_profit = result["revenue"] - expected_cost
     assert float(result["payroll"].sum()) == pytest.approx(56_000.0)
-    assert float(result["burden"].sum()) == pytest.approx(16_800.0)
-    assert float(result["cost"].sum()) == pytest.approx(72_800.0)
-    assert float(result["profit"].sum()) == pytest.approx(77_200.0)
+    assert float(expected_burden.sum()) == pytest.approx(16_800.0)
+    assert float(expected_cost.sum()) == pytest.approx(72_800.0)
+    assert float(expected_profit.sum()) == pytest.approx(77_200.0)
+    assert _mapping(metrics["burden"])["value"] == pytest.approx(float(expected_burden.sum()))
+    assert _mapping(metrics["cost"])["value"] == pytest.approx(float(expected_cost.sum()))
+    assert _mapping(metrics["profit"])["value"] == pytest.approx(float(expected_profit.sum()))
     assert _mapping(metrics["cost"])["change"] == pytest.approx(7_800.0)
     assert _mapping(metrics["profit"])["change"] == pytest.approx(-7_800.0)
     assert _mapping(metrics["margin"])["value"] == pytest.approx(77_200.0 / 150_000.0)
@@ -481,9 +487,10 @@ async def test_temporal_hiring_costs_reconcile() -> None:
     run = await toolkit.simulate(created["scenario_id"], mode="simulate", output_format="structured")
     result = _published_frame(manager, run)
     summary = _mapping(run["summary"])
-    projection_name = summary["projection_dataset"]
-    assert isinstance(projection_name, str)
-    projection = manager.get_active_dataframes()[projection_name]
+    state = toolkit._scenarios[created["scenario_id"]]
+    assert state.result is not None
+    projection = state.result.projection_df
+    assert isinstance(projection, pd.DataFrame)
     by_period = projection.groupby("period_start", sort=True).sum(numeric_only=True)
 
     assert len(result) == 12
@@ -492,7 +499,10 @@ async def test_temporal_hiring_costs_reconcile() -> None:
     horizon_delta = float(by_period["payroll_delta"].sum() + by_period["onboarding_delta"].sum())
     assert horizon_delta == pytest.approx(17_400.0)
     assert float(by_period["headcount_delta"].iloc[-1]) == pytest.approx(2.0)
-    assert _mapping(_mapping(summary["metrics"])["headcount"])["change"] == pytest.approx(2.0)
+    metrics = _mapping(summary["metrics"])
+    assert _mapping(metrics["payroll"])["change"] == pytest.approx(15_000.0)
+    assert _mapping(metrics["onboarding"])["change"] == pytest.approx(2_400.0)
+    assert _mapping(metrics["headcount"])["change"] == pytest.approx(2.0)
     await toolkit._close()
 
 
