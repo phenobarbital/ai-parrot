@@ -19,6 +19,12 @@ AWS facts (verified 2026-07-17, spec §6 "Verified AWS Facts"):
 
 See ``sdd/specs/novaclient-amazon-aws.spec.md`` (§3 Module 4) for the full
 design.
+
+Retired (2026-12-07): AWS took Nova Canvas and Nova Reel out of service on
+2026-09-30 and names no replacement. Both stay the defaults so the methods
+fail fast: ``translate()`` raises
+:class:`~parrot.clients.amazon.models.RetiredModelError` before any S3 or
+Bedrock call is made.
 """
 
 from __future__ import annotations
@@ -110,6 +116,10 @@ class NovaGeneration:
             :class:`AIMessage` with ``images`` (saved file paths, if
             ``output_directory`` was given) and ``output`` (base64 strings
             or file paths per ``as_base64``).
+
+        Raises:
+            RetiredModelError: When the model has reached end of life — the
+                default ``"nova-canvas"`` has, since 2026-09-30.
         """
         resolved_model = self._translate_in_region_model(model or self._default_image_model)
 
@@ -145,7 +155,7 @@ class NovaGeneration:
         saved_paths: list = []
         if output_directory:
             out_dir = Path(output_directory)
-            out_dir.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(out_dir.mkdir, parents=True, exist_ok=True)
             for idx, image_b64 in enumerate(images_b64):
                 image_bytes = base64.b64decode(image_b64)
                 file_path = out_dir / f"nova-canvas-{uuid.uuid4().hex}-{idx}.png"
@@ -249,6 +259,9 @@ class NovaGeneration:
             video file.
 
         Raises:
+            RetiredModelError: When the model has reached end of life — the
+                default ``"nova-reel"`` has, since 2026-09-30. Raised before
+                the S3 output location is resolved.
             ValueError: When no S3 output location can be resolved.
             InvokeError: When the Reel job reaches ``Failed`` status or
                 does not complete within *timeout*.

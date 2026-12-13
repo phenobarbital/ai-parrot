@@ -4,8 +4,39 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Voice forms — barge-in (FEAT-654)**: `hands_free.barge_in` (default `true`, a client-side
+  ceiling) tells v2 clients they may keep the microphone armed during narration and cancel
+  playback on speech onset. Enumerated select options are narrated one segment per item
+  (`q:<uid>:options_intro`, `q:<uid>:opt:<n>`, `audio_segment.kind: "option"`) with a
+  `pause:<option_pause_ms>` gap (`VoiceFormConfig.option_pause_ms`, default 500 ms, per-field
+  `meta.voice.option_pause_ms`). Protocol v1 audio is unchanged.
+- **Audio forms: client-submit mode** (FEAT-656): `start_session.submit_mode: "client"` (protocol v2 only,
+  default `"server"`) makes `review_confirm` validate the answers and reply `answers_ready{data,
+  plausibility_summary?}` without persisting anything, so the host can submit through its own endpoint.
+  `SubmissionPipeline.attach_verdicts` is now public.
+
 ### Changed
 
+- **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
+  now compares an answer and a rule value as yes/no when either side is a boolean (`eq`, `neq`,
+  `in`, `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
+  does (`"true"`/`"yes"`/`"y"`/`"1"` and `"false"`/`"no"`/`"n"`/`"0"`). This works in both
+  directions: `false` now matches `eq "0"` and `true` now matches `eq "1"`, and `neq` / `not_in`
+  stop matching in the same cases. Submission validation uses the same evaluator, for every
+  submission (web and voice). So a follow-up an adopted legacy form guards with such a rule can
+  now be shown where it was hidden, or hidden where it was shown: a required follow-up can now
+  produce a required-field error for an API client that omitted it, or stop producing one.
+- **Voice forms — spoken rejection, review and success line (NAV-10726, protocol v2)**:
+  `answer_rejected` (code `NO_MATCH`), `review_prompt` (the full review and every short
+  re-prompt) and `form_complete` carry `audio_keys`, the segments a client plays. v1 is unchanged.
+- **Voice forms — active-session resume hint (FEAT-655)**: `SESSION_ACTIVE` now carries the
+  `session_id` and `form_uid` of the session holding the user's slot (same tenant only), so clients
+  can offer "Continue where you left off". The active marker (`active_ttl_seconds`, 600 s, refreshed
+  on every saved answer) and the resume snapshot (`voice.resume_ttl_seconds`, per form) have
+  separate TTLs. `AudioSessionStore(ttl_seconds=…)` is replaced by
+  `resume_ttl_seconds` / `active_ttl_seconds`.
 - **NetworkNinja importer — multi-photo questions are `MULTI_UPLOAD`**:
   `FIELD_IMAGE_UPLOAD_MULTIPLE` now imports as `FieldType.MULTI_UPLOAD`
   (keeping `meta.accept = "image/*"`) instead of `FieldType.FILE` with a
@@ -17,6 +48,19 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
   registry-based patch) is what moves them to the new spelling.
 
 ### Added
+
+- **Idempotent file upload — `X-Parrot-Client-Upload-Id`**: the `/file-upload`
+  route accepts a client-chosen upload id. The same id for the same field
+  names the SAME blob (`BlobMetadata.blob_id`, derived by hashing the id with
+  the tenant, form and field, then with the file's own SHA-256 — so a retry
+  that reorders the parts of a multi-upload still names each file's own blob;
+  the raw header is never a storage key), so a retried upload returns the same `blob_ref` / `thumbnail_url` /
+  checksum and stores no duplicate. Built for offline devices that replay a
+  photo until the server answers (FieldSync NAV-10040). The thumbnail follows
+  the photo's id; `X-Parrot-Prior-Blob-Ref` no longer deletes the blob the
+  request just wrote. Without the header nothing changes. Ids over 128
+  characters answer 400. Custom `AbstractBlobStorage` backends that ignore
+  `blob_id` keep today's behaviour.
 
 - **FEAT-544 — A2UI v1.0 Form Renderer**: a new `a2ui` render format
   (`GET /api/v1/{tenant}/forms/{form_uid}/render/a2ui`) lowers a

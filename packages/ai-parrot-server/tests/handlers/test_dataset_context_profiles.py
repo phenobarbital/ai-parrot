@@ -1,0 +1,1183 @@
+"""FEAT-949 dataset-context session DatasetManager tests."""
+
+from __future__ import annotations
+
+import json
+import asyncio
+import logging
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
+
+import pandas as pd
+import pytest
+from aiohttp import web
+from navigator_session.data import SessionData
+
+import parrot.handlers.agent as agent_module
+from parrot.bots.data import PandasAgent
+from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.handlers import dataset_policy
+from parrot.tools.dataset_manager.sources.composite import find_composite
+from parrot.handlers.agent import AgentTalk
+from parrot.handlers.datasets import DatasetManagerHandler
+from parrot.handlers.user_objects import UnknownDatasetContextError, UserObjectsHandler
+from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionStore
+from parrot.models.datasets import ExtraQuerySlug
+from parrot.tools.dataset_manager import DatasetManager
+from parrot.tools.dataset_manager.filtering.contracts import FilterDefinition
+
+CONTEXTS = {
+    "verizon": [{"kind": "query_slug", "name": "vz_sales", "slug": "vz_sales_daily"}],
+    "pokemon": [{"kind": "query_slug", "name": "pk_sales", "slug": "pk_sales_daily"}],
+}
+
+
+class _Session(dict[str, Any]):
+    """Session mapping that remains truthy before its first stored value."""
+
+    def __bool__(self) -> bool:
+        return True
+
+
+def _agent(name: str = "sales_agent", contexts: dict | None = None) -> SimpleNamespace:
+    """Build an agent stand-in with a base dataset and declarative context profiles."""
+    dataset_manager = DatasetManager(generate_guide=False, contexts=contexts or CONTEXTS)
+    dataset_manager.add_query("base_orders", "orders_daily")
+    return SimpleNamespace(name=name, _dataset_manager=dataset_manager)
+
+
+@pytest.mark.asyncio
+async def test_context_dm_built_from_profile_only() -> None:
+    """A context manager has only its profile entries, retained for lazy loading."""
+    handler = UserObjectsHandler()
+
+    dataset_manager = await handler.configure_dataset_manager({}, _agent(), context="verizon")
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+    assert "base_orders" not in dataset_manager._datasets
+    assert not dataset_manager.get_dataset_entry("vz_sales").loaded
+
+
+@pytest.mark.asyncio
+async def test_context_dm_reused_from_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stored context manager is returned without replaying its profile."""
+    handler = UserObjectsHandler()
+    agent = _agent()
+    session = {}
+    original_add_query = DatasetManager.add_query
+    calls = 0
+
+    def count_add_query(instance: DatasetManager, *args: object, **kwargs: object) -> str:
+        nonlocal calls
+        calls += 1
+        return original_add_query(instance, *args, **kwargs)
+
+    monkeypatch.setattr(DatasetManager, "add_query", count_add_query)
+
+    first = await handler.configure_dataset_manager(session, agent, context="verizon")
+    second = await handler.configure_dataset_manager(session, agent, context="verizon")
+
+    assert second is first
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_contexts_isolated_per_key() -> None:
+    """Context catalogs are independently stored without touching the default catalog."""
+    handler = UserObjectsHandler()
+    agent = _agent()
+    session = {}
+
+    verizon = await handler.configure_dataset_manager(session, agent, context="verizon")
+    pokemon = await handler.configure_dataset_manager(session, agent, context="pokemon")
+
+    assert verizon is not pokemon
+    assert session["sales_agent_dataset_manager:verizon"] is verizon
+    assert session["sales_agent_dataset_manager:pokemon"] is pokemon
+    assert "sales_agent_dataset_manager" not in session
+
+
+@pytest.mark.asyncio
+async def test_unknown_context_raises() -> None:
+    """An undeclared profile is rejected instead of constructing a mixed catalog."""
+    handler = UserObjectsHandler()
+
+    with pytest.raises(UnknownDatasetContextError):
+        await handler.configure_dataset_manager({}, _agent(), context="nope")
+
+
+@pytest.mark.asyncio
+async def test_non_slug_descriptor_goes_through_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-query-slug descriptors retain DatasetManager's standard replay behavior."""
+    replay_datasources = AsyncMock(return_value=["orders"])
+    monkeypatch.setattr(DatasetManager, "replay_datasources", replay_datasources)
+    handler = UserObjectsHandler()
+    agent = _agent(
+        contexts={
+            "verizon": [
+                {"kind": "table", "name": "orders", "table": "orders", "driver": "postgres"},
+            ]
+        }
+    )
+
+    await handler.configure_dataset_manager({}, agent, context="verizon")
+
+    replay_datasources.assert_awaited_once()
+    descriptor = replay_datasources.await_args.args[0][0]
+    assert descriptor.kind == "table"
+    assert descriptor.name == "orders"
+
+
+@pytest.mark.asyncio
+async def test_invalid_dict_descriptor_is_skipped_and_logged_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dict descriptor that fails validation is named in the warning and does not block the rest."""
+    handler = UserObjectsHandler()
+    warning = MagicMock()
+    monkeypatch.setattr(handler.logger, "warning", warning)
+    agent = _agent(contexts={"verizon": [{"kind": "query_slug", "name": "broken"}, CONTEXTS["verizon"][0]]})
+
+    dataset_manager = await handler.configure_dataset_manager({}, agent, context="verizon")
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+    warning.assert_called_once()
+    assert warning.call_args.args[1:3] == ("verizon", "broken")
+
+
+def test_add_query_slugs_skips_existing() -> None:
+    """Replayed client slugs do not replace an already registered dataset name."""
+    handler = UserObjectsHandler()
+    dataset_manager = DatasetManager(generate_guide=False)
+    dataset_manager.add_query("vz_sales", "vz_sales")
+
+    added, skipped = handler.add_query_slugs(
+        dataset_manager,
+        [ExtraQuerySlug(slug="vz_sales"), ExtraQuerySlug(slug="vz.extra")],
+    )
+
+    assert added == ["vz_extra"]
+    assert skipped == ["vz_sales"]
+
+
+def test_active_context_pointer_roundtrip() -> None:
+    """The active context pointer is safely stored, read, and cleared per agent."""
+    handler = UserObjectsHandler()
+    session = {}
+
+    handler.set_active_dataset_context(session, "sales_agent", "verizon")
+    assert handler.get_active_dataset_context(session, "sales_agent") == "verizon"
+
+    handler.set_active_dataset_context(session, "sales_agent", None)
+    assert "sales_agent_dataset_context" not in session
+    assert handler.get_active_dataset_context(session, "sales_agent") is None
+    assert handler.get_active_dataset_context(None, "sales_agent") is None
+
+
+def _pandas_agent() -> PandasAgent:
+    """Build an offline PandasAgent carrying the test context profiles."""
+    agent = PandasAgent(name="sales_agent", df=pd.DataFrame({"value": [1, 2]}), generate_eda=False)
+    agent._dataset_manager.contexts = dict(CONTEXTS)
+
+    @asynccontextmanager
+    async def session(**_: Any) -> AsyncIterator[PandasAgent]:
+        yield agent
+
+    agent.session = session
+    agent.ask = AsyncMock(return_value=SimpleNamespace(response="done"))
+    return agent
+
+
+def _patch_talk(agent: PandasAgent, body: object, session: dict[str, Any], *, pbac: object = None) -> AgentTalk:
+    """Build the narrow AgentTalk PATCH surface used by context tests."""
+    handler = AgentTalk.__new__(AgentTalk)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(
+        headers={},
+        match_info={"agent_id": agent.name},
+        json=AsyncMock(return_value=body),
+        app={"bot_manager": SimpleNamespace(get_bot=AsyncMock(return_value=agent))},
+        session=session,
+    )
+    handler._check_pbac_agent_access = AsyncMock(return_value=pbac)
+    handler._user_objects_handler = UserObjectsHandler()
+    return handler
+
+
+def _post_talk(monkeypatch: pytest.MonkeyPatch) -> AgentTalk:
+    """Build the narrow AgentTalk POST surface used by context resolution tests."""
+    handler = AgentTalk.__new__(AgentTalk)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(headers={}, app={})
+    handler._get_output_format = lambda *_: "json"
+    handler._filter_datasets_for_user = AsyncMock()
+    handler._speak_text_to_avatar = AsyncMock()
+    handler._turn_auth_requirement = MagicMock(return_value=None)
+    handler._format_response = MagicMock(return_value=SimpleNamespace(status=200))
+    handler._user_objects_handler = UserObjectsHandler()
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=None))
+    return handler
+
+
+def _response_body(response: object) -> dict[str, Any]:
+    """Decode an aiohttp JSON response produced by the handler."""
+    return json.loads(response.text)
+
+
+async def _run_patch(talk: AgentTalk) -> object:
+    """Call PATCH logic without the HTTP authentication decorators."""
+    return await AgentTalk.patch.__wrapped__.__wrapped__(talk)
+
+
+@pytest.mark.asyncio
+async def test_patch_activates_context() -> None:
+    """PATCH activates the requested catalog and stores its session pointer."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session()
+    talk = _patch_talk(agent, {"dataset_context": "verizon"}, session)
+
+    response = await _run_patch(talk)
+
+    assert response.status == 200
+    assert _response_body(response)["datasets"] == ["vz_sales"]
+    assert session["sales_agent_dataset_context"] == "verizon"
+    assert "sales_agent_dataset_manager:verizon" in session
+
+
+@pytest.mark.asyncio
+async def test_patch_context_with_extra_slugs() -> None:
+    """PATCH adds a slug once and reports it as skipped on a repeated request."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session()
+
+    first = _patch_talk(
+        agent,
+        {"dataset_context": "verizon", "query_slugs": [{"slug": "vz.extra"}]},
+        session,
+    )
+    first = await _run_patch(first)
+    repeated = await _run_patch(_patch_talk(agent, {"query_slugs": [{"slug": "vz.extra"}]}, session))
+
+    assert _response_body(first)["added_query_slugs"] == ["vz_extra"]
+    assert _response_body(repeated)["skipped_query_slugs"] == ["vz_extra"]
+
+
+@pytest.mark.asyncio
+async def test_patch_switch_context_keeps_each_catalog() -> None:
+    """Extra slugs persist only in the context catalog where they were added."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session()
+
+    talk = _patch_talk(
+        agent,
+        {"dataset_context": "verizon", "query_slugs": [{"slug": "vz.extra"}]},
+        session,
+    )
+    await _run_patch(talk)
+    pokemon = await _run_patch(_patch_talk(agent, {"dataset_context": "pokemon"}, session))
+    verizon = await _run_patch(_patch_talk(agent, {"dataset_context": "verizon"}, session))
+
+    assert _response_body(pokemon)["datasets"] == ["pk_sales"]
+    assert set(_response_body(verizon)["datasets"]) == {"vz_sales", "vz_extra"}
+
+
+@pytest.mark.asyncio
+async def test_patch_clear_context() -> None:
+    """An explicit null dataset context clears the active session pointer."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session(sales_agent_dataset_context="verizon")
+
+    response = await _run_patch(_patch_talk(agent, {"dataset_context": None}, session))
+
+    assert response.status == 200
+    assert _response_body(response)["dataset_context"] is None
+    assert "sales_agent_dataset_context" not in session
+
+
+@pytest.mark.asyncio
+async def test_patch_unknown_context_404() -> None:
+    """An undeclared PATCH context maps to HTTP 404."""
+    with pytest.raises(web.HTTPNotFound) as raised:
+        await _run_patch(_patch_talk(_pandas_agent(), {"dataset_context": "unknown"}, _Session()))
+
+    assert raised.value.status == 404
+
+
+@pytest.mark.asyncio
+async def test_patch_non_pandas_agent_400() -> None:
+    """Dataset-context PATCH rejects agents without a DatasetManager."""
+    agent = SimpleNamespace(name="plain_agent")
+    handler = AgentTalk.__new__(AgentTalk)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(
+        headers={},
+        match_info={"agent_id": agent.name},
+        json=AsyncMock(return_value={"dataset_context": "verizon"}),
+        app={"bot_manager": SimpleNamespace(get_bot=AsyncMock(return_value=agent))},
+        session=_Session(),
+    )
+    handler._check_pbac_agent_access = AsyncMock(return_value=None)
+    handler._user_objects_handler = UserObjectsHandler()
+
+    with pytest.raises(web.HTTPBadRequest) as raised:
+        await _run_patch(handler)
+
+    assert raised.value.status == 400
+
+
+@pytest.mark.asyncio
+async def test_patch_invalid_payload_400() -> None:
+    """Invalid context payloads return validation errors without echoing input."""
+    response = await _run_patch(_patch_talk(_pandas_agent(), {"query_slugs": [{"slug": "bad slug"}]}, {}))
+
+    assert response.status == 400
+    assert "bad slug" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_patch_tools_only_unchanged() -> None:
+    """A tools-only PATCH never invokes the dataset branch."""
+    talk = _patch_talk(_pandas_agent(), {"tools": []}, {})
+    talk._setup_dataset_context = AsyncMock()
+    talk._setup_agent_tools = AsyncMock(return_value=None)
+
+    response = await _run_patch(talk)
+
+    assert response.status == 200
+    talk._setup_dataset_context.assert_not_awaited()
+    talk._setup_agent_tools.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "action"),
+    [
+        ({"dataset_context": "verizon"}, "agent:chat"),
+        ({"query_slugs": []}, "agent:chat"),
+        ({"tools": []}, "agent:configure"),
+        ({"dataset_context": "verizon", "tools": []}, "agent:configure"),
+        ({}, "agent:configure"),
+    ],
+)
+async def test_patch_pbac_action_by_body(body: dict[str, Any], action: str) -> None:
+    """PBAC uses chat only for dataset-only PATCH bodies before session mutation."""
+    session: dict[str, Any] = _Session()
+    denied = MagicMock()
+    talk = _patch_talk(_pandas_agent(), body, session, pbac=denied)
+
+    response = await _run_patch(talk)
+
+    assert response is denied
+    assert talk._check_pbac_agent_access.await_args.kwargs["action"] == action
+    assert session == {}
+
+
+@pytest.mark.asyncio
+async def test_post_uses_active_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST binds the session's active context when no explicit key is supplied."""
+    agent = _pandas_agent()
+    talk = _post_talk(monkeypatch)
+    configure = AsyncMock(return_value=None)
+    talk._user_objects_handler.configure_dataset_manager = configure
+    session = {"sales_agent_dataset_context": "verizon"}
+
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert configure.await_args.kwargs["context"] == "verizon"
+
+
+@pytest.mark.asyncio
+async def test_post_explicit_context_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST's explicit context overrides the pointer and is not forwarded to ask()."""
+    agent = _pandas_agent()
+    talk = _post_talk(monkeypatch)
+    configure = AsyncMock(return_value=None)
+    talk._user_objects_handler.configure_dataset_manager = configure
+    session = {"sales_agent_dataset_context": "pokemon"}
+
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert configure.await_args.kwargs["context"] == "verizon"
+    assert "dataset_context" not in agent.ask.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_post_stale_pointer_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST clears a stale active pointer and binds the default catalog."""
+    agent = _pandas_agent()
+    talk = _post_talk(monkeypatch)
+    configure = AsyncMock(return_value=None)
+    talk._user_objects_handler.configure_dataset_manager = configure
+    session = {"sales_agent_dataset_context": "removed"}
+
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert configure.await_args.kwargs["context"] is None
+    assert "sales_agent_dataset_context" not in session
+
+
+@pytest.mark.asyncio
+async def test_datasets_handler_honours_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dataset endpoints resolve requested, active, and default context catalogs."""
+    agent = _pandas_agent()
+    session: dict[str, Any] = _Session()
+    handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(
+        headers={},
+        query={"dataset_context": "verizon"},
+        app={"bot_manager": SimpleNamespace(_bots={"sales_agent": agent})},
+    )
+    handler._user_objects_handler = UserObjectsHandler()
+    handler.json_response = lambda body, status=200: web.json_response(body, status=status)
+    monkeypatch.setattr("parrot.handlers.datasets.get_session", AsyncMock(return_value=session))
+
+    requested = await handler._get_dataset_manager("sales_agent")
+
+    assert set(requested._datasets) == {"vz_sales"}
+
+    handler._request.query = {}
+    handler.user_objects_handler.set_active_dataset_context(session, agent.name, "verizon")
+    active = await handler._get_dataset_manager("sales_agent")
+
+    assert active is requested
+
+    handler.user_objects_handler.set_active_dataset_context(session, agent.name, "stale")
+    default = await handler._get_dataset_manager("sales_agent")
+
+    assert default is session["sales_agent_dataset_manager"]
+    assert "sales_agent_dataset_context" not in session
+    assert "vz_sales" not in default._datasets
+
+    handler._request.query = {"dataset_context": "Bad.Name"}
+    invalid = await handler._dataset_manager_or_error("sales_agent")
+    handler._request.query = {"dataset_context": "nope"}
+    unknown = await handler._dataset_manager_or_error("sales_agent")
+
+    assert invalid.status == 400
+    assert unknown.status == 404
+
+
+_DOCS_PAGE = Path(__file__).resolve().parents[4] / "wiki" / "tools" / "dataset-context-profiles.md"
+
+
+def test_dataset_context_profiles_docs_page() -> None:
+    """The FEAT-949 wiki page exists, has a hyphen-free title and names the public contract."""
+    assert _DOCS_PAGE.is_file()
+    text = _DOCS_PAGE.read_text(encoding="utf-8")
+    title = re.search(r'^title:\s*"?([^"\n]+)"?', text, re.M)
+    assert title is not None
+    assert "-" not in title.group(1)
+    for symbol in (
+        "DatasetManagerConfig",
+        "UserObjectsHandler",
+        "UnknownDatasetContextError",
+        "DatasetContextRequest",
+        "ExtraQuerySlug",
+        "dataset_context",
+        "query_slugs",
+        "session_id",
+    ):
+        assert symbol in text
+
+
+# ── Review fixes: isolation, PBAC, persistence ────────────────────────────
+
+
+async def _context_manager(agent: PandasAgent, context: str = "verizon") -> DatasetManager:
+    """Build a context catalog for ``agent`` outside any HTTP session."""
+    return await UserObjectsHandler().configure_dataset_manager({}, agent, context=context)
+
+
+async def _list_through_agent_tools(agent: PandasAgent) -> str:
+    """Run the registered ``dataset_list_datasets`` tool the way an LLM tool call does."""
+    result = await agent.tool_manager.get_tool("dataset_list_datasets").execute()
+    return str(result.result)
+
+
+@pytest.mark.asyncio
+async def test_registered_dataset_tools_read_the_bound_context() -> None:
+    """Tools registered from the agent's own manager serve the session catalog while it is bound."""
+    agent = _pandas_agent()
+    base = await _list_through_agent_tools(agent)
+    session_dm = await _context_manager(agent)
+
+    with agent.session_dataset_manager_scope(session_dm):
+        bound = await _list_through_agent_tools(agent)
+        metadata = await agent.tool_manager.get_tool("dataset_get_metadata").execute(name="vz_sales")
+
+    after = await _list_through_agent_tools(agent)
+
+    assert "'name': 'df1'" in base and "vz_sales" not in base
+    assert "vz_sales" in bound and "'name': 'df1'" not in bound
+    assert "not found" not in str(metadata.result)
+    assert after == base
+
+
+@pytest.mark.asyncio
+async def test_post_turn_serves_dataset_tools_from_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real POST binding lets the turn's tool calls see only the context catalog."""
+    agent = _pandas_agent()
+    seen: list[str] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        seen.append(await _list_through_agent_tools(agent))
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    talk = _post_talk(monkeypatch)
+
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert seen and "vz_sales" in seen[0] and "'name': 'df1'" not in seen[0]
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_binds_the_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resumed turn reads the same context catalog as a normal turn."""
+    agent = _pandas_agent()
+    seen: list[set[str]] = []
+
+    async def resume(**_: Any) -> str:
+        seen.append(set(agent._dataset_manager._datasets))
+        return "resumed"
+
+    talk = _post_talk(monkeypatch)
+    talk._handle_hitl_resume = AsyncMock(side_effect=resume)
+
+    response = await talk._post_with_agent(
+        agent,
+        data={"hitl_response": {"turn_id": "t1", "value": "yes"}, "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert response == "resumed"
+    assert seen == [{"vz_sales"}]
+    assert "vz_sales" not in agent._dataset_manager._datasets
+
+
+@pytest.mark.asyncio
+async def test_inprocess_repl_clone_drops_base_frames() -> None:
+    """The session REPL of a context holds none of the agent's base DataFrames."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode="inprocess",
+    )
+    agent._dataset_manager.contexts = dict(CONTEXTS)
+    source = agent._get_python_pandas_tool()
+    agent._sync_dataframes_from_dm()  # what configure() and every dataset change do
+    base_frames = {key for key, value in source.locals.items() if isinstance(value, pd.DataFrame)}
+
+    clone = source.create_session_clone(dataset_manager=await _context_manager(agent))
+
+    assert base_frames
+    assert not base_frames & set(clone.locals)
+    assert not base_frames & set(clone.globals)
+
+
+def _enable_dataset_pbac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the DATASET resource type available whatever navigator-auth is installed."""
+    monkeypatch.setattr(dataset_policy, "ResourceType", SimpleNamespace(__members__={"DATASET": object()}))
+
+
+def _guardian(*denied: str) -> SimpleNamespace:
+    """A security guardian that denies the given dataset names."""
+
+    async def filter_resources(resources: list[str], **_: Any) -> SimpleNamespace:
+        return SimpleNamespace(denied=[name for name in resources if name in denied])
+
+    return SimpleNamespace(filter_resources=AsyncMock(side_effect=filter_resources))
+
+
+def _composite_agent() -> PandasAgent:
+    """A pandas agent with two frames and a composite joining them."""
+    agent = PandasAgent(name="sales_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    dm = agent._dataset_manager
+    dm.add_dataframe("orders", pd.DataFrame({"key": [1, 2], "amount": [10, 20]}))
+    dm.add_dataframe("salaries", pd.DataFrame({"key": [1, 2], "salary": [100, 200]}))
+    dm.add_composite_dataset("joined", joins=[{"left": "orders", "right": "salaries", "on": "key"}])
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_composite_reads_components_from_the_session_catalog() -> None:
+    """A session's composite cannot reach a component its catalog no longer holds."""
+    agent = _composite_agent()
+    await agent._dataset_manager.materialize("joined")  # the agent's own cached rows must not be shared
+
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), agent)
+    entry = session_dm.get_dataset_entry("joined")
+
+    assert entry is not agent._dataset_manager.get_dataset_entry("joined")
+    assert not entry.loaded
+    session_dm.remove("salaries")
+    with pytest.raises(ValueError, match="salaries"):
+        await session_dm.materialize("joined")
+
+
+@pytest.mark.asyncio
+async def test_pbac_removes_composites_of_denied_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Denying a component also removes the composite joining it, even if the component is already gone."""
+    _enable_dataset_pbac(monkeypatch)
+    request = SimpleNamespace(app={"security": _guardian("salaries")})
+    session = _Session()
+    agent = _composite_agent()
+    session_dm = await UserObjectsHandler().configure_dataset_manager(session, agent)
+
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
+
+    assert set(removed) == {"salaries", "joined"}
+    assert set(session_dm._datasets) == {"orders"}
+    # A denial is not a deletion: once the policy allows them, they come back.
+    request.app["security"] = _guardian()
+    assert await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__)) == []
+    assert set(session_dm._datasets) == {"orders", "salaries", "joined"}
+    session_dm.remove("salaries")
+    request.app["security"] = _guardian("salaries")
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
+    assert removed == ["joined"]
+
+
+@pytest.mark.asyncio
+async def test_context_catalog_survives_a_deny_all_evaluation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evaluator that denies everything on its own failure must not empty the catalog for good."""
+    _enable_dataset_pbac(monkeypatch)
+    dataset_manager = await _context_manager(_pandas_agent())
+    log = logging.getLogger(__name__)
+
+    request = SimpleNamespace(app={"security": _guardian("vz_sales")})
+    await dataset_policy.filter_datasets_for_request(dataset_manager, request, log)
+    assert not dataset_manager._datasets
+    request.app["security"] = _guardian()
+    await dataset_policy.filter_datasets_for_request(dataset_manager, request, log)
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+
+
+@pytest.mark.asyncio
+async def test_removing_a_component_drops_joined_rows() -> None:
+    """Cached composite rows do not outlive a component the catalog no longer holds."""
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), _composite_agent())
+    await session_dm.materialize("joined")
+
+    session_dm.remove("salaries")
+
+    assert not session_dm.get_dataset_entry("joined").loaded
+    with pytest.raises(ValueError, match="salaries"):
+        await session_dm.materialize("joined")
+
+
+@pytest.mark.asyncio
+async def test_composites_are_rebound_behind_a_dataplane_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A data-plane guard wraps composite sources; the session copy and the policy still see through it."""
+    _enable_dataset_pbac(monkeypatch)
+    agent = PandasAgent(name="sales_agent", generate_eda=False, python_repl_execution_mode="inprocess")
+    dm = agent._dataset_manager
+    dm._dataplane_guard = MagicMock()
+    dm.add_dataframe("orders", pd.DataFrame({"key": [1], "amount": [10]}))
+    dm.add_dataframe("salaries", pd.DataFrame({"key": [1], "salary": [100]}))
+    dm.add_composite_dataset("joined", joins=[{"left": "orders", "right": "salaries", "on": "key"}])
+
+    session_dm = await UserObjectsHandler().configure_dataset_manager(_Session(), agent)
+    entry = session_dm.get_dataset_entry("joined")
+
+    assert entry is not dm.get_dataset_entry("joined")
+    assert find_composite(entry.source)._dm is session_dm
+    request = SimpleNamespace(app={"security": _guardian("salaries")})
+    removed = await dataset_policy.filter_datasets_for_request(session_dm, request, logging.getLogger(__name__))
+    assert set(removed) == {"salaries", "joined"}
+
+
+@pytest.mark.asyncio
+async def test_refused_patch_leaves_the_session_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PATCH the policy cannot evaluate answers 503 and keeps the active context."""
+    _enable_dataset_pbac(monkeypatch)
+    session: dict[str, Any] = _Session()
+    UserObjectsHandler().set_active_dataset_context(session, "sales_agent", "verizon")
+    talk = _patch_talk(_pandas_agent(), {"dataset_context": None}, session)
+    talk.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+
+    response = await _run_patch(talk)
+
+    assert response.status == 503
+    assert session["sales_agent_dataset_context"] == "verizon"
+
+
+@pytest.mark.asyncio
+async def test_rest_list_applies_dataset_pbac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dataset endpoints hide what the caller may not query."""
+    _enable_dataset_pbac(monkeypatch)
+    manager = SimpleNamespace(_bots={"sales_agent": _agent()})
+    handler = _datasets_handler(manager, monkeypatch, query={"dataset_context": "verizon"})
+    handler.request.app["security"] = _guardian("vz_sales")
+
+    filtered = await handler._dataset_manager_or_error("sales_agent")
+
+    assert "vz_sales" not in filtered._datasets
+
+
+@pytest.mark.asyncio
+async def test_rest_refuses_when_policy_cannot_be_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing policy backend refuses the request instead of serving the unfiltered catalog."""
+    _enable_dataset_pbac(monkeypatch)
+    handler = _datasets_handler(SimpleNamespace(_bots={"sales_agent": _agent()}), monkeypatch, query={})
+    handler.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+
+    response = await handler._dataset_manager_or_error("sales_agent")
+
+    assert response.status == 503
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_refused_when_policy_cannot_be_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn never runs on a catalog the policy could not filter."""
+    _enable_dataset_pbac(monkeypatch)
+    agent = _pandas_agent()
+    agent.ask = AsyncMock()
+    talk = _post_talk(monkeypatch)
+    del talk._filter_datasets_for_user  # the real policy filter, not the helper's stand-in
+    talk.request.app["security"] = SimpleNamespace(filter_resources=AsyncMock(side_effect=RuntimeError("down")))
+
+    response = await talk._run_agent_request(
+        agent,
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert response.status == 503
+    agent.ask.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_repl_is_invisible_to_other_callers() -> None:
+    """While a request redirects the shared REPL, a caller outside it still gets the agent's own data."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df={"base": pd.DataFrame({"value": [1, 2]})},
+        generate_eda=False,
+        python_repl_execution_mode="inprocess",
+    )
+    shared = agent._get_python_pandas_tool()
+    agent._sync_dataframes_from_dm()
+    session_dm = DatasetManager()
+    session_dm.add_dataframe("private", pd.DataFrame({"secret": [42]}))
+    clone = shared.create_session_clone(dataset_manager=session_dm)
+    bound, release = asyncio.Event(), asyncio.Event()
+    registry = agent.tool_manager
+    registry.pandas_tool_name = shared.name  # route share_dataframe() pushes into the REPL
+
+    async def run(*snippets: str) -> list[str]:
+        return [str(await registry.execute_tool(shared.name, {"code": snippet})) for snippet in snippets]
+
+    async def request() -> list[str]:
+        with agent.session_data_tool_scope(clone), shared.redirect_to(clone):
+            registry.share_dataframe("pushed", pd.DataFrame({"value": [3]}))
+            bound.set()
+            await release.wait()
+            assert "private" in shared.description
+            return await run("print(private['secret'].sum())", "print(base['value'].sum())")
+
+    async def outsider() -> list[str]:
+        await bound.wait()
+        try:
+            assert "private" not in shared.description
+            return await run("print(base['value'].sum())", "print(private['secret'].sum())")
+        finally:
+            release.set()
+
+    inside, outside = await asyncio.gather(request(), outsider())
+
+    assert "42" in inside[0] and "NameError" in inside[1]
+    assert "3" in outside[0] and "NameError" in outside[1]
+    assert registry.get_tool(shared.name) is shared
+    assert "pushed" in clone.dataframes and "pushed" not in shared.dataframes
+
+
+@pytest.mark.asyncio
+async def test_pbac_removes_lazy_protected_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A denied dataset is removed even when it is a lazy, protected context entry."""
+    _enable_dataset_pbac(monkeypatch)
+    guardian = SimpleNamespace(filter_resources=AsyncMock(return_value=SimpleNamespace(denied=["vz_sales"])))
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = MagicMock(spec=logging.Logger)
+    talk._request = SimpleNamespace(headers={}, app={"security": guardian})
+    dataset_manager = await _context_manager(_pandas_agent())
+
+    await talk._filter_datasets_for_user(dataset_manager)
+
+    assert guardian.filter_resources.await_args.kwargs["resources"] == ["vz_sales"]
+    assert "vz_sales" not in dataset_manager._datasets
+
+
+@pytest.mark.asyncio
+async def test_extra_slugs_survive_a_session_reload() -> None:
+    """Only serializable session data persists; extra slugs are rebuilt from it."""
+    agent = _pandas_agent()
+    first = SessionData(new=True)
+    first["user_id"] = "user-1"
+    body = {"dataset_context": "verizon", "query_slugs": ["vz.extra"]}
+    await _run_patch(_patch_talk(agent, body, first))
+
+    reloaded = SessionData(data=dict(first.session_data()), new=False)
+    rebuilt = await UserObjectsHandler().configure_dataset_manager(reloaded, agent, context="verizon")
+
+    assert "sales_agent_dataset_manager:verizon" not in first.session_data()
+    assert set(rebuilt._datasets) == {"vz_sales", "vz_extra"}
+
+
+def test_forgotten_slug_is_not_restored() -> None:
+    """A removed slug dataset stays removed when the catalog is rebuilt."""
+    handler = UserObjectsHandler()
+    session: dict[str, Any] = _Session()
+    handler.remember_query_slug(session, "sales_agent", None, "extra", "extra_slug")
+    handler.forget_query_slug(session, "sales_agent", None, "extra")
+    dataset_manager = DatasetManager(generate_guide=False)
+
+    handler.restore_query_slugs(dataset_manager, session, "sales_agent")
+
+    assert not dataset_manager._datasets
+
+
+@pytest.mark.asyncio
+async def test_partial_context_catalog_keeps_user_changes_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A partial catalog keeps what the user added and retries only the descriptors that failed."""
+    table = {"kind": "table", "name": "stores", "table": "stores", "driver": "postgres"}
+    agent = _agent(contexts={"verizon": [table, {"kind": "query_slug", "name": "broken"}, CONTEXTS["verizon"][0]]})
+    replay = AsyncMock(return_value=[])
+    monkeypatch.setattr(DatasetManager, "replay_datasources", replay)
+    session: dict[str, Any] = _Session()
+
+    first = await UserObjectsHandler().configure_dataset_manager(session, agent, context="verizon")
+    first.add_dataframe("upload", pd.DataFrame({"value": [1]}))
+    second = await UserObjectsHandler().configure_dataset_manager(session, agent, context="verizon")
+
+    assert second is first
+    assert "upload" in second._datasets
+    # The table is retried; the invalid descriptor is a permanent failure.
+    assert replay.await_count == 2
+    assert [descriptor.name for descriptor in second._pending_descriptors] == ["stores"]
+
+
+@pytest.mark.asyncio
+async def test_default_catalog_keeps_agent_filters_and_new_datasets() -> None:
+    """The default session catalog serves the agent's filters and datasets added after it was built."""
+    agent = _pandas_agent()
+    agent._dataset_manager._filter_defs["value"] = FilterDefinition(
+        name="value", columns=["value"], kind="categorical", ops=["eq"]
+    )
+    session: dict[str, Any] = _Session()
+    handler = UserObjectsHandler()
+    session_dm = await handler.configure_dataset_manager(session, agent)
+    agent._dataset_manager.add_query("later", "later_slug")
+
+    reused = await handler.configure_dataset_manager(session, agent)
+    context_dm = await _context_manager(agent)
+
+    assert reused is session_dm
+    assert "value" in reused._filter_defs and "later" in reused._datasets
+    assert not context_dm._filter_defs
+    reused.remove("later")
+    assert "later" not in (await handler.configure_dataset_manager(session, agent))._datasets
+
+
+@pytest.mark.asyncio
+async def test_rest_default_catalog_keeps_protection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default catalog first built by the dataset endpoints keeps entry protection and filters."""
+    agent = _agent()
+    entry = agent._dataset_manager._datasets["base_orders"]
+    entry.protected, entry.description = True, "Core orders"
+    agent._dataset_manager._filter_defs["region"] = FilterDefinition(
+        name="region", columns=["region"], kind="categorical", ops=["eq"]
+    )
+    handler = _datasets_handler(SimpleNamespace(_bots={"sales_agent": agent}), monkeypatch, query={})
+
+    dataset_manager = await handler._get_dataset_manager("sales_agent")
+
+    cloned = dataset_manager._datasets["base_orders"]
+    assert cloned is not entry
+    assert cloned.protected and cloned.description == "Core orders"
+    assert "region" in dataset_manager._filter_defs
+
+
+@pytest.mark.asyncio
+async def test_datasets_handler_denied_agent_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A denied caller gets 403, even though BotManager registered the agent while building it."""
+    agent = _pandas_agent()
+    bots: dict[str, Any] = {}
+
+    async def get_bot(name: str, request: Any = None) -> Any:
+        bots[name] = agent
+        raise PermissionError("denied")
+
+    handler = _datasets_handler(SimpleNamespace(_bots=bots, get_bot=get_bot), monkeypatch, query={})
+    handler.json_response = lambda payload, status=200: web.json_response(payload, status=status)
+
+    for _ in range(2):
+        response = await handler._dataset_manager_or_error("sales_agent")
+        assert response.status == 403
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_without_key_uses_suspended_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resume that does not repeat the context reads the catalog recorded with the suspended turn."""
+    agent = _pandas_agent()
+    seen: list[set[str]] = []
+
+    async def resume(**_: Any) -> str:
+        seen.append(set(agent._dataset_manager._datasets))
+        return "resumed"
+
+    suspended = SuspendedExecution(
+        interaction_id="t1",
+        session_id="session-1",
+        user_id="user-1",
+        agent_name="claude-sonnet-4-5",  # clients report the model here, not the bot
+        tool_call_id="call-1",
+        messages=[],
+        dataset_context="verizon",
+        bot_name="sales_agent",
+    )
+    manager = SimpleNamespace(_get_redis=AsyncMock(return_value=object()))
+    monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)
+    monkeypatch.setattr(SuspendedExecutionStore, "load", AsyncMock(return_value=suspended))
+    talk = _post_talk(monkeypatch)
+    talk._handle_hitl_resume = AsyncMock(side_effect=resume)
+    session = _Session()
+    UserObjectsHandler().set_active_dataset_context(session, "sales_agent", "pokemon")
+
+    await talk._post_with_agent(
+        agent,
+        data={"hitl_response": {"turn_id": "t1", "value": "yes"}},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert seen == [{"vz_sales"}]
+
+
+@pytest.mark.asyncio
+async def test_second_question_during_resume_suspends_the_turn_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second ask_human while resuming is persisted with the resume's context and answered with a paused envelope.
+
+    issue:6347a0263f69 — the resume re-raised the interrupt past the suspend handler, so the request failed.
+    """
+    agent = _pandas_agent()
+    interrupt = HumanInteractionInterrupt("Which region?", interaction_id="t2")
+    interrupt.tool_call_id = "call-2"
+    interrupt.messages = [{"role": "user", "content": "total"}]
+    saved: list[SuspendedExecution] = []
+
+    async def save(suspended: SuspendedExecution, ttl: int) -> None:
+        saved.append(suspended)
+
+    manager = SimpleNamespace(
+        _get_redis=AsyncMock(return_value=object()),
+        _load_interaction=AsyncMock(return_value=None),
+        delivery_id_for=AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("parrot.human.get_default_human_manager", lambda: manager)
+    monkeypatch.setattr(SuspendedExecutionStore, "save", AsyncMock(side_effect=save))
+    talk = _post_talk(monkeypatch)
+    talk._handle_hitl_resume = AsyncMock(side_effect=interrupt)
+
+    response = await talk._post_with_agent(
+        agent,
+        data={"hitl_response": {"turn_id": "t1", "value": "yes"}, "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=_Session(),
+        is_user_bot=True,
+    )
+
+    assert response.status == 200
+    body = _response_body(response)
+    assert (body["status"], body["interaction_id"], body["question"]) == ("paused", "t2", "Which region?")
+    [suspended] = saved
+    assert (suspended.interaction_id, suspended.session_id, suspended.user_id) == ("t2", "session-1", "user-1")
+    assert (suspended.tool_call_id, suspended.messages) == ("call-2", [{"role": "user", "content": "total"}])
+    assert (suspended.dataset_context, suspended.bot_name) == ("verizon", "sales_agent")
+    assert "vz_sales" not in agent._dataset_manager._datasets
+
+
+@pytest.mark.asyncio
+async def test_ordinary_turn_does_not_write_turn_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain turn must not dirty the session, which would overwrite changes made while it ran."""
+    session = SessionData(data={"user_id": "user-1"}, new=False)
+    before = dict(session.session_data())
+
+    await _post_talk(monkeypatch)._post_with_agent(
+        _pandas_agent(),
+        data={"query": "total", "dataset_context": "verizon"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="session-1",
+        request_session=session,
+        is_user_bot=True,
+    )
+
+    assert dict(session.session_data()) == before
+
+
+@pytest.mark.asyncio
+async def test_rest_reused_catalog_gets_later_datasets_and_stays_emptied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dataset endpoints offer later agent datasets without restoring removed ones."""
+    agent = _agent()
+    handler = _datasets_handler(SimpleNamespace(_bots={"sales_agent": agent}), monkeypatch, query={})
+    first = await handler._get_dataset_manager("sales_agent")
+    agent._dataset_manager.add_query("later", "later_slug")
+
+    second = await handler._get_dataset_manager("sales_agent")
+    assert second is first and set(second._datasets) == {"base_orders", "later"}
+
+    second.remove("base_orders")
+    second.remove("later")
+    third = await handler._get_dataset_manager("sales_agent")
+
+    assert third is first and not third._datasets
+
+
+@pytest.mark.asyncio
+async def test_patch_mixed_body_accepts_tool_branch_keys() -> None:
+    """A body that also configures tools may carry the session id the tool branch reads."""
+    session: dict[str, Any] = _Session()
+    talk = _patch_talk(_pandas_agent(), {"dataset_context": "verizon", "tools": [], "session_id": "s1"}, session)
+    talk._setup_agent_tools = AsyncMock(return_value={"message": "ok"})
+
+    response = await _run_patch(talk)
+
+    assert response.status == 200
+
+
+def _datasets_handler(bot_manager: Any, monkeypatch: pytest.MonkeyPatch, query: dict) -> DatasetManagerHandler:
+    """Build a dataset endpoint handler around a bot manager and a fresh session."""
+    handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(headers={}, query=query, app={"bot_manager": bot_manager})
+    handler._user_objects_handler = UserObjectsHandler()
+    monkeypatch.setattr("parrot.handlers.datasets.get_session", AsyncMock(return_value=_Session()))
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_session_manager_keeps_agent_guards() -> None:
+    """Session catalogs enforce the same guards as the agent's own manager."""
+    agent = _agent()
+    policy_guard, dataplane_guard = MagicMock(), None
+    agent._dataset_manager._policy_guard = policy_guard
+
+    session_dm = await UserObjectsHandler().configure_dataset_manager({}, agent, context="verizon")
+
+    assert session_dm._policy_guard is policy_guard
+    assert session_dm._dataplane_guard is dataplane_guard
+
+
+@pytest.mark.asyncio
+async def test_patch_unknown_key_400() -> None:
+    """An unknown top-level key rejects a dataset PATCH without changing the session."""
+    session: dict[str, Any] = _Session()
+
+    response = await _run_patch(_patch_talk(_pandas_agent(), {"dataset_context": "verizon", "foo": 1}, session))
+
+    assert response.status == 400
+    assert session == {}
+
+
+@pytest.mark.asyncio
+async def test_patch_mixed_tool_failure_leaves_no_dataset_state() -> None:
+    """The dataset part of a mixed PATCH is committed only after the tool part succeeds."""
+    session: dict[str, Any] = _Session()
+    talk = _patch_talk(_pandas_agent(), {"dataset_context": "verizon", "tools": []}, session)
+    failure = web.json_response({"error": "bad tools"}, status=400)
+    talk._setup_agent_tools = AsyncMock(return_value=failure)
+
+    response = await _run_patch(talk)
+
+    assert response is failure
+    assert session == {}
+
+
+@pytest.mark.asyncio
+async def test_datasets_handler_builds_uninstantiated_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A context request for an agent not built yet resolves it through get_bot."""
+    agent = _pandas_agent()
+    get_bot = AsyncMock(return_value=agent)
+    handler = DatasetManagerHandler.__new__(DatasetManagerHandler)
+    handler.logger = MagicMock(spec=logging.Logger)
+    handler._request = SimpleNamespace(
+        headers={},
+        query={"dataset_context": "verizon"},
+        app={"bot_manager": SimpleNamespace(_bots={}, get_bot=get_bot)},
+    )
+    handler._user_objects_handler = UserObjectsHandler()
+    monkeypatch.setattr("parrot.handlers.datasets.get_session", AsyncMock(return_value=_Session()))
+
+    dataset_manager = await handler._get_dataset_manager("sales_agent")
+
+    assert set(dataset_manager._datasets) == {"vz_sales"}
+    get_bot.assert_awaited_once()

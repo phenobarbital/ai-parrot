@@ -14,6 +14,7 @@ Key design decisions (from spec):
   a descriptive message.
 - Circular import avoided via ``TYPE_CHECKING`` for DatasetManager reference.
 """
+
 from __future__ import annotations
 
 import logging
@@ -22,6 +23,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, TYPE_CHECKING, Uni
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from .authorizing import AuthorizingDataSource
 from .base import DataSource
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -98,6 +100,20 @@ class CompositeDataSource(DataSource):
         self._dm = dataset_manager
         self._description = description
 
+    def rebind(self, dataset_manager: "DatasetManager") -> "CompositeDataSource":
+        """Return a copy of this source that reads its components from ``dataset_manager``.
+
+        A session catalog needs its own copy: components must come from the datasets that session may
+        read, not from the manager the composite was defined on.
+
+        Args:
+            dataset_manager: The manager that will hold the copy.
+
+        Returns:
+            A new ``CompositeDataSource`` with the same joins.
+        """
+        return CompositeDataSource(self.name, list(self.joins), dataset_manager, self._description)
+
     # ─────────────────────────────────────────────────────────────
     # Helper: component introspection
     # ─────────────────────────────────────────────────────────────
@@ -150,8 +166,7 @@ class CompositeDataSource(DataSource):
                 merged.update(schema)
             except Exception as exc:
                 logger.warning(
-                    "CompositeDataSource '%s': prefetch_schema failed for "
-                    "component '%s': %s",
+                    "CompositeDataSource '%s': prefetch_schema failed for " "component '%s': %s",
                     self.name,
                     ds_name,
                     exc,
@@ -210,9 +225,7 @@ class CompositeDataSource(DataSource):
             comp_cols = self._get_component_columns(ds_name)
             applicable_filter: Dict[str, Any] = {}
             if filters and comp_cols:
-                applicable_filter = {
-                    k: v for k, v in filters.items() if k in comp_cols
-                }
+                applicable_filter = {k: v for k, v in filters.items() if k in comp_cols}
 
             df = await self._dm.materialize(ds_name, force_refresh=force_refresh)
 
@@ -261,7 +274,9 @@ class CompositeDataSource(DataSource):
 
         logger.debug(
             "Composite '%s' materialized: %d rows × %d cols",
-            self.name, len(result), result.shape[1],
+            self.name,
+            len(result),
+            result.shape[1],
         )
         return result
 
@@ -278,9 +293,7 @@ class CompositeDataSource(DataSource):
 
         for i, j in enumerate(self.joins, 1):
             on_str = j.on if isinstance(j.on, str) else ", ".join(j.on)
-            parts.append(
-                f"  Step {i}: {j.left} {j.how.upper()} JOIN {j.right} ON {on_str}"
-            )
+            parts.append(f"  Step {i}: {j.left} {j.how.upper()} JOIN {j.right} ON {on_str}")
         return "\n".join(parts)
 
     @property
@@ -303,3 +316,17 @@ class CompositeDataSource(DataSource):
             Cache key string in the format ``composite:{name}``.
         """
         return f"composite:{self.name}"
+
+
+def find_composite(source: Any) -> Optional[CompositeDataSource]:
+    """Return the composite behind ``source``, looking through authorization wrappers.
+
+    Args:
+        source: The source of a dataset entry.
+
+    Returns:
+        The ``CompositeDataSource``, or ``None`` when ``source`` is not a composite.
+    """
+    while isinstance(source, AuthorizingDataSource):
+        source = source._inner
+    return source if isinstance(source, CompositeDataSource) else None

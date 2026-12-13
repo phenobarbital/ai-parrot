@@ -73,6 +73,11 @@ class BlobMetadata(BaseModel):
         tenant: Optional tenant slug for multi-tenant deployments.
         content_type: MIME type of the stored content (e.g. ``image/jpeg``).
         size_bytes: Size of the content in bytes.
+        blob_id: Optional caller-chosen last key segment. When set, the blob is
+            stored under ``{form_uid}/{field_uid}/{blob_id}`` instead of a fresh
+            ``uuid4`` — so a retried upload of the SAME file (same client upload
+            id) overwrites one blob instead of adding a duplicate. ``None``
+            keeps the historical random name.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -85,6 +90,7 @@ class BlobMetadata(BaseModel):
     tenant: str | None = None
     content_type: str
     size_bytes: int
+    blob_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
 class PrePersistContext(BaseModel):
@@ -160,11 +166,13 @@ class AbstractBlobStorage(ABC):
         """
 
     @abstractmethod
-    async def delete(self, blob_ref: str) -> None:
+    async def delete(self, blob_ref: str, *, strict: bool = False) -> None:
         """Delete a blob by reference. Idempotent — no error if missing.
 
         Args:
             blob_ref: Blob reference returned by ``put``.
+            strict: Re-raise backend errors other than "missing" (FEAT-731
+                reaper). The default keeps the historical swallow-and-warn.
         """
 
     async def pre_persist_hook(self, ctx: PrePersistContext) -> None:
@@ -232,7 +240,7 @@ class _ManagerBackedBlobStorage(AbstractBlobStorage):
             NOT ``form_id``/``field_id``, so renaming a form's slug or a
             field's ``field_id`` never orphans its existing blobs.
         """
-        blob_id = str(uuid.uuid4())
+        blob_id = metadata.blob_id or str(uuid.uuid4())
         return f"{self._prefix}{metadata.form_uid}/{metadata.field_uid}/{blob_id}"
 
     def _to_ref(self, key: str) -> str:
@@ -314,7 +322,7 @@ class _ManagerBackedBlobStorage(AbstractBlobStorage):
 
         return _iter()
 
-    async def delete(self, blob_ref: str) -> None:
+    async def delete(self, blob_ref: str, *, strict: bool = False) -> None:
         key = self._from_ref(blob_ref)
         try:
             await self._manager.delete_file(key)
@@ -328,6 +336,8 @@ class _ManagerBackedBlobStorage(AbstractBlobStorage):
             )
             if err_code in ("NoSuchKey", "404"):
                 return
+            if strict:
+                raise
             self.logger.warning(
                 "blob delete failed (non-critical): %s — %s", blob_ref, exc
             )

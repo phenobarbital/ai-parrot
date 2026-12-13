@@ -2,8 +2,9 @@
 Abstract Tool base class for all function-calling tools.in ai-parrot framework.
 """
 
-from typing import TYPE_CHECKING, ClassVar, Dict, Any, Union, Optional, Type
+from typing import TYPE_CHECKING, ClassVar, Dict, Any, Generator, NamedTuple, Union, Optional, Type
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
@@ -17,6 +18,8 @@ from pydantic import BaseModel, Field
 from datamodel.parsers.json import json_decoder, json_encoder, JSONContent  # noqa  pylint: disable=E0611
 from navconfig.logging import logging
 from ..conf import BASE_STATIC_URL, STATIC_DIR, OUTPUT_DIR
+from ..auth.context import _pctx_var
+from ..auth.retry_safety import current_turn_tracker
 
 # FEAT-176: Lifecycle Events System
 # FEAT-317: EventEmitterMixin/TraceContext moved to navigator_eventbus.lifecycle;
@@ -24,6 +27,7 @@ from ..conf import BASE_STATIC_URL, STATIC_DIR, OUTPUT_DIR
 # spec's Module 5 census — same mechanical pattern as bots/clients; fixed here
 # because it blocks import of every AbstractTool subclass. See Completion Note.)
 from ..core.events.lifecycle import EventEmitterMixin, TraceContext
+from . import execution_gates as gates
 from ..core.events.lifecycle.events import (
     BeforeToolCallEvent,
     AfterToolCallEvent,
@@ -74,6 +78,10 @@ def current_credential() -> Optional[Any]:
 # extend that pattern to new state without the same review).
 _A2UI_SURFACE_STATE_VAR: ContextVar[Optional[Any]] = ContextVar("_parrot_a2ui_surface_state", default=None)
 
+# PermissionContext per tool instance, per task: one tool instance serves many concurrent callers.
+# The mapping is replaced on every write and never mutated, so tasks cannot see each other's entries.
+_TOOL_PCTX_VAR: ContextVar[Dict[int, Any]] = ContextVar("_parrot_tool_pctx", default={})
+
 
 def current_a2ui_surface_state() -> Optional[Any]:
     """Return the per-call A2UI ``SurfaceState`` for this turn, or ``None``.
@@ -91,6 +99,140 @@ def current_a2ui_surface_state() -> Optional[Any]:
         turn.
     """
     return _A2UI_SURFACE_STATE_VAR.get()
+
+
+class ToolOutputGuards(NamedTuple):
+    """TOOL_OUTPUT guard settings one ``ToolManager`` dispatch applies to a tool's result.
+
+    Attributes:
+        enable_redaction: Whether the legacy secret/PII redaction opt-in is on
+            for this call.
+        pipeline: The owning bot's TOOL_OUTPUT ``GuardrailPipeline``, or
+            ``None`` (the default ``SecretsGuardrail`` fallback applies).
+    """
+
+    enable_redaction: bool
+    pipeline: Optional[Any]
+
+
+# FEAT-932: per-dispatch TOOL_OUTPUT guard state. A tool instance is shared by
+# reference across managers (`ToolManager.clone()`, per-user sessions), so the
+# dispatching manager's redaction flag and pipeline cannot live on the instance:
+# `execute()` reads them after awaiting the tool body, by which time a
+# concurrent dispatch through another manager could have replaced them.
+# `ToolManager._call_tool_execute()` binds them here for the duration of one
+# `tool.execute()`; outside a dispatch (direct calls) the instance's own
+# `enable_redaction` / `_tool_output_pipeline` apply.
+_TOOL_OUTPUT_GUARDS_VAR: ContextVar[Optional[ToolOutputGuards]] = ContextVar("_parrot_tool_output_guards", default=None)
+
+
+def current_tool_output_guards() -> Optional[ToolOutputGuards]:
+    """Return the dispatching manager's TOOL_OUTPUT guards for the running call.
+
+    Returns:
+        The guards bound by ``ToolManager`` for the current ``tool.execute()``,
+        or ``None`` outside a manager dispatch.
+    """
+    return _TOOL_OUTPUT_GUARDS_VAR.get()
+
+
+@contextmanager
+def tool_output_guards_scope(guards: ToolOutputGuards) -> Generator[ToolOutputGuards, None, None]:
+    """Bind ``guards`` for the enclosed ``tool.execute()`` call.
+
+    Enter and exit in the same task (``ToolManager._call_tool_execute()`` wraps
+    the awaited ``tool.execute()``); the previous value is restored with the
+    ``set()`` token, so a nested dispatch through another manager restores the
+    outer manager's guards on exit.
+
+    Args:
+        guards: The dispatching manager's guards for this call.
+
+    Yields:
+        ``guards``, unchanged.
+    """
+    token = _TOOL_OUTPUT_GUARDS_VAR.set(guards)
+    try:
+        yield guards
+    finally:
+        _TOOL_OUTPUT_GUARDS_VAR.reset(token)
+
+
+class ToolExecutionRoute(NamedTuple):
+    """Where one tool call runs: the remote executor and the envelope settings it receives.
+
+    Attributes:
+        executor: The executor the call is handed to.
+        remote_timeout_seconds: The envelope's ``timeout_seconds``.
+        webhook_callback_url: The envelope's ``webhook_callback_url``, or ``None``.
+    """
+
+    executor: "AbstractToolExecutor"
+    remote_timeout_seconds: int
+    webhook_callback_url: Optional[str]
+
+
+class _ToolRouteBinding:
+    """One dispatch's route decision for one tool instance (FEAT-933).
+
+    ``active`` is cleared when the dispatch ends. A task the tool body spawns
+    copies the context, and so this binding; clearing the flag (rather than
+    relying on the token reset, which only touches the dispatching task's
+    context) makes such a task fall back to the registration route once the
+    dispatch has returned.
+
+    Attributes:
+        tool: The dispatched tool instance; only it reads the binding.
+        route: The dispatch's route, or ``None`` to run in-process.
+        active: ``True`` while the dispatch runs.
+    """
+
+    __slots__ = ("tool", "route", "active")
+
+    def __init__(self, tool: "AbstractTool", route: Optional[ToolExecutionRoute]) -> None:
+        self.tool = tool
+        self.route = route
+        self.active = True
+
+
+# FEAT-933: per-dispatch execution routing. A ToolManager dispatch resolves the route for the tool
+# (its own policy's route when that policy matches, otherwise the tool's registration fallback) and
+# binds it here around one ``tool.execute()``; a ``None`` route means in-process. The binding names
+# the dispatched instance, so a nested direct ``execute()`` of another tool inside the body does not
+# inherit a route chosen for this one.
+_TOOL_EXECUTION_ROUTE_VAR: ContextVar[Optional[_ToolRouteBinding]] = ContextVar(
+    "_parrot_tool_execution_route", default=None
+)
+
+
+@contextmanager
+def tool_execution_route_scope(
+    tool: "AbstractTool", route: Optional[ToolExecutionRoute]
+) -> Generator[Optional[ToolExecutionRoute], None, None]:
+    """Bind a dispatch's route decision for ``tool`` around the enclosed ``tool.execute()``.
+
+    Enter and exit in the same task (``ToolManager._call_tool_execute()`` wraps
+    the awaited ``tool.execute()``); the previous binding is restored with the
+    ``set()`` token, so a nested dispatch through another manager restores the
+    outer one on exit. Only ``tool`` itself reads the binding
+    (:meth:`AbstractTool._execution_route`), and only while the dispatch runs:
+    on exit the binding is deactivated, so a task spawned inside the dispatch
+    that calls ``tool`` afterwards uses its registration route.
+
+    Args:
+        tool: The tool instance this dispatch runs.
+        route: The dispatching manager's route, or ``None`` to run in-process.
+
+    Yields:
+        ``route``, unchanged.
+    """
+    binding = _ToolRouteBinding(tool, route)
+    token = _TOOL_EXECUTION_ROUTE_VAR.set(binding)
+    try:
+        yield route
+    finally:
+        binding.active = False
+        _TOOL_EXECUTION_ROUTE_VAR.reset(token)
 
 
 # FEAT-252 (TASK-1612) — lazy import to avoid circular deps at module level
@@ -304,16 +446,27 @@ class AbstractTool(EventEmitterMixin, ABC):
     # Tools without this attribute (default None) are unaffected.
     credential_provider: Optional[str] = None
     # FEAT-252 follow-up: secret/PII redaction is OPT-IN per agent. The owning
-    # agent (via ToolManager) stamps this flag on its tools when the agent is
-    # created with ``enable_redaction=True``; unflagged agents skip scrubbing.
+    # agent (via ToolManager) stamps this flag on its tools at registration
+    # when the agent is created with ``enable_redaction=True``; unflagged
+    # agents skip scrubbing. FEAT-932: this instance value is the default for
+    # direct ``execute()`` calls only — a ToolManager dispatch binds its own
+    # flag per call (`tool_output_guards_scope`) and never writes it here.
     enable_redaction: bool = False
     # FEAT-396 (TASK-2029, corrected post-review): the owning bot's
-    # TOOL_OUTPUT GuardrailPipeline, stamped by ToolManager alongside
-    # enable_redaction above (tools have no bot back-reference by design —
-    # see `parrot.bots.guardrails`). ``None`` for tools not owned by a
-    # guardrails-aware bot (e.g. constructed standalone); the FEAT-252 hook
-    # falls back to `_default_secrets_guardrail()` in that case.
+    # TOOL_OUTPUT GuardrailPipeline, stamped by ToolManager at registration
+    # alongside enable_redaction above (tools have no bot back-reference by
+    # design — see `parrot.bots.guardrails`). ``None`` for tools not owned by
+    # a guardrails-aware bot (e.g. constructed standalone); the FEAT-252 hook
+    # falls back to `_default_secrets_guardrail()` in that case. FEAT-932:
+    # like enable_redaction, a ToolManager dispatch uses its own pipeline
+    # per call; this value applies to direct ``execute()`` calls.
     _tool_output_pipeline: Optional[Any] = None
+    # FEAT-933: the route ExecutionPolicy.apply_to_tool chose at registration. A direct
+    # ``execute()`` outside any ToolManager dispatch uses it, and so does a dispatch through a
+    # manager whose policy has no rule for this tool (the fail-safe fallback); a manager whose
+    # policy matches uses its own route. Never an explicit executor: ``self.executor`` holds only
+    # the constructor's ``executor=``.
+    _policy_route: Optional["ToolExecutionRoute"] = None
     # FEAT-391: opt-in lazy resource lifecycle. When True, execute() calls
     # _ensure_open() (which calls _open() at most once) before the first
     # _execute(). Tools that don't manage external resources leave this
@@ -331,6 +484,42 @@ class AbstractTool(EventEmitterMixin, ABC):
     # tools an operator wants to hide from renderers without reverting the
     # whole catalog to an opt-in model.
     a2ui_hidden: bool = False
+    # FEAT-590 (Tool-Call Delegate, spec §3 Module 2): read-only or
+    # idempotent tools opt IN to being chosen by a tool-call delegate inside
+    # an ExecutionPlan. Default False — existing tools are unaffected, and a
+    # plan listing a non-safe tool in a delegate node is rejected unless the
+    # node and the host both allow side effects.
+    delegate_safe: bool = False
+    # FEAT-590: optional short description tuned for tiny local models;
+    # tool_specs() falls back to `description` when None.
+    delegate_description: Optional[str] = None
+    # FEAT-622: standalone tools that read tenant data set this; see parrot.tools.scope.
+    tenant_bound: ClassVar[bool] = False
+    # FEAT-622: "read" | "write" | None (unknown). Host standalone tools with None are treated as "write".
+    access: ClassVar[Optional[str]] = None
+    # FEAT-622: Mapping[str, ServerParam] — params the server fills (see parrot.tools.server_params).
+    server_managed_params: ClassVar[Dict[str, Any]] = {}
+    studio_hidden_args: ClassVar[frozenset] = frozenset()
+    """Arguments the host's store-only mode (:mod:`parrot.tools.exports_mode`) removes from the LLM schema and drops
+    from a call. Empty = the tool is not affected; with the mode off nothing here has any effect."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        gates.validate_tool_subclass(cls)
+
+    @property
+    def _current_pctx(self) -> Optional[Any]:
+        """The PermissionContext of this tool's call in the running task, or ``None``."""
+        return _TOOL_PCTX_VAR.get().get(id(self))
+
+    @_current_pctx.setter
+    def _current_pctx(self, value: Optional[Any]) -> None:
+        entries = dict(_TOOL_PCTX_VAR.get())
+        if value is None:
+            entries.pop(id(self), None)
+        else:
+            entries[id(self)] = value
+        _TOOL_PCTX_VAR.set(entries)
 
     def __init__(
         self,
@@ -371,9 +560,11 @@ class AbstractTool(EventEmitterMixin, ABC):
         """
         # routing_meta — per-instance to avoid shared mutable default
         self.routing_meta: Dict = routing_meta if routing_meta is not None else {}
+        gates.mark_host_write(self)
 
         # Remote execution wiring (None = legacy in-process behaviour)
         self.executor: Optional["AbstractToolExecutor"] = executor
+        gates.refuse_remote_executor(self, executor)
         self.webhook_callback_url: Optional[str] = webhook_callback_url
         self.remote_timeout_seconds: int = int(remote_timeout_seconds)
 
@@ -547,16 +738,17 @@ class AbstractTool(EventEmitterMixin, ABC):
 
         ``ToolManager.execute_tool(..., return_tool_result=True)``
         (FEAT-536 Module 1) serializes complete-result calls to the SAME
-        ``AbstractTool`` instance — from pipeline stamping
-        (``enable_redaction``/``_tool_output_pipeline``, stamped by the
-        manager just before dispatch) through ``execute()`` (which sets
-        the shared, unlocked :attr:`_current_pctx`) through result
-        copying — because managers created via :meth:`ToolManager.clone`
+        ``AbstractTool`` instance — through ``execute()`` (which sets the
+        shared, unlocked :attr:`_current_pctx`) through result copying —
+        because managers created via :meth:`ToolManager.clone`
         share the same tool *instances* by reference (per-user session
         isolation clones the manager, not its tools). Different tool
         instances are never serialized against each other, and ordinary
         (non-opt-in) calls never touch this lock at all — concurrency
-        semantics there are unchanged.
+        semantics there are unchanged. The TOOL_OUTPUT guards
+        (``enable_redaction``/``_tool_output_pipeline``) need no lock: since
+        FEAT-932 the manager binds them per call
+        (:func:`tool_output_guards_scope`) instead of stamping the instance.
 
         Lazily created (not a class attribute, not eagerly built in
         ``__init__``): only instances that actually receive an opt-in
@@ -658,8 +850,22 @@ class AbstractTool(EventEmitterMixin, ABC):
                 "$defs": pydantic_schema.get("$defs", {}),
             }
 
+        hidden = self._hidden_args()
+        if hidden:
+            params = schema["parameters"]
+            params["properties"] = {k: v for k, v in params.get("properties", {}).items() if k not in hidden}
+            params["required"] = [r for r in params.get("required", []) if r not in hidden]
+
         _enforce_no_extra_fields(schema["parameters"])
         return schema
+
+    def _hidden_args(self) -> frozenset:
+        """The arguments hidden from the LLM right now (``studio_hidden_args`` while the host's store-only mode is on)."""
+        if not self.studio_hidden_args:
+            return frozenset()
+        import parrot.tools.exports_mode as exports_mode
+
+        return self.studio_hidden_args if exports_mode.is_enabled() else frozenset()
 
     def get_tool_schema(self) -> Dict[str, Any]:
         """
@@ -853,6 +1059,42 @@ class AbstractTool(EventEmitterMixin, ABC):
         except Exception:
             return 0
 
+    def _execution_route(self) -> Optional[ToolExecutionRoute]:
+        """The route the current call takes (FEAT-933).
+
+        In order: the constructor's ``executor=`` (explicit configuration always
+        wins); inside an active ``ToolManager`` dispatch of THIS instance, the
+        dispatch's decision (bound by :func:`tool_execution_route_scope`, ``None``
+        meaning in-process); otherwise — a direct ``execute()`` call, including one
+        from a task that outlived the dispatch that spawned it — the
+        registration-time ``_policy_route``.
+
+        Returns:
+            The effective :class:`ToolExecutionRoute`, or ``None`` to run in-process.
+        """
+        if self.executor is not None:
+            return ToolExecutionRoute(self.executor, int(self.remote_timeout_seconds), self.webhook_callback_url)
+        bound = _TOOL_EXECUTION_ROUTE_VAR.get()
+        if bound is not None and bound.active and bound.tool is self:
+            return bound.route
+        return self._policy_route
+
+    def _output_guards(self) -> ToolOutputGuards:
+        """The TOOL_OUTPUT guards that apply to the current call.
+
+        Inside a ``ToolManager`` dispatch, the dispatching manager's guards
+        (bound by :func:`tool_output_guards_scope`); otherwise — a direct
+        ``execute()`` call — this instance's own ``enable_redaction`` and
+        ``_tool_output_pipeline`` (FEAT-932).
+
+        Returns:
+            The effective :class:`ToolOutputGuards`.
+        """
+        guards = _TOOL_OUTPUT_GUARDS_VAR.get()
+        if guards is not None:
+            return guards
+        return ToolOutputGuards(self.enable_redaction, self._tool_output_pipeline)
+
     def _has_tool_output_guardrails(self) -> bool:
         """Whether the owning bot registered real TOOL_OUTPUT guardrails.
 
@@ -862,12 +1104,18 @@ class AbstractTool(EventEmitterMixin, ABC):
         still run in that case, not only when `enable_redaction` is True.
 
         Returns:
-            True if `self._tool_output_pipeline` is set and non-empty.
+            True if the effective pipeline (:meth:`_output_guards`) is set
+            and non-empty.
         """
-        pipeline = self._tool_output_pipeline
+        pipeline = self._output_guards().pipeline
         return pipeline is not None and pipeline.has_guardrails
 
     # ── Core execution ────────────────────────────────────────────────────────
+
+    def _resolve_call_kwargs(self, validated_args: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """The kwargs ``_execute`` receives: the validated args plus the server-managed scope values."""
+        resolved = self._shallow_dump(validated_args) if hasattr(validated_args, "model_dump") else dict(kwargs)
+        return gates.inject_server_managed(self, resolved)
 
     async def execute(self, *args, **kwargs) -> ToolResult:
         """
@@ -907,30 +1155,14 @@ class AbstractTool(EventEmitterMixin, ABC):
         _cred_channel: str = kwargs.pop("_cred_channel", "unknown")
         _cred_user_id: Optional[str] = kwargs.pop("_cred_user_id", None)
 
-        if pctx is not None and resolver is not None:
-            required = getattr(self, "_required_permissions", set())
-            allowed = await resolver.can_execute(pctx, self.name, required)
-            if not allowed:
-                self.logger.warning("Permission denied: user=%s tool=%s required=%s", pctx.user_id, self.name, required)
-                return ToolResult(
-                    success=False,
-                    status="forbidden",
-                    result=None,
-                    error=f"Permission denied: '{self.name}' requires {required}",
-                    metadata={
-                        "tool_name": self.name,
-                        "user_id": pctx.user_id,
-                        "required_permissions": list(required),
-                    },
-                )
+        refused = await gates.pre_execute_refusal(self, kwargs, pctx, resolver)
+        if refused is not None:
+            return refused
 
         # Store for lifecycle hooks.  ToolkitTool._execute reads ``_current_pctx``
         # and injects it back into the ``_pre_execute`` / ``_post_execute`` calls
         # so toolkits can access the request context (FEAT-107 oauth2_3lo mode).
-        # NOTE: _current_pctx is intentionally NOT guarded by a lock.
-        # This design assumes single-agent sessions where a given ToolkitTool
-        # instance is never awaited concurrently from multiple coroutines.
-        # If that assumption changes, replace this with a contextvars.ContextVar.
+        # The property keeps this per task.
         self._current_pctx = pctx
 
         # ── FEAT-176: lifecycle — derive / mint trace context ─────────────────
@@ -955,34 +1187,46 @@ class AbstractTool(EventEmitterMixin, ABC):
         )
         _lc_t0 = time.perf_counter()
 
+        # FEAT-932: resolve the TOOL_OUTPUT guards ONCE, before the body runs —
+        # the dispatching manager's (scoped per call) or, for a direct call,
+        # this instance's own. Both scrub paths below use this captured value;
+        # nothing is read back from `self` after the await.
+        _guards = self._output_guards()
+        _guards_active = _guards.enable_redaction or (_guards.pipeline is not None and _guards.pipeline.has_guardrails)
+        # FEAT-933: resolve the execution route ONCE as well — the constructor
+        # executor, the dispatching manager's decision for this instance, or the
+        # registration fallback of a direct call (see `_execution_route`).
+        _route = self._execution_route()
+
         # ── Normal execution ─────────────────────────────────────────────────
         try:
             # FEAT-391: lazy resource acquisition (opt-in via auto_open).
-            # Skipped when a remote executor is configured — _execute()
+            # Skipped when the call is routed to a remote executor — _execute()
             # runs inside the worker process in that case (see the
-            # `self.executor is not None` branch below), so opening
+            # `_route is not None` branch below), so opening
             # resources here (the caller/local process) would be both
             # pointless and wrong. The worker opens its own resources via
             # run_envelope_inprocess() (executors/runner.py) instead.
-            if self.auto_open and self.executor is None:
+            if self.auto_open and _route is None:
                 await self._ensure_open()
 
             self.logger.info("Executing tool: %s", self.name)
 
-            # Validate arguments
+            # Validate arguments (FEAT-622: an LLM-supplied server-managed value is dropped first)
+            kwargs = gates.drop_server_managed(self, kwargs)
+            if hidden := self._hidden_args():
+                kwargs = {key: value for key, value in kwargs.items() if key not in hidden}
             validated_args = self.validate_args(**kwargs)
 
-            # Resolve the kwargs dict that the tool actually receives.
-            if hasattr(validated_args, "model_dump"):
-                resolved_kwargs = self._shallow_dump(validated_args)
-            else:
-                resolved_kwargs = dict(kwargs)
+            # Resolve the kwargs dict that the tool actually receives (+ server-managed scope values).
+            resolved_kwargs = self._resolve_call_kwargs(validated_args, kwargs)
 
             # ── FEAT-264: credential seam ─────────────────────────────────────
             # Gate is active only when the tool declares credential_provider
             # AND a broker is available.  Tools without credential_provider
             # (the vast majority) are unaffected — this branch is never entered.
             _cred_token = _CREDENTIAL_VAR.set(None)  # establish reset point
+            _pctx_token = None
             _a2ui_token = (
                 _A2UI_SURFACE_STATE_VAR.set(_a2ui_surface_state_explicit)
                 if _a2ui_surface_state_explicit is not None
@@ -1008,6 +1252,9 @@ class AbstractTool(EventEmitterMixin, ABC):
                     )
 
                     if isinstance(resolution, NeedsAuth):
+                        _turn = current_turn_tracker()
+                        if _turn is not None:
+                            _turn.mark_pre_body_auth_failure()
                         raise CredentialRequired(
                             resolution.provider,
                             resolution.auth_url,
@@ -1017,12 +1264,18 @@ class AbstractTool(EventEmitterMixin, ABC):
                     # Hit — inject credential onto per-call ContextVar
                     _CREDENTIAL_VAR.set(resolution.secret)
 
-                # ── Remote execution dispatch (executor=) ─────────────────────
-                # When an executor is configured we package the call as an
+                _turn = current_turn_tracker()
+                if _turn is not None:
+                    _turn.mark_body_started()
+
+                # ── Remote execution dispatch (executor= or policy route) ─────
+                # Expose this call's identity to nested data gates; reset below.
+                _pctx_token = _pctx_var.set(pctx) if pctx is not None else None
+                # When the call is routed to an executor we package it as an
                 # envelope and hand it off; permission checks, lifecycle
                 # events and result normalisation continue to run here so
                 # remote and local tools look identical to the agent loop.
-                if self.executor is not None and not args:
+                if _route is not None and not args:
                     from .executors.abstract import build_envelope_from_tool
 
                     envelope = build_envelope_from_tool(
@@ -1030,10 +1283,10 @@ class AbstractTool(EventEmitterMixin, ABC):
                         arguments=resolved_kwargs,
                         permission_context=pctx,
                         trace_context=tool_tc,
-                        timeout_seconds=self.remote_timeout_seconds,
-                        webhook_callback_url=self.webhook_callback_url,
+                        timeout_seconds=_route.remote_timeout_seconds,
+                        webhook_callback_url=_route.webhook_callback_url,
                     )
-                    raw_result = await self.executor.execute(envelope)
+                    raw_result = await _route.executor.execute(envelope)
                 elif hasattr(validated_args, "model_dump"):
                     raw_result = await self._execute(*args, **resolved_kwargs)
                 else:
@@ -1042,6 +1295,8 @@ class AbstractTool(EventEmitterMixin, ABC):
                 # Always reset the ContextVar so the credential never leaks
                 # to other concurrent tasks sharing the same context.
                 _CREDENTIAL_VAR.reset(_cred_token)
+                if _pctx_token is not None:
+                    _pctx_var.reset(_pctx_token)
                 if _a2ui_token is not None:
                     _A2UI_SURFACE_STATE_VAR.reset(_a2ui_token)
 
@@ -1081,15 +1336,16 @@ class AbstractTool(EventEmitterMixin, ABC):
             # can register a custom TOOL_OUTPUT guardrail WITHOUT also
             # setting the legacy enable_redaction flag; gating on that flag
             # alone would silently skip it).
-            # `_run_tool_output_guardrails()` resolves this tool's OWNING
-            # BOT's real TOOL_OUTPUT `GuardrailPipeline`
-            # (`self._tool_output_pipeline`, stamped by `ToolManager`) —
-            # honoring per-bot `guardrails=[...]` config — falling back to
-            # the process-wide default `SecretsGuardrail` only when no
-            # pipeline was stamped (tool used outside a bot context).
-            if self.enable_redaction or self._has_tool_output_guardrails():
+            # `_run_tool_output_guardrails()` resolves the OWNING BOT's real
+            # TOOL_OUTPUT `GuardrailPipeline` — the dispatching manager's,
+            # bound per call (FEAT-932), or this instance's registration
+            # stamp for a direct call — honoring per-bot `guardrails=[...]`
+            # config, and falls back to the process-wide default
+            # `SecretsGuardrail` only when there is none (tool used outside
+            # a bot context). Both come from `_guards`, captured above.
+            if _guards_active:
                 try:
-                    _pipeline = self._tool_output_pipeline
+                    _pipeline = _guards.pipeline
                     # FEAT-396 code review fix: FLAG reports were computed
                     # by the TOOL_OUTPUT pipeline and then discarded — no
                     # caller ever surfaced them, unlike the OUTPUT stage's
@@ -1148,6 +1404,20 @@ class AbstractTool(EventEmitterMixin, ABC):
             if isinstance(e, BudgetError):
                 raise
 
+            # FEAT-940: a human-interaction interrupt is control flow (suspend/resume),
+            # not a tool failure — the orchestrator must receive the exception itself.
+            from ..core.exceptions import HumanInteractionInterrupt
+
+            if isinstance(e, HumanInteractionInterrupt):
+                raise
+
+            # FEAT-951: a failed HITL audit write must stop the turn, never
+            # become a tool result the model can continue from.
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
+
             # Let ``AuthorizationRequired`` bubble up to ``ToolManager`` so it
             # can be converted into a structured ``authorization_required``
             # ToolResult (FEAT-107, TASK-748).  Imported lazily to avoid a
@@ -1183,9 +1453,9 @@ class AbstractTool(EventEmitterMixin, ABC):
             self.logger.error("%s", error_msg)
             self.logger.debug("%s", traceback.format_exc())
 
-            if self.enable_redaction or self._has_tool_output_guardrails():
+            if _guards_active:
                 try:
-                    error_msg, _ = await _run_tool_output_guardrails(self._tool_output_pipeline, error_msg, _tool_name)
+                    error_msg, _ = await _run_tool_output_guardrails(_guards.pipeline, error_msg, _tool_name)
                 except Exception:
                     pass
 
@@ -1193,7 +1463,7 @@ class AbstractTool(EventEmitterMixin, ABC):
                 status="error",
                 result=None,
                 error=error_msg,
-                metadata={"tool_name": self.name, "error_type": type(e).__name__},
+                metadata=gates.scope_metadata(self, e),
             )
         finally:
             # Always clear the per-call context so stale references don't linger.
@@ -1204,6 +1474,7 @@ class AbstractTool(EventEmitterMixin, ABC):
         Public alias for executing the tool directly without the ToolResult wrapper.
         Provides a direct way to get raw results instead of calling _execute().
         """
+        gates.require_run_gate(self, kwargs)
         return await self._execute(*args, **kwargs)
 
     # Utility methods for file handling (inherited from BaseAbstractTool)

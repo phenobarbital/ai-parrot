@@ -9,7 +9,11 @@ from .prompt_injection import (
     PromptInjectionDetector,
     SecurityEventLogger,
     ThreatLevel,
-    PromptInjectionException
+    THREAT_LEVEL_ORDER,
+    max_threat_level,
+    PromptInjectionException,
+    InjectionScoringEngine,
+    get_injection_scoring_engine,
 )
 from .query_validator import (
     QueryLanguage,
@@ -23,6 +27,9 @@ from .vault_utils import (
     delete_vault_credential,
     oauth2_vault_name,
     VAULT_CRED_COLLECTION,
+    create_vault_credential,
+    list_vault_credentials,
+    vault_credential_exists,
 )
 from .credentials_utils import (
     encrypt_credential,
@@ -59,6 +66,8 @@ __all__ = [
     'PromptInjectionDetector',
     'SecurityEventLogger',
     'ThreatLevel',
+    'THREAT_LEVEL_ORDER',
+    'max_threat_level',
     'PromptInjectionException',
     'QueryLanguage',
     'QueryValidator',
@@ -69,6 +78,9 @@ __all__ = [
     'delete_vault_credential',
     'oauth2_vault_name',
     'VAULT_CRED_COLLECTION',
+    'create_vault_credential',
+    'list_vault_credentials',
+    'vault_credential_exists',
     'encrypt_credential',
     'decrypt_credential',
     # Command sanitizer engine (FEAT-252 / TASK-1611)

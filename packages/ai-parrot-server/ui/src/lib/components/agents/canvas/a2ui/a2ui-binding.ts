@@ -19,6 +19,11 @@ export function isBinding(v: unknown): v is Binding {
   );
 }
 
+/** Exactly `{"path": string}` — the shape the bake pass treats as a binding (baking.py `_is_path_expr`). */
+export function isPathOnlyBinding(v: unknown): v is Binding {
+  return isBinding(v) && Object.keys(v).length === 1;
+}
+
 /**
  * Resolve one RFC 6901 JSON Pointer against `dataModel`.
  *

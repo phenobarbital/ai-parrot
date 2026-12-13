@@ -102,5 +102,26 @@ def test_fable_in_claude_code_backend_models():
     payload = catalog.catalog_payload()
     cc = next((b for b in payload["backends"] if b["id"] == "claude-code"), None)
     assert cc is not None, "claude-code backend not in catalog payload"
+    assert "claude-fable-5-2" in cc["models"]
     assert "claude-fable-5-1" in cc["models"]
     assert "claude-fable-5" in cc["models"]
+
+
+def test_google_antigravity_in_catalog():
+    from parrot.flows.dev_loop import catalog
+
+    backend = catalog.get_backend("google_antigravity")
+
+    assert backend is not None
+    assert backend.transport == "api"
+    assert backend.roles == ("development",)
+
+
+def test_google_coding_models_refreshed() -> None:
+    """Catalog includes the Neon-high model reported by the official agy CLI."""
+    from parrot.flows.dev_loop import catalog
+
+    backend = catalog.get_backend("google_coding")
+
+    assert backend is not None and backend.models[0] == "auto"
+    assert "gemini-4-neon-high" in backend.models

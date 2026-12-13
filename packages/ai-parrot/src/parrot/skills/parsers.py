@@ -12,29 +12,79 @@ source: authored
 
 <skill instructions body>
 """
+
 import logging
+import threading
 from pathlib import Path
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 import frontmatter
 import tiktoken
 
-from .models import SkillDefinition, SkillSource
-
+from .models import SkillDefinition, SkillLoadReject, SkillSource, SkillTokenLimitError
 
 _LOGGER = logging.getLogger(__name__)
 
 
-# Reuse encoder across calls for performance
-_ENCODING = tiktoken.get_encoding("cl100k_base")
+# Reuse encoder across calls for performance. Left unset at import time so
+# importing this module never fetches tokenizer data; it is lazily created
+# on first use by ``_get_encoding()`` and cached for every call after that.
+_ENCODING = None
+_ENCODING_LOCK = threading.Lock()
+
+
+def _get_encoding():
+    """Lazily create and cache the cl100k_base tiktoken encoder.
+
+    The encoder is not acquired at import time — only on first use — so a
+    bare ``import parrot.skills.parsers`` never triggers a tokenizer data
+    fetch. A failed acquisition does not poison the cache: ``_ENCODING``
+    stays unset and a subsequent call retries.
+
+    Returns:
+        The cached ``tiktoken.Encoding`` instance for cl100k_base.
+    """
+    global _ENCODING
+    if _ENCODING is None:
+        with _ENCODING_LOCK:
+            if _ENCODING is None:
+                _ENCODING = tiktoken.get_encoding("cl100k_base")
+    return _ENCODING
 
 
 def _count_tokens(text: str) -> int:
     """Count tokens using cl100k_base encoding (GPT-4 tokenizer)."""
-    return len(_ENCODING.encode(text))
+    return len(_get_encoding().encode(text))
 
 
-def parse_skill_file(file_path: Path) -> SkillDefinition:
+def resolve_skill_max_tokens(explicit: Optional[int] = None) -> int:
+    """Resolve the explicit, deployment, or class-default skill body limit."""
+    limit = explicit
+    if limit is None:
+        try:
+            from parrot.conf import SKILL_MAX_TOKENS
+        except (ImportError, OSError):
+            # OSError: navconfig cannot bootstrap (no env/ project, e.g. a wheel-only foreign repo building the
+            # procedure plane); no deployment setting exists, so the class default applies (issue:0f0861c130bc).
+            limit = SkillDefinition.MAX_TOKENS
+        else:
+            limit = SKILL_MAX_TOKENS
+
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("Skill max tokens must be a positive integer")
+    return limit
+
+
+def _parse_bool(value: object) -> bool:
+    """Coerce a frontmatter value to a boolean."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(value)
+
+
+def parse_skill_file(file_path: Path, *, max_tokens: Optional[int] = None) -> SkillDefinition:
     """Parse a .md skill file with YAML frontmatter into a SkillDefinition.
 
     Args:
@@ -45,9 +95,10 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
 
     Raises:
         ValueError: If required frontmatter fields are missing.
-        ValidationError: If the skill fails Pydantic validation (e.g., token limit).
+        SkillTokenLimitError: If the skill body exceeds the effective token limit.
         FileNotFoundError: If the file does not exist.
     """
+    limit = resolve_skill_max_tokens(max_tokens)
     post = frontmatter.load(str(file_path))
 
     # Extract required fields from frontmatter
@@ -88,9 +139,22 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
     version = str(metadata.get("version", "1.0"))
     category = metadata.get("category", None)
     priority = int(metadata.get("priority", 90))
+    global_only = _parse_bool(metadata.get("global_only", False))
+    raw_suggestions = metadata.get("suggestions", None)
+    if raw_suggestions is None:
+        suggestions: list = []
+    elif isinstance(raw_suggestions, list):
+        suggestions = raw_suggestions
+    else:
+        raise ValueError(f"Skill file 'suggestions' must be a list: {file_path}")
+    raw_procedure = metadata.get("procedure", None)
+    if raw_procedure is not None and not isinstance(raw_procedure, dict):
+        raise ValueError(f"Skill file 'procedure' must be a mapping: {file_path}")
 
     # Count tokens
     token_count = _count_tokens(template_body)
+    if token_count > limit:
+        raise SkillTokenLimitError(name, token_count, limit)
 
     return SkillDefinition(
         name=name,
@@ -100,13 +164,16 @@ def parse_skill_file(file_path: Path) -> SkillDefinition:
         priority=priority,
         version=version,
         category=category,
+        global_only=global_only,
+        suggestions=suggestions,
+        procedure=raw_procedure,
         template_body=template_body,
         token_count=token_count,
         file_path=file_path,
     )
 
 
-def parse_skill_directory(skill_dir: Path) -> SkillDefinition:
+def parse_skill_directory(skill_dir: Path, *, max_tokens: Optional[int] = None) -> SkillDefinition:
     """Parse a composite skill: ``{dir}/SKILL.md`` plus adjacent asset files.
 
     A composite skill is a directory containing a ``SKILL.md`` entry point
@@ -126,14 +193,12 @@ def parse_skill_directory(skill_dir: Path) -> SkillDefinition:
         FileNotFoundError: If ``SKILL.md`` is absent in ``skill_dir``.
         ValueError: If required frontmatter fields are missing from
             ``SKILL.md``.
-        ValidationError: If the skill fails Pydantic validation.
+        SkillTokenLimitError: If the skill body exceeds the effective token limit.
     """
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.exists():
-        raise FileNotFoundError(
-            f"Missing SKILL.md in composite skill directory: {skill_dir}"
-        )
-    skill = parse_skill_file(skill_md)
+        raise FileNotFoundError(f"Missing SKILL.md in composite skill directory: {skill_dir}")
+    skill = parse_skill_file(skill_md, max_tokens=max_tokens)
     skill = skill.model_copy(update={"assets_dir": skill_dir})
     return skill
 
@@ -142,6 +207,9 @@ def discover_skills_in_dir(
     directory: Path,
     logger: logging.Logger = _LOGGER,
     exclude_names: Iterable[str] = (),
+    *,
+    max_tokens: Optional[int] = None,
+    rejects: Optional[List[SkillLoadReject]] = None,
 ) -> List[SkillDefinition]:
     """Discover single-file and composite skills in a directory (non-recursive).
 
@@ -163,11 +231,14 @@ def discover_skills_in_dir(
             exist or is not a directory.
         logger: Logger for malformed-skill warnings.
         exclude_names: Entry names to skip (matched against ``entry.name``).
+        max_tokens: Optional effective token limit for every discovered skill.
+        rejects: Optional collector for records describing skipped skills.
 
     Returns:
         List of successfully parsed :class:`~parrot.skills.models.SkillDefinition`.
     """
     skills: List[SkillDefinition] = []
+    limit = resolve_skill_max_tokens(max_tokens)
     if not directory.exists() or not directory.is_dir():
         return skills
 
@@ -177,10 +248,32 @@ def discover_skills_in_dir(
             continue
         try:
             if entry.is_file() and entry.suffix == ".md":
-                skills.append(parse_skill_file(entry))
+                skills.append(parse_skill_file(entry, max_tokens=limit))
             elif entry.is_dir() and (entry / "SKILL.md").exists():
-                skills.append(parse_skill_directory(entry))
+                skills.append(parse_skill_directory(entry, max_tokens=limit))
             # Non-.md files and dirs without SKILL.md are silently skipped
         except Exception as exc:  # noqa: BLE001 — one bad skill must not abort discovery
-            logger.warning("Failed to parse skill at %s: %s", entry, exc)
+            if isinstance(exc, SkillTokenLimitError):
+                reject = SkillLoadReject(
+                    path=entry,
+                    name=exc.name,
+                    reason="token_limit",
+                    detail=str(exc),
+                    token_count=exc.token_count,
+                    max_tokens=exc.max_tokens,
+                )
+            else:
+                reject = SkillLoadReject(
+                    path=entry,
+                    reason="invalid",
+                    detail=str(exc),
+                )
+            if rejects is not None:
+                rejects.append(reject)
+            logger.warning(
+                "Skill rejected: %s: %s (%s)",
+                reject.name or reject.path,
+                reject.reason,
+                reject.detail,
+            )
     return skills

@@ -36,6 +36,9 @@ INIT_PARAMS_BASELINE: tuple[str, ...] = (
     "credential_resolver",
     "workflow_paths",
     "verify_credentials",
+    "templates_dir",
+    "templates",
+    "knowledge_base",
     "kwargs",
 )
 

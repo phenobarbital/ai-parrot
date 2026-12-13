@@ -23,7 +23,8 @@ from ..conf import (
     DEFAULT_LLM_MODEL,
 )
 from ..embeddings import get_model_recommendations
-from ..handlers.models import BotModel
+from ..models.bots import BotModel
+from ..auth.session_profile import UserdataConfig
 from .base import BaseBot
 from ..tools import (
     AbstractTool,
@@ -131,6 +132,12 @@ class Chatbot(BaseBot):
 
     async def configure(self, app=None) -> None:
         """Load configuration for this Chatbot."""
+        # FEAT-726: this override works BEFORE super(), so the base's own guard
+        # cannot help it — a repeat entry would re-run the database round-trip.
+        # Still enter super() so the counter and the INFO log stay truthful.
+        if self.configure_is_noop(app):
+            await super().configure(app)
+            return
         if self._from_database:
             bot = None
             try:
@@ -241,7 +248,7 @@ class Chatbot(BaseBot):
         self._permissions = getattr(self, "_permissions", {})
 
         # Other settings
-        self.language = getattr(self, "language", "en")
+        self.language = getattr(self, "language", None)
         self.disclaimer = getattr(self, "disclaimer", None)
 
         self.logger.info(
@@ -309,10 +316,10 @@ class Chatbot(BaseBot):
                     except ValidationError as ex:
                         # Handle ValidationError
                         self.logger.error(f"Validation error: {ex}")
-                        raise ConfigError(f"Chatbot {self.name} with errors: {ex.payload()}.")
-                    except NoDataFound:
+                        raise ConfigError(f"Chatbot {self.name} with errors: {ex.payload()}.") from ex
+                    except NoDataFound as ex:
                         # Fallback to File configuration:
-                        raise ConfigError(f"Chatbot {self.name} not found in the database.")
+                        raise ConfigError(f"Chatbot {self.name} not found in the database.") from ex
 
         # Start Bot configuration from Database:
         self.pre_instructions: list = self._from_db(bot, "pre_instructions", default=[])
@@ -343,6 +350,7 @@ class Chatbot(BaseBot):
 
         # LLM Configuration
         self._llm = self._from_db(bot, "llm", default="google")
+        self.allow_custom_llm = self._from_db(bot, "allow_custom_llm", default=False) is True
         self._llm_model = self._from_db(
             bot,
             "model",
@@ -412,6 +420,10 @@ class Chatbot(BaseBot):
 
         # Custom Knowledge Bases
         self.custom_kbs = self._from_db(bot, "custom_kbs", default=[])
+        # FEAT-999: opt-in session userdata from the existing JSONB prompt_config.
+        self.userdata_config = UserdataConfig.coerce(
+            (self._from_db(bot, "prompt_config", default={}) or {}).get("userdata")
+        )
         if self.custom_kbs:
             for kb_path in self.custom_kbs:
                 kb_class = self.import_kb_class(kb_path)
@@ -419,7 +431,7 @@ class Chatbot(BaseBot):
                     self.register_kb(kb_class)
 
         # Other settings
-        self.language = self._from_db(bot, "language", default="en")
+        self.language = self._from_db(bot, "language", default=None)
         self.disclaimer = self._from_db(bot, "disclaimer", default=None)
 
         self.logger.info(

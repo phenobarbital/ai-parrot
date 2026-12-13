@@ -14,13 +14,20 @@ from .bookstore_assets import BOOKSTORE_SKILL
 SKILL_PATH = Path(".agents/skills/bookstore/SKILL.md")
 ALT_BOOKSTORE_SKILL_PATH = Path(".agent/skills/bookstore/SKILL.md")
 
+#: Action reported when no indexed library exists yet, so a premature
+#: ``parrot google install`` no longer skips the Bookstore silently.
+BOOKSTORE_SKIPPED = "bookstore — skipped: no indexed library found (run `bookstore add <file>`, then re-run install)"
+
 
 def _is_managed_bookstore_entry(entry: Any) -> bool:
     """Check if an MCP server entry matches our managed bookstore entry."""
     if not isinstance(entry, dict):
         return False
     args = entry.get("args")
-    return args == ["-m", "parrot.knowledge.bookstore.cli", "mcp"]
+    if args == ["-m", "parrot.knowledge.bookstore.cli", "mcp"]:
+        return True
+    # Portable (FEAT-633) managed shape — exact bare command, never a basename match.
+    return entry.get("command") == "bookstore" and args == ["mcp"]
 
 
 def _load_mcp_json(path: Path) -> dict[str, Any]:
@@ -42,7 +49,7 @@ def _save_mcp_json(path: Path, data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def install_bookstore(root: Path, mcp_path: Optional[Path] = None) -> list[str]:
+def install_bookstore(root: Path, mcp_path: Optional[Path] = None, *, portable: bool = False) -> list[str]:
     """Install Bookstore PageIndex MCP and skill when an indexed library exists."""
     root = root.resolve()
     target_mcp = mcp_path or assets.default_mcp_config_path()
@@ -53,6 +60,7 @@ def install_bookstore(root: Path, mcp_path: Optional[Path] = None) -> list[str]:
 
     locations = resolve_locations(cwd=root, require_exists=True)
     if not locations:
+        actions.append(BOOKSTORE_SKIPPED)
         # Reconcile if library disappeared
         if "bookstore" in servers and _is_managed_bookstore_entry(servers["bookstore"]):
             del servers["bookstore"]
@@ -60,7 +68,7 @@ def install_bookstore(root: Path, mcp_path: Optional[Path] = None) -> list[str]:
             actions.append(f"{target_mcp} — bookstore MCP removed (no library found)")
         return actions
 
-    desired_entry = assets.bookstore_mcp_entry(root)
+    desired_entry = assets.bookstore_mcp_entry(root, portable=portable)
     existing = servers.get("bookstore")
 
     if existing is not None and not _is_managed_bookstore_entry(existing):

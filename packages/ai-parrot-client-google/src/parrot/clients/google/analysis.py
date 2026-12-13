@@ -7,6 +7,7 @@ import logging
 import asyncio
 import json
 import mimetypes
+import re
 import time
 from pathlib import Path
 import base64
@@ -50,6 +51,33 @@ from ...models.outputs import SentimentAnalysis, ProductReview
 
 _DOCUMENT_POLL_TIMEOUT_S: int = 300  # 5 minutes max wait for Files API processing
 
+# Inline audio travels base64-encoded (4/3 larger), and the whole request must stay
+# under Gemini's 20 MB cap: 14 MB of audio is ~18.7 MB encoded, leaving room for the
+# prompt and JSON. A larger file on disk goes through the Files API instead (Gemini
+# Developer API only; Vertex AI has no Files API).
+_AUDIO_INLINE_MAX_BYTES: int = 14 * 1000 * 1000
+_AUDIO_MIME_TYPES: Dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mp3",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".aif": "audio/aiff",
+    ".aiff": "audio/aiff",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".webm": "audio/webm",
+}
+# A BCP-47-style tag ("es", "es-ES", "zh-Hant-TW"). Anything else is refused: the
+# language is written into the prompt, so free text must never reach it.
+_LANGUAGE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,3}$")
+_TRANSCRIBE_PROMPT: str = (
+    "Transcribe this audio verbatim, in the language spoken. Return only the transcript, "
+    "without quotes or comments. If there is no speech, return nothing."
+)
+
 
 class GoogleAnalysis:
     """
@@ -61,7 +89,7 @@ class GoogleAnalysis:
     def analyze_sentiment(
         self,
         text: str,
-        model: Union[GoogleModel, str] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[GoogleModel, str] = GoogleModel.GEMINI_3_8_FLASH,
         temperature: Optional[float] = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -136,7 +164,7 @@ class GoogleAnalysis:
         self,
         review_text: str,
         product_id: str,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         temperature: Optional[float] = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -513,13 +541,15 @@ class GoogleAnalysis:
         if output_config:
             self._apply_structured_output_schema(config_args, output_config)
             if detect_objects:
-                config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if (off_thinking := self._thinking_off(model_name)) is not None:
+                    config_args["thinking_config"] = off_thinking
         elif detect_objects or response_schema:
             config_args["response_mime_type"] = "application/json"
             if response_schema:
                 config_args["response_schema"] = response_schema
             if detect_objects:
-                config_args["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if (off_thinking := self._thinking_off(model_name)) is not None:
+                    config_args["thinking_config"] = off_thinking
 
         config = types.GenerateContentConfig(**config_args)
 
@@ -628,7 +658,7 @@ class GoogleAnalysis:
         self,
         prompt: str,
         documents: Union[str, Path, List[Union[str, Path]]],
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         prompt_instruction: Optional[str] = None,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -805,6 +835,115 @@ class GoogleAnalysis:
             self.logger.error("Document understanding failed: %s", e)
             raise
 
+    async def transcribe_audio(
+        self,
+        audio: Union[str, Path, bytes],
+        mime_type: Optional[str] = None,
+        language: Optional[str] = None,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
+        prompt: Optional[str] = None,
+        timeout: Optional[int] = 120,
+    ) -> AIMessage:
+        """Transcribe the speech in an audio clip (speech to text).
+
+        Small clips are sent inline. A larger file is uploaded through the Files
+        API first, which only the Gemini Developer API offers: on Vertex AI such a
+        file is refused.
+
+        Args:
+            audio: Path to a local audio file, or the raw audio bytes.
+            mime_type: MIME type of the audio. For a path it is inferred from the
+                file extension when omitted; for raw bytes it defaults to
+                ``audio/wav``.
+            language: Optional BCP-47 language hint (``"es"``, ``"en-US"``).
+                ``None`` lets the model detect the language.
+            model: Gemini model to use.
+            prompt: Optional instruction that replaces the default verbatim
+                transcription prompt.
+            timeout: Timeout in seconds for the API call.
+
+        Returns:
+            :class:`AIMessage` whose ``output`` is the transcript (``""`` when
+            nothing was said).
+
+        Raises:
+            FileNotFoundError: If ``audio`` is a path that does not exist.
+            ValueError: If ``language`` is not a language tag, the audio is empty,
+                raw bytes exceed the inline request limit, or a file exceeds it
+                on a Vertex AI client.
+        """
+        model_name = model.value if isinstance(model, GoogleModel) else model
+        if language is not None:
+            language = language.strip()
+            if not _LANGUAGE_TAG_RE.match(language):
+                raise ValueError(f"Invalid language tag: {language!r}")
+        instruction = prompt or _TRANSCRIBE_PROMPT
+        if language:
+            instruction = f"{instruction} The speaker's language is probably {language}."
+
+        await self._ensure_client(model=model_name)
+
+        if isinstance(audio, (bytes, bytearray)):
+            if not audio:
+                raise ValueError("audio is empty")
+            if len(audio) > _AUDIO_INLINE_MAX_BYTES:
+                raise ValueError(
+                    f"audio is {len(audio)} bytes, over the {_AUDIO_INLINE_MAX_BYTES}-byte inline limit; "
+                    "pass a file path so it is uploaded instead"
+                )
+            audio_part = Part.from_bytes(data=bytes(audio), mime_type=mime_type or "audio/wav")
+        else:
+            path = Path(audio)
+            if not await asyncio.to_thread(path.is_file):
+                raise FileNotFoundError(f"Audio file not found: {path}")
+            size = (await asyncio.to_thread(path.stat)).st_size
+            if size == 0:
+                raise ValueError(f"Audio file is empty: {path}")
+            resolved_mime = (
+                mime_type
+                or _AUDIO_MIME_TYPES.get(path.suffix.lower())
+                or mimetypes.guess_type(path.name)[0]
+                or "audio/wav"
+            )
+            if size <= _AUDIO_INLINE_MAX_BYTES:
+                data = await asyncio.to_thread(path.read_bytes)
+                audio_part = Part.from_bytes(data=data, mime_type=resolved_mime)
+            elif getattr(self, "vertexai", False):
+                raise ValueError(
+                    f"Audio file is {size} bytes, over the {_AUDIO_INLINE_MAX_BYTES}-byte inline limit, "
+                    "and Vertex AI has no Files API to upload it"
+                )
+            else:
+                audio_part = await self._upload_document(path, mime_type=resolved_mime)
+
+        config = types.GenerateContentConfig(response_modalities=["TEXT"], temperature=0.0)
+        start_time = time.time()
+        response = await self._await_with_progress(
+            self.client.aio.models.generate_content(
+                model=model_name,
+                contents=[types.UserContent(parts=[audio_part, Part(text=instruction)])],
+                config=config,
+            ),
+            label="transcribe_audio(%s)" % model_name,
+            timeout=timeout,
+        )
+        execution_time = time.time() - start_time
+
+        transcript = (getattr(response, "text", None) or "").strip().strip('"“”').strip()
+        ai_message = AIMessageFactory.from_gemini(
+            response=response,
+            input_text=instruction,
+            model=model_name,
+            turn_id=str(uuid.uuid4()),
+            text_response=transcript,
+        )
+        if ai_message.usage:
+            ai_message.usage.total_time = execution_time
+        else:
+            ai_message.usage = CompletionUsage(total_time=execution_time)
+        ai_message.provider = "google_genai"
+        return ai_message
+
     async def image_identification(
         self,
         prompt: str,
@@ -812,7 +951,7 @@ class GoogleAnalysis:
         detections: List[DetectionBox],
         shelf_regions: List[ShelfRegion],
         reference_images: Optional[Dict[str, Union[Path, bytes, Image.Image]]] = None,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_PRO,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_4_NEON,
         temperature: float = 0.0,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -829,7 +968,7 @@ class GoogleAnalysis:
             detections: A list of `DetectionBox` objects from the initial detection step.
             shelf_regions: A list of `ShelfRegion` objects defining shelf boundaries.
             reference_images: Optional list of images showing ideal products.
-            model: The Gemini model to use, defaulting to Gemini 2.5 Pro for its advanced vision capabilities.
+            model: The Gemini model to use, defaulting to Gemini 4 Neon for its advanced vision capabilities.
             temperature: The sampling temperature for the model's response.
 
         Returns:
@@ -837,6 +976,7 @@ class GoogleAnalysis:
         """
         self.logger.info(f"Starting Gemini identification for {len(detections)} detections.")
         model_name = model.value if isinstance(model, GoogleModel) else model
+        await self._ensure_client(model=model_name)
 
         # --- 1. Prepare Images and Metadata ---
         main_image_pil = self._get_image_from_input(image)
@@ -907,10 +1047,10 @@ class GoogleAnalysis:
             )
         except Exception:
             # if is 503 UNAVAILABLE. {'error': {'code': 503, 'message': 'The model is overloaded. Please try again later.', 'status': 'UNAVAILABLE'}}
-            # then, retry with a short delay but chaing to use gemini-2,5-flash instead pro.
+            # then, retry with a short delay on the cheaper flash tier instead of the pro-class model.
             await asyncio.sleep(1.5)
             response = await self.client.aio.models.generate_content(
-                model="gemini-2.5-flash",
+                model=GoogleModel.GEMINI_3_8_FLASH.value,
                 contents=contents,
                 config=generation_config,
             )
@@ -920,7 +1060,7 @@ class GoogleAnalysis:
             if not response_text:
                 raise ValueError("Received an empty response from the model.")
 
-            print("RAW RESPONSE:", response_text)
+            self.logger.debug("image_identification raw response: %s", response_text)
             # Normalize detection_box coords if the model returned normalized floats.
             parsed_payload = json.loads(response_text)
             detections_payload = parsed_payload.get("detections", [])
@@ -1071,7 +1211,7 @@ class GoogleAnalysis:
         text: str,
         max_length: int = 1200,
         min_length: int = 100,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         temperature: Optional[float] = None,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1126,7 +1266,7 @@ class GoogleAnalysis:
         text: str,
         target_lang: str,
         source_lang: Optional[str] = None,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         temperature: Optional[float] = 0.2,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1181,7 +1321,7 @@ class GoogleAnalysis:
         self,
         text: str,
         num_points: int = 5,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         temperature: Optional[float] = 0.3,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1254,14 +1394,15 @@ class GoogleAnalysis:
             im.thumbnail([1024, 1024], Image.Resampling.LANCZOS)
 
             # 2. Configure Client
-            # Note: thinking_budget=0 is recommended for object detection
-            config = types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-                response_mime_type="application/json",
-            )
+            # Note: disabling thinking is recommended for object detection
+            detect_model = GoogleModel.GEMINI_3_FLASH_PREVIEW.value
+            detect_cfg_kwargs = {"response_mime_type": "application/json"}
+            if (off_thinking := self._thinking_off(detect_model)) is not None:
+                detect_cfg_kwargs["thinking_config"] = off_thinking
+            config = types.GenerateContentConfig(**detect_cfg_kwargs)
 
             # 3. Call Model
-            client = self.client or await self.get_client(model=GoogleModel.GEMINI_3_FLASH_PREVIEW)
+            client = await self._ensure_client(model=detect_model)
 
             # Prepare contents
             contents = [prompt, im]
@@ -1499,7 +1640,7 @@ class GoogleAnalysis:
         # Return as a Part referencing the uploaded file uri
         return types.Part(file_data=types.FileData(file_uri=video_file.uri, mime_type=video_file.mime_type))
 
-    async def _upload_document(self, doc_path: Union[str, Path]) -> types.Part:
+    async def _upload_document(self, doc_path: Union[str, Path], mime_type: Optional[str] = None) -> types.Part:
         """Upload a document to the Google GenAI Files API.
 
         Uploads the file and polls until the file state transitions from
@@ -1509,6 +1650,8 @@ class GoogleAnalysis:
 
         Args:
             doc_path: Local path to the document file.
+            mime_type: MIME type to declare for the upload. ``None`` lets the
+                SDK infer it from the file extension.
 
         Returns:
             A :class:`types.Part` with ``file_data`` referencing the uploaded
@@ -1521,22 +1664,26 @@ class GoogleAnalysis:
         if isinstance(doc_path, str):
             doc_path = Path(doc_path).resolve()
 
-        # Detect MIME type; fall back to octet-stream if unknown
-        mime_type, _ = mimetypes.guess_type(str(doc_path))
+        upload_config = {"mime_type": mime_type} if mime_type else None
         if not mime_type:
-            mime_type = "application/octet-stream"
+            # Detect MIME type for logging; fall back to octet-stream if unknown
+            mime_type, _ = mimetypes.guess_type(str(doc_path))
+            if not mime_type:
+                mime_type = "application/octet-stream"
 
         self.logger.debug("Starting upload of document %s (mime_type=%s)...", doc_path.name, mime_type)
 
         try:
             upload_start = time.monotonic()
             if hasattr(self.client.aio, "files"):
-                doc_file = await self.client.aio.files.upload(file=doc_path)
+                doc_file = await self.client.aio.files.upload(file=doc_path, config=upload_config)
             else:
                 # Fallback: sync upload in thread if aio.files is missing
                 self.logger.warning("client.aio.files not found, using sync upload in executor")
                 loop = asyncio.get_running_loop()
-                doc_file = await loop.run_in_executor(None, lambda: self.client.files.upload(file=doc_path))
+                doc_file = await loop.run_in_executor(
+                    None, lambda: self.client.files.upload(file=doc_path, config=upload_config)
+                )
         except Exception as e:
             self.logger.error("Document upload failed: %s", e)
             raise

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")  # use with fullmatch
 
 
 def validate_identifier(value: str, *, kind: str = "identifier") -> str:
@@ -33,15 +33,25 @@ def validate_identifier(value: str, *, kind: str = "identifier") -> str:
     Raises:
         ValueError: If ``value`` is not a string matching the whitelist.
     """
-    if not isinstance(value, str) or not _IDENTIFIER_RE.match(value):
+    if not isinstance(value, str) or not _IDENTIFIER_RE.fullmatch(value):
         raise ValueError(
             f"Invalid {kind}: {value!r}. Must match {_IDENTIFIER_RE.pattern}."
         )
     return value
 
 
+def _quote_ident(name: str) -> str:
+    """Standard SQL double-quote escaping for an identifier."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def qualified_table(schema: str, table: str) -> str:
     """Return ``"<schema>"."<table>"`` after validating both identifiers.
+
+    Defense-in-depth: each component is validated against a strict
+    allowlist regex (``validate_identifier``) AND escaped with standard
+    SQL identifier quoting (``"`` → ``""``), so even a hypothetical
+    bypass of the regex cannot produce an injection.
 
     Args:
         schema: Postgres schema name.
@@ -52,4 +62,4 @@ def qualified_table(schema: str, table: str) -> str:
     """
     validate_identifier(schema, kind="schema")
     validate_identifier(table, kind="table")
-    return f'"{schema}"."{table}"'
+    return f"{_quote_ident(schema)}.{_quote_ident(table)}"

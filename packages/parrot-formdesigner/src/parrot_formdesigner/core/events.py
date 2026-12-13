@@ -129,6 +129,18 @@ class FormEventContext(BaseModel):
         error: The exception that triggered ``onError`` (if applicable).
         user_message: Mutable error message that ``onError`` handlers may
             replace for friendlier i18n output.
+        submission_id: ``onAfterSubmit`` only — id of the committed
+            submission, so a handler can say which stored row an event is
+            about (FEAT-920).
+        llm_validation: ``onAfterSubmit`` only — the answer-plausibility
+            verdict exactly as persisted in
+            ``FormSubmission.context["llm_validation"]``: the
+            ``PlausibilityReport`` JSON dump (audit fields included) plus
+            ``acknowledged`` when a ``review`` refusal was reconfirmed. A
+            configured check that did not run (``on_error="skip"`` failure,
+            or the ``annotate`` rate-limit skip) arrives with
+            ``status="skipped"`` and its ``reason``; ``None`` means no check
+            was configured or requested (FEAT-920).
         extra: Free-form bag for correlation IDs, tracing data, etc.
     """
 
@@ -142,6 +154,8 @@ class FormEventContext(BaseModel):
     schema_dump: Mapping[str, Any] | None = None  # open / schema_loaded only
     error: BaseException | None = None  # onError only
     user_message: str | None = None  # onError mutable
+    submission_id: str | None = None  # onAfterSubmit only
+    llm_validation: Mapping[str, Any] | None = None  # onAfterSubmit only
     extra: dict[str, Any] = Field(default_factory=dict)  # correlation_id, etc.
 
 

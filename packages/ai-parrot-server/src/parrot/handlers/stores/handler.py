@@ -5,13 +5,15 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from aiohttp import web
+from aiofiles.os import path as async_path, stat as async_stat
 from datamodel.parsers.json import json_encoder
 from navconfig.logging import logging
 from navigator.views import BaseView
+from ..uploads import SafeUploadMixin
 from navigator_auth.decorators import is_authenticated, user_session
 
 from parrot.conf import async_default_dsn, VECTOR_HANDLER_MAX_FILE_SIZE
-from parrot.handlers.jobs import JobManager, JobStatus
+from parrot.handlers.jobs import JobManager
 from parrot.handlers.stores.helpers import VectorStoreHelper
 from parrot.interfaces.file.tmp import TempFileManager
 from parrot.stores import AbstractStore, supported_stores
@@ -34,7 +36,7 @@ DEFAULT_VIDEO_PROMPT = "Analyze and describe the content of this video in detail
 
 @is_authenticated()
 @user_session()
-class VectorStoreHandler(BaseView):
+class VectorStoreHandler(SafeUploadMixin, BaseView):
     """REST API for vector store lifecycle management.
 
     Endpoints:
@@ -605,7 +607,7 @@ class VectorStoreHandler(BaseView):
         # Check file sizes BEFORE connecting to the store
         for file_info in all_files:
             file_path = Path(file_info["file_path"])
-            if file_path.exists() and file_path.stat().st_size > VECTOR_HANDLER_MAX_FILE_SIZE:
+            if await async_path.exists(file_path) and (await async_stat(file_path)).st_size > VECTOR_HANDLER_MAX_FILE_SIZE:
                 return web.Response(
                     content_type="application/json",
                     body=json_encoder({
@@ -797,7 +799,7 @@ class VectorStoreHandler(BaseView):
             List of Document objects.
         """
         from pathlib import Path
-        from parrot_loaders.factory import get_loader_class, LOADER_MAPPING
+        from parrot_loaders.factory import get_loader_class
         from parrot_loaders.extractors.json_source import JSONDataSource
 
         file_path = str(file_info["file_path"])

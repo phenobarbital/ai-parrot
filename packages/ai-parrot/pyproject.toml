@@ -15,7 +15,7 @@ authors = [
 ]
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 keywords = ["asyncio", "asyncpg", "aioredis", "aiomcache", "artificial intelligence", "ai", "chatbot", "agents"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -51,7 +51,7 @@ dependencies = [
     # core entirely to the ai-parrot-client-openai satellite.]
     "tenacity>=8.2",
     "typing-extensions>=4.14.1,<5",
-    "pydantic==2.12.5",
+    "pydantic>=2.12.5,<3",
     # Required for pydantic.EmailStr (FEAT-441: FirefliesFilters.organizers/
     # .participants email validation).
     "email-validator>=2.0",
@@ -62,12 +62,18 @@ dependencies = [
     "marko>=2.0",
     "xmltodict>=0.14.2",
     "tiktoken>=0.9.0",
+    # FEAT-761: PromptLeakageGuardrail (parrot.bots.guardrails.builtin.prompt_leakage)
+    # runs rapidfuzz partial-ratio alignment on the core OUTPUT path. Deliberately
+    # promoted from the `graphindex` extra (removed there: an extra must not
+    # duplicate a core dependency). Also serves the graphindex contract matching
+    # (FEAT-539). Imported lazily.
+    "rapidfuzz>=3.0",
     # FEAT-523 (TASK-2854): OpenAIBaseClient (parrot/clients/openai_base.py,
     # stays in core) is subclassed by seven satellites (openai, groq, zai,
     # moonshot, openrouter, local, nvidia) — its SDK moves from an opt-in
     # `ai-parrot[openai]` extra to a base dependency, same reasoning as
     # tenacity above.
-    "openai==3.3.1",
+    "openai==3.66.0",
     "psutil>=5.9",
     # `parrot/bots/flows/crew/crew.py` (AgentCrew, re-exported by
     # `parrot.bots.flows.__init__`) does a module-level
@@ -104,9 +110,10 @@ dependencies = [
     # rs_pep Rust engine's `default_effect` arg, causing every ABAC/PBAC
     # evaluation to fail-closed with a PyO3 TypeError. The latest AI-Parrot
     # changes additionally require the 0.24.0 API surface; 0.28.0 builds on
-    # Python 3.13+. Loose upper
-    # bound on purpose; only the floor is enforced.
-    "navigator-auth>=0.28.0",
+    # Python 3.13+; 0.28.3 keeps abac_middleware after the auth middlewares
+    # when PDP.setup() runs before AuthHandler.setup() (BotManager.setup()
+    # builds PBAC first). Loose upper bound on purpose; only the floor is enforced.
+    "navigator-auth>=0.28.8",
     "navigator-session>=1.0.1",
     # navigator-auth>=0.28 pulls pysaml2; pysaml2 7.5.1+ caps pyopenssl<24.3,
     # which lets a plain pip resolve down to pyopenssl 22.0 — broken against
@@ -121,7 +128,11 @@ dependencies = [
     # against. Floor at 3.2.2 (loose upper bound) so a stray resolver run
     # can never drop back to a 2.x that has no `navigator.utils.file` at all
     # (that downgrade broke `parrot.tools.pythonrepl` imports on 2026-09-03).
-    "navigator-api[uvloop,locale,google]>=3.2.2",
+    # uvloop and google are gated off Windows and macOS: uvloop ships no Windows
+    # wheels, and navigator-api[google] has no usable wheels on macOS, so the
+    # smoke install on those platforms failed to resolve (2.1.3 release run).
+    "navigator-api[locale]>=3.2.2",
+    "navigator-api[uvloop,google]>=3.2.2; sys_platform != 'win32' and sys_platform != 'darwin'",
     # Async DB — base only (asyncpg, aiosqlite, pandas, pgvector)
     "asyncdb>=2.16.2",
     # AgentsFlow state checkpointing (FEAT-399) — binary checkpoint encoding,
@@ -140,23 +151,22 @@ dependencies = [
     "aiohttp-swagger3==0.10.0",
     "aiohttp-sse-client==0.2.1",
     "aiohttp-cors>=0.8.1",
-    "brotli==1.2.0",
-    "urllib3==2.7.0",
-    # parrot.interfaces.http imports proxylists.proxies unconditionally at
-    # module level, so HTTPService (the base of most HTTP toolkits) cannot be
-    # imported without it. It was previously undeclared — a bare install of
-    # ai-parrot could not `import parrot.interfaces.http`.
-    "proxylists>=0.12.0",
+    "brotli==1.2.1",
+    "urllib3==2.8.0",
+    # parrot.interfaces.http imports proxylists.proxies at module level, which
+    # is guarded (proxies become empty on Windows). proxylists pulls uvloop
+    # unconditionally, and uvloop ships no Windows wheels, so it is gated off
+    # Windows. A bare install of ai-parrot on Linux/macOS still gets it.
+    "proxylists>=0.12.0; sys_platform != 'win32'",
     # aioquic and pylsqpack moved to ai-parrot-server[mcp] extra in FEAT-203
     # API / OpenAPI tools
     "prance>=25.4.8.0",
     "openapi-schema-validator==0.6.3",
     "openapi-spec-validator>=0.7.1",
     # async-notify minimal — full notification backends moved to ai-parrot-integrations[messaging].
-    # The base package itself must stay in core: parrot/bots/agent.py imports
-    # NotificationMixin unconditionally, and parrot/notifications/__init__.py
-    # does `from notify import Notify` at module level, so `parrot.bots` cannot
-    # be imported without it. Use `ai-parrot[notify-all]` for the backends.
+    # NotificationMixin defers notify imports until notification features are used.
+    # Keep the base package for its recipient/card models; use
+    # `ai-parrot[notify-all]` for the backends.
     # Floor raised to >=1.6.0 (FEAT-445 TASK-2318) to keep this base pin at
     # or above ai-parrot-server[comm-center]'s own floor — see that extra's
     # comment for why CommCenter requires >=1.6.0.
@@ -179,12 +189,16 @@ dependencies = [
     # at install time. Same floor pin as ai-parrot-server (FEAT-327).
     "pyarrow>=25.0",
     # SQL validation for DatabaseToolkit (FEAT-062)
-    "sqlglot>=20.0",
-    "numexpr==2.10.2",
+    "sqlglot>=30.1,<31",
+    # Floor raised to >=2.11.0: newer pandas releases (3.1.0+) hard-require
+    # numexpr>=2.11.0 (previously just silently disabled numexpr below that
+    # floor); a hard ==2.10.2 pin here breaks any consumer whose resolver
+    # picks a newer pandas than this repo's own locked 3.0.6.
+    "numexpr>=2.11.0",
     # Episodic memory default backend (FAISS) — required whenever an agent
     # enables episodic memory without an explicit pgvector DSN.
     "faiss-cpu>=1.9.0",
-    "navigator-eventbus>=0.2.1",
+    "navigator-eventbus>=0.4.0",
     # wikitoolkit ships in core (project.scripts) and its import chain
     # (wiki/cli.py → graphindex/__init__.py → signals.py / communities.py /
     # builder.py / sqlite_reader.py) imports these unconditionally at module
@@ -197,13 +211,13 @@ dependencies = [
 ]
 
 [project.scripts]
-parrot = "parrot.cli:cli"
+parrot = "parrot.launcher:main_parrot"
 # GraphIndex CLI — build an interactive knowledge graph from a code repo.
 parrot-graphindex = "parrot.knowledge.graphindex.cli:main"
 # LLM Wiki CLI — machine-first codebase KB for coding assistants (FEAT-260).
-wikitoolkit = "parrot.knowledge.wiki.cli:main"
+wikitoolkit = "parrot.launcher:main_wikitoolkit"
 # Bookstore CLI — personal indexed book library over PageIndex trees.
-bookstore = "parrot.knowledge.bookstore.cli:main"
+bookstore = "parrot.launcher:main_bookstore"
 # parrot-fs moved to ai-parrot-server in FEAT-203
 
 [project.optional-dependencies]
@@ -222,7 +236,7 @@ notify-all = [
 
 # Database / query tools (querysource, psycopg, advanced asyncdb extras)
 db = [
-    "querysource>=4.1.11",
+    "querysource>=5.1.2",
     "psycopg-binary>=3.2.12",
     "jq==1.7.0",
     "asyncdb[bigquery,mongodb,arangodb,influxdb,boto3,sqlalchemy]>=2.16.2",
@@ -230,15 +244,16 @@ db = [
 
 # Google BigQuery specific
 bigquery = [
+    "aiogoogle>=5.17,<6",
     "google-cloud-bigquery>=3.30.0",
 ]
 
 # PDF / document generation and conversion
 pdf = [
-    "weasyprint==69.0",
+    "weasyprint==70.0",
     "fpdf==1.7.2",
     "markdownify>=1.2.2",
-    "python-docx==1.1.2",
+    "python-docx>=1.2.0",
 ]
 
 # OCR (requires tesseract system package)
@@ -250,6 +265,9 @@ ocr = [
 audio = [
     "pydub==0.25.1",
 ]
+
+# In-process DuckDB engine (parrot.interfaces.duckdb_engine)
+duckdb = ["duckdb>=1.0"]
 
 # Financial analysis (ta-lib requires libta-lib-dev)
 finance = [
@@ -263,7 +281,7 @@ finance = [
 # 5.12.14 loosens azure-identity (==1.20.0 -> >=1.20.0,<2) and
 # msal (>=1.30.0 -> >=1.30.0,<2), unblocking async-notify>=1.6.0.
 flowtask = [
-    "flowtask>=5.12.14",
+    "flowtask>=5.13.10",
 ]
 
 # GraphIndex knowledge graph indexing (FEAT-187)
@@ -276,10 +294,9 @@ graphindex = [
     # sdist, ever) and unused — nothing in the codebase imports it, the
     # per-language grammar wheels below (`wiki-languages`) already replaced
     # it for the same reason.
-    # FEAT-539: deterministic fuzzy matching for contract parent resolution
-    # and party/title reconciliation. Also covers the previously undeclared
-    # lazy import in `knowledge/ontology/discovery.py`.
-    "rapidfuzz>=3.0",
+    # FEAT-539 used rapidfuzz here for contract parent resolution and party/title
+    # reconciliation; FEAT-761 promoted it to a core dependency (see `dependencies`),
+    # so it is deliberately NOT repeated in this extra (the extra must not duplicate core).
 ]
 
 # GraphIndex Postgres backend (FEAT-520) — bitemporal graph + wiki plane over
@@ -287,6 +304,16 @@ graphindex = [
 graphindex-postgres = [
     "asyncpg>=0.29",
     "pgvector>=0.2",
+]
+
+# Ontology vocabulary store (FEAT-824) — PostgreSQL OntologyStore, Turtle publication,
+# SHACL validation and SQLite snapshots.
+ontology-store = [
+    "asyncpg>=0.29",
+    "pgvector>=0.2",
+    "rdflib>=7.0",
+    "pyshacl>=0.26",
+    "numpy>=1.26",
 ]
 
 # LLM Wiki pluggable per-language scanners (FEAT-394) — accurate
@@ -298,6 +325,9 @@ graphindex-postgres = [
 # newer Pythons per the graphindex extra's own precedent) — each ships
 # `abi3` wheels covering py3.10-3.12, verified on PyPI 2026-07-31,
 # following the `tree_sitter_python` pattern already used by graphindex.
+# Since FEAT-609 this extra also brings the structural (symbol) tier:
+# `ast-grep-py` is included, so installing it yields `sym:` pages, not only
+# `## API outline` text.
 wiki-languages = [
     "tree-sitter>=0.23",
     "tree-sitter-php>=0.23",
@@ -306,6 +336,9 @@ wiki-languages = [
     "tree-sitter-rust>=0.23",
     "tree-sitter-perl>=0.23",
     "tree-sitter-luau>=1.2",
+    # FEAT-609 (Q1): for every non-Python language, symbols come ONLY from the
+    # ast-grep seam; without it this extra gave outlines and 0 sym: pages.
+    "ast-grep-py>=0.45",
 ]
 
 # Optional declarative structural backend (FEAT-498): ast-grep-py powers
@@ -335,6 +368,18 @@ wiki = [
     "ai-parrot-loaders[documents]>=0.4.1",
 ]
 
+# TechWiki — GitHub Wiki technical reference pipeline (FEAT-801).
+# griffe powers the API-reference generator, jinja2 renders its page templates;
+# the mkdocs set validates the legacy mkdocs.yml after migration. Heavy, so opt-in.
+techwiki = [
+    "griffe>=2.4,<3",
+    "jinja2>=3.1",
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.6",
+    "mkdocstrings[python]>=0.29",
+    "mkdocs-glightbox>=0.4",
+]
+
 # Bookstore — personal indexed book library (`bookstore` CLI + MCP server).
 # bm25s powers the no-LLM lexical in-book search; pymupdf/pymupdf4llm power
 # native PDF ingestion via PageIndex.
@@ -343,6 +388,10 @@ bookstore = [
     "pymupdf>=1.27",
     "pymupdf4llm>=0.0.27",
 ]
+
+# Procedure Graph — field-training agent over assembly manuals (FEAT-601).
+# Self-reference to the graphindex/bookstore extras (rapidfuzz now comes from core, FEAT-761).
+manuals = ["ai-parrot[graphindex,bookstore]"]
 
 # Task scheduling moved to ai-parrot-server[scheduler] in FEAT-203.
 # FEAT-453 (Decision D1) deliberately, partially REVERSES that move: an
@@ -357,6 +406,7 @@ bookstore = [
 scheduler = ["apscheduler==3.11.2"]
 
 # Server layer — all server infrastructure via satellite (FEAT-203)
+wikitoolkit-server = ["ai-parrot-server"]
 server = [
     "ai-parrot-server[all]",
 ]
@@ -392,6 +442,19 @@ tokenizer = [
 # ---------------------------------------------------------------------------
 # Pre-existing extras groups (preserved as-is)
 # ---------------------------------------------------------------------------
+# Microsoft Graph file managers (SharePoint / OneDrive) — FEAT-603. Pins mirror the `agents` extra.
+msgraph = [
+    "azure-identity>=1.18.0",
+    "msgraph-sdk>=1.8.0",
+    "microsoft-kiota-authentication-azure>=1.2.0",
+]
+
+# Google Drive file manager + toolkit — FEAT-608. The agents bundles keep their own aiogoogle==5.17.0 pin.
+gdrive = [
+    "aiogoogle>=5.17,<6",
+    "aiofiles>=23.0",
+]
+
 agents = [
     "sentence_transformers>=5.3.0",
     "yfinance==0.2.54",
@@ -427,7 +490,7 @@ agents = [
     "opensearch-py==3.1.0",
     "python-pptx==1.0.2",
     "markdownify>=1.2.2",
-    "python-docx==1.1.2",
+    "python-docx>=1.2.0",
     "pymupdf==1.27.1",
     "pymupdf4llm==0.0.27",
     "pdf4llm==0.0.27",
@@ -484,7 +547,7 @@ mcp = [
     # FEAT-523: google-genai removed — it was a stray pin core never imported
     # directly (only parrot.clients.google, now ai-parrot-client-google,
     # needs it); install that satellite (or `ai-parrot[google]`) instead.
-    "openai==3.3.1",
+    "openai==3.66.0",
     "yfinance==0.2.54",
     "youtube_search==2.1.2",
     "wikipedia==1.4.0",
@@ -511,13 +574,10 @@ mcp = [
     "opensearch-py==3.1.0",
 ]
 
-# NOTE: torchvision/transformers are aligned with whisperx 3.8.5 so that
-# `audio` (ai-parrot-loaders) and `images` can coexist on the same server.
-# whisperx 3.8.5 pins `torchvision~=0.23.0` and `huggingface-hub<1.0`
-# (which blocks transformers>=5.0). For transformers 5.x workloads
-# install transformers>=5.0 + torch>=2.13 in a dedicated venv.
+# Align torchvision with the patched torch 2.10 family in ai-parrot-loaders.
+# transformers>=5.3.0 is the floor for CVE-2026-4372 (GHSA-29pf-2h5f-8g72).
 images = [
-    "torchvision>=0.23.0,<0.24",
+    "torchvision>=0.25.0,<0.26",
     "timm==1.0.15",
     "ultralytics==8.4.14",
     "albumentations==2.0.6",
@@ -530,7 +590,7 @@ images = [
     "pillow-heif>=0.22.0",  # lowered: flowtask pins ==0.22.0
     "python-xmp-toolkit==2.1.0",
     "exifread==3.5.1",
-    "transformers>=4.48.0,<5.0",
+    "transformers>=5.3.0",
     "ffmpeg==1.4",
     "ipywidgets==8.1.0",
 ]
@@ -593,13 +653,13 @@ google = [
     "ai-parrot-client-google",
     # NOT owned by the LLM client (verified via grep — parrot/clients/
     # google/ imports only google.genai/google.oauth2/google.auth): these
-    # three back OTHER, unrelated core Google integrations
+    # two back OTHER, unrelated core Google integrations
     # (parrot.interfaces.http's googleapiclient usage, plus reserved
-    # TTS/Vertex support), so they stay pinned here rather than moving to
-    # the satellite.
-    "google-api-python-client>=2.166.0,<=2.177.0",
+    # TTS support), so they stay pinned here rather than moving to
+    # the satellite. google-cloud-aiplatform was removed (unused across the
+    # entire workspace and caps google-genai<3.0.0).
+    "google-api-python-client>=2.198.0",
     "google-cloud-texttospeech==2.27.0",
-    "google-cloud-aiplatform>=1.153.0",
 ]
 
 groq = [
@@ -674,7 +734,7 @@ llms = [
 ]
 
 integrations = [
-    "querysource>=4.1.11",
+    "querysource>=5.1.2",
     # Floor raised to >=1.6.0 (FEAT-445 TASK-2318) — see ai-parrot[agents]'s
     # base async-notify pin and ai-parrot-server[comm-center]'s comment.
     "async-notify[all]>=1.6.0",
@@ -700,15 +760,17 @@ eda = [
 ]
 
 security = [
-    # `gguf` extra dropped: it pulls llama-cpp-python (native compile) only to
-    # load GGUF models via llama.cpp, but we only use the deBERTa detector
-    # (torch/transformers). See abstract.py PromptInjectionDetector("deberta").
-    "pytector==0.2.0",
-    # ONNX Runtime backend for the model-backed guardrails (prompt-injection
-    # classifier today; the NLI groundedness tier later). Runtime only: it
-    # loads a pre-exported graph, it never produces one (see the `dev` extra
-    # for the exporter). The transformers tokenizer it needs already arrives
-    # with pytector.
+    # Model-backed guardrails on the ONNX Runtime engine (prompt-injection
+    # classifier today; the NLI groundedness tier later). Torch-free by
+    # design: the torch-based pytector fallback is opt-in through the
+    # `security-torch` extra below. Runtime only: it loads a pre-exported
+    # graph, it never produces one (see the `dev` extra for the exporter).
+    #
+    # Without `security-torch`, the guardrail scores with ONNX only when the
+    # graph is available locally — call `warmup_injection_model()` at deploy
+    # time or point `PARROT_INJECTION_ONNX_DIR` at an exported model.
+    # Otherwise it degrades to the regex floor (never downloads on the
+    # request path).
     #
     # Why: measured 2026-08-20 on `protectai/deberta-v3-base-prompt-injection`
     # (what pytector's "deberta" alias resolves to), ONNX fp32 runs the SAME
@@ -722,16 +784,35 @@ security = [
     # `intra_op_num_threads` / `inter_op_num_threads` on the SessionOptions.
     # Prior art: `voice/tts/supertonic_inference.py:462-472`.
     "onnxruntime>=1.16",
+    # Tokenizer for the ONNX engine (`_engine_chassis.load_tokenizer` uses
+    # `AutoTokenizer`). Declared explicitly: it used to arrive only
+    # transitively through pytector. transformers does not require torch.
+    "transformers>=5.3.0",
     # FEAT-439: declared explicitly — the ONNX engine-resolution path
     # (offline cache probing via `try_to_load_from_cache`) and
     # `warmup_injection_model()`'s `snapshot_download` both call into this
-    # directly. It arrived transitive-only via transformers/pytector until
-    # now. Bound `<1.0` to stay compatible with the `audio` extra's
-    # whisperx 3.8.5, which pins `huggingface-hub<1.0.0` (pyproject:~391);
-    # `>=0.24` is comfortably below the installed 0.36.2 and well past the
-    # release that added `allow_patterns`/`local_files_only` support to
-    # `snapshot_download`/`try_to_load_from_cache`.
-    "huggingface_hub>=0.24,<1.0",
+    # directly. `>=1.3.0` matches the floor transformers>=5.3.0 needs (the
+    # CVE-2026-4372 fix); `snapshot_download`/`try_to_load_from_cache` keep
+    # their `allow_patterns`/`local_files_only` arguments in 1.x.
+    "huggingface_hub>=1.3.0",
+]
+
+# Opt-in torch fallback for the prompt-injection guardrail: pytector hard-
+# depends on torch, so it is kept out of `security`. When installed, the
+# engine resolution falls back to it if no ONNX graph is available locally
+# (ONNX -> pytector -> regex).
+security-torch = [
+    "ai-parrot[security]",
+    # `gguf` extra dropped: it pulls llama-cpp-python (native compile) only to
+    # load GGUF models via llama.cpp, but we only use the deBERTa detector
+    # (torch/transformers). See abstract.py PromptInjectionDetector("deberta").
+    "pytector==0.2.0",
+]
+
+# FEAT-590: Needle 3 on-device tool-call delegate backend (NeedleDelegate).
+# Optional and NOT part of `all`; pinned to the version the FEAT-590 spike measured.
+needle = [
+    "cactus-needle==3.0.4",
 ]
 
 # FEAT-523 (TASK-2854): kept for backward compatibility with the
@@ -820,6 +901,11 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-benchmark>=4.0",
     "ruff>=0.4",
+    "flake8>=7.0",
+    "black>=24.0",
+    # Sampling profiler (attach to a live gunicorn/aiohttp worker:
+    # `py-spy dump --pid <pid>` / `py-spy top --pid <pid>`).
+    "py-spy>=0.4",
     # FEAT-322 TASK-1850: reducer/host property tests (fold invariant,
     # totality, arbitration, expiry). The spec's contract claimed this was
     # "already used in repo tests" — verified absent in-tree; added here.
@@ -833,8 +919,13 @@ dev = [
     # 39/96 verdicts flipped and 0% recall, because its disentangled attention
     # leaves most attention MatMuls unquantizable. Any quantized graph must
     # pass the numerical-parity gate in that harness before it ships.
+    #
+    # `optimum[onnxruntime]` is NOT listed here: optimum-onnx (<=0.1.0) caps
+    # transformers<4.58, which conflicts with the workspace's transformers>=5.3
+    # floor (CVE-2026-4372 / GHSA-29pf-2h5f-8g72). Run the exporter ad hoc:
+    #   uv run --no-sync --with "optimum[onnxruntime]>=2.0" \
+    #     --with "transformers<4.58" benchmarks/injection_guardrail_latency/export.py
     "onnx>=1.22",
-    "optimum[onnxruntime]>=2.0",
 ]
 
 # Remote tool executors (parrot.tools.executors). Pulls the optional
@@ -867,7 +958,7 @@ rust = [
 # Note: chart/infographic/visualization renderers moved to ai-parrot-visualizations in FEAT-200.
 # Note: scheduler extra and server layer moved to ai-parrot-server in FEAT-203.
 all = [
-    "ai-parrot[agents,images,llms,integrations,db,bigquery,pdf,ocr,audio,finance,flowtask,reddit,mcp,charts,docling,visualizations,rust]",
+    "ai-parrot[agents,images,llms,integrations,db,bigquery,pdf,ocr,audio,finance,flowtask,reddit,mcp,charts,docling,visualizations,rust,msgraph,gdrive]",
     "ai-parrot-embeddings[all]",
     "ai-parrot-integrations[all]",
     "ai-parrot-server[all]",
@@ -884,6 +975,11 @@ all-fast = [
 [project.entry-points."navigator_session.vault_targets"]
 parrot_user_credentials = "parrot.vault_targets:user_credentials_factory"
 parrot_user_llm_keys = "parrot.vault_targets:user_llm_keys_factory"
+parrot_redis_user_credentials = "parrot.vault_targets:redis_user_credentials_factory"
+parrot_redis_user_llm_keys = "parrot.vault_targets:redis_user_llm_keys_factory"
+
+[project.entry-points."parrot.migrations"]
+bots = "parrot.migrations.providers:bots_set"
 
 [project.urls]
 Homepage = "https://github.com/phenobarbital/ai-parrot"
@@ -932,6 +1028,7 @@ namespaces = true
 
 [tool.setuptools.package-data]
 parrot = ["py.typed", "templates/*.tpl", "**/*.pyx", "**/*.pxd"]
+"parrot.migrations" = ["sql/*/*.sql"]
 "parrot.auth" = ["templates/*.html"]
 # parrot.integrations.telegram moved to ai-parrot-integrations
 # parrot.voice moved to ai-parrot-integrations
@@ -944,10 +1041,32 @@ parrot = ["py.typed", "templates/*.tpl", "**/*.pyx", "**/*.pxd"]
 "parrot.forms.renderers" = ["templates/*.j2"]
 # FEAT-553: coder rule files read via importlib.resources by parrot.flows.conventions.
 "parrot.flows" = ["_rules_data/*.md"]
+# FEAT-633: packaged SDD flow assets deployed by `parrot sdd install`, read via importlib.resources.
+# Explicit per-subdir patterns (one per _assets/ subtree); test_check_asset_sync asserts they cover
+# every manifest entry, so a new subtree fails CI instead of silently missing from the wheel.
+"parrot.sdd" = [
+    "_assets/manifest.json",
+    "_assets/claude/commands/*.md",
+    "_assets/claude/agents/*.md",
+    "_assets/claude/hooks/*.sh",
+    "_assets/claude/rules/*.md",
+    "_assets/claude/skills/*/SKILL.md",
+    "_assets/agents/skills/*/SKILL.md",
+    "_assets/agents/agents/*/agent.md",
+    "_assets/agent/workflows/*.md",
+    "_assets/codex/agents/*.toml",
+    "_assets/sdd/sdd_templates/*",
+    "_assets/sdd/WORKFLOW.md",
+    "_assets/sdd/procedures/*.yaml",
+    "_assets/sdd/CONVENTIONS.md",
+    "_assets/sdd/CODEX.md",
+    "_assets/sdd/AGY.md",
+    "techwiki/templates/*.j2",
+    "techwiki/templates/*.md.j2",
+]
 "parrot.flows.dev_loop" = ["_subagent_data/*.md"]
-# FEAT-412: dev_flow ships its own prompt set (sdd-ideation); the loader
-# reads it via importlib.resources, so it MUST be in the wheel.
-"parrot.flows.dev_flow" = ["_subagent_data/*.md"]
+# FEAT-778: package-bundled domain experts, read via importlib.resources by parrot.experts.loader.
+"parrot.experts.bundled" = ["*/expert.yaml", "*/persona.md", "*/identity/*.md", "*/knowledge/*.md", "*/rules/*.md", "*/adr/*.md", "scopes/*.yaml"]
 # FEAT-556: `parrot <host> install --toolkits` seeds .parrot/mcp-toolkits.yaml
 # from these templates, read via importlib.resources — they MUST be in the wheel.
 "parrot.mcp" = ["_toolkit_templates/*.yaml"]
@@ -962,6 +1081,8 @@ parrot = ["py.typed", "templates/*.tpl", "**/*.pyx", "**/*.pxd"]
 "parrot.storage.security_reports" = ["*.sql"]
 # Runtime-loaded bundled pricing tables (calculator.py globs *.json here).
 "parrot.observability.cost.pricing" = ["*.json"]
+# FEAT-598: installable linked-surface contract (JSON Schema + golden fixtures) for renderer teams.
+"parrot.outputs.a2ui.linked" = ["contract/*.json", "contract/fixtures/*/*.json"]
 # Schema DDL shipped for manual application.
 "parrot.security" = ["*.sql"]
 "parrot.pipelines" = ["*.sql"]
@@ -1013,14 +1134,20 @@ markers = [
     "live: needs provider credentials; opt-in with -m live",
     "integration: test lives under an integration/ directory (FEAT-563 auto-mark)",
     "e2e: test lives under an e2e/ directory (FEAT-563 auto-mark)",
+    "task_tier_gate: exercises the sdd-coder task-tier validation gate itself; opts out of the conftest stub that keeps the gate green for every other test (FEAT-709)",
 ]
 
 [tool.cibuildwheel]
-build = "cp3{11,12,13,14}-*"
-skip = "pp* *-musllinux* *-manylinux_i686 *-manylinux_aarch64 *-win32"
+# cp314 is NOT built while requires-python is "<3.14" (spec §7) — keep both in sync.
+build = "cp3{11,12,13}-*"
+skip = "pp* *-musllinux* *-manylinux_i686 *-win32"
 
 [tool.cibuildwheel.linux]
+# Linux aarch64 dropped (FEAT-633, owner decision 2026-10-29): x86_64 only.
 archs = ["x86_64"]
 
 [tool.cibuildwheel.windows]
 archs = ["AMD64"]
+
+[tool.cibuildwheel.macos]
+archs = ["arm64"]

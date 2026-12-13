@@ -52,6 +52,10 @@ def _make_client():
     client.model = "gemini-2.5-flash"
     client._lightweight_model = "gemini-3-flash-lite"
     client._fallback_model = None
+    # __new__ skips constructor-owned routing and reformat settings.
+    client._combined_call_prefixes = GoogleGenAIClient._default_combined_call_prefixes
+    client._reformat_model = GoogleGenAIClient._default_reformat_model
+    client.temperature = 0
     client.logger = MagicMock()
     client._tool_manager = MagicMock()
     client._tool_manager.get_tool_schemas.return_value = []
@@ -129,8 +133,9 @@ class TestGoogleInvoke:
         mock_google_client.client.aio.models.generate_content = AsyncMock(
             return_value=_make_mock_response("ok")
         )
-        result = await mock_google_client.invoke("test", model="gemini-2.5-pro")
-        assert result.model == "gemini-2.5-pro"
+        # A live model id: retired ones (e.g. gemini-2.5-pro) are rewritten by OBSOLETE_MODEL_ALIASES.
+        result = await mock_google_client.invoke("test", model="gemini-3.6-flash")
+        assert result.model == "gemini-3.6-flash"
 
     async def test_structured_output_generation_config(self, mock_google_client):
         """invoke() uses generation_config with response_schema for structured output."""
@@ -149,29 +154,37 @@ class TestGoogleInvoke:
         config_obj = call_kwargs.get("config")
         assert config_obj is not None
 
-    async def test_two_call_strategy_when_tools_and_output_type(self, mock_google_client):
-        """Two-call strategy: first call with tools, second with structured output."""
-        call_count = 0
-        responses = [
-            _make_mock_response("Alice is 30 years old"),
-            _make_mock_response('{"entities": ["Alice"], "count": 1}'),
-        ]
-
-        async def mock_generate(**kwargs):
-            nonlocal call_count
-            resp = responses[min(call_count, 1)]
-            call_count += 1
-            return resp
-
-        mock_google_client.client.aio.models.generate_content = mock_generate
+    @pytest.mark.parametrize(
+        "chat_text,needs_reformat",
+        [
+            ("Alice is 30 years old", True),
+            ('{"entities": ["Alice"], "count": 1}', False),
+        ],
+    )
+    async def test_two_call_strategy_when_tools_and_output_type(
+        self, mock_google_client, chat_text: str, needs_reformat: bool
+    ) -> None:
+        """The split path uses chat, then reformats only unparseable output."""
+        chat = mock_google_client.client.aio.chats.create.return_value
+        chat.send_message = AsyncMock(return_value=_make_extractable_response(chat_text))
+        generate = AsyncMock(return_value=_make_extractable_response('{"entities": ["Alice"], "count": 1}'))
+        mock_google_client.client.aio.models.generate_content = generate
         # Return empty list so GenerateContentConfig doesn't fail with invalid tool dicts
         mock_google_client._tool_manager.get_tool_schemas.return_value = []
 
-        result = await mock_google_client.invoke(
-            "Search and extract", output_type=ExtractedData, use_tools=True
-        )
+        result = await mock_google_client.invoke("Search and extract", output_type=ExtractedData, use_tools=True)
         assert isinstance(result, InvokeResult)
-        assert call_count == 2  # Two calls were made
+        mock_google_client.client.aio.chats.create.assert_called_once_with(model="gemini-2.5-flash")
+        chat.send_message.assert_awaited_once()
+        assert chat.send_message.await_args.args == ("Search and extract",)
+        assert chat.send_message.await_args.kwargs["config"].response_schema is None
+        if needs_reformat:
+            generate.assert_awaited_once()
+            assert generate.await_args.kwargs["model"] == mock_google_client._reformat_model
+            assert generate.await_args.kwargs["config"].response_schema is not None
+        else:
+            generate.assert_not_awaited()
+        assert result.output == ExtractedData(entities=["Alice"], count=1)
 
     async def test_error_wrapped_in_invoke_error(self, mock_google_client):
         """Provider errors wrapped in InvokeError."""
@@ -210,11 +223,11 @@ class TestGoogleInvoke:
         part = SimpleNamespace(function_call=SimpleNamespace(name="my_tool", args={}))
         content = SimpleNamespace(parts=[part])
         candidate = SimpleNamespace(content=content, finish_reason="STOP")
-        
+
         class WarningProneResponse:
             def __init__(self):
                 self.candidates = [candidate]
-            
+
             @property
             def text(self) -> str:
                 raise AssertionError("Accessed .text property on response with function call!")
@@ -226,7 +239,7 @@ class TestGoogleInvoke:
     async def test_warn_free_from_gemini_with_function_call(self):
         """AIMessageFactory.from_gemini avoids accessing .text on responses with function calls."""
         from parrot.models.responses import AIMessageFactory
-        
+
         part = SimpleNamespace(function_call=SimpleNamespace(name="my_tool", args={}))
         content = SimpleNamespace(parts=[part])
         candidate = SimpleNamespace(content=content, finish_reason="STOP")
@@ -235,18 +248,18 @@ class TestGoogleInvoke:
             candidates_token_count=5,
             total_token_count=15,
         )
-        
+
         class WarningProneResponse:
             def __init__(self):
                 self.candidates = [candidate]
                 self.usage_metadata = usage_metadata
-            
+
             @property
             def text(self) -> str:
                 raise AssertionError("Accessed .text property on response with function call!")
 
         resp = WarningProneResponse()
-        
+
         # 1. When text_response is provided (even if empty)
         msg1 = AIMessageFactory.from_gemini(
             response=resp,

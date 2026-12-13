@@ -1,0 +1,135 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-988",
+ "feature_slug": "data-catalog",
+ "started_at": "2026-12-08T00:37:11Z",
+ "updated_at": "2026-12-08T00:58:28Z",
+ "source": {
+  "kind": "inline",
+  "jira_key": null,
+  "jira_url": null,
+  "file_path": null,
+  "raw_path": "sdd/state/FEAT-988/source.md",
+  "fetched_at": "2026-12-08T00:37:11Z",
+  "summary_oneline": "Data Catalog — curated, persisted, PBAC-filtered list of datasets that DatasetManager, QuerysourceToolkit and DatabaseToolkit must go through"
+ },
+ "mode": "auto",
+ "detected_mode": "enrichment",
+ "phase": "committed",
+ "phases": {
+  "source": {
+   "status": "completed",
+   "started_at": "2026-12-08T00:37:11Z",
+   "completed_at": "2026-12-08T00:37:11Z"
+  },
+  "plan": {
+   "status": "completed",
+   "started_at": "2026-12-08T00:37:11Z",
+   "completed_at": "2026-12-08T00:37:11Z",
+   "queries_total": 43,
+   "approved_by_user": false,
+   "edited_by_user": false,
+   "plan_path": "sdd/state/FEAT-988/research_plan.json"
+  },
+  "research": {
+   "status": "completed",
+   "started_at": "2026-12-08T00:37:11Z",
+   "completed_at": "2026-12-08T00:46:25Z",
+   "parallel": {
+    "enabled": true,
+    "fallback_reason": null,
+    "lanes": {
+     "codebase": {
+      "status": "completed",
+      "completed_at": "2026-12-08T00:46:25Z",
+      "findings_count": 12,
+      "queries_executed": 24,
+      "queries_skipped": 0,
+      "error": null
+     },
+     "git": {
+      "status": "completed",
+      "completed_at": "2026-12-08T00:46:25Z",
+      "findings_count": 3,
+      "queries_executed": 7,
+      "queries_skipped": 0,
+      "error": null
+     },
+     "wiki": {
+      "status": "completed",
+      "completed_at": "2026-12-08T00:46:25Z",
+      "findings_count": 10,
+      "queries_executed": 12,
+      "queries_skipped": 0,
+      "error": null
+     }
+    },
+    "merge": {
+     "started_at": "2026-12-08T00:46:25Z",
+     "completed_at": "2026-12-08T00:46:25Z",
+     "input_count": 25,
+     "output_count": 24,
+     "merged_count": 1,
+     "audit_dir": "findings/.audit"
+    }
+   },
+   "queries_executed": 43,
+   "queries_skipped": 0,
+   "depth_reached": 1,
+   "files_read": 32,
+   "grep_calls": 27,
+   "git_calls": 10,
+   "truncated": false,
+   "truncation_reason": null,
+   "notes": "codebase lane used 25 greps against its 20 quota (symbol-location greps in place of full reads of very large files); citation probe run inline with the sdd-contract-probe fixed commands (findings/.audit/citation_probe.json): 144 citations, 1 missing (tagged in F011)."
+  },
+  "synthesis": {
+   "status": "completed",
+   "completed_at": "2026-12-08T00:46:25Z",
+   "synthesis_path": "sdd/state/FEAT-988/synthesis.json",
+   "thinking_path": null,
+   "overall_confidence": "medium",
+   "claims_total": 14,
+   "claims_high_conf": 7,
+   "claims_medium_conf": 6,
+   "claims_low_conf": 1,
+   "unknowns_count": 5,
+   "lint_passed": true,
+   "lint_iterations": 1
+  },
+  "qa": {
+   "status": "completed",
+   "completed_at": "2026-12-08T00:58:28Z",
+   "questions_total": 5,
+   "questions_answered": 5,
+   "skipped_reason": null
+  },
+  "output": {
+   "status": "completed",
+   "completed_at": "2026-12-08T00:58:28Z",
+   "proposal_path": "sdd/proposals/data-catalog.proposal.md",
+   "commit_sha": null,
+   "next_command_recommended": "sdd-spec",
+   "next_command_rationale": "Localization is high-confidence and the design was already explored with the owner; what remains are five owner decisions (U1–U5), not alternative architectures."
+  }
+ },
+ "budget": {
+  "profile": "default",
+  "max_files_read": 40,
+  "max_grep_calls": 25,
+  "max_git_calls": 10,
+  "max_depth": 2,
+  "max_wall_seconds": 300
+ },
+ "consumed": {
+  "files_read": 32,
+  "grep_calls": 27,
+  "git_calls": 10,
+  "wall_seconds": 320
+ },
+ "wiki_available": true,
+ "resume_hint": {
+  "next_phase": "done",
+  "next_action": "/sdd-spec FEAT-988 (after a spec for RequestScope.tenants)"
+ }
+}

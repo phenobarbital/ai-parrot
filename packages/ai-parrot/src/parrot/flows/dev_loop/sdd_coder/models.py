@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import sys
+import warnings
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from uuid import UUID
 
@@ -19,12 +22,15 @@ from parrot.flows.dev_loop.models import (  # verified: models/base.py:407, :497
 )
 
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+    COMPLEXITY_ERROR_CODES,
     ComplexityAssessment,
     ComplexityBlock,
     ComplexityPolicy,
 )
+from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef
 
 SeatKind = Literal["mcp", "native"]
+SeatEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 TaskOutcome = Literal[
     "queued",
     "running",
@@ -34,6 +40,7 @@ TaskOutcome = Literal[
     "fidelity_violation",
     "retry_native",
     "not_dispatched",
+    "validation_failed",
 ]
 """`not_dispatched` (FEAT-559): a queued task lost its seat before admission --
 no synthetic attempt is recorded; the reason lives in `TaskResult.diagnostics`."""
@@ -51,20 +58,21 @@ ERROR_CODES: frozenset[str] = frozenset(
         "task_not_in_plan",
         "task_already_running",
         "seat_unavailable",
+        "seat_busy",
         "roster_empty",
         "job_not_found",
         "branch_not_found",
         "dirty_feature_worktree",
-        "dirty_task_worktree",
         "merge_conflict",
         "fidelity_violation",
+        # `_consolidate` could not take the feature-worktree merge lock within
+        # `engine.MERGE_LOCK_TIMEOUT_S`; the caller retries `coder_merge` later.
+        "merge_busy",
+        # A state-changing coder_* call waited more than `toolkit.EXCLUSIVE_WAIT_S` for
+        # another one to finish (the stdio server runs calls concurrently); retry later.
+        "engine_busy",
         "invalid_arguments",
         "internal_error",
-        # Complexity routing error codes (FEAT-561 spec §2)
-        "complexity_contract_invalid",
-        "complexity_plan_stale",
-        "complex_model_unavailable",
-        "complexity_audit_failed",
         # FEAT-559: execution pool / suspension lifecycle errors (spec §2).
         "execution_required",
         "execution_not_found",
@@ -78,9 +86,36 @@ ERROR_CODES: frozenset[str] = frozenset(
         "model_suspended",
         "suspension_history_unavailable",
         "suspension_persistence_failed",
+        # FEAT-559: `suspend_model` already raises this (engine.py) for an
+        # attempt_uid that is not one of the pool's own admitted reservations;
+        # it belongs in this closed set alongside the other admission-scoped
+        # codes above, and `coder_record_native_observation` (FEAT-584 M2/R3)
+        # raises it too for an attempt_uid this execution never issued.
+        "attempt_not_found",
+        # FEAT-584 M2/R3: `coder_record_native_observation` error codes.
+        "observation_conflict",
+        "artifact_not_found",
+        "artifact_scope_mismatch",
+        "evidence_persistence_failed",
+        "evidence_invalid",
+        # FEAT-584 M8/R8: `coder_bg_status`/`coder_run_validation` error codes.
+        "background_not_found",
+        "background_scope_mismatch",
+        "background_source_unsupported",
+        "background_status_unavailable",
+        "validation_request_conflict",
+        "validation_scope_invalid",
     }
+    # Complexity routing error codes (FEAT-561 spec §2) are owned by
+    # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
+    # re-listed here, so a code added there can never silently miss this set.
+    | COMPLEXITY_ERROR_CODES
 )
-_TASK_ID_RE = re.compile(r"^TASK-\d{1,5}$")
+#: Reserved task ids (`TASK-<NNN>`) and a brief's local, unreserved task ids
+#: (`HOTFIX-<KEY>-<n>`, `scripts/sdd/brief_meta.brief_task_id`). `<KEY>` uses
+#: brief_meta's own `_SAFE_REF_RE` character class. Re-declared, not imported:
+#: see `background.py` and `optimization_models._TASK_ID_PATTERN`.
+_TASK_ID_RE = re.compile(r"^(?:TASK-\d{1,5}|HOTFIX-[A-Za-z0-9][A-Za-z0-9._-]*-\d{1,5})$")
 
 
 def _check_uuid(v: str) -> str:
@@ -99,6 +134,27 @@ def _check_uuid(v: str) -> str:
     return v
 
 
+def _check_uuid_optional(v: Optional[str]) -> Optional[str]:
+    """Apply `_check_uuid` only when a value is present (mirrors `_require_utc_optional`)."""
+    if v is None:
+        return None
+    return _check_uuid(v)
+
+
+def _require_utc(value: datetime) -> datetime:
+    """Reject a naive or non-UTC-offset timestamp (spec R3: 'timestamps UTC para correlación')."""
+    if value.tzinfo is None or value.utcoffset() != timedelta(0):
+        raise ValueError(f"timestamp must be timezone-aware UTC, got {value!r}")
+    return value
+
+
+def _require_utc_optional(value: Optional[datetime]) -> Optional[datetime]:
+    """Apply `_require_utc` only when a timestamp is actually present."""
+    if value is None:
+        return value
+    return _require_utc(value)
+
+
 class RosterSeat(BaseModel):
     """One seat of the model roster (config-driven, spec G8).
 
@@ -111,6 +167,7 @@ class RosterSeat(BaseModel):
     backend: Optional[DevAgentBackend] = None
     model: str = ""
     fallback_model: str = ""
+    effort: Optional[SeatEffort] = None
 
     @model_validator(mode="after")
     def _backend_required_for_mcp(self) -> "RosterSeat":
@@ -143,11 +200,21 @@ class LintConfig(BaseModel):
         error_select: Correctness rules (syntax errors, undefined names) reported separately as
             ``LintReport.errors`` so the orchestrator fixes them; everything else is residual
             style debt left for the full pass in ``/sdd-done``. Never blocks the merge.
+        format_scope: ``changed-lines`` formats only the task's changed hunks (black
+            ``--line-ranges`` / ``ruff format --range``) so an unclean base file is not reformatted
+            wholesale under the task's name; ``file`` restores whole-file formatting. Files the
+            task added are always formatted whole (FEAT-702).
+        autofix_unfixable: Ruff rule codes the autofix passes as ``--unfixable``; ruff adds them to
+            the repository's own ``lint.unfixable`` and never fixes them, but they are still reported
+            as findings. ``F401`` by default: in an ordinary module ruff's safe fix deletes
+            intentional re-exports (issue:681bedd01be1). ``[]`` restores the old behaviour.
     """
 
     autofix: bool = True
     formatter: LintFormatter = "auto"
     error_select: List[str] = Field(default_factory=lambda: ["E9", "F63", "F7", "F82"])
+    format_scope: Literal["changed-lines", "file"] = "changed-lines"
+    autofix_unfixable: List[str] = Field(default_factory=lambda: ["F401"])
 
 
 class LintReport(BaseModel):
@@ -162,12 +229,108 @@ class LintReport(BaseModel):
     tool_error: str = ""
 
 
+def _caller_stacklevel() -> int:
+    """``warnings.warn`` stacklevel, from a pydantic hook, of the first frame outside pydantic (Python 3.11-safe).
+
+    Level 1 is the hook that calls ``warnings.warn``, level 2 its caller; pydantic's own frames
+    (``BaseModel.__init__`` and friends) are skipped so the warning names the code that built the model.
+    """
+    import pydantic
+
+    pydantic_root = os.path.dirname(pydantic.__file__)
+    frame = sys._getframe(2)  # 0: this helper, 1: the hook, 2: the hook's caller
+    level = 2
+    while frame is not None and frame.f_code.co_filename.startswith(pydantic_root):
+        frame = frame.f_back
+        level += 1
+    return level
+
+
 class FeedbackConfig(BaseModel):
     """Bound historical lessons and allow a measured baseline without injection."""
 
     enabled: bool = True
     max_tokens: int = Field(default=1800, ge=0, le=6000)
-    max_age_days: int = Field(default=90, ge=1, le=365)
+    max_age_days: int = Field(
+        default=90,
+        ge=1,
+        le=365,
+        json_schema_extra={
+            "deprecated": True,
+            "description": "Feedback ageing will move to dynamics; the current value still filters historical feedback.",
+        },
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Warn only when callers explicitly configure the deprecated age bound."""
+        if "max_age_days" in self.model_fields_set:
+            warnings.warn(
+                "FeedbackConfig.max_age_days is deprecated; dynamics will own feedback ageing in a future release. "
+                "Its current filtering effect remains unchanged.",
+                DeprecationWarning,
+                stacklevel=_caller_stacklevel(),
+            )
+
+
+class FailureModel(BaseModel):
+    """One failed test node inside a validation verdict (FEAT-709)."""
+
+    runner: str
+    nodeid: str
+    verdict: Literal["new_red", "baseline_red", "unknown"]
+    excerpt: str
+
+
+class RunnerSummaryModel(BaseModel):
+    """Per-runner counts inside a validation verdict (FEAT-709)."""
+
+    runner: str
+    suite: str
+    tests: int
+    passed: int
+    failed: int
+    errors: int
+    skipped: int
+    cached: int
+    duration_s: float
+    exit_code: int
+    status: str
+
+
+class ValidationVerdictModel(BaseModel):
+    """Pydantic mirror of the kernel ValidationVerdict (FEAT-709)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_version: int = Field(alias="schema")
+    status: Literal["passed", "failed", "timed_out", "unavailable", "blocked"]
+    tier: Literal["task", "merge", "feature"]
+    runners: List[RunnerSummaryModel] = Field(default_factory=list)
+    failures: List[FailureModel] = Field(default_factory=list)
+    cached: List[str] = Field(default_factory=list)
+    notes: List[str] = Field(default_factory=list)
+    evidence: List[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_kernel(cls, verdict: Any) -> "ValidationVerdictModel":
+        """Build the model from a kernel ``ValidationVerdict`` dataclass.
+
+        Args:
+            verdict: A ``test_scope.datatypes.ValidationVerdict`` instance.
+
+        Returns:
+            The validated Pydantic mirror.
+        """
+        from parrot.flows.dev_loop.test_scope.verdict import verdict_to_json
+
+        return cls.model_validate(verdict_to_json(verdict))
+
+
+class RunnerConfig(BaseModel):
+    """Engine-owned task-tier validation gate settings (FEAT-709)."""
+
+    gate_overall_timeout_s: int = Field(default=600, ge=1, le=7200)
+    same_seat_repair: bool = True
 
 
 class RosterConfig(BaseModel):
@@ -180,7 +343,12 @@ class RosterConfig(BaseModel):
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     complexity: ComplexityPolicy = Field(default_factory=ComplexityPolicy)
     suspension_policy: SuspensionPolicy = Field(default_factory=SuspensionPolicy)
+    runners: RunnerConfig = Field(default_factory=RunnerConfig)
     """FEAT-559: cooldown/summary-budget policy shared by every execution pool for this roster."""
+    expert_tier_seats: Dict[str, Literal["complex", "standard", "cheap"]] = Field(
+        default_factory=lambda: {"judgment": "complex", "balanced": "standard", "templated": "cheap"}
+    )
+    """FEAT-890: expert tier name -> seat hint class consumed by `eligible_seats_for_tier`."""
 
 
 class SeatProbeResult(BaseModel):
@@ -258,12 +426,15 @@ class CoderPlan(BaseModel):
     pool_generation: int = Field(default=0, ge=0)
     """Execution pool generation this plan was computed against; `run_chunk`
     rejects a stale plan (`plan_stale`) once the generation has moved on."""
+    suspension_summary: str = ""
+    """FEAT-599 (FEAT-559 AC-12): same text as `ExecutionPoolView.suspension_summary` for this plan's
+    execution pool; empty on the legacy (no execution) path."""
 
 
 class AttemptRecord(BaseModel):
     """Per-attempt telemetry (spec G9, design research S8)."""
 
-    attempt: int = Field(..., ge=1, le=3)
+    attempt: int = Field(..., ge=1, le=20)
     seat_label: str
     backend: str = ""
     model: str = ""
@@ -272,6 +443,12 @@ class AttemptRecord(BaseModel):
     duration_s: float = 0.0
     usage: Dict[str, Any] = Field(default_factory=dict)
     error: str = ""
+    development_output: Optional[DevelopmentOutput] = None
+    """Validated coder response, including blockers, retained even when this attempt fails.
+
+    This is coder-reported evidence, not proof of delivery. Older/native attempts
+    and dispatches that fail before producing valid output leave it unset.
+    """
     attempt_uid: str = ""
     """Globally unique id for this attempt, minted by the engine.
 
@@ -305,6 +482,8 @@ class AttemptRecord(BaseModel):
     execution_id: str = ""
     """FEAT-559: the execution this attempt ran under. Empty for attempts
     recorded before this feature landed; new attempts always carry one."""
+    validation_status: str = ""
+    """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
 
 
 class TaskResult(BaseModel):
@@ -320,6 +499,10 @@ class TaskResult(BaseModel):
     diagnostics: str = ""
     development_output: Optional[DevelopmentOutput] = None
     lint: Optional[LintReport] = None
+    native_retry: Optional["NativePrep"] = None
+    """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
+    validation: Optional[ValidationVerdictModel] = None
+    """FEAT-709: engine task-tier validation verdict, when the gate ran."""
 
 
 class NativePrep(BaseModel):
@@ -331,12 +514,22 @@ class NativePrep(BaseModel):
     worktree_path: str
     seat_label: str
     model: str = "haiku"
+    effort: Optional[str] = None
+    """Effort the orchestrator passes to the `Agent` tool (`low|medium|high|xhigh|max`); `None` keeps the
+    session default. Resolved like MCP seats: strong_models (complex/unknown) -> seat -> unset."""
     attempt_uid: str = ""
     coder_feedback: str = ""
+    validation_verdict: str = ""
+    """FEAT-709: rendered verdict of the failed previous attempt (same-seat repair)."""
+    experience_briefing: str = ""
     assessment_id: str = ""
     """ComplexityAssessment ID for native attempts, enabling attribution."""
     execution_id: str = ""
     """FEAT-559: the execution this native reservation belongs to."""
+    bg_handle: Optional[str] = None
+    """FEAT-584 M8/R8: opaque `coder_bg_status` handle registered for this native
+    reservation's launch (never set for a legacy/no-execution call -- a
+    `BackgroundRegistration` requires a real `execution_id`)."""
 
 
 class CoderJob(BaseModel):
@@ -354,6 +547,10 @@ class CoderJob(BaseModel):
     """FEAT-559: the execution that dispatched this chunk. Empty only for
     jobs journaled before this feature; `JobTable.create` always requires
     one for new jobs (never minted implicitly)."""
+    bg_handle: Optional[str] = None
+    """FEAT-584 M8/R8: opaque `coder_bg_status` handle for this dispatch's own
+    background registration -- `job_id` itself, never invented, and never set
+    without a durable registry/real `execution_id` behind it."""
 
 
 class CoderJobView(CoderJob):
@@ -397,6 +594,12 @@ class PoolSeatView(BaseModel):
     reason: str = ""
     suspension_id: str = ""
     suspended_until: str = ""
+    suspension_source: str = ""
+    """FEAT-599 (FEAT-559 AC-12): `SuspensionRecord.source` of the incident that suspended this seat."""
+    source_task_id: str = ""
+    """FEAT-599: task id (or probe uid) whose attempt caused the suspension; empty when unattributed."""
+    source_execution_id: str = ""
+    """FEAT-599: execution that recorded the suspension."""
 
 
 class ExecutionPoolView(BaseModel):
@@ -419,6 +622,12 @@ class ExecutionPoolView(BaseModel):
     fallback_reason: str = ""
     persisted: bool = True
     persistence_degraded: bool = False
+    roster_warnings: List[str] = Field(default_factory=list)
+    """FEAT-588 advisory notes about unavailable complex-task retry capacity."""
+    suspension_summary: str = ""
+    """FEAT-599 (FEAT-559 AC-12): bounded `render_suspension_history()` text over every suspension this
+    pool knows about (inherited from durable history + its own). Display only -- the pool's exclusion
+    sets remain the selection authority."""
 
     _exec = field_validator("execution_id")(_check_uuid)
 
@@ -478,16 +687,41 @@ class CoderResult(BaseModel):
     elapsed_ms: int = Field(default=0, ge=0)
 
 
+#: Canonical lowercase UUID (same pattern as `checkpoint.py`/`background.py`/`evidence.py`).
+EXECUTION_ID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+EXECUTION_ID_DESCRIPTION = (
+    "Canonical lowercase UUID4 identifying this worker execution; generate it with uuid.uuid4() "
+    "(e.g. `python -c 'import uuid; print(uuid.uuid4())'`), never hand-write it. "
+    "Reuse the same id for every call."
+)
+
+
+def _advertise_execution_id(schema: Dict[str, Any], _model: Any = None) -> None:
+    """Make the JSON schema of every `_Args` model describe `execution_id` (format + pattern).
+
+    The MCP client otherwise only sees the generic ``Parameter: execution_id`` text.
+    """
+    prop = schema.get("properties", {}).get("execution_id")
+    if prop is not None:
+        prop["description"] = EXECUTION_ID_DESCRIPTION
+        prop["pattern"] = EXECUTION_ID_PATTERN
+
+
 class _Args(BaseModel):
     """Base for every MCP tool argument model — no undeclared keys accepted (design research S6)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_advertise_execution_id)
 
 
 def _check_task_id(v: str) -> str:
-    """Reject anything that does not match `^TASK-\\d{1,5}$`."""
+    """Reject anything that is neither `TASK-<1-5 digits>` nor `HOTFIX-<KEY>-<1-5 digits>`.
+
+    The second shape is a brief's local, unreserved task id (FEAT-698,
+    `scripts/sdd/brief_meta.brief_task_id`); without it the MCP coder surface
+    refuses every `/sdd-brief --split` task the engine would have accepted.
+    """
     if not _TASK_ID_RE.fullmatch(v):
-        raise ValueError(f"invalid task id {v!r}; expected TASK-<1-5 digits>")
+        raise ValueError(f"invalid task id {v!r}; expected TASK-<1-5 digits> or HOTFIX-<KEY>-<1-5 digits>")
     return v
 
 
@@ -509,6 +743,18 @@ class CoderPlanArgs(_Args):
     execution_id: str = Field(..., min_length=1)
     _wt = field_validator("worktree")(_check_abs)
     _exec = field_validator("execution_id")(_check_uuid)
+
+
+class CoderPlanRequestArgs(CoderPlanArgs):
+    """`coder_plan` request arguments (FEAT-584 M3/R2): scope plus response projection.
+
+    Deliberately split from `CoderPlanArgs` itself: `coder_begin_execution`
+    reuses `CoderPlanArgs` directly, and `CoderRecordFeedbackArgs`/
+    `CoderRecordReviewArgs`/`CoderRecordNativeObservationArgs` all inherit
+    from it -- none of those may silently start accepting `response_mode`.
+    """
+
+    response_mode: Literal["full", "compact"] = "full"
 
 
 class CoderRunChunkArgs(_Args):
@@ -535,6 +781,14 @@ class CoderMergeArgs(CoderPrepareNativeArgs):
     """Same shape as prepare_native."""
 
 
+class CoderTaskContextArgs(CoderPrepareNativeArgs):
+    """Same shape as prepare_native (FEAT-584 M1b/R1b) -- read-only, never allocates a worktree."""
+
+
+class CoderDeliveryReportArgs(CoderPrepareNativeArgs):
+    """Same shape as prepare_native (FEAT-584 M1b/R1b) -- read-only, never merges/validates/approves."""
+
+
 class CoderRecordFeedbackArgs(CoderPlanArgs):
     """Record a worker-confirmed correction from a known coder attempt."""
 
@@ -550,10 +804,28 @@ class CoderRecordReviewArgs(CoderPlanArgs):
 class CoderWaitArgs(_Args):
     job_id: str
     timeout_seconds: int = Field(default=120, ge=1, le=300)
+    response_mode: Literal["full", "compact"] = "full"
 
 
 class CoderStatusArgs(_Args):
     job_id: str
+    response_mode: Literal["full", "compact"] = "full"
+
+
+class CoderReadArtifactArgs(_Args):
+    """`coder_read_artifact` arguments (FEAT-584 M3/R2): opaque, execution-scoped only.
+
+    `artifact_id` is never a filesystem path -- confinement to one
+    execution's own evidence directory happens entirely inside
+    `ExecutionEvidenceStore` (evidence.py), never here; this schema only
+    bounds shape and type.
+    """
+
+    execution_id: str = Field(..., min_length=1)
+    artifact_id: str = Field(..., min_length=1, max_length=128)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=8192, ge=1, le=16384)
+    _exec = field_validator("execution_id")(_check_uuid)
 
 
 class CoderCleanupArgs(_Args):
@@ -605,4 +877,105 @@ class CoderEndExecutionArgs(_Args):
     """
 
     execution_id: str = Field(..., min_length=1)
+
+
+class CoderBgStatusArgs(_Args):
+    """`coder_bg_status` arguments (FEAT-584 M8/R8): opaque, execution-scoped read.
+
+    `handle` is caller-opaque free text emitted only at registration time --
+    never a PID or a path the model may invent -- so this schema only bounds
+    its shape (non-empty), never its content.
+    """
+
+    execution_id: str = Field(..., min_length=1)
+    handle: str = Field(..., min_length=1)
+    since_revision: Optional[int] = Field(default=None, ge=0)
+    tail_bytes: int = Field(default=2048, ge=0, le=4096)
+    _exec = field_validator("execution_id")(_check_uuid)
+
+
+class CoderBgWaitArgs(CoderBgStatusArgs):
+    """`coder_bg_wait` arguments: `coder_bg_status`'s read plus a bounded blocking budget.
+
+    Same opaque, execution-scoped handle contract as `CoderBgStatusArgs` (it is
+    subclassed so the two can never drift); `timeout_seconds` mirrors
+    `CoderWaitArgs`' own <=300s cap, so a blocking background wait is bounded
+    exactly like a job wait.
+    """
+
+    timeout_seconds: int = Field(default=120, ge=1, le=300)
+
+
+class CoderRunValidationArgs(_Args):
+    """`coder_run_validation` arguments (FEAT-584 M8/R8): admits one protected, idempotent selection.
+
+    `tier='task'` (FEAT-709) is admitted here but its *obligations* are not
+    enforced here: exactly one `task_ids` entry, an `attempt_uid` this
+    execution issued, and the engine-supplied fork SHA as `base_ref` are
+    checked by `BackgroundRunner.run_validation` (`background.py`), which owns
+    that rule. This model only stops the schema from refusing a request the
+    toolkit's own signature advertises.
+    """
+
+    feature: str
+    worktree: str
+    execution_id: str = Field(..., min_length=1)
+    task_ids: List[str] = Field(..., min_length=1)
+    tier: Literal["task", "merge", "feature"]
+    timeout_seconds: int = Field(..., ge=1, le=7200)
+    request_id: str = Field(..., min_length=1)
+    attempt_uid: Optional[str] = None
+    _wt = field_validator("worktree")(_check_abs)
+    _tids = field_validator("task_ids")(_check_task_ids)
+    _exec = field_validator("execution_id")(_check_uuid)
+    _attempt_uuid = field_validator("attempt_uid")(_check_uuid_optional)
+
+
+class NativeObservation(BaseModel):
+    """Typed `coder_record_native_observation.observation` payload (FEAT-584 spec §2 R3).
+
+    Reports host-observed agent linkage and completion for an already-issued
+    native attempt -- never authoritative acceptance, never a released
+    reservation (the engine's own `record_native_observation` enforces that
+    part; this model only enforces the payload's own shape).
+
+    `started_at`/`ended_at` may both be omitted: the real span is unknown
+    when only the arrival time of the result is known (spec: "El span real
+    puede ser null"). A supplied pair must not be reversed -- no invented
+    duration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(..., min_length=1)
+    task_id: str
+    attempt_uid: str = Field(..., min_length=1)
+    agent_id: str = Field(..., min_length=1)
+    observed_at: datetime
+    kind: Literal["dispatched", "finished"]
+    started_at: Optional[datetime] = None
+    ended_at: Optional[datetime] = None
+    terminal: Optional[Literal["completed", "failed", "salvaged"]] = None
+    evidence_ref: EvidenceRef
+
+    _tid = field_validator("task_id")(_check_task_id)
+    _attempt_uuid = field_validator("attempt_uid")(_check_uuid)
+    _observed_utc = field_validator("observed_at")(_require_utc)
+    _started_utc = field_validator("started_at")(_require_utc_optional)
+    _ended_utc = field_validator("ended_at")(_require_utc_optional)
+
+    @model_validator(mode="after")
+    def _reject_reversed_span(self) -> "NativeObservation":
+        """Reject an invented (reversed) span when both endpoints are supplied."""
+        if self.started_at is not None and self.ended_at is not None and self.ended_at < self.started_at:
+            raise ValueError(
+                f"observation has a reversed span: ended_at {self.ended_at} < started_at {self.started_at}"
+            )
+        return self
+
+
+class CoderRecordNativeObservationArgs(CoderPlanArgs):
+    """`coder_record_native_observation` arguments; `observation` is a fully typed schema (spec R3)."""
+
+    observation: NativeObservation
     _exec = field_validator("execution_id")(_check_uuid)

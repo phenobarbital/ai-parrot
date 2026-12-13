@@ -1,0 +1,130 @@
+{
+  "feature": "agent-persist-turn-flag",
+  "feature_id": "FEAT-975",
+  "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-05T04:39:10+00:00",
+  "completed_at": "2026-12-05T05:21:30+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/bots/test_persist_turn_flag.py",
+          "packages/ai-parrot/tests/unit/bots/test_session_authorized_identity.py",
+          "packages/ai-parrot/tests/unit/bots/test_turn_publish_after_save.py",
+          "packages/ai-parrot/tests/unit/bots/test_finalize_persist_turn.py",
+          "packages/ai-parrot/tests/unit/bots/test_ask_stream_compaction_commit.py",
+          "packages/ai-parrot/tests/unit/bots/test_invoke_event_content.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_ingress.py",
+          "packages/ai-parrot/tests/auth/test_pbac_resolver.py",
+          "packages/ai-parrot/tests/auth/test_dataset_guard.py",
+          "packages/ai-parrot-server/tests/handlers/test_persist_turn_body_stripped.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py",
+          "packages/ai-parrot-server/tests/handlers/test_request_tenant_binding.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_sse_stream.py",
+          "packages/ai-parrot-server/tests/handlers/test_agenttalk_stream_failures.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:bd230c73a4ee7807d65e3c0e54b89a62f8581a132e03c53c53314d0b13f3d2bb"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6123",
+      "slug": "persist-turn-bot-gate",
+      "title": "persist_turn keyword on ask/ask_stream (bot gate + abstract declarations)",
+      "feature_id": "FEAT-975",
+      "feature": "agent-persist-turn-flag",
+      "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Root task: creates BaseBot.ask/ask_stream persist_turn (base.py) and the AbstractBot declarations (abstract.py ~6083/6137) plus test_persist_turn_flag.py. No other task of this feature edits base.py; TASK-6125 also edits abstract.py and is serialized after this one.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:09:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6123-persist-turn-bot-gate.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6124",
+      "slug": "persist-turn-handler-strip-and-docs",
+      "title": "Handlers drop a client-supplied persist_turn + memory wiki section",
+      "feature_id": "FEAT-975",
+      "feature": "agent-persist-turn-flag",
+      "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6123"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6123: the wiki section in durable-conversation-memory.md documents the persist_turn parameter TASK-6123 creates in base.py. Edits agent.py:2493 / chat.py:456 hunks only; disjoint files from TASK-6125, so both run in wave 2.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:11:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6124-persist-turn-handler-strip-and-docs.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6125",
+      "slug": "session-authorized-identity",
+      "title": "AbstractBot.session(authorized_identity=...) + identity_eval_context",
+      "feature_id": "FEAT-975",
+      "feature": "agent-persist-turn-flag",
+      "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6123"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6123 only for the shared file packages/ai-parrot/src/parrot/bots/abstract.py (this task edits session() 5665-5790 and the import at 106; TASK-6123 the ask/ask_stream declarations) - lower id first. Creates permission_userinfo / identity_eval_context (permission.py) and the authorized_identity keyword consumed by TASK-6126.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:17:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6125-session-authorized-identity.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6126",
+      "slug": "agenttalk-session-identity-and-dispatch-guard",
+      "title": "AgentTalk _session_identity() seam, dispatcher guard (both handlers) + PBAC wiki section",
+      "feature_id": "FEAT-975",
+      "feature": "agent-persist-turn-flag",
+      "spec": "sdd/specs/agent-persist-turn-flag.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6124",
+        "TASK-6125"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6125: passes authorized_identity to AbstractBot.session and its join test uses identity_eval_context/the real explicit branch. Depends on TASK-6124: both edit handlers/agent.py and handlers/chat.py (different hunks) - serialized, lower id first; techwiki check needs TASK-6124's memory page section.",
+      "assigned_to": null,
+      "started_at": "2026-12-05T05:02:47+00:00",
+      "completed_at": "2026-12-05T05:21:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6126-agenttalk-session-identity-and-dispatch-guard.md",
+      "verification": "verified"
+    }
+  ]
+}

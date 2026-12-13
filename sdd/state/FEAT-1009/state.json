@@ -1,0 +1,133 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1009",
+  "feature_slug": "roost-governed-peer-consultation",
+  "started_at": "2026-12-11T01:05:26Z",
+  "updated_at": "2026-12-11T02:30:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": null,
+    "raw_path": "sdd/state/FEAT-1009/source.md",
+    "fetched_at": "2026-12-11T01:05:26Z",
+    "summary_oneline": "Integrar el resolutor de capacidades de Roost en OntologyAgent (FEAT-1007) para delegar consultas a agentes locales y remotos"
+  },
+  "mode": "auto",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-11T01:05:26Z",
+      "completed_at": "2026-12-11T01:06:00Z",
+      "duration_seconds": 34
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-11T01:06:00Z",
+      "completed_at": "2026-12-11T01:14:00Z",
+      "duration_seconds": null,
+      "queries_total": 29,
+      "approved_by_user": true,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-1009/research_plan.json",
+      "wiki_available": true
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-11T01:14:00Z",
+      "completed_at": "2026-12-11T01:20:00Z",
+      "duration_seconds": 215,
+      "queries_executed": 30,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 24,
+      "grep_calls": 19,
+      "git_calls": 11,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "completed_at": "2026-12-11T01:18:00Z",
+            "duration_seconds": 214,
+            "findings_count": 8,
+            "queries_executed": 17,
+            "queries_skipped": 0
+          },
+          "git": {
+            "status": "completed",
+            "completed_at": "2026-12-11T01:16:00Z",
+            "duration_seconds": 74,
+            "findings_count": 4,
+            "queries_executed": 4,
+            "queries_skipped": 0
+          },
+          "wiki": {
+            "status": "completed",
+            "completed_at": "2026-12-11T01:18:00Z",
+            "duration_seconds": 193,
+            "findings_count": 6,
+            "queries_executed": 8,
+            "queries_skipped": 0
+          }
+        },
+        "merge": {
+          "input_count": 18,
+          "output_count": 14,
+          "merged_count": 4,
+          "audit_dir": "findings/.audit"
+        }
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1009/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 14,
+      "claims_high_conf": 7,
+      "claims_medium_conf": 7,
+      "claims_low_conf": 0,
+      "unknowns_count": 5,
+      "lint_passed": true,
+      "lint_iterations": 1
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 4,
+      "questions_answered": 4,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/roost-governed-peer-consultation.proposal.md",
+      "commit_sha": "9550da0d9f",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "High-confidence localization; scope decisions resolved; FEAT-1007 pinned as a dependency."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 24,
+    "grep_calls": 19,
+    "git_calls": 11,
+    "wall_seconds": 215
+  },
+  "errors": [],
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "Run /sdd-spec FEAT-1009."
+  },
+  "detected_mode": "enrichment"
+}

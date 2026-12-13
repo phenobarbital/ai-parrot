@@ -1,5 +1,6 @@
 export interface BotChatRequest {
   query: string;
+  llm?: string;
   session_id: string;
   message_id?: string;
   turn_id?: string;

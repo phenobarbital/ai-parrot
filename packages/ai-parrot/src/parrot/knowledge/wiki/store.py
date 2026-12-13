@@ -29,18 +29,24 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import re
 import sqlite3
 import struct
+import time
+import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Literal, Optional
 from urllib.parse import quote
 
 import aiosqlite
 from pydantic import BaseModel, Field
+
+from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from parrot.knowledge.wiki.symbols import SymbolRecord
@@ -49,9 +55,37 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "3"
 
+#: FEAT-633: the ai-parrot release that last created or migrated a plane; a ``meta`` row
+#: stamped by ``SQLiteWikiStore._ensure_schema`` and ``_migrate``. Informational only:
+#: quoted in :class:`WikiStoreVersionError`, never compared (the gate is the schema number).
+MIN_RUNTIME_KEY = "min_runtime_version"
+
+
+def _running_version() -> str:
+    """The running ai-parrot version, read at call time (tests patch ``parrot.version.__version__``)."""
+    from parrot import version as _parrot_version  # stdlib-only module; parrot/__init__ already loaded it
+
+    return _parrot_version.__version__
+
+
+#: Entity-attribute plane (FEAT-627). Additive: created on writable planes
+#: that lack it (see ``SQLiteWikiStore._migrate``) without a schema bump.
+#: ``ON DELETE CASCADE`` is documentation only — foreign keys are not
+#: enabled on these connections, so deletes are always explicit.
+_PAGE_ATTRS_SQL = """
+CREATE TABLE IF NOT EXISTS page_attrs (
+    concept_id TEXT NOT NULL REFERENCES pages(concept_id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    PRIMARY KEY (concept_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_page_attrs_kv ON page_attrs(key, value);
+"""
+
 # Shared between WikiStore (async) and SourceCollectionManager (sync
 # sqlite3 connection to the same file) — WAL mode allows both.
-WIKI_TABLES_SQL = """
+WIKI_TABLES_SQL = (
+    """
 PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -108,6 +142,9 @@ CREATE TABLE IF NOT EXISTS pages (
 CREATE INDEX IF NOT EXISTS idx_pages_category ON pages(category);
 CREATE INDEX IF NOT EXISTS idx_pages_source   ON pages(source_id);
 CREATE INDEX IF NOT EXISTS idx_pages_node     ON pages(node_id);
+"""
+    + _PAGE_ATTRS_SQL
+    + """
 
 CREATE TABLE IF NOT EXISTS edges (
     src        TEXT NOT NULL,
@@ -153,6 +190,7 @@ CREATE INDEX IF NOT EXISTS idx_symbols_name   ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_path   ON symbols(rel_path);
 CREATE INDEX IF NOT EXISTS idx_symbols_source ON symbols(source_id);
 """
+)
 
 #: FTS5 lexical indexes + the triggers that keep them in sync.
 #:
@@ -288,6 +326,131 @@ class WikiStoreBusy(sqlite3.OperationalError):
 
 _FTS_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
+#: FEAT-633: a migration lockfile older than this is presumed abandoned (crashed holder).
+STALE_MIGRATION_LOCK_S: float = 600.0
+
+#: issue:092b311c2ad1: how many ``<db>.bak-*`` sidecars a plane keeps after a successful migration.
+#: Each sidecar is a full-size copy of the plane, so an unbounded series would grow without limit;
+#: the newest few are what a manual recovery would ever reach for.
+MIGRATION_BACKUP_KEEP: int = 2
+
+
+def _migration_lock_path(db_path: Path) -> Path:
+    """Sidecar lockfile guarding cross-process migration of ``db_path``."""
+    return db_path.with_name(db_path.name + ".migrate.lock")
+
+
+class WikiStoreMigrationError(RuntimeError):
+    """A stale plane cannot be migrated safely: the migration lock or the pre-migration backup could not be
+    created (spec rev 0.5 C24; PR #1746 review). Never a ``sqlite3.OperationalError`` — ``_read`` must not
+    degrade it into a read-only open."""
+
+    def __init__(self, directory: Path, step: str, cause: BaseException) -> None:
+        self.directory = directory
+        self.step = step
+        super().__init__(
+            f"cannot migrate the wiki store: could not {step} in {directory} "
+            f"({type(cause).__name__}: {cause}). Make {directory} writable, or open the store read-only."
+        )
+
+
+#: Lock files this process holds: path -> ownership token (written into the lockfile). Release only deletes a
+#: lockfile that still carries OUR token, so a reclaimed/replaced lock is never removed by its former owner.
+_HELD_MIGRATION_LOCKS: dict[str, str] = {}
+
+
+def _lock_identity(path: Path) -> tuple[int, int, str]:
+    """(inode, mtime_ns, content) of ``path`` — what a stale-reclaimer observed.
+
+    The content carries the owner's token: a freed inode is reused immediately and mtime has tick resolution, so
+    (inode, mtime) alone can match a fresh lock that replaced the stale one within the same tick.
+    """
+    st = path.stat()
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        content = ""
+    return st.st_ino, st.st_mtime_ns, content
+
+
+def _reclaim_stale_lock(lock_path: Path, observed: tuple[int, int, str]) -> None:
+    """Remove the stale lock whose identity is ``observed`` without ever deleting a FRESH lock.
+
+    ``unlink(pathname)`` after an age check races: another contender can replace the stale file with its own live
+    lock in between, and the unlink would delete THAT. The lockfile is instead renamed (atomic) to a private
+    name and the renamed file's identity is compared with what was observed stale: a mismatch means a live lock
+    was grabbed, so it is linked back.
+    """
+    trash = lock_path.with_name(f"{lock_path.name}.reclaim.{os.getpid()}.{uuid.uuid4().hex}")
+    try:
+        os.rename(lock_path, trash)
+    except FileNotFoundError:
+        return  # someone else reclaimed / the holder released
+    try:
+        if _lock_identity(trash) == observed:
+            return
+        logger.warning("wiki migration lock %s was replaced while being reclaimed; restoring it", lock_path)
+        try:
+            os.link(trash, lock_path)
+        except FileExistsError:
+            pass
+    finally:
+        trash.unlink(missing_ok=True)
+
+
+def _try_acquire_migration_lock(lock_path: Path, *, stale_after_s: float = STALE_MIGRATION_LOCK_S) -> bool:
+    """Create ``lock_path`` atomically (O_CREAT|O_EXCL); True when this caller now holds it.
+
+    Works identically on POSIX and Windows — deliberately NOT the fcntl pattern of
+    ``project.py:39-42``, which degrades to a no-op without fcntl. A lock older than
+    ``stale_after_s`` is reclaimed race-free (see :func:`_reclaim_stale_lock`) and acquisition retried once.
+    A live holder keeps its lock fresh with a heartbeat (``SQLiteWikiStore._migration_lock``).
+    """
+    for _attempt in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                observed = _lock_identity(lock_path)
+            except FileNotFoundError:
+                continue  # holder just released
+            except OSError as exc:
+                raise WikiStoreMigrationError(lock_path.parent, "inspect the migration lock", exc) from exc
+            age = time.time() - observed[1] / 1e9
+            if age <= stale_after_s:
+                return False
+            logger.warning("removing stale wiki migration lock %s (age %.0fs)", lock_path, age)
+            try:
+                _reclaim_stale_lock(lock_path, observed)
+            except OSError as exc:
+                raise WikiStoreMigrationError(lock_path.parent, "remove the stale migration lock", exc) from exc
+            continue
+        except OSError as exc:
+            # rev 0.5 C24 / PR #1746 review: never return False/True here — "never silently skipped"
+            raise WikiStoreMigrationError(lock_path.parent, "create the migration lock", exc) from exc
+        token = uuid.uuid4().hex
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {time.time()} {token}")
+        _HELD_MIGRATION_LOCKS[str(lock_path)] = token
+        return True
+    return False
+
+
+def _release_migration_lock(lock_path: Path) -> None:
+    """Remove the lockfile (idempotent) — only if it is still OURS (token match)."""
+    token = _HELD_MIGRATION_LOCKS.pop(str(lock_path), None)
+    if token is not None:
+        try:
+            owner = lock_path.read_text(encoding="utf-8").split()[-1]
+        except (FileNotFoundError, IndexError):
+            return
+        except OSError:
+            owner = token
+        if owner != token:
+            logger.warning("wiki migration lock %s now belongs to another process; not removing it", lock_path)
+            return
+    lock_path.unlink(missing_ok=True)
+
 
 def _now_iso() -> str:
     """Return the current UTC time as an ISO-8601 string."""
@@ -406,6 +569,42 @@ def _row_to_symbol_record(row: aiosqlite.Row) -> SymbolRecord:
     )
 
 
+class AttrsUnsupportedError(RuntimeError):
+    """Raised when a backend or plane cannot persist page attributes."""
+
+
+class WikiStoreVersionError(RuntimeError):
+    """The plane's ``schema_version`` is newer than the running ``SCHEMA_VERSION`` (FEAT-633).
+
+    Decided by schema number only. ``store_minimum`` (the plane's ``min_runtime_version``
+    stamp) is quoted in the message, never compared. Deliberately NOT a
+    :class:`sqlite3.OperationalError`: the read ladder in
+    :meth:`SQLiteWikiStore._read` degrades on ``OperationalError``, and this must never
+    degrade — an older runtime has to fail fast rather than open a newer plane.
+    """
+
+    def __init__(self, db_path: Path, store_schema: str, store_minimum: Optional[str], running: str) -> None:
+        self.db_path = db_path
+        self.store_schema = store_schema
+        self.store_minimum = store_minimum
+        self.running = running
+        written_by = store_minimum or "unknown"
+        upgrade_to = f"ai-parrot >= {store_minimum}" if store_minimum else "a newer ai-parrot"
+        super().__init__(
+            f"wiki store {db_path} has schema version {store_schema}, newer than this runtime's "
+            f"{SCHEMA_VERSION} (ai-parrot {running}). This store was written by ai-parrot {written_by}; "
+            f"upgrade to {upgrade_to}: `parrot self update` (managed runtime) or"
+            " `parrot self add --here` (project venv)."
+        )
+
+    @classmethod
+    def newer_schema(
+        cls, db_path: Path, stored: str, store_minimum: Optional[str], running: str
+    ) -> "WikiStoreVersionError":
+        """The plane's ``schema_version`` is newer than ``SCHEMA_VERSION`` (the only refusal)."""
+        return cls(db_path, stored, store_minimum, running)
+
+
 class WikiPageRecord(BaseModel):
     """A single wiki page row in the retrieval plane.
 
@@ -439,6 +638,9 @@ class WikiPageRecord(BaseModel):
             of the node text for ``sym:`` pages. ``None`` for pages that
             predate the freshness plane or are not backed by scanned
             source (e.g. ``dir:`` pages).
+        attrs: Entity attributes persisted to ``page_attrs`` in the same
+            transaction as the page (FEAT-627). On upsert the page's
+            previous attrs are replaced; an empty mapping clears them.
     """
 
     concept_id: str = Field(..., min_length=1)
@@ -453,6 +655,7 @@ class WikiPageRecord(BaseModel):
     asserted_by: Optional[str] = None
     updated_at: Optional[str] = None
     content_hash: Optional[str] = None
+    attrs: dict[str, str] = Field(default_factory=dict)
 
 
 def rank_by_cosine(
@@ -508,18 +711,162 @@ imported. See :func:`register_wiki_backend` and the dispatch in
 """
 
 
-def register_wiki_backend(name: str, factory: Callable[..., BaseWikiStore]) -> None:
-    """Register a satellite-provided wiki backend (FEAT-449 M7).
+class WikiBackendSpec(BaseModel):
+    """One wiki backend entry of the registry (FEAT-540 M7).
+
+    Attributes:
+        name: Backend name (``WikiNamespaceConfig.backend`` /
+            ``create_wiki_store(backend=...)``).
+        kind: ``"local"`` (on-disk plane under a storage dir) or ``"server"``
+            (server-hosted plane — no local directory).
+        factory: Store factory, or a lazy ``"module:attr"`` path to it.
+        resolve_options: Optional callable (or lazy ``"module:attr"`` path)
+            ``(cfg) -> dict`` turning a ``WikiNamespaceConfig`` into factory
+            keyword options. ``None`` keeps the legacy ArangoDB-params
+            behaviour (only ever used by satellites registered with the
+            two-argument form).
+        is_built: Optional lazy path of the "is this plane built" probe.
+        extra: Optional install extra that provides the backend.
+    """
+
+    name: str
+    kind: Literal["local", "server"]
+    factory: Any
+    resolve_options: Any = None
+    is_built: str | None = None
+    extra: str | None = None
+
+
+def _make_sqlite(*, storage_dir: Any = None, wiki_name: str = "", sqlite_policy: Any = None, **_: Any) -> BaseWikiStore:
+    """Build the ``sqlite`` plane under ``{storage_dir}/wiki.db``."""
+    return SQLiteWikiStore(Path(storage_dir) / "wiki.db", wiki_name=wiki_name, sqlite_policy=sqlite_policy)
+
+
+def _make_memory(*, storage_dir: Any = None, wiki_name: str = "", **_: Any) -> BaseWikiStore:
+    """Build the in-memory plane over the OKF bundle ``{storage_dir}/pages``."""
+    # Imported lazily — file_store imports export helpers which import this module.
+    from parrot.knowledge.wiki.file_store import InMemoryWikiStore
+
+    return InMemoryWikiStore(Path(storage_dir) / "pages", wiki_name=wiki_name)
+
+
+def _make_arangodb(*, wiki_name: str = "", **kwargs: Any) -> BaseWikiStore:
+    """Build the server-hosted ArangoDB plane."""
+    # Imported lazily — arango_store imports asyncdb, an optional dependency.
+    from parrot.knowledge.wiki.arango_store import ArangoDBWikiStore
+
+    return ArangoDBWikiStore(
+        arango_params=kwargs.get("arango_params", {}),
+        database=kwargs.get("database", ""),
+        wiki_name=wiki_name,
+        text_analyzer=kwargs.get("text_analyzer", "text_en"),
+    )
+
+
+def _make_postgres(*, wiki_name: str = "", **kwargs: Any) -> BaseWikiStore:
+    """Build the server-hosted PostgreSQL plane (FEAT-520)."""
+    # Imported lazily — postgres_store imports asyncpg, an optional dependency.
+    from parrot.knowledge.graphindex.pg_schema import GRAPHINDEX_PG_DSN
+    from parrot.knowledge.wiki.postgres_store import PostgresWikiStore
+
+    return PostgresWikiStore(
+        dsn=kwargs.get("dsn") or GRAPHINDEX_PG_DSN,
+        wiki_name=wiki_name,
+        schema=kwargs.get("schema", "graphindex"),
+    )
+
+
+def _no_options(cfg: Any) -> dict[str, Any]:
+    """Factory options for a backend configured entirely from the environment."""
+    return {}
+
+
+_BUILTIN_WIKI_BACKENDS: dict[str, WikiBackendSpec] = {
+    "sqlite": WikiBackendSpec(name="sqlite", kind="local", factory=_make_sqlite, resolve_options=_no_options),
+    "memory": WikiBackendSpec(name="memory", kind="local", factory=_make_memory, resolve_options=_no_options),
+    "arangodb": WikiBackendSpec(name="arangodb", kind="server", factory=_make_arangodb),
+    "postgres": WikiBackendSpec(name="postgres", kind="server", factory=_make_postgres, resolve_options=_no_options),
+}
+"""Built-in wiki backends. Satellites add theirs via :func:`register_wiki_backend`."""
+
+_EXTRA_SPECS: dict[str, WikiBackendSpec] = {}
+"""Metadata (kind / resolve_options) of satellite backends; factories live in ``_EXTRA_BACKENDS``."""
+
+
+def register_wiki_backend(
+    name: str,
+    factory: Callable[..., BaseWikiStore],
+    *,
+    kind: Literal["local", "server"] = "server",
+    resolve_options: Callable[[Any], dict[str, Any]] | None = None,
+) -> None:
+    """Register a satellite-provided wiki backend (FEAT-449 M7, FEAT-540 M7).
 
     Args:
         name: Backend name (matches ``WikiNamespaceConfig.backend`` /
             ``create_wiki_store(backend=...)``). Must not collide with a
-            built-in name (``"sqlite"``, ``"memory"``, ``"arangodb"``).
+            built-in name (``"sqlite"``, ``"memory"``, ``"arangodb"``,
+            ``"postgres"``).
         factory: Callable constructing the store,
             ``factory(*, storage_dir=None, wiki_name="", **kwargs) ->
             BaseWikiStore``.
+        kind: ``"server"`` (default) or ``"local"``.
+        resolve_options: ``(WikiNamespaceConfig) -> dict`` of factory
+            options used when opening a federated namespace. ``None``
+            keeps the legacy behaviour of passing ArangoDB params
+            (backward compatibility for the two-argument form).
     """
     _EXTRA_BACKENDS[name] = factory
+    _EXTRA_SPECS[name] = WikiBackendSpec(name=name, kind=kind, factory=factory, resolve_options=resolve_options)
+
+
+def wiki_backend_names() -> list[str]:
+    """Return every known backend name (built-ins first, then satellites)."""
+    return [*_BUILTIN_WIKI_BACKENDS, *(n for n in _EXTRA_BACKENDS if n not in _BUILTIN_WIKI_BACKENDS)]
+
+
+def wiki_backend_spec(name: str) -> WikiBackendSpec:
+    """Return the :class:`WikiBackendSpec` for ``name``.
+
+    Raises:
+        ValueError: For an unknown backend, listing the known ones.
+    """
+    spec = _BUILTIN_WIKI_BACKENDS.get(name)
+    if spec is not None:
+        return spec
+    factory = _EXTRA_BACKENDS.get(name)
+    if factory is not None:
+        known = _EXTRA_SPECS.get(name)
+        if known is not None and known.factory is factory:
+            return known
+        # Registered by direct `_EXTRA_BACKENDS` assignment (legacy) or replaced since.
+        return WikiBackendSpec(name=name, kind="server", factory=factory)
+    known_names = ", ".join(repr(b) for b in wiki_backend_names())
+    raise ValueError(f"Unknown wiki storage backend {name!r} — expected one of {known_names}")
+
+
+def _lazy(target: Any) -> Any:
+    """Resolve a ``"module:attr"`` path lazily; pass callables through."""
+    if isinstance(target, str):
+        import importlib
+
+        module, _, attr = target.partition(":")
+        return getattr(importlib.import_module(module), attr)
+    return target
+
+
+def resolve_wiki_backend(name: str) -> Callable[..., BaseWikiStore]:
+    """Return the store factory registered for ``name``.
+
+    Raises:
+        ValueError: For an unknown backend.
+    """
+    return _lazy(wiki_backend_spec(name).factory)
+
+
+def is_server_backend(name: str) -> bool:
+    """Whether ``name`` is a server-hosted backend (no local storage dir)."""
+    return wiki_backend_spec(name).kind == "server"
 
 
 class BaseWikiStore(ABC):
@@ -538,6 +885,34 @@ class BaseWikiStore(ABC):
     (the name predates the second backend; semantics are
     backend-defined lexical ranking, not necessarily SQLite FTS).
     """
+
+    #: Whether this backend persists page attributes (FEAT-627). Backends
+    #: that do not keep the unsupported defaults below.
+    supports_attrs: bool = False
+
+    async def get_attrs(self, concept_id: str) -> dict[str, str]:
+        """Return persisted attrs, or an empty mapping when unsupported."""
+        return {}
+
+    async def list_by_attrs(
+        self,
+        filters: Mapping[str, str | Sequence[str]],
+        *,
+        date_key: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Return matching page stubs without bodies; unsupported stores return none."""
+        return []
+
+    async def upsert_attrs(self, concept_id: str, attrs: Mapping[str, str], *, replace: bool = True) -> int:
+        """Persist attrs only on supported writable stores.
+
+        Raises:
+            AttrsUnsupportedError: Always, on backends without attrs support.
+        """
+        raise AttrsUnsupportedError("This wiki backend does not support page attrs")
 
     # -- write -----------------------------------------------------------
     @abstractmethod
@@ -602,12 +977,83 @@ class BaseWikiStore(ABC):
     @abstractmethod
     async def broken_edges(self) -> list[dict[str, Any]]: ...
 
+    async def rebuild_index(self) -> dict[str, Any]:
+        """Rebuild derived search indexes and repair ``meta``.
+
+        Default is a no-op for backends without derived indexes.
+
+        Returns:
+            ``{"rebuilt": [<index names>]}``.
+        """
+        return {"rebuilt": []}
+
+    async def index_drift(self) -> dict[str, int]:
+        """Return ``{index_name: row_count_delta}`` for drifted indexes; ``{}`` when clean."""
+        return {}
+
     @abstractmethod
     async def missing_bodies(self) -> list[str]: ...
 
     # -- shared concrete behaviour ----------------------------------------
 
-    def _assert_writable(self) -> None:
+    async def compare_and_swap_page(
+        self,
+        page: WikiPageRecord,
+        expected_content_hash: Optional[str],
+    ) -> bool:
+        """Insert only if absent, or atomically replace an exact hash.
+
+        The one write primitive with a revision precondition (FEAT-578
+        Module 2). Every managed ``adr`` mutation goes through it, so a
+        concurrent reviewer can never silently overwrite another's audit
+        history.
+
+        Args:
+            page: The full replacement record. Its ``content_hash`` is the
+                new stored hash.
+            expected_content_hash: The hash the caller last read. ``None``
+                means insert-only — succeed if the row is absent, fail if
+                any row already exists (it does NOT match a NULL hash).
+
+        Returns:
+            ``True`` when the write landed; ``False`` when the precondition
+            did not hold (row present for an insert, or a differing stored
+            hash). A ``False`` return is a lost race, not an error.
+
+        Raises:
+            NotImplementedError: On backends that do not support a
+                conditional write. Concrete by design rather than abstract,
+                so out-of-tree ``BaseWikiStore`` subclasses stay
+                instantiable; callers surface this as
+                ``ADR_WRITE_UNSUPPORTED``.
+            PermissionError: When the store was opened read-only.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support compare_and_swap_page")
+
+    async def get_meta(self, key: str) -> Optional[str]:
+        """Read one plane-level metadata value (FEAT-609 Q2).
+
+        Args:
+            key: Metadata key (e.g. ``"extractor_fingerprint"``).
+
+        Returns:
+            The stored string, or ``None`` when the key is absent.
+
+        Raises:
+            NotImplementedError: When the backend has no meta support.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support get_meta")
+
+    async def set_meta(self, key: str, value: str) -> None:
+        """Write one plane-level metadata value (FEAT-609 Q2).
+
+        Raises:
+            NotImplementedError: When the backend has no meta support.
+            PermissionError: When the store was opened read-only.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support set_meta")
+
+    def _assert_writable(self) -> None:  # noqa: B027  (deliberate concrete no-op hook)
         """Hook for stores that can be opened read-only.
 
         The base implementation is a no-op; :class:`SQLiteWikiStore`
@@ -857,6 +1303,10 @@ class SQLiteWikiStore(BaseWikiStore):
     #: fails the probe too and the original error propagates.
     _READONLY_ENV_CODES = frozenset({8, 264, 1544, 14})
 
+    #: Flipped to ``False`` on the instance when a probe finds a plane
+    #: without ``page_attrs`` that this handle cannot create (read-only).
+    supports_attrs: bool = True
+
     @classmethod
     def _is_readonly_env_error(cls, exc: sqlite3.OperationalError) -> bool:
         """True only for errors that mean "this database is not writable"."""
@@ -936,6 +1386,62 @@ class SQLiteWikiStore(BaseWikiStore):
         if self._read_only:
             raise PermissionError(f"read-only wiki store: {self._db_path}")
 
+    async def _check_runtime_gate(self, conn: aiosqlite.Connection) -> None:
+        """Refuse the plane when its ``schema_version`` is newer than the running one.
+
+        FEAT-633: a managed runtime (``~/.parrot/venv``) and project venvs can open the
+        same plane, so a newer ai-parrot may have migrated it already. The schema
+        comparison is the whole gate; ``min_runtime_version`` is read only for the error
+        message. One indexed read per connection (a second one only on refusal) — never
+        latched per instance, because a newer runtime may migrate the plane while this
+        instance is alive.
+
+        Opens normally (fails open) when there is nothing to compare: a plane without a
+        ``meta`` table (brand new, before :meth:`_ensure_schema`), without a
+        ``schema_version`` row, or with a non-integer value — the last logs a warning and
+        lets :meth:`_migration_needed` treat it as stale, as it does today. Failing closed
+        on garbage would brick a plane with no fix path.
+
+        Only runtimes that carry this gate honour it: a pre-FEAT-633 ai-parrot has no gate
+        and still migrates a newer plane downward.
+
+        Args:
+            conn: A freshly opened connection, before anything is written.
+
+        Raises:
+            WikiStoreVersionError: The store has a newer schema than this runtime.
+        """
+        try:
+            async with conn.execute("SELECT value FROM meta WHERE key = 'schema_version'") as cur:
+                row = await cur.fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return
+            raise
+        if row is None:
+            return
+        stored = row[0]
+        try:
+            stored_schema = int(stored)
+        except (TypeError, ValueError):
+            self.logger.warning(
+                "wiki store %s has a non-integer schema_version %r — opening anyway;"
+                " it will be treated as stale and migrated",
+                self._db_path,
+                stored,
+            )
+            return
+        if stored_schema <= int(SCHEMA_VERSION):
+            return
+        async with conn.execute("SELECT value FROM meta WHERE key = ?", (MIN_RUNTIME_KEY,)) as cur:
+            min_row = await cur.fetchone()
+        raise WikiStoreVersionError.newer_schema(
+            self._db_path,
+            str(stored),
+            None if min_row is None else min_row[0],
+            _running_version(),
+        )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -988,16 +1494,41 @@ class SQLiteWikiStore(BaseWikiStore):
         Yields:
             A configured connection.
         """
-        async with aiosqlite.connect(
-            str(self._db_path),
-            timeout=self._policy.busy_timeout_s,
-            isolation_level=None,
-        ) as conn:
-            conn.row_factory = aiosqlite.Row
-            await self._apply_pragmas(conn, writable=writable)
-            if writable:
-                await self._ensure_schema(conn)
+        connection_started = time.perf_counter()
+        try:
+            conn = await aiosqlite.connect(
+                str(self._db_path),
+                timeout=self._policy.busy_timeout_s,
+                isolation_level=None,
+            )
+        except BaseException as exc:
+            self._emit_timing("sqlite.connection", "connection_open", connection_started, self._timing_outcome(exc))
+            raise
+        self._emit_timing("sqlite.connection", "connection_open", connection_started, "success")
+        try:
+            setup_started = time.perf_counter()
+            try:
+                conn.row_factory = aiosqlite.Row
+                await self._apply_pragmas(conn, writable=writable)
+                await self._check_runtime_gate(conn)
+                if writable:
+                    await self._ensure_schema(conn)
+            except BaseException as exc:
+                self._emit_timing("sqlite.connection", "connection_setup", setup_started, self._timing_outcome(exc))
+                raise
+            self._emit_timing("sqlite.connection", "connection_setup", setup_started, "success")
             yield conn
+        finally:
+            await conn.close()
+
+    @staticmethod
+    def _timing_outcome(exc: BaseException) -> str:
+        """Classify an exception for a structured timing record."""
+        return timing_outcome(exc)
+
+    def _emit_timing(self, operation: str, phase: str, started: float, outcome: str) -> None:
+        """Emit an opt-in SQLite phase record for this plane (see :mod:`parrot.knowledge.wiki.timing`)."""
+        emit_timing(operation, phase, started, outcome, db_name=self._db_path.name)
 
     async def _ensure_schema(self, conn: aiosqlite.Connection) -> None:
         """Replay the schema when a cheap presence probe shows it missing.
@@ -1016,22 +1547,54 @@ class SQLiteWikiStore(BaseWikiStore):
             "SELECT count(*) FROM sqlite_master" f" WHERE type = 'table' AND name IN ({placeholders})",
             sorted(_SCHEMA_TABLES),
         )
-        if (await cur.fetchone())[0] < len(_SCHEMA_TABLES):
+        present = (await cur.fetchone())[0]
+        if present < len(_SCHEMA_TABLES):
             # Serialize first-time init across concurrent tasks of this
             # instance; the DDL is idempotent, so the lock only avoids
             # spurious cross-task lock errors.
             async with self._init_lock:
-                await conn.executescript(WIKI_SCHEMA_SQL)
-                await conn.execute(
-                    "INSERT OR IGNORE INTO meta (key, value)" " VALUES (?, ?)",
-                    ("schema_version", SCHEMA_VERSION),
-                )
-                if self._wiki_name:
-                    await conn.execute(
-                        "INSERT OR IGNORE INTO meta (key, value)" " VALUES (?, ?)",
-                        ("wiki_name", self._wiki_name),
-                    )
-                await conn.commit()
+                if 0 < present:
+                    # A LEGACY plane missing some tables: the replay below modifies it, so it needs the same
+                    # lock + restorable backup as _migrate_safely — before the first DDL statement.
+                    await self._replay_schema_safely(conn)
+                    return
+                await self._replay_schema(conn)
+
+    async def _replay_schema(self, conn: aiosqlite.Connection) -> None:
+        """Run the idempotent schema DDL and seed the meta rows."""
+        await conn.executescript(WIKI_SCHEMA_SQL)
+        await conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value)" " VALUES (?, ?)",
+            ("schema_version", SCHEMA_VERSION),
+        )
+        await conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value)" " VALUES (?, ?)",
+            (MIN_RUNTIME_KEY, _running_version()),
+        )
+        if self._wiki_name:
+            await conn.execute(
+                "INSERT OR IGNORE INTO meta (key, value)" " VALUES (?, ?)",
+                ("wiki_name", self._wiki_name),
+            )
+        await conn.commit()
+
+    async def _replay_schema_safely(self, conn: aiosqlite.Connection) -> None:
+        """Schema replay on a legacy plane: cross-process lock + backup first, restore on failure."""
+        async with self._migration_lock():
+            backup = await asyncio.to_thread(self._backup_store)
+            version_before = await self._data_version(conn)
+            try:
+                await self._replay_schema(conn)
+            except BaseException:
+                try:
+                    await conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                if await self._data_version(conn) == version_before:
+                    await asyncio.to_thread(self._restore_store, backup)
+                raise
+            # success: keep only the newest few sidecars (issue:092b311c2ad1)
+            await asyncio.to_thread(self._prune_backups)
 
     async def _maybe_migrate(self, conn: aiosqlite.Connection) -> None:
         """Run the read-first migration probe/apply at most once per store.
@@ -1052,8 +1615,215 @@ class SQLiteWikiStore(BaseWikiStore):
             return
         async with self._init_lock:
             if not self._migrated.is_set():
-                await self._migrate(conn)
+                await self._migrate_safely(conn)
                 self._migrated.set()
+
+    async def _has_migration_work(self, conn: aiosqlite.Connection) -> bool:
+        """Pure-read probe: columns/version (``_migration_needed``) or a legacy FTS shape."""
+        missing, version_stale = await self._migration_needed(conn)
+        if missing or version_stale:
+            return True
+        return any([await self._uses_legacy_fts(conn, table) for table in _FTS_TABLES])
+
+    async def _is_unstamped_current_plane(self, conn: aiosqlite.Connection) -> bool:
+        """Pure-read probe: the plane already has the current shape and only lacks its version stamp.
+
+        A plane whose schema was created outside the store — ``SourceCollectionManager`` runs
+        ``WIKI_SCHEMA_SQL`` with plain ``sqlite3`` during ``wikitoolkit build`` and writes no
+        ``meta`` rows — has every current column and no legacy FTS table, but no
+        ``schema_version`` row. Its only pending work is stamping ``schema_version`` /
+        ``min_runtime_version``: there is no structural change to undo, so a pre-migration
+        backup would only leave a useless ``.bak-*`` sidecar next to every freshly built plane.
+        A row that is PRESENT but different is a real version change and is not covered here.
+
+        Args:
+            conn: An open connection; not mutated.
+
+        Returns:
+            ``True`` when no ``schema_version`` row exists, no column is missing and no FTS
+            table is still ``concept_id``-keyed.
+        """
+        missing, _ = await self._migration_needed(conn)
+        if missing:
+            return False
+        async with conn.execute("SELECT 1 FROM meta WHERE key = 'schema_version'") as cur:
+            if await cur.fetchone() is not None:
+                return False
+        return not any([await self._uses_legacy_fts(conn, table) for table in _FTS_TABLES])
+
+    async def _migrate_safely(self, conn: aiosqlite.Connection) -> None:
+        """Run ``_migrate`` under the cross-process lock with a restorable backup.
+
+        A current plane takes the unchanged read-first path (no lock, no backup, no write).
+        A structurally current plane that only lacks its version stamp is stamped under the
+        lock and the runtime gate, without a backup (see :meth:`_is_unstamped_current_plane`).
+        """
+        if not await self._has_migration_work(conn):
+            await self._migrate(conn)  # still read-first: attrs/FTS-trigger self-heal probes only
+            return
+        async with self._migration_lock():
+            await self._check_runtime_gate(conn)  # a newer runtime may have migrated while we waited
+            if not await self._has_migration_work(conn):
+                await self._migrate(conn)
+                return
+            if await self._is_unstamped_current_plane(conn):
+                await self._migrate(conn)  # writes only the schema_version / min_runtime_version stamp
+                return
+            # a failing backup raises WikiStoreMigrationError and removes its own partial .bak-*
+            backup = await asyncio.to_thread(self._backup_store)
+            self.logger.info("migrating wiki plane %s (backup: %s)", self._db_path, backup)
+            version_before = await self._data_version(conn)
+            try:
+                await self._migrate(conn)
+            except BaseException:
+                try:
+                    await conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                # Normal writers take no migration lock: restoring the full snapshot would silently discard
+                # anything another connection committed since the backup. data_version changes only for OTHER
+                # connections' commits, so a change means "do not restore" — the backup is kept for manual recovery.
+                if await self._data_version(conn) != version_before:
+                    self.logger.error(
+                        "wiki migration of %s failed and other writers committed meanwhile; NOT restoring "
+                        "(that would lose their writes) — backup kept at %s",
+                        self._db_path, backup,
+                    )
+                    raise
+                await asyncio.to_thread(self._restore_store, backup)
+                self.logger.error("wiki migration of %s failed; restored from backup %s", self._db_path, backup)
+                raise
+            # success: keep only the newest few sidecars (issue:092b311c2ad1)
+            await asyncio.to_thread(self._prune_backups)
+
+    @staticmethod
+    async def _data_version(conn: aiosqlite.Connection) -> int:
+        """``PRAGMA data_version``: changes when ANOTHER connection commits to the plane."""
+        async with conn.execute("PRAGMA data_version") as cur:
+            return (await cur.fetchone())[0]
+
+    @asynccontextmanager
+    async def _migration_lock(self) -> AsyncIterator[None]:
+        """Hold the cross-process migration lockfile; raise WikiStoreBusy after busy_timeout_s."""
+        lock_path = _migration_lock_path(self._db_path)
+        deadline = time.monotonic() + self._policy.busy_timeout_s
+        # rev 0.5 C24 / D8 (3): _try_acquire_migration_lock raises WikiStoreMigrationError on any OSError other
+        # than FileExistsError — let it propagate; nothing to release yet
+        while not _try_acquire_migration_lock(lock_path):
+            if time.monotonic() >= deadline:
+                raise WikiStoreBusy(self._db_path, "migrate", self._policy.busy_timeout_s)
+            await asyncio.sleep(0.1)
+        # A live migration may outlast STALE_MIGRATION_LOCK_S: keep the lock fresh so it is never reclaimed.
+        async def _heartbeat() -> None:
+            while True:
+                await asyncio.sleep(STALE_MIGRATION_LOCK_S / 4)
+                try:
+                    os.utime(lock_path)
+                except OSError:
+                    return
+
+        beat = asyncio.create_task(_heartbeat())
+        try:
+            yield
+        finally:
+            beat.cancel()
+            try:
+                await beat
+            except asyncio.CancelledError:
+                pass
+            _release_migration_lock(lock_path)
+
+    def _backup_store(self) -> Path:
+        """Online-backup the plane to ``<db>.bak-<UTC timestamp>``; run via ``asyncio.to_thread``.
+
+        Uses the SQLite backup API (WAL-consistent), never a raw file copy.
+        """
+        # microsecond stamp + a collision loop: two migrations in the same second must never share a backup
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        backup = self._db_path.with_name(f"{self._db_path.name}.bak-{stamp}")
+        n = 0
+        while backup.exists():
+            n += 1
+            backup = self._db_path.with_name(f"{self._db_path.name}.bak-{stamp}-{n}")
+        src = dst = None
+        try:
+            src = sqlite3.connect(self._db_path)
+            dst = sqlite3.connect(backup)
+            src.backup(dst)
+        except (OSError, sqlite3.OperationalError) as exc:
+            if dst is not None:
+                dst.close()
+                dst = None
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise WikiStoreMigrationError(backup.parent, "create the pre-migration backup", exc) from exc
+        finally:
+            if dst is not None:
+                dst.close()
+            if src is not None:
+                src.close()
+        return backup
+
+    def _prune_backups(self, keep: int = MIGRATION_BACKUP_KEEP) -> list[Path]:
+        """Delete all but the newest ``keep`` ``<db>.bak-*`` sidecars; run via ``asyncio.to_thread``.
+
+        Called only after a migration has SUCCEEDED, so the snapshot a failed migration keeps for
+        manual recovery is never swept away mid-run. Names carry a UTC microsecond stamp (plus a
+        ``-<n>`` collision suffix), so a plain lexicographic sort is chronological; mtime is not
+        consulted because a copied or restored plane may carry an unrelated one.
+
+        Pruning is best-effort housekeeping: any :class:`OSError` is logged and swallowed, because
+        a sidecar that cannot be removed must never fail an otherwise successful migration.
+
+        Args:
+            keep: How many of the newest sidecars to retain. ``0`` removes every one.
+
+        Returns:
+            The sidecars actually deleted, oldest first.
+        """
+        pattern = f"{self._db_path.name}.bak-*"
+        try:
+            backups = sorted(
+                (
+                    path
+                    for path in self._db_path.parent.glob(pattern)
+                    # a sidecar's own -wal/-shm/-journal would sort after it and be miscounted as a backup
+                    if not path.name.endswith(("-wal", "-shm", "-journal"))
+                ),
+                key=lambda path: path.name,
+            )
+        except OSError as exc:  # unreadable directory — nothing to prune, never fatal
+            self.logger.warning("could not list wiki plane backups for %s: %s", self._db_path, exc)
+            return []
+        stale = backups[: -keep] if keep else backups
+        removed: list[Path] = []
+        for path in stale:
+            try:
+                path.unlink()
+            except OSError as exc:
+                self.logger.warning("could not prune stale wiki plane backup %s: %s", path, exc)
+                continue
+            removed.append(path)
+        if removed:
+            self.logger.info(
+                "pruned %d stale backup(s) of wiki plane %s (keeping the newest %d)",
+                len(removed), self._db_path, keep,
+            )
+        return removed
+
+    def _restore_store(self, backup: Path) -> None:
+        """Copy ``backup`` back over the plane with the backup API (reverse direction)."""
+        src = sqlite3.connect(backup)
+        try:
+            dst = sqlite3.connect(self._db_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
 
     @asynccontextmanager
     async def _read(self) -> AsyncIterator[aiosqlite.Connection]:
@@ -1125,24 +1895,49 @@ class SQLiteWikiStore(BaseWikiStore):
         self._assert_writable()
         async with self._open(writable=True) as conn:
             await self._maybe_migrate(conn)
+            begin_started = time.perf_counter()
             try:
                 await conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
+            except BaseException as exc:
+                self._emit_timing(operation, "begin_wait", begin_started, self._timing_outcome(exc))
                 # Codes, not message substrings (spec §7): 5 = SQLITE_BUSY,
                 # 517 = SQLITE_BUSY_SNAPSHOT. Anything else is a real
                 # error and keeps its own semantics.
-                if getattr(exc, "sqlite_errorcode", None) in (5, 517):
+                if isinstance(exc, sqlite3.OperationalError) and getattr(exc, "sqlite_errorcode", None) in (5, 517):
                     raise WikiStoreBusy(self._db_path, operation, self._policy.busy_timeout_s) from exc
                 raise
+            self._emit_timing(operation, "begin_wait", begin_started, "success")
+            body_started = time.perf_counter()
             try:
                 yield conn
-            except BaseException:
+            except BaseException as exc:
+                self._emit_timing(operation, "transaction_body", body_started, self._timing_outcome(exc))
+                rollback_started = time.perf_counter()
                 try:
                     await conn.execute("ROLLBACK")
+                except asyncio.CancelledError:
+                    self._emit_timing(operation, "rollback", rollback_started, "cancelled")
+                    raise
                 except sqlite3.Error:  # pragma: no cover - rollback best effort
-                    self.logger.debug("rollback failed after %s", operation, exc_info=True)
+                    self._emit_timing(operation, "rollback", rollback_started, "error")
+                    try:
+                        self.logger.debug("rollback failed after %s", operation, exc_info=True)
+                    except BaseException:
+                        pass
+                except BaseException:
+                    self._emit_timing(operation, "rollback", rollback_started, "error")
+                    raise
+                else:
+                    self._emit_timing(operation, "rollback", rollback_started, "success")
                 raise
-            await conn.execute("COMMIT")
+            self._emit_timing(operation, "transaction_body", body_started, "success")
+            commit_started = time.perf_counter()
+            try:
+                await conn.execute("COMMIT")
+            except BaseException as exc:
+                self._emit_timing(operation, "commit", commit_started, self._timing_outcome(exc))
+                raise
+            self._emit_timing(operation, "commit", commit_started, "success")
 
     def _sidecars_quiescent(self) -> bool:
         """Whether the plane has no live ``-wal`` / ``-journal`` sidecar.
@@ -1184,6 +1979,7 @@ class SQLiteWikiStore(BaseWikiStore):
             # The file open is lazy — force it before yielding.
             await conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
             self._log_read_only_once()
+            await self._check_runtime_gate(conn)
             yield conn
 
     @asynccontextmanager
@@ -1219,6 +2015,7 @@ class SQLiteWikiStore(BaseWikiStore):
                 # The file open is lazy — force it before yielding.
                 await conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
                 self._log_read_only_once()
+                await self._check_runtime_gate(conn)
                 yielded = True
                 yield conn
             return
@@ -1255,6 +2052,7 @@ class SQLiteWikiStore(BaseWikiStore):
                 conn.row_factory = aiosqlite.Row
                 await conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
                 self._log_read_only_once()
+                await self._check_runtime_gate(conn)
                 yielded = True
                 yield conn
         except sqlite3.OperationalError as imm_exc:
@@ -1329,6 +2127,13 @@ class SQLiteWikiStore(BaseWikiStore):
         # below the early return — see the box at the top of this file.
         await self._migrate_fts(conn)
 
+        # FEAT-627: ``page_attrs`` is additive and the schema version does
+        # not change, so a current-version plane can still lack it. Probe
+        # BEFORE the early return below (a pure read when present).
+        if not await self._attrs_table_present(conn):
+            await conn.executescript(_PAGE_ATTRS_SQL)
+            self.supports_attrs = True
+
         missing, version_stale = await self._migration_needed(conn)
         if not missing and not version_stale:
             # Nothing to do — return WITHOUT writing or committing. This
@@ -1355,6 +2160,13 @@ class SQLiteWikiStore(BaseWikiStore):
                 "INSERT INTO meta (key, value) VALUES ('schema_version', ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (SCHEMA_VERSION,),
+            )
+            # FEAT-633: record the release that brought the plane to this schema. A newer
+            # schema was already refused by `_check_runtime_gate`, so this only ever
+            # stamps an upgrade. Informational — never compared.
+            await conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)" " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (MIN_RUNTIME_KEY, _running_version()),
             )
         await conn.commit()
 
@@ -1446,6 +2258,33 @@ class SQLiteWikiStore(BaseWikiStore):
         self._legacy_fts[table] = legacy
         return legacy
 
+    async def _fts_fetch(
+        self,
+        conn: aiosqlite.Connection,
+        table: str,
+        build_sql: Callable[[bool], str],
+        params: tuple[Any, ...],
+    ) -> list[Any]:
+        """Run an FTS query built for the probed shape; re-probe once if the shape moved.
+
+        A read-only handle caches the probe for its lifetime, but another process may
+        migrate the plane underneath it (``_migrate_fts``), after which the cached
+        legacy join fails with ``no such column``. Forget the cached shape, re-probe,
+        and retry exactly once (FEAT-609 M5).
+        """
+        sql = build_sql(await self._uses_legacy_fts(conn, table))
+        try:
+            async with conn.execute(sql, params) as cur:
+                return list(await cur.fetchall())
+        except sqlite3.OperationalError as exc:
+            if "no such column" not in str(exc):
+                raise
+            self.logger.debug("FTS shape of %s changed under this handle; re-probing", table)
+            self._legacy_fts.pop(table, None)
+            sql = build_sql(await self._uses_legacy_fts(conn, table))
+            async with conn.execute(sql, params) as cur:
+                return list(await cur.fetchall())
+
     async def _upsert_pages_conn(
         self,
         conn: aiosqlite.Connection,
@@ -1489,6 +2328,29 @@ class SQLiteWikiStore(BaseWikiStore):
                 for p in pages
             ],
         )
+        await self._replace_attrs_conn(conn, pages)
+
+    async def _attrs_table_present(self, conn: aiosqlite.Connection) -> bool:
+        """Whether ``page_attrs`` exists on this plane (pure read, no DDL)."""
+        async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_attrs'") as cur:
+            return (await cur.fetchone()) is not None
+
+    async def _replace_attrs_conn(self, conn: aiosqlite.Connection, pages: list[WikiPageRecord]) -> None:
+        """Replace the attrs of ``pages`` on the caller's transaction.
+
+        Previous rows are always deleted, so an empty ``attrs`` clears them.
+        Never opens its own writer context.
+        """
+        await conn.executemany(
+            "DELETE FROM page_attrs WHERE concept_id = ?",
+            [(p.concept_id,) for p in pages],
+        )
+        rows = [(p.concept_id, str(k), str(v)) for p in pages for k, v in p.attrs.items()]
+        if rows:
+            await conn.executemany(
+                "INSERT OR REPLACE INTO page_attrs (concept_id, key, value) VALUES (?, ?, ?)",
+                rows,
+            )
 
     async def _insert_edges_conn(
         self,
@@ -1529,6 +2391,32 @@ class SQLiteWikiStore(BaseWikiStore):
         async with self._write("upsert_pages") as conn:
             await self._upsert_pages_conn(conn, pages)
         return len(pages)
+
+    async def compare_and_swap_page(
+        self,
+        page: WikiPageRecord,
+        expected_content_hash: Optional[str],
+    ) -> bool:
+        """Conditionally write one page inside a single immediate transaction.
+
+        See :meth:`BaseWikiStore.compare_and_swap_page` for the contract.
+        """
+        self._assert_writable()
+        async with self._write("compare_and_swap_page") as conn:
+            cursor = await conn.execute(
+                "SELECT content_hash FROM pages WHERE concept_id = ?",
+                (page.concept_id,),
+            )
+            row = await cursor.fetchone()
+            if expected_content_hash is None:
+                if row is not None:
+                    return False
+            else:
+                if row is None or row[0] != expected_content_hash:
+                    return False
+            await self._upsert_pages_conn(conn, [page])
+        self.logger.debug("compare_and_swap_page: wrote %s", page.concept_id)
+        return True
 
     async def add_edges(self, edges: list[tuple]) -> int:
         """Insert typed edges.
@@ -1606,6 +2494,10 @@ class SQLiteWikiStore(BaseWikiStore):
                         if row["src"] not in old_set and row["dst"] in new_ids
                     ]
                 await conn.executemany(
+                    "DELETE FROM page_attrs WHERE concept_id = ?",
+                    [(cid,) for cid in old_ids],
+                )
+                await conn.executemany(
                     "DELETE FROM embeddings WHERE concept_id = ?",
                     [(cid,) for cid in old_ids],
                 )
@@ -1654,12 +2546,146 @@ class SQLiteWikiStore(BaseWikiStore):
         async with self._write("delete_page") as conn:
             cur = await conn.execute("DELETE FROM pages WHERE concept_id = ?", (concept_id,))
             deleted = cur.rowcount > 0
+            await conn.execute("DELETE FROM page_attrs WHERE concept_id = ?", (concept_id,))
             await conn.execute("DELETE FROM embeddings WHERE concept_id = ?", (concept_id,))
             await conn.execute(
                 "DELETE FROM edges WHERE src = ? OR dst = ?",
                 (concept_id, concept_id),
             )
         return deleted
+
+    async def upsert_attrs(self, concept_id: str, attrs: Mapping[str, str], *, replace: bool = True) -> int:
+        """Write attrs for an EXISTING page in one immediate transaction.
+
+        Args:
+            concept_id: Page to annotate; unknown pages are not created.
+            attrs: Attribute mapping (values are stored as text).
+            replace: ``True`` replaces the page's whole attr set (an empty
+                mapping clears it); ``False`` merges, overwriting only the
+                given keys.
+
+        Returns:
+            Number of attr rows written; ``0`` when the page is missing.
+
+        Raises:
+            PermissionError: When the store is read-only.
+        """
+        self._assert_writable()
+        async with self._write("upsert_attrs") as conn:
+            async with conn.execute("SELECT 1 FROM pages WHERE concept_id = ?", (concept_id,)) as cur:
+                if (await cur.fetchone()) is None:
+                    return 0
+            if replace:
+                await conn.execute("DELETE FROM page_attrs WHERE concept_id = ?", (concept_id,))
+            rows = [(concept_id, str(k), str(v)) for k, v in attrs.items()]
+            if rows:
+                await conn.executemany(
+                    "INSERT OR REPLACE INTO page_attrs (concept_id, key, value) VALUES (?, ?, ?)",
+                    rows,
+                )
+        return len(rows)
+
+    async def _read_attrs_conn(self, conn: aiosqlite.Connection, concept_ids: list[str]) -> dict[str, dict[str, str]]:
+        """Fetch attrs for ``concept_ids`` on an open read connection.
+
+        Returns ``{}`` (and marks the handle unsupported) when the plane
+        has no ``page_attrs`` table.
+        """
+        out: dict[str, dict[str, str]] = {cid: {} for cid in concept_ids}
+        if not concept_ids:
+            return out
+        present = await self._attrs_table_present(conn)
+        self.supports_attrs = present
+        if not present:
+            return out
+        for start in range(0, len(concept_ids), 500):
+            chunk = concept_ids[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            async with conn.execute(
+                f"SELECT concept_id, key, value FROM page_attrs WHERE concept_id IN ({marks})",  # noqa: S608
+                chunk,
+            ) as cur:
+                for row in await cur.fetchall():
+                    out[row["concept_id"]][row["key"]] = row["value"]
+        return out
+
+    async def get_attrs(self, concept_id: str) -> dict[str, str]:
+        """Return the persisted attrs of one page (empty when none/unsupported)."""
+        async with self._read() as conn:
+            return (await self._read_attrs_conn(conn, [concept_id]))[concept_id]
+
+    async def list_by_attrs(
+        self,
+        filters: Mapping[str, str | Sequence[str]],
+        *,
+        date_key: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """List page stubs (no bodies) whose attrs match every filter.
+
+        Filters are ANDed across keys; a non-string sequence value means
+        ``IN``. ``since``/``until`` are inclusive ISO-date bounds applied to
+        the attr named ``date_key``. With no filters and no date bounds,
+        every page that has at least one attr is returned. Keys and values
+        are always bound parameters.
+
+        Args:
+            filters: ``{key: value | [values]}``.
+            date_key: Attr key the date bounds apply to.
+            since: Inclusive lower ISO-date bound.
+            until: Inclusive upper ISO-date bound.
+            limit: Maximum rows (newest ``updated_at`` first).
+
+        Returns:
+            Stub dicts including an ``attrs`` mapping; ``[]`` on a plane
+            without ``page_attrs``.
+
+        Raises:
+            ValueError: A date bound was given without ``date_key``.
+        """
+        if (since is not None or until is not None) and not date_key:
+            raise ValueError("since/until require date_key")
+        clauses: list[str] = []
+        params: list[Any] = []
+        exists = "EXISTS (SELECT 1 FROM page_attrs a WHERE a.concept_id = p.concept_id AND a.key = ?"
+        for key, wanted in filters.items():
+            values = [wanted] if isinstance(wanted, str) else [str(v) for v in wanted]
+            if not values:
+                return []
+            marks = ",".join("?" for _ in values)
+            clauses.append(f"{exists} AND a.value IN ({marks}))")
+            params.extend([str(key), *values])
+        if date_key and (since is not None or until is not None):
+            sub = exists
+            params.append(date_key)
+            if since is not None:
+                sub += " AND a.value >= ?"
+                params.append(since)
+            if until is not None:
+                sub += " AND a.value <= ?"
+                params.append(until)
+            clauses.append(sub + ")")
+        if not clauses:
+            clauses.append("EXISTS (SELECT 1 FROM page_attrs a WHERE a.concept_id = p.concept_id)")
+        sql = (
+            "SELECT p.concept_id, p.node_id, p.title, p.category, p.summary, p.source_id,"
+            " p.token_count, p.updated_at, p.origin, p.asserted_by, p.content_hash"
+            " FROM pages p WHERE " + " AND ".join(clauses) + " ORDER BY p.updated_at DESC, p.concept_id LIMIT ?"
+        )
+        params.append(int(limit))
+        async with self._read() as conn:
+            present = await self._attrs_table_present(conn)
+            self.supports_attrs = present
+            if not present:
+                return []
+            async with conn.execute(sql, params) as cur:  # noqa: S608 - only bound params
+                rows = [dict(r) for r in await cur.fetchall()]
+            attrs = await self._read_attrs_conn(conn, [r["concept_id"] for r in rows])
+        for row in rows:
+            row["attrs"] = attrs[row["concept_id"]]
+        return rows
 
     async def upsert_embedding(
         self,
@@ -1835,16 +2861,33 @@ class SQLiteWikiStore(BaseWikiStore):
         if not match_expr:
             return []
         async with self._read() as conn:
-            join = (
-                "SELECT s.* FROM symbols_fts JOIN symbols s ON s.concept_id = symbols_fts.concept_id"
-                if await self._uses_legacy_fts(conn, "symbols_fts")
-                else "SELECT s.* FROM symbols_fts JOIN symbols s ON s.rowid = symbols_fts.rowid"
+
+            def build_sql(legacy: bool) -> str:
+                join = (
+                    "SELECT s.* FROM symbols_fts JOIN symbols s ON s.concept_id = symbols_fts.concept_id"
+                    if legacy
+                    else "SELECT s.* FROM symbols_fts JOIN symbols s ON s.rowid = symbols_fts.rowid"
+                )
+                return join + " WHERE symbols_fts MATCH ? ORDER BY bm25(symbols_fts) LIMIT ?"
+
+            rows = await self._fts_fetch(conn, "symbols_fts", build_sql, (match_expr, limit))
+            return [_row_to_symbol_record(row) for row in rows]
+
+    async def get_meta(self, key: str) -> Optional[str]:
+        """Read ``key`` from the ``meta`` table (works on read-only planes)."""
+        async with self._read() as conn:
+            async with conn.execute("SELECT value FROM meta WHERE key = ?", (key,)) as cur:
+                row = await cur.fetchone()
+        return None if row is None else str(row[0])
+
+    async def set_meta(self, key: str, value: str) -> None:
+        """Upsert ``key`` into the ``meta`` table."""
+        self._assert_writable()
+        async with self._write("set_meta") as conn:
+            await conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) " "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
             )
-            async with conn.execute(
-                join + " WHERE symbols_fts MATCH ? ORDER BY bm25(symbols_fts) LIMIT ?",
-                (match_expr, limit),
-            ) as cur:
-                return [_row_to_symbol_record(row) for row in await cur.fetchall()]
 
     async def page_hashes(self, concept_ids: list[str]) -> dict[str, Optional[str]]:
         """Batch look-up of ``pages.content_hash`` for the given ids.
@@ -1859,7 +2902,7 @@ class SQLiteWikiStore(BaseWikiStore):
         """
         if not concept_ids:
             return {}
-        out: dict[str, Optional[str]] = {cid: None for cid in concept_ids}
+        out: dict[str, Optional[str]] = dict.fromkeys(concept_ids)
         placeholders = ",".join("?" for _ in concept_ids)
         async with self._read() as conn:
             async with conn.execute(
@@ -1900,7 +2943,9 @@ class SQLiteWikiStore(BaseWikiStore):
                 ) as cur:
                     row = await cur.fetchone()
                 if row:
-                    return dict(row)
+                    page = dict(row)
+                    page["attrs"] = (await self._read_attrs_conn(conn, [page["concept_id"]]))[page["concept_id"]]
+                    return page
         return None
 
     async def list_pages(
@@ -1968,29 +3013,29 @@ class SQLiteWikiStore(BaseWikiStore):
         if not match_expr:
             return []
         async with self._read() as conn:
-            join = (
-                " FROM pages_fts JOIN pages p ON p.concept_id = pages_fts.concept_id"
-                if await self._uses_legacy_fts(conn, "pages_fts")
-                else " FROM pages_fts JOIN pages p ON p.rowid = pages_fts.rowid"
-            )
-            sql = (
-                "SELECT p.concept_id, p.node_id, p.title, p.category, p.summary,"
-                " p.source_id, p.token_count, -bm25(pages_fts) AS score" + join + " WHERE pages_fts MATCH ?"
-            )
-            params: tuple[Any, ...] = (match_expr,)
-            if category is not None:
-                sql += " AND p.category = ?"
-                params += (category,)
-            else:
-                # FEAT-402: default ranking excludes the archive category.
-                # `category` is an open string in this machine plane (see
-                # module docstring) — no enum import needed here.
-                sql += " AND (p.category IS NULL OR p.category != ?)"
-                params += ("archive",)
-            sql += " ORDER BY bm25(pages_fts) LIMIT ?"
-            params += (limit,)
-            async with conn.execute(sql, params) as cur:
-                return [dict(row) for row in await cur.fetchall()]
+
+            def build_sql(legacy: bool) -> str:
+                join = (
+                    " FROM pages_fts JOIN pages p ON p.concept_id = pages_fts.concept_id"
+                    if legacy
+                    else " FROM pages_fts JOIN pages p ON p.rowid = pages_fts.rowid"
+                )
+                sql = (
+                    "SELECT p.concept_id, p.node_id, p.title, p.category, p.summary,"
+                    " p.source_id, p.token_count, -bm25(pages_fts) AS score" + join + " WHERE pages_fts MATCH ?"
+                )
+                if category is not None:
+                    sql += " AND p.category = ?"
+                else:
+                    # FEAT-402: default ranking excludes the archive category.
+                    # `category` is an open string in this machine plane (see
+                    # module docstring) — no enum import needed here.
+                    sql += " AND (p.category IS NULL OR p.category != ?)"
+                return sql + " ORDER BY bm25(pages_fts) LIMIT ?"
+
+            params: tuple[Any, ...] = (match_expr, category if category is not None else "archive", limit)
+            rows = await self._fts_fetch(conn, "pages_fts", build_sql, params)
+            return [dict(row) for row in rows]
 
     async def search_vector(
         self,
@@ -2101,7 +3146,7 @@ class SQLiteWikiStore(BaseWikiStore):
         """Aggregate counters for the wiki (single fast query set).
 
         Returns:
-            ``{"pages": N, "edges": M, "sources": S, "embeddings": E,
+            ``{"pages": N, "edges": M, "sources": S, "embeddings": E, "attrs_pages": A,
             "total_tokens": T, "categories": {...}}``
         """
         async with self._read() as conn:
@@ -2119,6 +3164,13 @@ class SQLiteWikiStore(BaseWikiStore):
                     out[key] = row[0] if row else 0
             async with conn.execute("SELECT category, COUNT(*) AS n FROM pages GROUP BY category") as cur:
                 out["categories"] = {row["category"]: row["n"] for row in await cur.fetchall()}
+            out["attrs_pages"] = 0
+            present = await self._attrs_table_present(conn)
+            self.supports_attrs = present
+            if present:
+                async with conn.execute("SELECT COUNT(DISTINCT concept_id) FROM page_attrs") as cur:
+                    row = await cur.fetchone()
+                    out["attrs_pages"] = row[0] if row else 0
         return out
 
     async def checkpoint(self, truncate: bool = True) -> dict[str, int | bool]:
@@ -2193,6 +3245,7 @@ class SQLiteWikiStore(BaseWikiStore):
         """
         _SYNCHRONOUS_NAMES = {0: "OFF", 1: "NORMAL", 2: "FULL", 3: "EXTRA"}
         async with self._open(writable=False) as conn:
+
             async def _one(pragma: str) -> Any:
                 async with conn.execute(f"PRAGMA {pragma}") as cur:
                     row = await cur.fetchone()
@@ -2238,6 +3291,45 @@ class SQLiteWikiStore(BaseWikiStore):
             async with conn.execute("SELECT concept_id FROM pages WHERE body = ''") as cur:
                 return [row["concept_id"] for row in await cur.fetchall()]
 
+    async def rebuild_index(self) -> dict[str, Any]:
+        """Run FTS5 'rebuild' on pages_fts and symbols_fts and re-stamp schema_version.
+
+        Returns:
+            ``{"rebuilt": ["pages_fts", "symbols_fts"]}``.
+        """
+        rebuilt: list[str] = []
+        async with self._write("rebuild_index") as conn:
+            for table in ("pages_fts", "symbols_fts"):
+                await conn.execute(f"INSERT INTO {table}({table}) VALUES('rebuild')")
+                rebuilt.append(table)
+            await conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (SCHEMA_VERSION,),
+            )
+        return {"rebuilt": rebuilt}
+
+    async def index_drift(self) -> dict[str, int]:
+        """Compare content-table rows with indexed FTS documents.
+
+        The FTS tables are external-content, so ``COUNT(*)`` on them reads the
+        content table and can never drift; the ``<fts>_docsize`` shadow table
+        holds one row per actually-indexed document and is what is compared.
+
+        Returns:
+            ``{fts_table: content_count - indexed_count}`` for non-zero deltas only.
+        """
+        drift: dict[str, int] = {}
+        async with self._read() as conn:
+            for content, fts in (("pages", "pages_fts"), ("symbols", "symbols_fts")):
+                async with conn.execute(f"SELECT COUNT(*) FROM {content}") as cur:
+                    n_content = (await cur.fetchone())[0]
+                async with conn.execute(f"SELECT COUNT(*) FROM {fts}_docsize") as cur:
+                    n_index = (await cur.fetchone())[0]
+                if n_content != n_index:
+                    drift[fts] = n_content - n_index
+        return drift
+
 
 # Backwards-compatible alias — the SQLite plane was the only backend
 # before the pluggable-store refactor.
@@ -2282,45 +3374,10 @@ def create_wiki_store(
         ValueError: For an unknown ``backend`` value.
     """
     storage_dir = Path(storage_dir)
-    # Pop, never peek: `kwargs` is forwarded verbatim to satellite
-    # backends at the _EXTRA_BACKENDS branch, which would reject an
-    # unexpected `sqlite_policy` keyword.
+    # Pop, never peek: `kwargs` is forwarded verbatim to the backend factory,
+    # which (outside sqlite) would reject an unexpected `sqlite_policy` keyword.
     sqlite_policy = kwargs.pop("sqlite_policy", None)
+    factory = resolve_wiki_backend(backend)
     if backend == "sqlite":
-        return SQLiteWikiStore(
-            storage_dir / "wiki.db",
-            wiki_name=wiki_name,
-            sqlite_policy=sqlite_policy,
-        )
-    if backend == "memory":
-        # Imported lazily — file_store imports export helpers which
-        # import this module.
-        from parrot.knowledge.wiki.file_store import InMemoryWikiStore
-
-        return InMemoryWikiStore(storage_dir / "pages", wiki_name=wiki_name)
-    if backend == "arangodb":
-        # Imported lazily — arango_store imports asyncdb, an optional
-        # dependency not needed by the sqlite/memory paths.
-        from parrot.knowledge.wiki.arango_store import ArangoDBWikiStore
-
-        return ArangoDBWikiStore(
-            arango_params=kwargs.get("arango_params", {}),
-            database=kwargs.get("database", ""),
-            wiki_name=wiki_name,
-            text_analyzer=kwargs.get("text_analyzer", "text_en"),
-        )
-    if backend == "postgres":
-        # Imported lazily — postgres_store imports asyncpg, an optional
-        # dependency not needed by the sqlite/memory paths (FEAT-520).
-        from parrot.knowledge.graphindex.pg_schema import GRAPHINDEX_PG_DSN
-        from parrot.knowledge.wiki.postgres_store import PostgresWikiStore
-
-        return PostgresWikiStore(
-            dsn=kwargs.get("dsn") or GRAPHINDEX_PG_DSN,
-            wiki_name=wiki_name,
-            schema=kwargs.get("schema", "graphindex"),
-        )
-    if backend in _EXTRA_BACKENDS:
-        return _EXTRA_BACKENDS[backend](storage_dir=storage_dir, wiki_name=wiki_name, **kwargs)
-    known = ", ".join(["'sqlite'", "'memory'", "'arangodb'", "'postgres'", *(repr(b) for b in _EXTRA_BACKENDS)])
-    raise ValueError(f"Unknown wiki storage backend {backend!r} — expected one of {known}")
+        kwargs["sqlite_policy"] = sqlite_policy
+    return factory(storage_dir=storage_dir, wiki_name=wiki_name, **kwargs)

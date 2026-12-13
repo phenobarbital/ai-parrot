@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
 
 from parrot.core.exceptions import HumanInteractionInterrupt
+from parrot.models import CompletionUsage
 from parrot.autonomous.orchestrator import AutonomousOrchestrator, ExecutionRequest, ExecutionTarget, ExecutionResult
 from parrot.human.models import InteractionResult, InteractionStatus
 from parrot.models.responses import AIMessage
@@ -62,7 +63,9 @@ async def test_orchestrator_catches_interrupt_and_returns_paused_state(orchestra
 @pytest.mark.asyncio
 async def test_resume_agent_success(orchestrator, mock_agent):
     # Setup agent.resume to return an AIMessage
-    mock_agent.resume.return_value = AIMessage(content="Work finished", role="assistant")
+    mock_agent.resume.return_value = AIMessage(
+        input="Yes, go ahead.", output="Work finished", model="test-model", provider="test", usage=CompletionUsage()
+    )
     
     state = {
         "session_id": "test-session",

@@ -37,7 +37,7 @@ class ProductAdvisorMixin:
 
         bot = MyProductBot(
             name="Product Advisor",
-            llm="google:gemini-3.1-flash-lite-preview",
+            llm="google:gemini-3.5-flash-lite",
             catalog=my_catalog,  # ProductCatalog instance
         )
         await bot.configure()
@@ -156,7 +156,7 @@ class ProductAdvisorMixin:
                 GoogleGenAIClient = GoogleGenAIClient()
             if GoogleGenAIClient:
                 llm = GoogleGenAIClient(
-                    model="gemini-3.1-flash-lite-preview",
+                    model="gemini-3.5-flash-lite",
                     temperature=0.3,
                 )
                 self.logger.debug("Using text LLM for question generation (voice LLM not compatible)")

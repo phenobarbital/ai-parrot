@@ -1,0 +1,825 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-986",
+  "mode": "enrichment",
+  "summary_oneline": "Add a Jira target to the work ledger: one parent ticket per feature group (feature_id), one child task per issue, mapped through the reserved `issue.linked` event, plus a reconciling pass that finishes the Jira task of every closed ledger issue.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+      "symbol": "ledger_export",
+      "lines": "3764-3781",
+      "role": "existing `ledger export` command — writes the sdd/ledger/issues.jsonl snapshot; the requested `--jira` flag lands here",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+      "symbol": "ledger",
+      "lines": "3363-3366",
+      "role": "the `wikitoolkit ledger` click group (25+ subcommands; `sync` already taken)",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+      "symbol": "ledger_close",
+      "lines": "3599-3632",
+      "role": "CLI close door (remote-proxied or local service call)",
+      "evidence": [
+        "F002",
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+      "symbol": "LedgerEventKind",
+      "lines": "7-24",
+      "role": "closed Literal of event kinds; declares `issue.linked` with no producer and no reducer",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+      "symbol": "IssueOpenedPayload",
+      "lines": "35-41",
+      "role": "issue fields (title, body, kind, severity, discovered_from, about) — no external-tracker key",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+      "symbol": "IssueClosedPayload",
+      "lines": "69-72",
+      "role": "reason / closed_by / resolved_by — material for the Jira closing comment",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+      "symbol": "LedgerIndex.apply_event",
+      "lines": "155-176",
+      "role": "pure reducer dispatch; ignores unknown kinds, so an `issue.linked` reducer must be added",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+      "symbol": "LedgerIndex.close_issue",
+      "lines": "566-616",
+      "role": "close transaction (`ledger_transaction(\"ledger.close\")`, append_durably, re-apply)",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+      "symbol": "LedgerService.close_issue",
+      "lines": "513-517",
+      "role": "service delegate every local close goes through; no hook or callback",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+      "symbol": "_issue_dict",
+      "lines": "139-154",
+      "role": "public issue row; would expose the linked Jira key",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+      "symbol": "LedgerService.list_issues",
+      "lines": "381-425",
+      "role": "rows enriched with feature_id (and fix_group_id) for any status set — the exporter's input",
+      "evidence": [
+        "F004",
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/listing.py",
+      "symbol": "enrich_issue_listing",
+      "lines": "35-67",
+      "role": "derives the stable feature_id from spec:/task:/review: sources",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+      "symbol": "group_issues",
+      "lines": "105-163",
+      "role": "fixgroup ids hash membership over open issues — unusable as a Jira parent key",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+      "symbol": "is_shareable",
+      "lines": "73-75",
+      "role": "every issue.* event travels in the committed sdd/ledger/events.jsonl",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+      "symbol": "JiraToolkit.jira_create_issue",
+      "lines": "2690-2877",
+      "role": "async create with `parent`, labels, issuetype",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+      "symbol": "JiraToolkit.jira_transition_to",
+      "lines": "2371-2459",
+      "role": "walks a workflow path to a target status — the 'mark finished' primitive",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+      "symbol": "JiraToolkit.jira_search_issues",
+      "lines": "3720-3938",
+      "role": "JQL search — second idempotency key (label lookup before create)",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/interfaces/jira/client.py",
+      "symbol": "JiraInterface",
+      "lines": "54-65, 102, 175-191",
+      "role": "core LLM-free Jira client — read-only (no create / transition)",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/nodes/base.py",
+      "symbol": "transition_issue_with_candidates",
+      "lines": "255-328",
+      "role": "precedent: try a configurable list of transition names until one applies",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+      "symbol": "close_resolved_issues",
+      "lines": "155-251",
+      "role": "/sdd-done close step; shells out to `wikitoolkit ledger close`; never raises",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": ".claude/commands/sdd-tojira.md",
+      "symbol": "5. Create Subtasks",
+      "lines": "275-330",
+      "role": "precedent: parent + child-per-unit with `[ID]` summary prefix and dedupe-before-create",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+      "symbol": "SddConfig",
+      "lines": "48 (class); 58-59 (issue_tracker, jira_host)",
+      "role": "team config with issue_tracker/jira_host; extra='forbid'; no project key or issue types",
+      "evidence": [
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+      "symbol": "_load_fresh_token",
+      "lines": "101-126",
+      "role": "per-user OAuth (`parrot connect jira`) token route — alternative identity for the sync",
+      "evidence": [
+        "F013"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "`ledger export` already means 'write the issues.jsonl snapshot' and `ledger sync` already means 'sync the index from the event log'.",
+      "evidence": [
+        "F002"
+      ],
+      "implication": "`--jira` must not change what a bare `ledger export` does (/sdd-done relies on it); the Jira path is opt-in and must not write the snapshot as a side effect."
+    },
+    {
+      "statement": "Reducers (LedgerIndex.apply_event) must stay pure and replayable, and LedgerIndex.close_issue runs inside a writer transaction.",
+      "evidence": [
+        "F001",
+        "F003"
+      ],
+      "implication": "No Jira network call inside a reducer or inside `ledger_transaction`; Jira work happens outside, and only its result (the link) is recorded as an event."
+    },
+    {
+      "statement": "New ledger events must be appended through `append_durably` (FEAT-919).",
+      "evidence": [
+        "F009"
+      ],
+      "implication": "The `issue.linked` writer follows the same path as open/claim/close."
+    },
+    {
+      "statement": "Closing is bookkeeping and must never fail /sdd-done; errors are reported per issue, never raised.",
+      "evidence": [
+        "F003"
+      ],
+      "implication": "Jira failures (auth, network, missing transition) are reported per issue and leave the ledger untouched."
+    },
+    {
+      "statement": "Ledger issues close through several doors: CLI (local or remote), MCP `ledger_close`, /sdd-done's script, and `issue.closed` events imported from other machines through the shared log.",
+      "evidence": [
+        "F002",
+        "F003",
+        "F008"
+      ],
+      "implication": "A CLI-only hook cannot honour 'close the Jira task when the issue closes'; a reconciling pass (closed in ledger, linked, not done in Jira → transition) covers every door."
+    },
+    {
+      "statement": "`fixgroup:` ids change whenever group membership changes; `feature_id` is stable and computed for closed rows too.",
+      "evidence": [
+        "F004"
+      ],
+      "implication": "The Jira parent is keyed by feature_id, never by fix_group_id."
+    },
+    {
+      "statement": "65 open issues (mostly `lint:` and `review:` sources) have feature_id null; 335 open/claimed issues span 112 features.",
+      "evidence": [
+        "F014"
+      ],
+      "implication": "A non-feature bucket policy is required, and a first full run would create ~113 parents + ~335 children — scope filters and a dry run are needed."
+    },
+    {
+      "statement": "Every issue.* event is shareable, so a link event reaches every clone, but only after the shared log is exported/committed.",
+      "evidence": [
+        "F008"
+      ],
+      "implication": "The link event is the primary mapping; a stable Jira label searched by JQL before every create is the second key that closes the race window between machines."
+    },
+    {
+      "statement": "Core ai-parrot reaches ai-parrot-tools only through lazy imports; the core JiraInterface is read-only.",
+      "evidence": [
+        "F005",
+        "F006"
+      ],
+      "implication": "Create/transition comes from JiraToolkit through a lazy import (clear ClickException when ai-parrot-tools is missing) or from new write methods in core."
+    },
+    {
+      "statement": "JiraToolkit, JiraInterface and /sdd-tojira all read `JIRA_INSTANCE` + `JIRA_USERNAME`/`JIRA_API_TOKEN`-style env/navconfig keys (JiraToolkit's docstring is stale).",
+      "evidence": [
+        "F005",
+        "F006",
+        "F007"
+      ],
+      "implication": "Credentials come from env/navconfig only; no Jira URL or secret is written to the committed event log."
+    },
+    {
+      "statement": "SddConfig is extra='forbid' and has issue_tracker/jira_host but no project key, issue types or done transition.",
+      "evidence": [
+        "F012"
+      ],
+      "implication": "Per-repo Jira targeting needs either a schema change (a `jira` sub-model) or env keys such as JIRA_DEFAULT_PROJECT."
+    },
+    {
+      "statement": "Workflow transition names differ per Jira project.",
+      "evidence": [
+        "F006",
+        "F011"
+      ],
+      "implication": "'Finished' is resolved by `jira_transition_to` with a workflow path, or by a candidate list like DEV_LOOP_JIRA_TRANSITIONS_*."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Ledger→Jira exporter module in the ledger package (e.g. `ledger/jira_export.py`): group open/claimed issues by feature_id, resolve or create one Epic per feature (plus one 'Ledger — unassigned' Epic for feature_id null), create one Task per unlinked issue under its Epic, record each link, then reconcile closes.",
+        "if_not_built": "The core request — sync groups of issues to Jira as one ticket per group with one task per issue — stays manual.",
+        "evidence": [
+          "F004",
+          "F006",
+          "F007",
+          "F014"
+        ]
+      },
+      {
+        "item": "`IssueLinkedPayload` (system, key, parent key, group key) + `LedgerIndex._apply_issue_linked` reducer + Jira key on the issue state and `_issue_dict`; the Epic key per group is carried on its children's link events.",
+        "if_not_built": "No durable, shared issue→task mapping: re-runs and other machines create duplicate tickets, and the close pass cannot find the task to finish.",
+        "evidence": [
+          "F001",
+          "F008"
+        ]
+      },
+      {
+        "item": "`wikitoolkit ledger jira` click subgroup: `push` (scope options such as a feature filter, `--dry-run`, close-only) and `status` (linked / unlinked / drift report).",
+        "if_not_built": "No entry point for the sync; a first unscoped run would create ~113 Epics and ~335 Tasks with no preview.",
+        "evidence": [
+          "F002",
+          "F014"
+        ]
+      },
+      {
+        "item": "Close reconciliation inside `push`: for every linked issue whose ledger status is closed (or superseded), transition the Jira Task to its done status and comment with closed_reason / resolved_by.",
+        "if_not_built": "The second requirement — 'when an issue is closed in ledger, mark that Jira task finished' — is unmet.",
+        "evidence": [
+          "F001",
+          "F003",
+          "F006",
+          "F011"
+        ]
+      },
+      {
+        "item": "/sdd-done integration: after its close step, /sdd-done runs the close-only reconciliation for the feature, best-effort and never failing /sdd-done.",
+        "if_not_built": "Issues closed by /sdd-done (the main close path) would leave their Jira Tasks open until someone runs `ledger jira push` by hand (U4 answer).",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "item": "Jira writer adapter: a small protocol (create, search, transition, comment) backed by a lazily imported JiraToolkit, built from the JIRA_* service-account credentials.",
+        "if_not_built": "Core has no Jira write client (JiraInterface is read-only), so nothing can create or transition tickets.",
+        "evidence": [
+          "F005",
+          "F006"
+        ]
+      },
+      {
+        "item": "`jira` block in SddConfig / sdd/config.json: project key, parent (Epic) and child (Task) issue types, done status / transition candidates, unassigned-Epic title, label prefix.",
+        "if_not_built": "Project, issue types and workflow would have to be hard-coded; the export cannot target this repo's Jira (U5 answer).",
+        "evidence": [
+          "F011",
+          "F012"
+        ]
+      }
+    ],
+    "deferred": [
+      {
+        "item": "Immediate best-effort Jira close fired after LedgerService.close_issue commits.",
+        "justify_later": "Only if close latency until the next `export --jira` run (or /sdd-done) proves unacceptable; it covers only local doors anyway."
+      },
+      {
+        "item": "Closing the parent ticket when all its children are finished.",
+        "justify_later": "If teams want feature tickets to auto-close; the source asks only for task-level closing."
+      },
+      {
+        "item": "Jira→ledger back-sync (closing a Jira task closes the ledger issue).",
+        "justify_later": "If Jira becomes the place people resolve issues; today the ledger is authoritative."
+      },
+      {
+        "item": "Exporting already-closed historical issues (1052 closed rows).",
+        "justify_later": "If Jira needs the history for reporting."
+      },
+      {
+        "item": "An MCP tool / `parrot sdd` wrapper for the Jira export.",
+        "justify_later": "If agents (not people) should trigger the sync."
+      },
+      {
+        "item": "Reusing a spec's /sdd-tojira Story as the feature parent.",
+        "justify_later": "If teams want spec Stories and ledger Tasks under one ticket; rejected for now (U2)."
+      }
+    ],
+    "modified": [
+      {
+        "target": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py::ledger",
+        "change": "mount the new `jira` subgroup (`push`, `status`) under the ledger group",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "target": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+        "change": "add `IssueLinkedPayload` for the already-declared `issue.linked` kind",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "target": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py::LedgerIndex.apply_event",
+        "change": "dispatch `issue.linked` to a new reducer that stores the Jira key on the issue state",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "target": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py::_issue_dict / LedgerService",
+        "change": "expose the Jira key; add a link writer that appends `issue.linked` through append_durably",
+        "evidence": [
+          "F001",
+          "F003",
+          "F009"
+        ]
+      },
+      {
+        "target": "packages/ai-parrot/src/parrot/sdd/config.py::SddConfig",
+        "change": "new `jira` sub-model (extra='forbid' makes this a schema change)",
+        "evidence": [
+          "F012"
+        ]
+      },
+      {
+        "target": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py and the /sdd-done skill twins",
+        "change": "invoke the close-only Jira reconciliation after closing, reporting failures without raising",
+        "evidence": [
+          "F003",
+          "F007"
+        ]
+      }
+    ],
+    "untouched": [
+      "`wikitoolkit ledger export` — stays the snapshot writer (U1).",
+      "Close semantics and the close transaction (LedgerIndex.close_issue) — no network call is added there.",
+      "shared_log export/import — link events ride the existing path unchanged.",
+      "fix_planner / plan-fix grouping (fixgroup ids keep selecting work).",
+      "/sdd-tojira and its spec-level Story — not reused as the feature Epic (U2); JiraToolkit is consumed, not changed."
+    ],
+    "patterns": [
+      {
+        "pattern": "Parent + child-per-unit with an `[id]` summary prefix, dedupe before create, stop on ambiguous matches.",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "pattern": "Never-raise Jira close with comment + candidate transitions.",
+        "evidence": [
+          "F011"
+        ]
+      },
+      {
+        "pattern": "Lazy import of the Jira client inside the command + ClickException mapping of auth/dependency errors.",
+        "evidence": [
+          "F005"
+        ]
+      },
+      {
+        "pattern": "Report-per-issue, never-raise bookkeeping.",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "pattern": "Group-scoped ledger CLI tests (test_cli_ledger_groups.py).",
+        "evidence": [
+          "F009"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Duplicate tickets when two machines export before the shared log syncs.",
+        "mitigation": "JQL search on a stable label (`ledger-issue-<hash>`) before create; link event recorded right after create.",
+        "evidence": [
+          "F008",
+          "F006"
+        ]
+      },
+      {
+        "risk": "Workflow mismatch: no transition reaches 'done' in some project.",
+        "mitigation": "workflow path / candidate list in config; report 'no matching transition' per issue.",
+        "evidence": [
+          "F011",
+          "F006"
+        ]
+      },
+      {
+        "risk": "First run volume (~113 parents, ~335 children) and noisy lint/review buckets.",
+        "mitigation": "dry run by default or explicit scope; bucket policy for feature_id null.",
+        "evidence": [
+          "F014"
+        ]
+      },
+      {
+        "risk": "ai-parrot-tools not installed where wikitoolkit runs.",
+        "mitigation": "lazy import with an actionable error.",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "Epic → Task parenting depends on the project type supporting the `parent` field for Epics.",
+        "mitigation": "JiraToolkit's `parent` is documented for 'stories under epics'; verify the target project in the spec, fall back to the Epic Link field if needed.",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "The ledger (parrot.knowledge.wiki) would read SddConfig (parrot.sdd) for the Jira block; wikitoolkit also runs without git via from_dir.",
+        "mitigation": "load the `jira` block lazily in the `ledger jira` commands only, with a clear error when sdd/config.json is absent.",
+        "evidence": [
+          "F012"
+        ]
+      }
+    ],
+    "scope_confidence": "high"
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "`wikitoolkit ledger export` already exists and writes the sdd/ledger/issues.jsonl snapshot.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct read; probe confirmed `@ledger.command(\"export\")` at cli.py:3764."
+    },
+    {
+      "id": "C2",
+      "statement": "`ledger sync` is already a different command.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "Probe confirmed `@ledger.command(\"sync\")` at cli.py:4134."
+    },
+    {
+      "id": "C3",
+      "statement": "A ledger issue has no field for an external tracker key.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "IssueOpenedPayload and _issue_dict read directly; 'jira' absent from ledger/ (probe)."
+    },
+    {
+      "id": "C4",
+      "statement": "`issue.linked` is declared but nothing produces or reduces it.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "Probe: present at events.py:14, absent from index.py."
+    },
+    {
+      "id": "C5",
+      "statement": "Closing has no hook; it converges on LedgerIndex.close_issue inside a writer transaction.",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Read of service and index; probe confirmed the transaction at index.py:592."
+    },
+    {
+      "id": "C6",
+      "statement": "Closes made on another machine reach this ledger only as imported events, without any local close call.",
+      "evidence": [
+        "F003",
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "Inferred from import_shared_log + reducer design; the import path itself was not traced line by line."
+    },
+    {
+      "id": "C7",
+      "statement": "fixgroup ids are unstable membership hashes over open issues.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Probe confirmed fix_planner.py:152; FEAT-934 spec says so."
+    },
+    {
+      "id": "C8",
+      "statement": "feature_id is stable across status changes and is the right group key.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "enrich_issue_listing read + FEAT-934 spec; live list returns feature_id on closed rows."
+    },
+    {
+      "id": "C9",
+      "statement": "Today 335 open/claimed issues span 112 features, and 65 open issues have no feature.",
+      "evidence": [
+        "F014"
+      ],
+      "confidence": "high",
+      "reasoning": "Live `ledger list --json` run on 2026-12-07 (point-in-time)."
+    },
+    {
+      "id": "C10",
+      "statement": "JiraToolkit provides async create-with-parent, JQL search, comment and workflow-walking transition, and runs the sync client via asyncio.to_thread.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "Signatures verified by probe; to_thread at 24 call sites."
+    },
+    {
+      "id": "C11",
+      "statement": "The core JiraInterface cannot create or transition issues.",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "high",
+      "reasoning": "Probe: no create_issue / transition_issue in parrot/interfaces/jira/."
+    },
+    {
+      "id": "C12",
+      "statement": "An `issue.linked` event would be exported to every clone through the committed shared log.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "is_shareable excludes only local-only insight categories (read + probe)."
+    },
+    {
+      "id": "C13",
+      "statement": "All Jira consumers in the repo read `JIRA_INSTANCE`-style credentials; JiraToolkit's JIRA_SERVER_URL docstring is stale.",
+      "evidence": [
+        "F005",
+        "F006",
+        "F007"
+      ],
+      "confidence": "medium",
+      "reasoning": "Probe found `_cfg(\"JIRA_INSTANCE\")` at jiratoolkit.py:938; other keys (token names) not checked one by one."
+    },
+    {
+      "id": "C14",
+      "statement": "/sdd-tojira already encodes the parent + child dedupe recipe the exporter should follow.",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "Both command twins read directly."
+    },
+    {
+      "id": "C15",
+      "statement": "transition_issue_with_candidates is a reusable precedent for finishing a task across workflows.",
+      "evidence": [
+        "F011"
+      ],
+      "confidence": "medium",
+      "reasoning": "Signature verified; it lives in parrot.flows.dev_loop, so reuse means importing across subsystems or lifting it."
+    },
+    {
+      "id": "C16",
+      "statement": "Only a reconciling pass honours closes from every door.",
+      "evidence": [
+        "F002",
+        "F003",
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "Follows from C5 + C6; a design inference, not a code fact."
+    },
+    {
+      "id": "C17",
+      "statement": "SddConfig has no Jira project or issue-type settings and rejects unknown keys.",
+      "evidence": [
+        "F012"
+      ],
+      "confidence": "high",
+      "reasoning": "Probe: SddConfig at config.py:48, extra='forbid' at :51."
+    },
+    {
+      "id": "C18",
+      "statement": "No earlier ledger→Jira work exists and no unmerged branch touches the ledger.",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "git log over origin/dev + unmerged branch scan."
+    },
+    {
+      "id": "C19",
+      "statement": "A spec's existing /sdd-tojira Story can serve as the feature group's parent.",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "low",
+      "reasoning": "Plausible from the stored `jira:` key, but Jira hierarchy rules (Sub-task children only) and mixing TASK and issue children are unverified. Moot after U2: the export creates its own Epics."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Which command surface: keep `wikitoolkit ledger export --jira` as requested (export gains a second target), or add a `ledger jira` subgroup (`push`, `status`)?",
+      "blocks_claims": [
+        "C1",
+        "C2"
+      ],
+      "plausible_answers": [
+        "`ledger export --jira` exactly as requested (opt-in; the snapshot default is unchanged)",
+        "a `ledger jira push|status` subgroup (no overloading of export)",
+        "both — the subgroup, plus `export --jira` as an alias"
+      ],
+      "ask_user": true,
+      "user_answer": "`ledger jira` subgroup — `wikitoolkit ledger jira push|status`; `ledger export` stays snapshot-only.",
+      "resolved": true
+    },
+    {
+      "id": "U2",
+      "question": "What Jira hierarchy should a feature group become, and should a spec's existing /sdd-tojira Story be reused?",
+      "blocks_claims": [
+        "C14",
+        "C19"
+      ],
+      "plausible_answers": [
+        "Epic per feature + Task per issue (new tickets, independent of /sdd-tojira)",
+        "Story per feature + Sub-task per issue, reusing the spec's /sdd-tojira Story when it exists",
+        "configurable parent/child types, default Epic + Task"
+      ],
+      "ask_user": true,
+      "user_answer": "Epic + Task — a new Epic per feature, a Task per issue; independent of /sdd-tojira (no Story reuse).",
+      "resolved": true
+    },
+    {
+      "id": "U3",
+      "question": "What happens to issues with no feature (today 65 open, mostly lint and review sources)?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "skip them (only feature groups are exported)",
+        "one catch-all parent ('Ledger — unassigned')",
+        "one parent per source prefix (lint, review, brief, ...)"
+      ],
+      "ask_user": true,
+      "user_answer": "One catch-all parent — a single 'Ledger — unassigned' Epic holds every feature_id-null issue.",
+      "resolved": true
+    },
+    {
+      "id": "U4",
+      "question": "When should the Jira task be finished after a ledger close?",
+      "blocks_claims": [
+        "C5",
+        "C16"
+      ],
+      "plausible_answers": [
+        "on the next `export --jira` run only (reconciliation)",
+        "reconciliation, plus /sdd-done runs it automatically after closing issues",
+        "reconciliation, plus an immediate best-effort call after every local close"
+      ],
+      "ask_user": true,
+      "user_answer": "Reconcile + /sdd-done — each `ledger jira push` finishes the tasks of closed issues, and /sdd-done runs that step automatically after closing its issues.",
+      "resolved": true
+    },
+    {
+      "id": "U5",
+      "question": "Whose identity and which config: service account from env/navconfig with the project in sdd/config.json, the developer's `parrot connect jira` OAuth login, or env-only (JIRA_DEFAULT_PROJECT)?",
+      "blocks_claims": [
+        "C13",
+        "C17"
+      ],
+      "plausible_answers": [
+        "service account via JIRA_* env; project + issue types in a new `jira` block of sdd/config.json",
+        "developer's OAuth connection (`parrot connect jira`); project in sdd/config.json",
+        "env-only: JIRA_* credentials + JIRA_DEFAULT_PROJECT, no SddConfig change"
+      ],
+      "ask_user": true,
+      "user_answer": "Service account + sdd/config — JIRA_* env/navconfig credentials (service account); project key, issue types and done transitions in a new `jira` block of sdd/config.json.",
+      "resolved": true
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is probe-verified (141/146 citations), and the five product forks (surface, hierarchy, unassigned bucket, close timing, identity/config) are resolved, so the scope is clear; remaining medium claims (C6, C13, C15, C16) are spec-time verification items."
+  },
+  "overall_confidence": "high",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014"
+    ],
+    "findings_unused": [],
+    "notes": "Citation probe: 141/146 verified, 4 stale (jiratoolkit.py:800 docstring, conf.py:1061 benign, config.py line drift x2), 1 missing (credential doc moved to wiki/integrations/auth/). Overall confidence = min(median claim=high, localization=high, scope=medium) = medium. Post-Q&A: scope medium→high, recommendation sdd-brainstorm→sdd-spec. U1 answer departs from the literal request (`export --jira`): the user chose a `ledger jira` subgroup."
+  },
+  "post_qa": {
+    "previous": {
+      "overall_confidence": "medium",
+      "scope_confidence": "medium",
+      "recommended_next_command": "sdd-brainstorm"
+    },
+    "reason": "All five unknowns resolved by the user (U1-U5); the forks that held scope at medium are now decisions."
+  }
+}

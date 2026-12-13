@@ -31,6 +31,7 @@ from asyncdb.exceptions import NoDataFound
 from datamodel.parsers.json import json_encoder
 from navconfig.logging import logging
 from navigator.views import BaseHandler
+from .uploads import SafeUploadMixin
 from navigator_auth.decorators import is_authenticated
 from navigator_session import get_session
 from parrot.conf import PARROT_SCHEMA, default_dsn
@@ -75,7 +76,7 @@ def _get_db() -> AsyncDB:
     Mirrors the module-private helper in
     :mod:`parrot.services.comm_center.dispatch` — each module that needs a
     connection constructs its own, per the repo's ``AsyncDB('pg', dsn=...)``
-    convention (see ``parrot.interfaces.hierarchy``).
+    convention (see ``parrot.auth.userinfo``).
     """
     return AsyncDB("pg", dsn=default_dsn)
 
@@ -122,7 +123,7 @@ def _looks_like_unique_violation(exc: Exception) -> bool:
     return "unique" in message or "duplicate key" in message
 
 
-class CommCenterHandler(BaseHandler):
+class CommCenterHandler(SafeUploadMixin, BaseHandler):
     """Bulk notification sender + Jinja2 template CRUD + placeholder catalog.
 
     Method-based handler (mirrors ``ScrapingInfoHandler`` — every endpoint

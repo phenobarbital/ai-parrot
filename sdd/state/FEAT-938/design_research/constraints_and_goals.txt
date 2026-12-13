@@ -1,0 +1,17 @@
+Decisiones cerradas en las rondas 0, 1 y 2:
+
+- Flujo `feature`, rama base `dev`. Este documento explora; no implementa ni aprueba automáticamente el spec.
+- Primera versión: PostgreSQL mediante driver `pg` y BigQuery mediante driver `bigquery`. SQLite almacena conocimiento, no es un tercer motor consultable en esta versión.
+- Identidad de tabla: **connection_id + driver + database + schema + table**. Cada nodo de tabla conserva todos esos campos; las columnas heredan una referencia inequívoca a esa identidad. `connection_id` es estable y no contiene secretos.
+- Una consulta solo usa una conexión, driver y database; puede cruzar schemas. En BigQuery, `database = project`, `schema = dataset`. El proyecto de facturación y la localización se configuran aparte y no redefinen la identidad de la tabla.
+- Persistencia SQLite. ArangoDB queda fuera por decisión del propietario; la futura migración a SurrealDB pertenece a otro spec. No se convierte aquí la motivación del usuario sobre licencias en una conclusión jurídica.
+- Construcción explícita; refresh incremental manual. Si el esquema relevante cambió, bloquear ejecución y requerir refresh y nueva validación. No actualizar silenciosamente el conocimiento durante un retry.
+- Solo metadata por defecto. Muestreo opcional explícito, limitado y sujeto a permisos antes de leer o enviar valores al LLM.
+- Categorías iniciales configurables y ampliables por el LLM; registrar procedencia. `epson.sales → Sales` es una señal por nombre, no una verdad infalible.
+- Joins inferidos utilizables con evidencia y confianza registradas. Ante alternativas ambiguas, pedir aclaración; compartir categoría no demuestra una clave de join.
+- Consultas de solo lectura; restricciones por tabla y columna, diferenciando proyección y uso interno. Un permiso desconocido se deniega. La identidad y los permisos vienen del host, no de parámetros decididos por el LLM.
+- Se autoriza un cambio incompatible y una migración única de los consumidores afectados. No se exige sostener indefinidamente dos APIs de descubrimiento para el mismo flujo.
+- Async-first; modelos nuevos Pydantic v2; LLM mediante `AbstractClient`; ninguna modificación de `clients/base.py`. No introducir dependencias externas nuevas para la opción recomendada.
+- Las cifras de escala, presupuestos y fixture real de Navigator se cierran durante el spec; no se inventan SLO ni nombres de tablas de usuarios.
+
+---

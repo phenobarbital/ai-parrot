@@ -1,4 +1,5 @@
 """Tests for TASK-1204: search_schema, describe_table, generate_query (FEAT-178)."""
+
 import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -7,11 +8,12 @@ import pytest
 
 from parrot.bots.database.models import Completeness, TableMetadata
 from parrot.bots.database.toolkits.sql import SQLToolkit
-
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _col(name: str, type_: str = "text"):
     return {"name": name, "type": type_, "nullable": True}
@@ -40,6 +42,7 @@ def _make_toolkit(cache=None, allowed_schemas=None):
     tk.logger = logging.getLogger("test.methods")
     tk.cache_partition = cache
     tk.allowed_schemas = allowed_schemas or ["pokemon", "altice"]
+    tk.data_catalog = TRUSTED_INTERNAL
     return tk
 
 
@@ -47,20 +50,25 @@ def _make_toolkit(cache=None, allowed_schemas=None):
 # search_schema
 # ---------------------------------------------------------------------------
 
+
 class TestSearchSchema:
     async def test_merges_cache_and_db(self):
         cache = MagicMock()
-        cache.search = AsyncMock(return_value=[
-            _meta("altice", "store_inventory"),
-            _meta("altice", "store_groups"),
-        ])
+        cache.search = AsyncMock(
+            return_value=[
+                _meta("altice", "store_inventory"),
+                _meta("altice", "store_groups"),
+            ]
+        )
         cache._extract_search_keywords = MagicMock(return_value=["store"])
         cache._calculate_relevance_score = MagicMock(return_value=5.0)
 
         tk = _make_toolkit(cache=cache)
-        tk._search_in_database = AsyncMock(return_value=[
-            _meta("pokemon", "stores", cols=[{"name": "state_code"}]),
-        ])
+        tk._search_in_database = AsyncMock(
+            return_value=[
+                _meta("pokemon", "stores", cols=[{"name": "state_code"}]),
+            ]
+        )
 
         out = await tk.search_schema("stores", limit=10)
         names = {(m.schema, m.tablename) for m in out}
@@ -84,16 +92,20 @@ class TestSearchSchema:
     async def test_deduplicates_prefers_higher_completeness(self):
         """On (schema, tablename) collision the FULL entry wins over NAME_ONLY."""
         cache = MagicMock()
-        cache.search = AsyncMock(return_value=[
-            _stub("pokemon", "stores"),  # NAME_ONLY from cache
-        ])
+        cache.search = AsyncMock(
+            return_value=[
+                _stub("pokemon", "stores"),  # NAME_ONLY from cache
+            ]
+        )
         cache._extract_search_keywords = MagicMock(return_value=["stores"])
         cache._calculate_relevance_score = MagicMock(return_value=1.0)
 
         tk = _make_toolkit(cache=cache)
-        tk._search_in_database = AsyncMock(return_value=[
-            _meta("pokemon", "stores"),  # FULL from DB
-        ])
+        tk._search_in_database = AsyncMock(
+            return_value=[
+                _meta("pokemon", "stores"),  # FULL from DB
+            ]
+        )
 
         out = await tk.search_schema("stores")
         stores = [m for m in out if m.tablename == "stores"]
@@ -125,6 +137,7 @@ class TestSearchSchema:
 # ---------------------------------------------------------------------------
 # describe_table
 # ---------------------------------------------------------------------------
+
 
 class TestDescribeTable:
     async def test_returns_full_from_cache(self):
@@ -204,6 +217,7 @@ class TestDescribeTable:
 # ---------------------------------------------------------------------------
 # generate_query
 # ---------------------------------------------------------------------------
+
 
 class TestGenerateQuery:
     async def test_calls_describe_for_each_qualified_target(self):

@@ -1,0 +1,269 @@
+{
+  "feature": "memory-overlay",
+  "feature_id": "FEAT-942",
+  "spec": "sdd/specs/memory-overlay.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-03T17:41:47Z",
+  "completed_at": "2026-12-03T19:04:59+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/memory/test_gate.py",
+          "packages/ai-parrot/tests/memory/user/test_store.py",
+          "packages/ai-parrot/tests/memory/user/test_forget.py",
+          "packages/ai-parrot/tests/memory/user/test_extraction.py",
+          "packages/ai-parrot/tests/memory/user/test_confirm.py",
+          "packages/ai-parrot/tests/memory/user/test_intentions.py",
+          "packages/ai-parrot/tests/memory/user/test_tools.py",
+          "packages/ai-parrot/tests/memory/user/test_consolidation.py",
+          "packages/ai-parrot/tests/memory/unified/test_context.py",
+          "packages/ai-parrot/tests/memory/unified/test_context_sections.py",
+          "packages/ai-parrot/tests/memory/unified/test_manager.py",
+          "packages/ai-parrot/tests/memory/unified/test_mixin.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_config.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_config_contract.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_factory.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_background_extraction.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_agent_end_to_end.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_documentation.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+          "packages/ai-parrot/tests/memory/dream/test_eligibility.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_gate.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_fairness.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5a19b8ca0cc480cfa0dd7a67d994b9b796ee0179c347d08647c99ff180f4eb6d"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5952",
+      "slug": "user-store-schema-v4",
+      "title": "User store schema version 4 and transaction seam",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: first writer of memory/user/store.py; TASK-5954 and TASK-5955 consume its transaction() and schema-4 tables.",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:18:31+00:00",
+      "file": "sdd/tasks/completed/TASK-5952-user-store-schema-v4.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5953",
+      "slug": "deterministic-consolidation-gate",
+      "title": "Deterministic consolidation gate core",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: creates memory/gate.py (pure module, new test file) that TASK-5956, TASK-5959 and TASK-5960 import.",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:18:35+00:00",
+      "file": "sdd/tasks/completed/TASK-5953-deterministic-consolidation-gate.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5954",
+      "slug": "confirm-reject-pending-user-records",
+      "title": "Confirm and reject pending user records",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5952"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5952: both modify memory/user/store.py (schema-4 DDL first); resolve_pending runs inside TASK-5952's transaction().",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:32:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5954-confirm-reject-pending-user-records.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5955",
+      "slug": "prospective-intention-store",
+      "title": "Prospective intention store",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5952"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5952: IntentionStore writes the user_intentions table and uses UserMemoryStore.transaction() created there (memory/user/store.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:32:08+00:00",
+      "file": "sdd/tasks/completed/TASK-5955-prospective-intention-store.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5956",
+      "slug": "user-memory-overlay-config",
+      "title": "Configuration keys for intentions, tools and consolidation",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5953"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5953: AgentMemoryConfig.user_consolidation is typed GateConfig, imported from parrot.memory.gate (memory/gate.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:32:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5956-user-memory-overlay-config.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5957",
+      "slug": "intention-context-sections",
+      "title": "Fixed-cap context sections and the intention candidate source",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5955",
+        "TASK-5956"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5955: the manager's candidate source calls IntentionStore (memory/user/intentions.py); TASK-5956: reads intention_context_tokens and both modify memory/unified/models.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:41:35+00:00",
+      "file": "sdd/tasks/completed/TASK-5957-intention-context-sections.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5958",
+      "slug": "user-memory-toolkit",
+      "title": "Request-scoped user-memory toolkit",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5954",
+        "TASK-5955",
+        "TASK-5956",
+        "TASK-5957"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5954: confirm/reject tools call UserMemoryStore.resolve_pending; TASK-5955: intention tools call IntentionStore; TASK-5956: mixin gates on enable_user_memory_tools; TASK-5957: both modify tests/memory/unified/test_manager.py and the round-trip test needs the intention candidate source.",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:52:26+00:00",
+      "file": "sdd/tasks/completed/TASK-5958-user-memory-toolkit.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5959",
+      "slug": "user-consolidation-gate-adapter",
+      "title": "User-plane consolidation over the gate, with receipts and opt-in embeddings",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "L",
+      "depends_on": [
+        "TASK-5952",
+        "TASK-5953",
+        "TASK-5956",
+        "TASK-5957"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5952: writes memory_gate_receipts and the embedding column; TASK-5953: calls run_gate/GateConfig; TASK-5956: both modify agent_memory/factory.py and it reads enable_user_consolidation; TASK-5957: both modify memory/unified/manager.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:52:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5959-user-consolidation-gate-adapter.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5960",
+      "slug": "dream-deterministic-clustering-flag",
+      "title": "Deterministic clustering in the dream cycle behind a flag",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5953"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5953: the flagged branch calls connected_components and stores a GateReceipt from parrot.memory.gate (memory/gate.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T18:32:06+00:00",
+      "file": "sdd/tasks/completed/TASK-5960-dream-deterministic-clustering-flag.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5961",
+      "slug": "memory-overlay-documentation",
+      "title": "Documentation for confirmation, intentions, the gate and the dream clustering flag",
+      "feature_id": "FEAT-942",
+      "feature": "memory-overlay",
+      "spec": "sdd/specs/memory-overlay.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5958",
+        "TASK-5959",
+        "TASK-5960"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5958/5959/5960: the pages link ref: UserMemoryToolkit, UserConsolidator and DreamConfig.deterministic_clustering, created there (transitively every symbol-creating task).",
+      "assigned_to": null,
+      "started_at": "2026-12-03T18:10:20+00:00",
+      "completed_at": "2026-12-03T19:04:59+00:00",
+      "file": "sdd/tasks/completed/TASK-5961-memory-overlay-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

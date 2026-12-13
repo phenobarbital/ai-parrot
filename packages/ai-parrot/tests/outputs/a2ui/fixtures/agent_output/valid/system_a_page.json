@@ -1,0 +1,107 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "hero",
+          "kpis",
+          "ledger",
+          "callout"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "asOf": "2026-09-30",
+        "asOfLabel": "As of Sep 30",
+        "body": "Attainment is above plan in two of three states.",
+        "component": "InfoCard",
+        "eyebrow": "Territory review",
+        "id": "hero",
+        "subtitle": "Headcount and attainment by state",
+        "title": "West region Q3",
+        "variant": "hero"
+      },
+      {
+        "children": [
+          "k_head",
+          "k_att"
+        ],
+        "component": "Row",
+        "id": "kpis"
+      },
+      {
+        "component": "KPICard",
+        "format": "number",
+        "id": "k_head",
+        "label": "Headcount",
+        "sub": "+12 vs Q2",
+        "tag": "Q3",
+        "tone": "good",
+        "value": 275
+      },
+      {
+        "component": "KPICard",
+        "format": "percent",
+        "id": "k_att",
+        "label": "Attainment",
+        "sub": "plan 0.90",
+        "thresholds": {
+          "direction": "higher",
+          "goodAt": 0.95,
+          "warnAt": 0.85
+        },
+        "tone": "warn",
+        "value": 0.91
+      },
+      {
+        "columns": [
+          {
+            "name": "state",
+            "title": "State",
+            "type": "string"
+          },
+          {
+            "name": "headcount",
+            "title": "Headcount",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/rows"
+        },
+        "id": "ledger",
+        "style": "ledger",
+        "title": "By state"
+      },
+      {
+        "badge": "Watch",
+        "body": "NY is below the warning threshold.",
+        "component": "InfoCard",
+        "id": "callout",
+        "title": "Watch",
+        "variant": "default"
+      }
+    ],
+    "dataModel": {
+      "rows": [
+        {
+          "headcount": 120,
+          "state": "TX"
+        },
+        {
+          "headcount": 95,
+          "state": "CA"
+        },
+        {
+          "headcount": 60,
+          "state": "NY"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

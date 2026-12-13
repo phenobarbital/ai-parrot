@@ -2,7 +2,7 @@
 
 Ports the bidirectional speech-to-speech implementation from the deleted
 FEAT-302 voice-only client module (removed in FEAT-315 — see
-``docs/migration/feat-315-novaclient.md``) into a plain capability mixin,
+``wiki/migration/feat-315-novaclient.md``) into a plain capability mixin,
 composed into
 :class:`~parrot.clients.nova.client.NovaClient` alongside
 ``BedrockConverseBase`` (spec ``novaclient-amazon-aws`` §2/§3 Module 3),
@@ -55,6 +55,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional
+
+from parrot.human.journal import HitlAuditUnavailable
 
 from ..models import translate as translate_bedrock_model
 from ....models.voice import (
@@ -161,6 +163,13 @@ def _resolve_voice_client_class() -> type:
         "likely renamed it again — add the new name to "
         "_VOICE_CLIENT_CLASS_NAMES."
     )
+
+
+def _raise_audit_failure(results: List[Any]) -> None:
+    """Re-raise a HITL audit failure collected from reaped tasks."""
+    for result in results:
+        if isinstance(result, HitlAuditUnavailable):
+            raise result
 
 
 @dataclass
@@ -1139,7 +1148,7 @@ class NovaAudio:
             provider_result, display_data, tool_status = self._map_tool_result_to_nova(tool_result)
             if tool_status != "success" or tool_result.success is not True:
                 pending.error = tool_result.error or f"Tool failed with status={tool_status}"
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, HitlAuditUnavailable):
             raise
         except Exception as exc:
             pending.error = str(exc)
@@ -1244,6 +1253,8 @@ class NovaAudio:
                 provider_result, display_data, tool_status = self._map_tool_result_to_nova(tool_result)
                 if tool_status != "success" or tool_result.success is not True:
                     pending.error = tool_result.error or f"Tool failed with status={tool_status}"
+            except HitlAuditUnavailable:
+                raise
             except Exception as exc:
                 pending.error = str(exc)
                 provider_result = {"error": str(exc), "status": "error"}
@@ -1256,8 +1267,11 @@ class NovaAudio:
             return provider_result, display_data, tool_status
 
         if parallel_tool_execution and len(pending_tools) > 1:
-            async with asyncio.TaskGroup() as tg:
-                tasks = [tg.create_task(_run_one(pending, raw_input)) for pending, raw_input in pending_tools]
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    tasks = [tg.create_task(_run_one(pending, raw_input)) for pending, raw_input in pending_tools]
+            except* HitlAuditUnavailable as group:
+                raise group.exceptions[0] from group
             outcomes = [task.result() for task in tasks]
         else:
             outcomes = [await _run_one(pending, raw_input) for pending, raw_input in pending_tools]
@@ -1802,9 +1816,11 @@ class NovaAudio:
                 leftover_task.cancel()
             if running_tasks:
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(
-                        asyncio.gather(*running_tasks.values(), return_exceptions=True),
-                        timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                    _raise_audit_failure(
+                        await asyncio.wait_for(
+                            asyncio.gather(*running_tasks.values(), return_exceptions=True),
+                            timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                        )
                     )
                 running_tasks.clear()
             for tool_use_id in cancelled_ids:
@@ -1845,6 +1861,17 @@ class NovaAudio:
 
         next_event_task: "asyncio.Task" = asyncio.create_task(_read_next_event())
         exited_via_explicit_break = False  # True for reconnect/completionEnd breaks; False for _STREAM_END
+
+        _lc_tc = self._emit_before_call(
+            client_name=self.client_name,
+            model=self.model or "",
+            temperature=None,
+            system_prompt=system_prompt,
+            has_tools=self._build_tool_configuration() is not None,
+            parent_trace=None,
+        )
+        _lc_t0 = time.perf_counter()
+        _lc_error: Optional[BaseException] = None
 
         try:
             while True:
@@ -2152,9 +2179,11 @@ class NovaAudio:
                     leftover_task.cancel()
                 if running_tasks:
                     with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(
-                            asyncio.gather(*running_tasks.values(), return_exceptions=True),
-                            timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                        _raise_audit_failure(
+                            await asyncio.wait_for(
+                                asyncio.gather(*running_tasks.values(), return_exceptions=True),
+                                timeout=self._CLEANUP_TIMEOUT_SECONDS,
+                            )
                         )
                     running_tasks.clear()
                 turn_metadata.ended_at = datetime.now()
@@ -2171,6 +2200,9 @@ class NovaAudio:
                 )
         except asyncio.CancelledError:
             self.logger.info("Nova Sonic session %s cancelled", session_id)
+            raise
+        except HitlAuditUnavailable as exc:
+            _lc_error = exc
             raise
         except Exception as exc:
             # The SDK's modelled service errors (AccessDeniedException,
@@ -2194,6 +2226,7 @@ class NovaAudio:
                     session_id,
                 )
             else:
+                _lc_error = exc
                 self.logger.exception("Nova Sonic session %s error: %s", session_id, error_message)
             yield LiveVoiceResponse(
                 text="",
@@ -2204,6 +2237,28 @@ class NovaAudio:
                 user_id=user_id,
             )
         finally:
+            try:
+                if _lc_error is not None:
+                    await self._emit_failed_call(
+                        _lc_tc,
+                        client_name=self.client_name,
+                        model=self.model or "",
+                        duration_ms=(time.perf_counter() - _lc_t0) * 1000,
+                        exc=_lc_error,
+                    )
+                else:
+                    await self._emit_after_call(
+                        _lc_tc,
+                        client_name=self.client_name,
+                        model=self.model or "",
+                        duration_ms=(time.perf_counter() - _lc_t0) * 1000,
+                        input_tokens=usage.input_tokens or None,
+                        output_tokens=usage.output_tokens or None,
+                        finish_reason=None,
+                    )
+            except Exception:  # noqa: BLE001 — telemetry must not mask stream termination
+                self.logger.debug("Failed to emit Nova Sonic session lifecycle event", exc_info=True)
+
             # FEAT-536 TASK-2940/2941: cancellation-safe coordinator
             # cleanup — release ownership of the event-reader task and any
             # tool tasks still in flight ("never leak a task, never write
@@ -2226,8 +2281,9 @@ class NovaAudio:
                 leftover_task.cancel()
             sender_task.cancel()
             cleanup_tasks = [next_event_task, sender_task, *running_tasks.values()]
+            cleanup_results: list[Any] = []
             try:
-                await asyncio.wait_for(
+                cleanup_results = await asyncio.wait_for(
                     asyncio.gather(*cleanup_tasks, return_exceptions=True),
                     timeout=self._CLEANUP_TIMEOUT_SECONDS,
                 )
@@ -2247,6 +2303,7 @@ class NovaAudio:
             # One stream_voice() call == one turn, so the stream opened above
             # must be released here or every turn leaks its connection.
             await self._close_stream(stream)
+            _raise_audit_failure(cleanup_results)
 
     async def _audio_sender(
         self,

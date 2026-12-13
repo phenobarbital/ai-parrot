@@ -1,0 +1,75 @@
+{
+  "feature": "bots-abstract-fixes-3",
+  "feature_id": "FEAT-958",
+  "spec": "sdd/specs/bots-abstract-fixes-3.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T01:08:13.863786+00:00",
+  "completed_at": "2026-12-04T01:29:13+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/test_bot_custom_llm.py",
+          "packages/ai-parrot-server/tests/test_admin_ui_agent_crud.py",
+          "packages/ai-parrot-server/tests/handlers/test_llm_override_policy.py",
+          "packages/ai-parrot/tests/migrations/test_bots_baseline.py",
+          "packages/ai-parrot/tests/migrations/test_bots_db.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      },
+      {
+        "kind": "vitest",
+        "targets": [
+          "src/pages/agents/form/TabsAI.test.ts",
+          "src/lib/components/agents/ChatBubble.test.ts",
+          "src/lib/components/agents/AgentChat.test.ts",
+          "src/pages/agents/AgentChatPage.test.ts",
+          "src/lib/stores/agent-form.test.ts",
+          "src/lib/api/agents.test.ts"
+        ],
+        "settings": {
+          "cwd": "packages/ai-parrot-server/ui"
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:414df7eb8105b0985102acf27a83c3861a46ccebaf98b54479a6f4df3a17e50c"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6013",
+      "slug": "custom-llm-permission",
+      "title": "Wire database LLM opt-in and effective chat permission",
+      "feature": "bots-abstract-fixes-3",
+      "feature_id": "FEAT-958",
+      "spec": "sdd/specs/bots-abstract-fixes-3.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single vertical task owns all configuration and UI files; no shared environment mutations.",
+      "assigned_to": "agent:sdd-fix:39f207a3",
+      "started_at": "2026-12-04T01:08:57.121919+00:00",
+      "completed_at": "2026-12-04T01:29:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6013-custom-llm-permission.md",
+      "verification": "verified"
+    }
+  ]
+}

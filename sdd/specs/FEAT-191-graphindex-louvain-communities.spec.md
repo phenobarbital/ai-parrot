@@ -9,7 +9,7 @@ base_branch: dev
 **Feature ID**: FEAT-191
 **Date**: 2026-05-21
 **Author**: Jesús Lara
-**Status**: approved
+**Status**: superseded (marked 2026-12-02)
 **Target version**: 0.x (GraphIndex is pre-production; no compat guarantees)
 
 ---

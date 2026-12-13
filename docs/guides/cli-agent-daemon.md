@@ -2,7 +2,7 @@
 
 > **Package**: `ai-parrot-integrations[agentd]`
 > **Feature**: FEAT-422
-> **API Reference**: [docs/agentd.md](../agentd.md)
+> **API Reference**: [wiki/bots/agentd.md](https://github.com/phenobarbital/ai-parrot/wiki/Bots-%26-Agents-Agent-CLI-Daemon-%28agentd%29)
 
 This guide walks you through running any AI-Parrot agent as a
 long-lived CLI daemon — from creating the agent, configuring and
@@ -206,7 +206,7 @@ parrot serve my_agents.fireflies:create_agent --name fireflies-sync
 CLI overrides (`--name`, `--socket`, `--dsn`, `--redis`/`--no-redis`,
 `--log-level`) are applied on top of the YAML values.
 
-See [docs/agentd.md](../agentd.md) for the full field reference.
+See [wiki/bots/agentd.md](https://github.com/phenobarbital/ai-parrot/wiki/Bots-%26-Agents-Agent-CLI-Daemon-%28agentd%29) for the full field reference.
 
 ---
 
@@ -378,17 +378,20 @@ in-memory.
 ### 6.2 Dynamic schedules (runtime)
 
 Add, pause, resume, or remove schedules at runtime from the
-interactive console:
+interactive console. Dynamic schedules identify their target explicitly and
+select a persistence backend:
 
 ```
 # List current schedules:
 /schedules list
 
-# Add a new interval schedule:
-/schedules add --type interval --hours 4 --method sync_fireflies_transcripts
+# Add a database-backed interval schedule:
+/schedules add --target-kind agent --target-name FirefliesObsidianAgent \
+    --backend db --type interval --hours 4 --method sync_fireflies_transcripts
 
-# Add a cron schedule:
-/schedules add --type cron --hour 9 --minute 0 --day-of-week mon-fri \
+# Add a Redis-backed cron schedule:
+/schedules add --target-kind agent --target-name FirefliesObsidianAgent \
+    --backend redis --type cron --hour 9 --minute 0 --day-of-week mon-fri \
     --method morning_digest
 
 # Pause a schedule:
@@ -405,7 +408,7 @@ interactive console:
 
 Dynamic schedules are **in-memory by default** — they disappear when
 the daemon restarts. To persist them across restarts, configure a
-Postgres DSN:
+Postgres DSN for `db` schedules:
 
 ```yaml
 scheduler:
@@ -641,11 +644,11 @@ kill -SIGTERM <pid>                              # signal
 
 ## Further Reading
 
-- [agentd API Reference](../agentd.md) — full protocol, error codes,
+- [agentd API Reference](https://github.com/phenobarbital/ai-parrot/wiki/Bots-%26-Agents-Agent-CLI-Daemon-%28agentd%29) — full protocol, error codes,
   wire format
-- [Agent CLI Daemon Spec](../../sdd/specs/agent-cli-daemon.spec.md) —
+- [Agent CLI Daemon Spec](https://github.com/phenobarbital/ai-parrot/blob/main/sdd/specs/agent-cli-daemon.spec.md) —
   original design specification
-- [Fireflies → Obsidian example](../../examples/agents/fireflies_obsidian_daemon.py) —
+- [Fireflies → Obsidian example](https://github.com/phenobarbital/ai-parrot/blob/main/examples/agents/fireflies_obsidian_daemon.py) —
   programmatic daemon launch
-- [Fireflies daemon YAML](../../examples/agents/fireflies_daemon.yaml) —
+- [Fireflies daemon YAML](https://github.com/phenobarbital/ai-parrot/blob/main/examples/agents/fireflies_daemon.yaml) —
   ready-to-use config

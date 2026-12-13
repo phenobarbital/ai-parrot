@@ -1,0 +1,102 @@
+{
+  "feature": "fixgroup-74bab832a88c",
+  "feature_id": "FEAT-991",
+  "spec": "sdd/specs/fixgroup-74bab832a88c.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-08T02:15:19+00:00",
+  "completed_at": "2026-12-08T02:22:59+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/sdd_scripts/test_sdd_done_brief_contract.py",
+          "tests/sdd_scripts/test_sdd_brief_twin_contract.py",
+          "tests/sdd/test_ledger_workflow_twins.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "tests/sdd_scripts/test_command_contracts.py",
+          "tests/sdd_scripts/test_feat699_doc_contract.py",
+          "tests/sdd_scripts/test_feat709_doc_contract.py",
+          "tests/sdd_scripts/test_techwiki_closeout_contract.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_done_optimization_contract.py",
+          "packages/ai-parrot/tests/sdd/test_test_command_fallback.py",
+          "packages/ai-parrot/tests/sdd/test_fix_group_selection_docs.py",
+          "packages/ai-parrot/tests/sdd/test_agy_compat_docs.py",
+          "packages/ai-parrot/tests/sdd/test_no_repo_script_refs.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d8b23f0aee1f40cb492f529bd9a0c808c3d5715287254e527e411ad583afa821"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6242",
+      "slug": "agy-sdd-done-claude-derivative",
+      "title": "Rebuild the agy /sdd-done twin from the Claude command (Brief Lane included)",
+      "feature_id": "FEAT-991",
+      "feature": "fixgroup-74bab832a88c",
+      "spec": "sdd/specs/fixgroup-74bab832a88c.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns .agent/workflows/sdd-done.md, its _assets copy and test_sdd_done_brief_contract.py; check_asset_sync --write rewrites only the sdd-done copy, so it runs beside TASK-6243/6244.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T02:17:56+00:00",
+      "completed_at": "2026-12-08T02:22:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6242-agy-sdd-done-claude-derivative.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6243",
+      "slug": "agy-launch-host-google",
+      "title": "agy /sdd-brief and /sdd-fix launch delegated workers with --host google",
+      "feature_id": "FEAT-991",
+      "feature": "fixgroup-74bab832a88c",
+      "spec": "sdd/specs/fixgroup-74bab832a88c.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns the agy sdd-brief/sdd-fix twins, their two _assets copies, test_sdd_brief_twin_contract.py and test_ledger_workflow_twins.py; it only reads the agy sdd-done that TASK-6242 rewrites (TestDoneTwins passes on both versions).",
+      "assigned_to": null,
+      "started_at": "2026-12-08T02:17:56+00:00",
+      "completed_at": "2026-12-08T02:22:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6243-agy-launch-host-google.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6244",
+      "slug": "docs-agy-delegated-handoff",
+      "title": "Documentation — wiki/sdd-tooling/sdd/agy-compatibility.md",
+      "feature_id": "FEAT-991",
+      "feature": "fixgroup-74bab832a88c",
+      "spec": "sdd/specs/fixgroup-74bab832a88c.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns the agy wiki page and test_agy_compat_docs.py; documents command text whose wording is fixed by the spec (D1/D2), not a symbol another task creates.",
+      "assigned_to": null,
+      "started_at": "2026-12-08T02:17:56+00:00",
+      "completed_at": "2026-12-08T02:22:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6244-docs-agy-delegated-handoff.md",
+      "verification": "verified"
+    }
+  ]
+}

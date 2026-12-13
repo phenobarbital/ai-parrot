@@ -1,0 +1,542 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-1008",
+ "mode": "enrichment",
+ "summary_oneline": "FEAT-1008 keeps its federated graph store as new code, but most of its wiki-plane, availability, cache and connection pieces already exist and should be reused; nine spec amendments follow.",
+ "localization": [
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+   "symbol": "open_namespace_store",
+   "lines": "368",
+   "role": "opens one plane read-only without a repository and runs the stale-schema probe; M4 opener",
+   "evidence": [
+    "F007"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+   "symbol": "NamespaceSkip",
+   "lines": "81-96",
+   "role": "typed skip record; near duplicate of the spec's PlaneSkip",
+   "evidence": [
+    "F007"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+   "symbol": "WikiNamespaceConfig",
+   "lines": "188-284",
+   "role": "complete declaration of a wiki plane, including credentials_env",
+   "evidence": [
+    "F001"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+   "symbol": "register_ontology_backend",
+   "lines": "177-184",
+   "role": "existing registry a federated backend must enter through",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+   "symbol": "GraphDocumentStore",
+   "lines": "31",
+   "role": "contract the federated store implements; only two implementers exist",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+   "symbol": "GraphDocumentStore.edges_incident",
+   "lines": "96",
+   "role": "returns inbound and outbound edges in both backends, with different id fields",
+   "evidence": [
+    "F003"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+   "symbol": "SQLiteWikiStore.get_page",
+   "lines": "2920-2949",
+   "role": "row keys known for the SQLite wiki store",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+   "symbol": "TenantOntologyManager.resolve",
+   "lines": "92-181",
+   "role": "YAML layer chain; one of two entry points that must carry planes",
+   "evidence": [
+    "F005"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/cache.py",
+   "symbol": "OntologyCache.build_key",
+   "lines": "53-89",
+   "role": "cache key has no plane component; invalidation channel is per tenant",
+   "evidence": [
+    "F005"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+   "symbol": "Document",
+   "lines": "53-100",
+   "role": "existing node-to-external-body pointer (pageindex_tree_id), declared as a typed property",
+   "evidence": [
+    "F006",
+    "F013"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+   "symbol": "SchemaPlaneService",
+   "lines": "36-72",
+   "role": "schema plane is read through its own service, not through get_page",
+   "evidence": [
+    "F008"
+   ]
+  }
+ ],
+ "constraints": [
+  {
+   "statement": "The merger assembles its result in three entry points (merge, merge_definitions, merge_with_overlay)",
+   "evidence": [
+    "F005"
+   ],
+   "implication": "a planes section added to one path only disappears on the overlay path"
+  },
+  {
+   "statement": "merge_with_overlay makes the first (framework) layer immutable",
+   "evidence": [
+    "F005"
+   ],
+   "implication": "the spec must say whether a client layer may redeclare a base plane by name; today nothing would stop it repointing a shared plane"
+  },
+  {
+   "statement": "SQLite ontology stores use only ctx.tenant_id; ArangoDB selects the database from ctx.arango_db and names the graph from ctx.tenant_id",
+   "evidence": [
+    "F007"
+   ],
+   "implication": "remapping a plane's tenant while keeping ctx.arango_db reads the wrong ArangoDB database"
+  },
+  {
+   "statement": "edges_incident matches on _from/_to with a full _id in SQLite and on source_id/target_id with a node_id in ArangoDB",
+   "evidence": [
+    "F003"
+   ],
+   "implication": "cross-plane reachability over planes of different backends needs id normalisation"
+  },
+  {
+   "statement": "Only sqlite and arangodb are registered ontology graph backends; no Postgres graph store exists on dev",
+   "evidence": [
+    "F002"
+   ],
+   "implication": "graph planes on Postgres are not available without a new backend, which is outside FEAT-1008"
+  },
+  {
+   "statement": "The wiki federation swallows a broken namespace and returns a note",
+   "evidence": [
+    "F007"
+   ],
+   "implication": "the fail-closed rule for policy reads has no existing implementation and stays new"
+  },
+  {
+   "statement": "FEAT-824 added a separate vocabulary contract named OntologyStore with its own registry",
+   "evidence": [
+    "F010",
+    "F002"
+   ],
+   "implication": "the name FederatedOntologyStore reads as an implementation of that Protocol; rename or state the distinction"
+  }
+ ],
+ "investigation": null,
+ "enrichment": {
+  "modules": [
+   {
+    "module": "M1 Plane schema",
+    "verdict": "extend",
+    "rung": "R6",
+    "reuse": [
+     "WikiNamespaceConfig as the wiki mapping, as is",
+     "_merge_search_views as merge model",
+     "FrameworkOverrideError rule for locked base planes",
+     "*_env naming with resolve_setting for connection indirection"
+    ],
+    "new": [
+     "PlaneDef for kind graph with owner, precedence, tenant"
+    ],
+    "est_loc": "~90 (was ~110)",
+    "evidence": [
+     "F001",
+     "F005",
+     "F007"
+    ]
+   },
+   {
+    "module": "M2 Federated graph store",
+    "verdict": "new",
+    "rung": "R7",
+    "reuse": [
+     "register_ontology_backend / create_ontology_graph_store",
+     "TenantContext.model_copy",
+     "make_stub_tenant_context for fixtures",
+     "_fan_out + ContextVar skip recording as the pattern (not importable)"
+    ],
+    "new": [
+     "the composite store itself: shadowing by _id, edge union, fail-closed policy reads, id normalisation across backends"
+    ],
+    "if_not_built": "no layered graph reads at all; the feature does not exist",
+    "est_loc": "~340 (was ~320; id normalisation added)",
+    "evidence": [
+     "F002",
+     "F003",
+     "F007"
+    ]
+   },
+   {
+    "module": "M3 Plane selection",
+    "verdict": "unchanged",
+    "rung": "R6",
+    "reuse": [
+     "PolicyCatalog.resolve from FEAT-1007"
+    ],
+    "new": [],
+    "est_loc": "~15",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "module": "M4 Wiki page planes",
+    "verdict": "extend",
+    "rung": "R6",
+    "reuse": [
+     "open_namespace_store (opening, stale probe)",
+     "split_namespaced_id / qualify_id (reference parsing)",
+     "NamespaceSkip (skip record)",
+     "known get_page row keys"
+    ],
+    "new": [
+     "hydrate loop, per-plane store cache, required/optional rule",
+     "readers for schema and procedure planes through their existing services"
+    ],
+    "if_not_built": "graph rows keep only a page reference; the agent reads the page through a tool call instead",
+    "est_loc": "~140 (was ~130)",
+    "evidence": [
+     "F004",
+     "F006",
+     "F007",
+     "F008"
+    ]
+   },
+   {
+    "module": "M5 Agent wiring",
+    "verdict": "unchanged",
+    "rung": "R6",
+    "reuse": [
+     "OntologyAgent.configure / shutdown from FEAT-1007"
+    ],
+    "new": [
+     "skip cache.set on a degraded read"
+    ],
+    "est_loc": "~55",
+    "evidence": [
+     "F005"
+    ]
+   },
+   {
+    "module": "M6 Documentation",
+    "verdict": "extend",
+    "rung": "R7",
+    "reuse": [
+     "OntologyCache.subscribe_invalidation and invalidate_all as the documented republish step"
+    ],
+    "new": [],
+    "est_loc": "docs",
+    "evidence": [
+     "F005"
+    ]
+   }
+  ],
+  "est_loc_total": "~640 (was ~625)",
+  "amendments": [
+   {
+    "id": "A1",
+    "text": "M1 must list merge, merge_definitions and merge_with_overlay as edit sites, and say which of resolve / resolve_with_overlay carries planes (both)",
+    "evidence": [
+     "F005"
+    ]
+   },
+   {
+    "id": "A2",
+    "text": "State that plane names declared by the first layer are locked against redeclaration",
+    "evidence": [
+     "F005"
+    ]
+   },
+   {
+    "id": "A3",
+    "text": "PlaneDef.database defaults to the manager's database template applied to the plane tenant, not to the caller's ctx.arango_db; show the (database, graph) and (root, tenant file) mapping per backend",
+    "evidence": [
+     "F007"
+    ]
+   },
+   {
+    "id": "A4",
+    "text": "Reuse NamespaceSkip, split_namespaced_id and open_namespace_store in M4 by name; drop PlaneSkip or justify keeping it",
+    "evidence": [
+     "F007",
+     "F006"
+    ]
+   },
+   {
+    "id": "A5",
+    "text": "Declare the page reference as a typed entity property, as Document.pageindex_tree_id is, and say how the two relate when an entity carries both",
+    "evidence": [
+     "F006",
+     "F013"
+    ]
+   },
+   {
+    "id": "A6",
+    "text": "M4 reads three plane shapes: page planes through get_page, the schema plane through SchemaPlaneService.from_dir / SchemaPlaneReader, the procedure plane through ProcedurePlane; the typed property names the plane kind",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "id": "A7",
+    "text": "Replace the two unverified lines: edges_incident returns both directions in both backends with different id fields; get_page row keys as read from the SQLite store",
+    "evidence": [
+     "F003",
+     "F004"
+    ]
+   },
+   {
+    "id": "A8",
+    "text": "Q4 becomes a documented step over the existing invalidation channel; add 'do not cache a degraded read' to M5; note the missing channel shape for a shared plane",
+    "evidence": [
+     "F005"
+    ]
+   },
+   {
+    "id": "A9",
+    "text": "Rename FederatedOntologyStore or state that it is unrelated to the vocabulary OntologyStore Protocol",
+    "evidence": [
+     "F002",
+     "F010"
+    ]
+   },
+   {
+    "id": "A10",
+    "text": "Q2 answered by the *_env convention for graph planes; wiki planes already have credentials_env",
+    "evidence": [
+     "F001",
+     "F007"
+    ]
+   },
+   {
+    "id": "A11",
+    "text": "Add a lock so a tenant plane cannot shadow a base policy, on the model of global_only in skills",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "id": "A12",
+    "text": "No ArangoDB target: remove arango-specific wording and fields from PlaneDef (database), run every test on sqlite, and name the server-side graph backend as a dependency on the ArangoDB retirement programme",
+    "evidence": [
+     "F015",
+     "F002"
+    ]
+   }
+  ],
+  "deferred": [
+   "a wildcard or plane-keyed invalidation channel",
+   "structural check for duck-typed stores such as SQLiteContractGraphStore",
+   "the server-side non-ArangoDB graph backend itself (owned by FEAT-824)"
+  ]
+ },
+ "confidence_map": [
+  {
+   "id": "C1",
+   "statement": "No composite or layered store exists over the graph contracts",
+   "evidence": [
+    "F002",
+    "F009"
+   ],
+   "confidence": "high",
+   "reasoning": "Class search plus branch and PR check."
+  },
+  {
+   "id": "C2",
+   "statement": "edges_incident returns inbound and outbound edges in both backends",
+   "evidence": [
+    "F003"
+   ],
+   "confidence": "high",
+   "reasoning": "Both bodies read."
+  },
+  {
+   "id": "C3",
+   "statement": "get_page row keys are as listed",
+   "evidence": [
+    "F004"
+   ],
+   "confidence": "medium",
+   "reasoning": "Only the SQLite store was read; six other implementations were not."
+  },
+  {
+   "id": "C4",
+   "statement": "M4 shrinks to a hydrate loop over existing helpers",
+   "evidence": [
+    "F007",
+    "F006",
+    "F008"
+   ],
+   "confidence": "high",
+   "reasoning": "Opener, id helpers and skip model read directly."
+  },
+  {
+   "id": "C5",
+   "statement": "planes vanish on the overlay path unless all three merge entry points carry them",
+   "evidence": [
+    "F005"
+   ],
+   "confidence": "high",
+   "reasoning": "Merger read directly."
+  },
+  {
+   "id": "C6",
+   "statement": "Keeping ctx.arango_db on a remapped tenant reads the wrong ArangoDB database",
+   "evidence": [
+    "F007"
+   ],
+   "confidence": "high",
+   "reasoning": "Both stores' tenant mapping read."
+  },
+  {
+   "id": "C7",
+   "statement": "The existing invalidation channel is enough for republished planes",
+   "evidence": [
+    "F005"
+   ],
+   "confidence": "medium",
+   "reasoning": "Subscriber read; no publisher was found in non-test source, and where the subscriber is started is unconfirmed."
+  },
+  {
+   "id": "C8",
+   "statement": "A shared graph plane conflicts with FEAT-824's per-tenant isolation requirement",
+   "evidence": [
+    "F002",
+    "F014"
+   ],
+   "confidence": "low",
+   "reasoning": "The requirement belongs to a later backend phase; neither the FEAT-824 nor the FEAT-540 spec was read in full."
+  },
+  {
+   "id": "C9",
+   "statement": "The vocabulary snapshot distribution could serve as plane distribution",
+   "evidence": [
+    "F010"
+   ],
+   "confidence": "low",
+   "reasoning": "Outlines only; bodies not read."
+  }
+ ],
+ "unknowns": [
+  {
+   "id": "U1",
+   "question": "Should a tenant plane be able to shadow a base policy at all, or are base policies locked by default with an explicit opt-in to override?",
+   "blocks_claims": [],
+   "plausible_answers": [
+    "locked by default, per-policy opt-in",
+    "overridable by default, per-policy lock (as global_only in skills)",
+    "never overridable; tenants only add policies"
+   ],
+   "ask_user": true,
+   "user_answer": "Yes: a tenant-specific policy may shadow a base policy."
+  },
+  {
+   "id": "U2",
+   "question": "Should the page reference be a typed entity property (as pageindex_tree_id is) or a free field allowed on any graph document?",
+   "blocks_claims": [],
+   "plausible_answers": [
+    "typed property declared per entity in the YAML",
+    "free field on any document, as the spec says now"
+   ],
+   "ask_user": true,
+   "user_answer": "Typed property declared per entity."
+  },
+  {
+   "id": "U3",
+   "question": "Are schema and procedure planes in scope as kind wiki, or do they stay behind their existing toolkits?",
+   "blocks_claims": [],
+   "plausible_answers": [
+    "out of scope; page planes only",
+    "in scope; M4 grows a second reader"
+   ],
+   "ask_user": true,
+   "user_answer": "In scope: M4 grows to read schema and procedure planes."
+  },
+  {
+   "id": "U4",
+   "question": "Is a Postgres graph plane needed now? None exists on dev.",
+   "blocks_claims": [],
+   "plausible_answers": [
+    "no; sqlite and arangodb are enough for this spec",
+    "yes; needs its own spec first"
+   ],
+   "ask_user": true,
+   "user_answer": "A non-ArangoDB graph backend is needed; nothing may remain against ArangoDB."
+  },
+  {
+   "id": "U5",
+   "question": "The user asks for a Postgres graph plane, while FEAT-824 D-P3 sends the instance graph to SurrealDB and lists PostgreSQL edge tables as a rejected alternative. Which one holds?",
+   "blocks_claims": [
+    "C8"
+   ],
+   "plausible_answers": [
+    "SurrealDB, as FEAT-824 decided",
+    "PostgreSQL; FEAT-824 D-P3 is superseded"
+   ],
+   "ask_user": true,
+   "user_answer": "SQLite for now: the simplest of PostgreSQL and SQLite, since no SurrealDB spec exists yet."
+  }
+ ],
+ "recommended_next_command": {
+  "command": "sdd-spec",
+  "rationale": "The spec already exists; the result is a set of amendments to apply to it, with no architectural fork left open."
+ },
+ "overall_confidence": "medium",
+ "meta": {
+  "findings_used": [
+   "F001",
+   "F002",
+   "F003",
+   "F004",
+   "F005",
+   "F006",
+   "F007",
+   "F008",
+   "F009",
+   "F010",
+   "F013",
+   "F014",
+   "F015"
+  ],
+  "findings_unused": [
+   "F011",
+   "F012"
+  ],
+  "notes": "Citation probe ran inline with a script (91 citations, 2 flagged stale by a symbol-in-range heuristic; both paths and line ranges exist). Git lane used 19 calls against a budget of 10; the codebase lane exceeded its wall limit. Q015 skipped."
+ }
+}

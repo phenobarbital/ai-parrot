@@ -36,7 +36,6 @@ import base64
 import contextlib
 import importlib
 import sys
-import types
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import AsyncIterator, List, Optional
@@ -90,75 +89,6 @@ for _key in list(sys.modules):
         del sys.modules[_key]
 importlib.invalidate_caches()
 
-
-# ---------------------------------------------------------------------------
-# Inject google.genai stub so parrot.clients.google.live can be imported without the
-# real google-genai distribution (which may not be installed in the test env).
-# ---------------------------------------------------------------------------
-
-
-def _inject_genai_stub() -> None:
-    """Inject a minimal google.genai stub into sys.modules."""
-    if "google.genai" in sys.modules:
-        return  # already present (real or stub)
-
-    google_mod = sys.modules.get("google") or types.ModuleType("google")
-    if not hasattr(google_mod, "__path__"):
-        google_mod.__path__ = []
-
-    genai_mod = types.ModuleType("google.genai")
-    types_mod = types.ModuleType("google.genai.types")
-
-    class _Stub:
-        """Generic stub that records constructor kwargs as attributes."""
-
-        def __init__(self, *args, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-            self._args = args
-
-    class _StubEnum:
-        START_SENSITIVITY_HIGH = "high"
-        END_SENSITIVITY_HIGH = "high"
-        MEDIA_RESOLUTION_LOW = "low"
-
-    for _name in [
-        "AudioTranscriptionConfig",
-        "LiveConnectConfig",
-        "SpeechConfig",
-        "VoiceConfig",
-        "PrebuiltVoiceConfig",
-        "ContextWindowCompressionConfig",
-        "SlidingWindow",
-        "RealtimeInputConfig",
-        "AutomaticActivityDetection",
-        "Tool",
-        "FunctionDeclaration",
-        "FunctionResponse",
-        "Content",
-        "Part",
-    ]:
-        setattr(types_mod, _name, _Stub)
-
-    types_mod.StartSensitivity = _StubEnum()
-    types_mod.EndSensitivity = _StubEnum()
-    types_mod.MediaResolution = _StubEnum()
-
-    genai_mod.Client = MagicMock
-    genai_mod.types = types_mod
-
-    oauth2_mod = types.ModuleType("google.oauth2")
-    sa_mod = types.ModuleType("google.oauth2.service_account")
-    sa_mod.Credentials = MagicMock
-
-    sys.modules.setdefault("google", google_mod)
-    sys.modules["google.genai"] = genai_mod
-    sys.modules["google.genai.types"] = types_mod
-    sys.modules["google.oauth2"] = oauth2_mod
-    sys.modules["google.oauth2.service_account"] = sa_mod
-
-
-_inject_genai_stub()
 
 # Import from worktree versions.
 from parrot.models.voice import LiveVoiceResponse  # noqa: E402
@@ -425,7 +355,7 @@ async def _await_voice_task(connection: WebSocketConnection, timeout: float = 5.
         raise AssertionError(
             f"voice_task did not exit within {timeout}s after shutdown_event was "
             "set — _run_voice_session's shutdown/teardown path is broken."
-        )
+        ) from None
     assert connection.shutdown_event.is_set(), (
         "voice_task exited without shutdown_event being set — the mock never "
         "reached the end of its response stream, so the turn did not run."

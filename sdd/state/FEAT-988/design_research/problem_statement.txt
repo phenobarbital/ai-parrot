@@ -1,0 +1,39 @@
+
+The original request, preserved verbatim. The full source, with the decisions taken during the
+brainstorm, is at `sdd/state/FEAT-988/source.md`.
+
+> El catálogo de datos, toolkits como querysource toolkit, database toolkit (que son referencias a tablas en
+> schemas) o dataset manager, actualmente consumen "manualmente" registros tipados en sus declaraciones, mi idea
+> es crear un data catalog, una lista "curada" de datos, llamese query-slugs, referencias de tablas o queries
+> […] que se puedan organizar por tenant (epson, hisense, samsung ...), category (finance, HHRR), por data type
+> (forms, surveys, stores, regions) o por producto (ai-parrot, fieldsync, etc) y a la que a su vez se puedan
+> aplicar políticas de filtrado por PBAC […] una tabla en postgres reflejaría ese data-catalogo y agregar un
+> nuevo dataset ya estaría al alcance de los agentes […] podemos incorporar visibilidad y nivel de
+> confidencialidad de cada dataset […] Este Data-Catalog sería un atributo otorgable a los toolkits de base de
+> datos. Su configuración vendría por un REST endpoint tipo CRUD […] un nuevo data-catalog entry almacena los
+> metadatos del mismo (refrescandose cada vez por un endpoint específico).
+
+**Initial signals** (extracted, not interpreted):
+- Verbs: "crear", "organizar", "filtrar", "gestionar" → new capability.
+- Named entities: DatasetManager, QuerysourceToolkit, DatabaseToolkit, PBAC, tenant, category, data type, product.
+- Components / labels: none (inline source).
+- Acceptance criteria provided: no. Thirteen owner decisions were taken in the brainstorm (§5).
+
+---
+
+
+The request is a persisted **data catalog**: one Postgres table of curated dataset entries (query slugs,
+tables, SQL queries and the other `DatasourceSpec` kinds) organized by tenant, category, data type and
+product, with an ordered confidentiality level. The catalog becomes the **only path to data** for
+`QuerysourceToolkit`, the SQL database toolkits and `DatabaseQueryToolkit`, and the source of the session
+catalog for `DatasetManager`. Most building blocks exist: the entry payload (`DatasourceSpec`), its
+materialization (`DatasetManager.replay_datasources`), a copyable tenant-scoped registry (the FEAT-756
+metric registry), and the permission context that already reaches `ToolkitTool._execute`. What is missing
+is the table and its REST surface, a neutral caller identity, and the gates themselves:
+`SQLToolkit.execute_query` has no table check at all, and `QuerysourceToolkit._pre_execute` ignores the
+caller. The feature reverses three earlier decisions on purpose (fail-open on a missing context, an
+unrestricted `programs=None`, a single tenant per session). Recommendation: write the spec, preceded by a
+small separate feature that adds a tenant set to `RequestScope`.
+
+---
+

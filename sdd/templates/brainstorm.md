@@ -1,9 +1,15 @@
 ---
 # SDD flow type and base branch (FEAT-145).
-# - type: feature  (default)  → base_branch: dev (or any non-main branch)
-# - type: hotfix              → base_branch MUST be: main
+# - type: feature  (default)  → base_branch: the base_branch in sdd/config.json (or any non-hotfix branch)
+# - type: hotfix              → base_branch MUST be the hotfix_base in sdd/config.json
 type: feature
-base_branch: dev
+base_branch: <base_branch>   # default: the base_branch in sdd/config.json
+# projects: parts of the codebase this doc concerns. Use the project areas of your
+#   repository (`sdd/CONVENTIONS.md` § Project areas, or the `projects` list in
+#   `sdd/config.json`). Unknown values warn, not fail.
+projects: []
+# tags: free-form kebab-case keywords for organizing specs (e.g. memory, mcp).
+tags: []
 ---
 
 # Brainstorm: <Title>
@@ -131,11 +137,16 @@ base_branch: dev
 <!-- Capabilities being introduced.
      Use kebab-case identifiers (e.g., user-auth, data-export).
      Each accepted capability maps to a spec file at docs/sdd/specs/<name>.spec.md -->
-- `<name>`: <brief description>
+- `<name>`: <brief description>. *If not built*: <requirement left unmet>
 
 ### Modified Capabilities
 <!-- Existing capabilities whose requirements change.
      Use existing spec names from docs/sdd/specs/. Leave empty if none. -->
+
+### Deferred Capabilities
+<!-- Capabilities considered and not proposed because nothing in the Problem Statement or the
+     Constraints needs them. `/sdd-spec` carries each line into the spec's §1 Non-Goals. -->
+- Deferred: `<name>` — <what would justify building it>
 
 ---
 

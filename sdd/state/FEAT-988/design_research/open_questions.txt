@@ -1,0 +1,7 @@
+- [ ] **Does `DatasetPolicyGuard` produce `dataset:dataset:<name>` in the engine?** — *Owner*: spec author.
+  *Blocks claims*: C6. A read of the guard against the Rust matcher settles it.
+- [ ] **Does `DatabaseAgent.create_system_prompt` inject table names outside `search_schema`?** — *Owner*: spec author.
+  *Blocks claims*: C8. If it does, the prompt is one more surface to filter.
+- [ ] **Cache TTL value for the resolved catalog.** — *Owner*: spec author. *Blocks claims*: C14.
+
+---

@@ -7,6 +7,7 @@ base → domain → client layers, merged into a single MergedOntology at runtim
 from __future__ import annotations
 
 import re
+import string
 from datetime import datetime
 from typing import Any, Literal
 
@@ -19,7 +20,8 @@ class PropertyDef(BaseModel):
     """Single property definition for an entity.
 
     Args:
-        type: Data type of the property.
+        type: Data type of the property. 'plane_ref' holds a str '<plane>::<reference>' naming a
+            page of a wiki or schema plane (FEAT-1008).
         required: Whether the property is required.
         unique: Whether values must be unique.
         default: Default value when not provided.
@@ -27,7 +29,7 @@ class PropertyDef(BaseModel):
         description: Human-readable description.
     """
 
-    type: Literal["string", "int", "float", "boolean", "date", "list", "dict"]
+    type: Literal["string", "int", "float", "boolean", "date", "list", "dict", "plane_ref"]
     required: bool = False
     unique: bool = False
     default: Any = None
@@ -258,6 +260,145 @@ class ToolCallSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ToolGrant(BaseModel):
+    """One tool an operation grants, with its declarative guards.
+
+    Args:
+        toolkit: Name of a toolkit factory registered on the agent.
+        method: Toolkit method name (matched on the tool's ``_method_name``).
+        allowed_from: Argument name -> key of ``GraphPolicy.scope`` whose values bound it.
+        principal_argument: Argument that must equal the caller's entity key (self-service).
+        max_rows_argument: Argument bounded by ``GraphPolicy.max_rows``.
+        guards: Named guards registered by the agent, run after the declarative ones.
+
+    Raises:
+        ValueError: When one argument appears in more than one of ``allowed_from``,
+            ``principal_argument`` and ``max_rows_argument``.
+    """
+
+    toolkit: str
+    method: str
+    allowed_from: dict[str, str] = Field(default_factory=dict)
+    principal_argument: str | None = None
+    max_rows_argument: str | None = None
+    guards: list[str] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _one_guard_per_argument(self) -> "ToolGrant":
+        """Reject an argument governed by two declarative guards.
+
+        Returns:
+            Self after validation.
+
+        Raises:
+            ValueError: When the same argument name appears in more than one
+                of ``allowed_from``, ``principal_argument`` and
+                ``max_rows_argument``.
+        """
+        guarded: dict[str, str] = {}
+        for argument in self.allowed_from:
+            guarded[argument] = "allowed_from"
+        for kind, argument in (
+            ("principal_argument", self.principal_argument),
+            ("max_rows_argument", self.max_rows_argument),
+        ):
+            if argument is None:
+                continue
+            if argument in guarded:
+                raise ValueError(
+                    f"Argument '{argument}' is governed by more than one declarative guard "
+                    f"('{guarded[argument]}' and '{kind}'); each argument may have only one."
+                )
+            guarded[argument] = kind
+        return self
+
+
+class OperationDef(BaseModel):
+    """Contract of one governed operation (YAML ``operations.<id>``).
+
+    Args:
+        group: Operation group id; must be a key of ``GovernanceDef.groups``.
+        description: Human-readable description of the operation.
+        skill: Optional skill name loaded for this operation.
+        tools: Tool grants of this operation; empty means a knowledge-only
+            operation.
+
+    Raises:
+        ValueError: On a duplicate ``(toolkit, method)`` pair in ``tools``.
+    """
+
+    group: str
+    description: str
+    skill: str | None = None
+    tools: list[ToolGrant] = Field(default_factory=list)  # empty = knowledge-only operation
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _unique_grants(self) -> "OperationDef":
+        """Reject the same toolkit method granted twice by one operation.
+
+        Returns:
+            Self after validation.
+
+        Raises:
+            ValueError: On a repeated ``(toolkit, method)`` pair in ``tools``.
+        """
+        seen: set[tuple[str, str]] = set()
+        for grant in self.tools:
+            pair = (grant.toolkit, grant.method)
+            if pair in seen:
+                raise ValueError(
+                    f"Duplicate tool grant '{grant.toolkit}.{grant.method}' in one operation; "
+                    "each (toolkit, method) pair may be granted only once."
+                )
+            seen.add(pair)
+        return self
+
+
+class PrincipalDef(BaseModel):
+    """Which entity represents the authenticated caller and how to find it.
+
+    Args:
+        entity: Name of the ontology entity representing the caller.
+        user_field: Property of that entity holding the authenticated user id.
+        display_fields: Properties loaded into ``Principal.record`` for display.
+    """
+
+    entity: str
+    user_field: str = "user_id"
+    display_fields: list[str] = Field(default_factory=list)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GovernanceDef(BaseModel):
+    """Entities for policies, knowledge and optional group titles, plus operation groups.
+
+    ``group_entity=None`` means titles fall back to the YAML group id. When set, its entity's
+    ``key_field`` stores that id and ``group_title_field`` names the declared title property.
+
+    Args:
+        policy_entity: Entity whose documents hold the operation policies.
+        knowledge_entity: Entity whose documents hold the knowledge items.
+        group_entity: Optional entity whose documents hold group titles.
+        group_title_field: Declared title property of ``group_entity``.
+        principal: Which entity represents the authenticated caller.
+        groups: Operation group id -> description.
+    """
+
+    policy_entity: str
+    knowledge_entity: str
+    group_entity: str | None = None
+    group_title_field: str = "title"
+    principal: PrincipalDef | None = None
+    groups: dict[str, str] = Field(default_factory=dict)  # group id -> description
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class TraversalPattern(BaseModel):
     """Predefined graph traversal pattern for a known query type.
 
@@ -276,21 +417,25 @@ class TraversalPattern(BaseModel):
         description: Human-readable description of what this pattern does.
         trigger_intents: Keywords for fast-path matching.
         query_template: AQL with bind variables.
+        query_templates: Per-dialect query templates keyed by dialect name.
         post_action: What happens after graph traversal.
         post_query: Field name to use as vector query (for vector_search).
         entity_extraction: Named entity extraction rules (FEAT-158).
         authorization: Declarative authorization spec (FEAT-158).
         tool_call: Tool invocation spec (FEAT-158).
+        plane: Graph plane this pattern runs in; None lets the federated store choose by precedence.
     """
 
     description: str
     trigger_intents: list[str] = Field(default_factory=list)
     query_template: str
+    query_templates: dict[str, str] = Field(default_factory=dict)
     post_action: Literal["vector_search", "tool_call", "none"] = "none"
     post_query: str | None = None
     entity_extraction: dict[str, EntityExtractionRule] = Field(default_factory=dict)
     authorization: AuthorizationSpec | None = None
     tool_call: ToolCallSpec | None = None
+    plane: str | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -416,6 +561,90 @@ def view_properties_match(existing: dict[str, Any], properties: dict[str, Any]) 
     return True
 
 
+class PlaneDef(BaseModel):
+    """One knowledge plane declared by an ontology layer (FEAT-1008).
+
+    kind 'graph': an ontology graph store (a registered backend name); several graph planes
+    form owner layers ordered by `precedence`. kind 'wiki': a built wikitoolkit page plane,
+    read-only, addressed like a WikiNamespaceConfig. kind 'schema': a schema plane directory.
+
+    Args:
+        kind: Plane kind — 'graph', 'wiki' or 'schema'.
+        owner: Team or tenant that maintains the plane; appears in warnings.
+        required: Whether a read fails when this plane is unavailable.
+        backend: Backend name for ``create_ontology_graph_store`` (graph planes).
+        options: Backend kwargs; never secrets (graph planes).
+        options_env: Option -> NAME of the environment variable holding its value (graph planes).
+        tenant: Tenant id this plane is queried with; ``{tenant}`` is the only allowed
+            placeholder (graph planes).
+        precedence: Higher precedence shadows lower ones (graph planes).
+        collections: Collections this plane owns; None means all (graph planes).
+        writable: Whether the plane accepts writes (graph planes).
+        wiki: WikiNamespaceConfig-shaped mapping, validated when the plane is opened
+            (wiki planes).
+        path: Directory of the schema plane, containing schema.db (schema planes).
+
+    Raises:
+        ValueError: a field of another kind differs from its default; kind 'wiki' without
+            `wiki`; kind 'schema' without `path`; `tenant` with a placeholder other than
+            {tenant}; a key present in both `options` and `options_env`.
+    """
+
+    kind: Literal["graph", "wiki", "schema"]
+    owner: str
+    required: bool = True
+    # kind == "graph"
+    backend: str = "sqlite"
+    options: dict[str, Any] = Field(default_factory=dict)
+    options_env: dict[str, str] = Field(default_factory=dict)
+    tenant: str = "{tenant}"
+    precedence: int = 0
+    collections: list[str] | None = None
+    writable: bool = False
+    # kind == "wiki"
+    wiki: dict[str, Any] | None = None
+    # kind == "schema"
+    path: str | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_kind_fields(self) -> "PlaneDef":
+        """Enforce the per-kind field rules of the class docstring."""
+        graph_fields = ("backend", "options", "options_env", "tenant", "precedence", "collections", "writable")
+        defaults = {
+            "backend": "sqlite",
+            "options": {},
+            "options_env": {},
+            "tenant": "{tenant}",
+            "precedence": 0,
+            "collections": None,
+            "writable": False,
+            "wiki": None,
+            "path": None,
+        }
+        if self.kind == "graph":
+            foreign = ("wiki", "path")
+        elif self.kind == "wiki":
+            foreign = graph_fields + ("path",)
+            if self.wiki is None:
+                raise ValueError("kind 'wiki' requires the `wiki` mapping")
+        else:  # schema
+            foreign = graph_fields + ("wiki",)
+            if self.path is None:
+                raise ValueError("kind 'schema' requires `path`")
+        for name in foreign:
+            if getattr(self, name) != defaults[name]:
+                raise ValueError(f"field {name!r} is only valid for its own plane kind, not for kind {self.kind!r}")
+        placeholders = {name for _, name, _, _ in string.Formatter().parse(self.tenant) if name is not None}
+        if placeholders - {"tenant"}:
+            raise ValueError(f"tenant template {self.tenant!r} allows only the {{tenant}} placeholder")
+        overlap = set(self.options) & set(self.options_env)
+        if overlap:
+            raise ValueError(f"keys present in both `options` and `options_env`: {sorted(overlap)}")
+        return self
+
+
 class OntologyDefinition(BaseModel):
     """Root model for a single ontology YAML layer.
 
@@ -432,6 +661,11 @@ class OntologyDefinition(BaseModel):
         traversal_patterns: Traversal pattern definitions keyed by name.
         search_views: Declarative ArangoSearch view definitions keyed by
             view name (FEAT-449 R15).
+        planes: Knowledge planes keyed by name (FEAT-1008).
+        operations: Governed operation contracts keyed by operation id
+            (FEAT-1007 M1).
+        governance: Governance section — policy/knowledge/group entities,
+            principal and operation groups (FEAT-1007 M1).
     """
 
     name: str
@@ -442,6 +676,9 @@ class OntologyDefinition(BaseModel):
     relations: dict[str, RelationDef] = Field(default_factory=dict)
     traversal_patterns: dict[str, TraversalPattern] = Field(default_factory=dict)
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    planes: dict[str, PlaneDef] = Field(default_factory=dict)
+    operations: dict[str, OperationDef] = Field(default_factory=dict)
+    governance: GovernanceDef | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -465,6 +702,12 @@ class MergedOntology(BaseModel):
             keyed by view name (FEAT-449 R15). Union-by-name across
             layers — a later layer's same-named view replaces an
             earlier one wholesale.
+        planes: Knowledge planes keyed by name (FEAT-1008).
+        operations: All governed operation contracts, keyed by operation id
+            (FEAT-1007 M1). A later layer's same-named operation replaces
+            an earlier one wholesale.
+        governance: Governance section of the last layer that declared one
+            (FEAT-1007 M1); ``None`` when no layer declared governance.
         layers: List of YAML file paths that were merged.
         merge_timestamp: When the merge was performed.
     """
@@ -475,6 +718,9 @@ class MergedOntology(BaseModel):
     relations: dict[str, RelationDef]
     traversal_patterns: dict[str, TraversalPattern]
     search_views: dict[str, SearchViewDef] = Field(default_factory=dict)
+    planes: dict[str, PlaneDef] = Field(default_factory=dict)
+    operations: dict[str, OperationDef] = Field(default_factory=dict)
+    governance: GovernanceDef | None = None
     layers: list[str]
     merge_timestamp: datetime
 
@@ -555,9 +801,10 @@ class ResolvedIntent(BaseModel):
     Args:
         action: Whether the query needs graph traversal or vector-only.
         pattern: Name of the matched traversal pattern (if any).
-        aql: AQL query to execute (if graph_query).
-        params: Bind variables for the AQL query.
-        collection_binds: @@collection resolutions for AQL.
+        query: Query text to execute (if graph_query).
+        dialect: Query dialect of ``query`` (default ``aql``).
+        params: Bind variables for the query.
+        collection_binds: @@collection resolutions.
         post_action: What to do after graph traversal.
         post_query: Field to use as vector search query.
         source: How the intent was resolved.
@@ -568,7 +815,8 @@ class ResolvedIntent(BaseModel):
 
     action: Literal["graph_query", "vector_only"]
     pattern: str | None = None
-    aql: str | None = None
+    query: str | None = None
+    dialect: str = "aql"
     params: dict[str, Any] = Field(default_factory=dict)
     collection_binds: dict[str, str] = Field(default_factory=dict)
     post_action: str = "none"

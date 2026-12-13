@@ -1,0 +1,1432 @@
+[
+ {
+  "finding": "F001",
+  "from": [
+   "FC-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+  "lines": [
+   188,
+   284
+  ],
+  "symbol": "WikiNamespaceConfig",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F001",
+  "from": [
+   "FC-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+  "lines": [
+   1484,
+   1503
+  ],
+  "symbol": "merge_namespaces",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F001",
+  "from": [
+   "FC-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+  "lines": [
+   1506,
+   1512
+  ],
+  "symbol": "resolve_entry_base",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F001",
+  "from": [
+   "FC-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+  "lines": [
+   883,
+   883
+  ],
+  "symbol": "resolve_setting",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F001",
+  "from": [
+   "FC-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/project.py",
+  "lines": [
+   937,
+   960
+  ],
+  "symbol": "resolve_arango_params",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   31,
+   31
+  ],
+  "symbol": "GraphDocumentStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   111,
+   111
+  ],
+  "symbol": "OntologyTraversalStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   174,
+   184
+  ],
+  "symbol": "register_ontology_backend",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   187,
+   215
+  ],
+  "symbol": "create_ontology_graph_store",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/graph_store.py",
+  "lines": [
+   46,
+   46
+  ],
+  "symbol": "ArangoOntologyGraphStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py",
+  "lines": [
+   183,
+   200
+  ],
+  "symbol": "SQLiteOntologyGraphStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/contracts/graph_sqlite.py",
+  "lines": [
+   151,
+   274
+  ],
+  "symbol": "SQLiteContractGraphStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/contracts.py",
+  "lines": [
+   147,
+   217
+  ],
+  "symbol": "OntologyStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/backends.py",
+  "lines": [
+   26,
+   55
+  ],
+  "symbol": "create_ontology_store",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F002",
+  "from": [
+   "FC-004",
+   "FW-003"
+  ],
+  "path": "packages/ai-parrot/src/parrot/loaders/graphindex.py",
+  "lines": [
+   242,
+   242
+  ],
+  "symbol": "create_ontology_graph_store",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   96,
+   96
+  ],
+  "symbol": "GraphDocumentStore.edges_incident",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py",
+  "lines": [
+   973,
+   1004
+  ],
+  "symbol": "SQLiteOntologyGraphStore.edges_incident",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/graph_store.py",
+  "lines": [
+   953,
+   978
+  ],
+  "symbol": "ArangoOntologyGraphStore.edges_incident",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/contracts/graph_sqlite.py",
+  "lines": [
+   253,
+   253
+  ],
+  "symbol": "SQLiteContractGraphStore.edges_incident",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py",
+  "lines": [
+   1050,
+   1050
+  ],
+  "symbol": "SQLiteOntologyGraphStore.is_reachable",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F003",
+  "from": [
+   "FC-005"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/graph_store.py",
+  "lines": [
+   326,
+   326
+  ],
+  "symbol": "ArangoOntologyGraphStore.is_reachable",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F004",
+  "from": [
+   "FC-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+  "lines": [
+   940,
+   940
+  ],
+  "symbol": "BaseWikiStore.get_page",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F004",
+  "from": [
+   "FC-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+  "lines": [
+   2920,
+   2949
+  ],
+  "symbol": "SQLiteWikiStore.get_page",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F004",
+  "from": [
+   "FC-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+  "lines": [
+   3339,
+   3344
+  ],
+  "symbol": "create_wiki_store",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F004",
+  "from": [
+   "FC-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+  "lines": [
+   796,
+   796
+  ],
+  "symbol": "register_wiki_backend",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   92,
+   181
+  ],
+  "symbol": "TenantOntologyManager.resolve",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   208,
+   278
+  ],
+  "symbol": "TenantOntologyManager.resolve_with_overlay",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   280,
+   310
+  ],
+  "symbol": "TenantOntologyManager._build_yaml_chain",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   338,
+   375
+  ],
+  "symbol": "TenantOntologyManager._build_schema_overlay",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/merger.py",
+  "lines": [
+   54,
+   54
+  ],
+  "symbol": "OntologyMerger.merge",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/merger.py",
+  "lines": [
+   106,
+   106
+  ],
+  "symbol": "OntologyMerger.merge_definitions",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/merger.py",
+  "lines": [
+   150,
+   276
+  ],
+  "symbol": "OntologyMerger.merge_with_overlay",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/merger.py",
+  "lines": [
+   403,
+   416
+  ],
+  "symbol": "OntologyMerger._merge_search_views",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/cache.py",
+  "lines": [
+   53,
+   89
+  ],
+  "symbol": "OntologyCache.build_key",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/cache.py",
+  "lines": [
+   133,
+   157
+  ],
+  "symbol": "OntologyCache.invalidate_tenant",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/cache.py",
+  "lines": [
+   159,
+   164
+  ],
+  "symbol": "OntologyCache.invalidate_all",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/cache.py",
+  "lines": [
+   177,
+   236
+  ],
+  "symbol": "OntologyCache.subscribe_invalidation",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   183,
+   196
+  ],
+  "symbol": "TenantOntologyManager.invalidate",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F005",
+  "from": [
+   "FC-003",
+   "FC-007",
+   "FW-002",
+   "FW-006"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/tenant.py",
+  "lines": [
+   48,
+   58
+  ],
+  "symbol": "TenantOntologyManager.__init__",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+  "lines": [
+   53,
+   100
+  ],
+  "symbol": "Document",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+  "lines": [
+   192,
+   238
+  ],
+  "symbol": "authoritative_doc_for_topic",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/schema.py",
+  "lines": [
+   261,
+   298
+  ],
+  "symbol": "TraversalPattern",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py",
+  "lines": [
+   44,
+   59
+  ],
+  "symbol": "OntologyRAGMixin",
+  "status": "stale",
+  "evidence": "`OntologyRAGMixin` not in cited range; found at lines [1, 10, 83]"
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/mixin.py",
+  "lines": [
+   702,
+   722
+  ],
+  "symbol": "OntologyRAGMixin._extract_post_query",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/context.py",
+  "lines": [
+   55,
+   60
+  ],
+  "symbol": "split_namespaced_id",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/context.py",
+  "lines": [
+   83,
+   86
+  ],
+  "symbol": "qualify_id",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F006",
+  "from": [
+   "FC-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/settings.py",
+  "lines": [
+   46,
+   46
+  ],
+  "symbol": "resolve_setting",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   81,
+   96
+  ],
+  "symbol": "NamespaceSkip",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   139,
+   148
+  ],
+  "symbol": "StalePlaneError",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   149,
+   190
+  ],
+  "symbol": "_assert_plane_readable",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   368,
+   447
+  ],
+  "symbol": "open_namespace_store",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   449,
+   468
+  ],
+  "symbol": "_skip_for",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   785,
+   835
+  ],
+  "symbol": "FederatedWikiStore._fan_out",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   895,
+   925
+  ],
+  "symbol": "FederatedWikiStore._route",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   970,
+   984
+  ],
+  "symbol": "FederatedWikiStore.get_page",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py",
+  "lines": [
+   205,
+   232
+  ],
+  "symbol": "SQLiteOntologyGraphStore._tenant_path",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/graph_store.py",
+  "lines": [
+   83,
+   110
+  ],
+  "symbol": "ArangoOntologyGraphStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/graph_store.py",
+  "lines": [
+   171,
+   171
+  ],
+  "symbol": "ArangoOntologyGraphStore",
+  "status": "stale",
+  "evidence": "`ArangoOntologyGraphStore` not in cited range; found at lines [46, 79]"
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/conf.py",
+  "lines": [
+   154,
+   157
+  ],
+  "symbol": "ONTOLOGY_DB_TEMPLATE",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/schema.py",
+  "lines": [
+   531,
+   546
+  ],
+  "symbol": "TenantContext",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/factory.py",
+  "lines": [
+   45,
+   72
+  ],
+  "symbol": "make_stub_tenant_context",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/models.py",
+  "lines": [
+   17,
+   26
+  ],
+  "symbol": "SchemaPlaneConfig",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+  "lines": [
+   72,
+   102
+  ],
+  "symbol": "SchemaPlaneService.from_dir",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   471,
+   477
+  ],
+  "symbol": "resolve_namespaces",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   632,
+   632
+  ],
+  "symbol": "FederatedWikiStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   837,
+   837
+  ],
+  "symbol": "FederatedWikiStore._merge",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   1393,
+   1393
+  ],
+  "symbol": "FederatedWikiStore._assert_local",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   927,
+   927
+  ],
+  "symbol": "FederatedWikiStore._route_bare_overlay_id",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/federation.py",
+  "lines": [
+   1102,
+   1102
+  ],
+  "symbol": "FederatedWikiStore.neighbors",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+  "lines": [
+   60,
+   60
+  ],
+  "symbol": "SchemaPlaneService.from_root",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/glossary/service.py",
+  "lines": [
+   198,
+   212
+  ],
+  "symbol": "GlossaryService.from_dir",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+  "lines": [
+   213,
+   213
+  ],
+  "symbol": "LedgerService.from_dir",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F007",
+  "from": [
+   "FC-001",
+   "FC-009",
+   "FW-001",
+   "FW-005",
+   "FW-007"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/structural/service.py",
+  "lines": [
+   144,
+   144
+  ],
+  "symbol": "StructuralService.__init__",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py",
+  "lines": [
+   36,
+   72
+  ],
+  "symbol": "SchemaPlaneService",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/glossary/service.py",
+  "lines": [
+   178,
+   198
+  ],
+  "symbol": "GlossaryService",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+  "lines": [
+   183,
+   213
+  ],
+  "symbol": "LedgerService",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/wiki/procedure/plane.py",
+  "lines": [
+   82,
+   82
+  ],
+  "symbol": "ProcedurePlane",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot-tools/src/parrot_tools/wiki/schema.py",
+  "lines": [
+   38,
+   128
+  ],
+  "symbol": "SchemaPlaneToolkit",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot-tools/src/parrot_tools/wiki/decisions.py",
+  "lines": [
+   223,
+   223
+  ],
+  "symbol": "DecisionToolkit",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot-tools/src/parrot_tools/wiki/structural.py",
+  "lines": [
+   206,
+   206
+  ],
+  "symbol": "CodeStructuralToolkit",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/skills/tenancy.py",
+  "lines": [
+   186,
+   216
+  ],
+  "symbol": "SkillView.compose",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F008",
+  "from": [
+   "FC-010"
+  ],
+  "path": "packages/ai-parrot/src/parrot/skills/models.py",
+  "lines": [
+   88,
+   90
+  ],
+  "symbol": "SkillDefinition.global_only",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F010",
+  "from": [
+   "FG-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/snapshot.py",
+  "lines": [
+   263,
+   275
+  ],
+  "symbol": "SnapshotSource",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F010",
+  "from": [
+   "FG-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/snapshot.py",
+  "lines": [
+   275,
+   340
+  ],
+  "symbol": "HttpSnapshotSource",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F010",
+  "from": [
+   "FG-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/snapshot.py",
+  "lines": [
+   343,
+   754
+  ],
+  "symbol": "SnapshotOntologyStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F010",
+  "from": [
+   "FG-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/snapshot.py",
+  "lines": [
+   95,
+   245
+  ],
+  "symbol": "build_snapshot",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F010",
+  "from": [
+   "FG-002"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/vocabulary/postgres_store.py",
+  "lines": [
+   30,
+   358
+  ],
+  "symbol": "PostgresOntologyStore",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F013",
+  "from": [
+   "FW-004"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+  "lines": [
+   53,
+   70
+  ],
+  "symbol": "entities.Document",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F013",
+  "from": [
+   "FW-004"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+  "lines": [
+   145,
+   148
+  ],
+  "symbol": "relations.covers_topic",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F013",
+  "from": [
+   "FW-004"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/defaults/knowledge.ontology.yaml",
+  "lines": [
+   192,
+   248
+  ],
+  "symbol": "traversal_patterns.authoritative_doc_for_topic",
+  "status": "verified",
+  "evidence": ""
+ },
+ {
+  "finding": "F014",
+  "from": [
+   "FW-008"
+  ],
+  "path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py",
+  "lines": [
+   165,
+   171
+  ],
+  "symbol": "OntologyTraversalStore.execute_query",
+  "status": "verified",
+  "evidence": ""
+ }
+]

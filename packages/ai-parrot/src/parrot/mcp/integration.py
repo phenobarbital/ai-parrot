@@ -2,13 +2,15 @@ import contextlib
 import os
 import base64
 import uuid
-from typing import Dict, List, Any, Optional, Union, Callable
+import importlib
+from typing import TYPE_CHECKING, Dict, List, Any, Optional, Union, Callable
 import logging
 from pathlib import Path
 from urllib.parse import urlparse
 import asyncio
 from navconfig import BASE_DIR, config
 from .context import ReadonlyContext
+from ..auth.exceptions import AuthorizationRequired
 from ..tools.abstract import AbstractTool, ToolResult
 from .oauth import (
     InMemoryTokenStore,  # noqa: F401 — public re-export for backward compat
@@ -26,25 +28,70 @@ from .client import (
     MCPConnectionError,
     MCPRateLimitError,
 )
-from .transports.stdio import StdioMCPSession
-from .transports.unix import UnixMCPSession
-from .transports.http import HttpMCPSession
-from .transports.websocket import WebSocketMCPSession
-from .transports.sse import SseMCPSession
 
+# The transport sessions (`parrot.mcp.transports.*`) and `ChromeManager`
+# (`parrot.mcp.chrome`) ship in ai-parrot-server, not in core. They are
+# imported lazily — inside `MCPClient.connect()` and `_chrome_manager_for()` —
+# so a core-only install (e.g. a project venv with the `ai-parrot` wheel and no
+# server package) can still import this module and everything that reaches it
+# through `parrot.mcp.__getattr__` (`parrot.bots.abstract`, the `mcp-local`
+# toolkits such as `parrot-sdd-coder`). Connecting still needs the server
+# package; only then does the ImportError surface, with an install hint.
 # QUIC lives behind the optional `ai-parrot-server[mcp]` extra (aioquic), so
 # its symbols are resolved lazily — see parrot.mcp._quic. Importing them here
 # would make every other transport unusable on a bare install.
 from ._quic import quic_attr
-from .chrome import ChromeManager
-from .filtering import ToolPredicate, filter_tools
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .chrome import ChromeManager
+
+_TRANSPORT_SESSIONS: Dict[str, tuple[str, str]] = {
+    "stdio": ("parrot.mcp.transports.stdio", "StdioMCPSession"),
+    "http": ("parrot.mcp.transports.http", "HttpMCPSession"),
+    "sse": ("parrot.mcp.transports.sse", "SseMCPSession"),
+    "unix": ("parrot.mcp.transports.unix", "UnixMCPSession"),
+    "websocket": ("parrot.mcp.transports.websocket", "WebSocketMCPSession"),
+}
+
+
+def _transport_session_cls(transport: str) -> type:
+    """Resolve a transport's session class from ai-parrot-server, lazily.
+
+    Args:
+        transport: One of the keys of `_TRANSPORT_SESSIONS`.
+
+    Returns:
+        The session class.
+
+    Raises:
+        ImportError: The server package is not installed.
+        ValueError: Unknown transport name.
+    """
+    try:
+        module_path, cls_name = _TRANSPORT_SESSIONS[transport]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported transport: {transport}") from exc
+    try:
+        module = importlib.import_module(module_path)
+    except ImportError as exc:
+        raise ImportError(
+            f"MCP client transport {transport!r} needs the ai-parrot-server package "
+            f"(`pip install ai-parrot-server`): {exc}"
+        ) from exc
+    return getattr(module, cls_name)
+
 
 logging.getLogger("MCPClient.chrome-devtools").setLevel(logging.INFO)
 logging.getLogger("MCPClient").setLevel(logging.INFO)
 
 # Module-level registry to track ChromeManager instances by port
 # This allows proper cleanup during shutdown
-_chrome_managers: Dict[int, ChromeManager] = {}
+_chrome_managers: Dict[int, "ChromeManager"] = {}
+
+
+def _is_delegated(config: Any) -> bool:
+    """Return True when the server authenticates per call via the broker (no bound user_id)."""
+    return bool(getattr(config, "inject_broker_credential", False)) and getattr(config, "user_id", None) is None
 
 
 class MCPToolProxy(AbstractTool):
@@ -64,6 +111,8 @@ class MCPToolProxy(AbstractTool):
         self.mcp_client = mcp_client
         self.server_name = server_name
         self.require_confirmation = require_confirmation
+        # Declare the broker provider so AbstractTool.execute resolves the per-call credential.
+        self.credential_provider = getattr(mcp_client.config, "credential_provider", None)
 
         self.name = f"mcp_{server_name}_{mcp_tool_def['name']}"
         self.description = mcp_tool_def.get("description", f"MCP tool: {mcp_tool_def['name']}")
@@ -231,6 +280,12 @@ class MCPToolProxy(AbstractTool):
 
             # Get headers (including dynamic ones from context)
             headers = await self.mcp_client.config.get_headers(context)
+            if _is_delegated(self.mcp_client.config) and "Authorization" not in headers:
+                raise AuthorizationRequired(
+                    tool_name=self.name,
+                    message=f"No delegated credential available for MCP server {self.server_name!r}",
+                    provider=self.mcp_client.config.credential_provider or "unknown",
+                )
 
             result = await self.mcp_client.call_tool(self.mcp_tool_def["name"], kwargs, headers=headers)
 
@@ -250,6 +305,8 @@ class MCPToolProxy(AbstractTool):
                 },
             )
 
+        except AuthorizationRequired:
+            raise  # ToolManager turns this into status='authorization_required'
         except Exception as e:
             self.logger.error(f"Error executing MCP tool {self.name}: {e}")
             return ToolResult(
@@ -355,17 +412,8 @@ class MCPClient:
         transport = self._detect_transport()
 
         try:
-            if transport == "stdio":
-                self._session = StdioMCPSession(self.config, self.logger)
-            elif transport == "http":
-                self._session = HttpMCPSession(self.config, self.logger)
-            elif transport == "sse":
-                self._session = SseMCPSession(self.config, self.logger)
-            elif transport == "unix":
-                self._session = UnixMCPSession(self.config, self.logger)
-            elif transport == "websocket":
-
-                self._session = WebSocketMCPSession(self.config, self.logger)
+            if transport in _TRANSPORT_SESSIONS:
+                self._session = _transport_session_cls(transport)(self.config, self.logger)
             elif transport == "quic":
                 quic_session_cls = quic_attr("QuicMCPSession")
                 self._session = quic_session_cls(self.config, self.logger)
@@ -385,6 +433,20 @@ class MCPClient:
             self.logger.error(f"Failed to connect: {e}")
             await self.disconnect()
             raise
+
+    async def _call_session(self, tool_name: str, arguments: Dict[str, Any], headers: Optional[Dict[str, str]]) -> Any:
+        """Dispatch one call; delegated mode requires and forwards per-call headers (http only)."""
+        if not _is_delegated(self.config):
+            return await self._session.call_tool(tool_name, arguments)
+        if self._detect_transport() != "http":
+            raise MCPConnectionError("delegated MCP auth requires the http transport")
+        if not headers or "Authorization" not in headers:
+            raise AuthorizationRequired(
+                tool_name=tool_name,
+                message=f"No delegated credential available for MCP server {self.config.name!r}",
+                provider=self.config.credential_provider or "unknown",
+            )
+        return await self._session.call_tool(tool_name, arguments, headers=dict(headers))
 
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any], headers: Optional[Dict[str, str]] = None):
         """Call an MCP tool.
@@ -406,7 +468,7 @@ class MCPClient:
         attempt = 0
         while True:
             try:
-                return await self._session.call_tool(tool_name, arguments)
+                return await self._call_session(tool_name, arguments, headers)
             except MCPRateLimitError as exc:
                 delay = exc.retry_after if exc.retry_after is not None else base_delay * (2**attempt)
                 if attempt >= max_retries or delay > max_wait:
@@ -695,8 +757,9 @@ def create_oauth_mcp_server(
     *,
     name: str,
     url: str,
-    user_id: str,
+    user_id: Optional[str] = None,
     oauth2: Optional[MCPOAuth2Config] = None,
+    credential_provider: Optional[str] = None,
     # Legacy backward-compat params — used when oauth2 is None:
     client_id: Optional[str] = None,
     auth_url: Optional[str] = None,
@@ -714,7 +777,9 @@ def create_oauth_mcp_server(
     Args:
         name: Server name / registry key.
         url: MCP server base URL.
-        user_id: User identifier for token storage scoping.
+        user_id: Optional user identifier. ``None`` selects delegated mode: the
+            per-call broker credential is injected and ``credential_provider`` is required.
+        credential_provider: Broker provider for delegated mode.
         oauth2: Pre-built OAuth2 configuration.  When ``None``, a config is
             constructed from the legacy ``client_id`` / ``auth_url`` / etc. params.
         client_id: OAuth2 client ID (used when ``oauth2`` is ``None``).
@@ -729,6 +794,8 @@ def create_oauth_mcp_server(
         :class:`~parrot.mcp.client.MCPClientConfig` ready for use with
         :class:`~parrot.mcp.transports.http.HttpMCPSession`.
     """
+    if user_id is None and not credential_provider:
+        raise ValueError("delegated MCP server requires credential_provider")
     if oauth2 is None:
         oauth2 = MCPOAuth2Config(
             client_id=client_id,
@@ -747,6 +814,9 @@ def create_oauth_mcp_server(
         oauth2=oauth2,
         **kwargs,
     )
+    if user_id is None:
+        cfg.inject_broker_credential = True
+        cfg.credential_provider = credential_provider
     # Register the provider so it can be discovered (local import avoids circular dep)
     from parrot.auth.oauth2.mcp_provider import register_mcp_oauth2_provider  # noqa: PLC0415
 
@@ -770,9 +840,10 @@ def create_netsuite_mcp_server(
     *,
     account_id: str,
     client_id: str,
-    user_id: str,
+    user_id: Optional[str] = None,
     name: str = "netsuite",
     headers: Optional[Dict[str, Any]] = None,
+    credential_provider: Optional[str] = None,
 ) -> MCPServerConfig:
     """Create a NetSuite MCP server configuration using OAuth2 Authorization Code + PKCE.
 
@@ -801,6 +872,8 @@ def create_netsuite_mcp_server(
         ...     user_id="user@co.com",
         ... )
     """
+    if user_id is None and not credential_provider:
+        raise ValueError("delegated MCP server requires credential_provider")
     url = NETSUITE_MCP_URL.format(account_id=account_id)
     auth_url = NETSUITE_AUTH_URL.format(account_id=account_id)
     token_url = NETSUITE_TOKEN_URL.format(account_id=account_id)
@@ -831,6 +904,9 @@ def create_netsuite_mcp_server(
         auth_type="oauth2",
         oauth2=oauth2,
     )
+    if user_id is None:
+        cfg.inject_broker_credential = True
+        cfg.credential_provider = credential_provider
     # Register the provider so it can be discovered (local import avoids circular dep)
     from parrot.auth.oauth2.mcp_provider import register_mcp_oauth2_provider  # noqa: PLC0415
 
@@ -1099,7 +1175,7 @@ _LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
 async def ensure_chrome_running(
     browser_url: str,
     headless: bool = False,
-) -> Optional[ChromeManager]:
+) -> Optional["ChromeManager"]:
     """Start (or reuse) the managed local Chrome behind ``browser_url``.
 
     Only loopback hosts are managed. For a remote ``browser_url`` the caller
@@ -1135,6 +1211,8 @@ async def ensure_chrome_running(
 
     manager = _chrome_managers.get(port)
     if manager is None:
+        from .chrome import ChromeManager  # server-only; see module header
+
         manager = ChromeManager(port=port)
         _chrome_managers[port] = manager
 
@@ -1360,8 +1438,9 @@ class MCPEnabledMixin:
         self,
         name: str,
         url: str,
-        user_id: str,
+        user_id: Optional[str] = None,
         oauth2: Optional[MCPOAuth2Config] = None,
+        credential_provider: Optional[str] = None,
         # Legacy backward-compat params:
         client_id: Optional[str] = None,
         auth_url: Optional[str] = None,
@@ -1396,6 +1475,7 @@ class MCPEnabledMixin:
             url=url,
             user_id=user_id,
             oauth2=oauth2,
+            credential_provider=credential_provider,
             client_id=client_id,
             client_secret=client_secret,
             auth_url=auth_url,
@@ -1672,7 +1752,8 @@ class MCPEnabledMixin:
         self,
         account_id: str,
         client_id: str,
-        user_id: str,
+        user_id: Optional[str] = None,
+        credential_provider: Optional[str] = None,
         **kwargs,
     ) -> List[str]:
         """Add NetSuite MCP server capability via OAuth2 Authorization Code + PKCE.
@@ -1702,6 +1783,7 @@ class MCPEnabledMixin:
             account_id=account_id,
             client_id=client_id,
             user_id=user_id,
+            credential_provider=credential_provider,
             **kwargs,
         )
         return await self.add_mcp_server(config)
@@ -1806,15 +1888,15 @@ class MCPEnabledMixin:
         Args:
             configurations: List of MCPServerConfig objects
         """
-        for config in configurations:
+        for server_config in configurations:
             try:
-                tools = await self.add_mcp_server(config)
+                tools = await self.add_mcp_server(server_config)
                 # Check for logger, fallback to print if not available
                 if hasattr(self, "logger"):
-                    self.logger.info(f"Added MCP server '{config.name}' with tools: {tools}")
+                    self.logger.info(f"Added MCP server '{server_config.name}' with tools: {tools}")
             except Exception as e:
                 if hasattr(self, "logger"):
-                    self.logger.error(f"Failed to add MCP server '{config.name}': {e}", exc_info=True)
+                    self.logger.error(f"Failed to add MCP server '{server_config.name}': {e}", exc_info=True)
 
     async def shutdown(self, **kwargs):
         if hasattr(self, "tool_manager") and hasattr(self.tool_manager, "disconnect_all_mcp"):
@@ -1884,7 +1966,12 @@ _QUIC_REEXPORTS = ("QuicMCPSession", "QuicMCPConfig", "SerializationFormat")
 
 
 def __getattr__(name: str):
-    """Resolve the lazily re-exported QUIC symbols (PEP 562)."""
+    """Resolve the lazily re-exported QUIC symbols and ``ChromeManager`` (PEP 562)."""
     if name in _QUIC_REEXPORTS:
         return quic_attr(name)
+    if name == "ChromeManager":
+        # server-only; see module header — imported on access, never at load.
+        from .chrome import ChromeManager
+
+        return ChromeManager
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

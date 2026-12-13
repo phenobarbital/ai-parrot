@@ -1,0 +1,101 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "columns": [
+          {
+            "name": "region",
+            "title": "Region",
+            "type": "string"
+          },
+          {
+            "name": "state",
+            "title": "State",
+            "type": "string"
+          },
+          {
+            "format": "currency",
+            "name": "revenue",
+            "title": "Revenue",
+            "type": "number"
+          },
+          {
+            "format": "percent",
+            "name": "attainment",
+            "title": "Attainment",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/territory"
+        },
+        "formats": {
+          "attainment": {
+            "kind": "threshold",
+            "thresholds": {
+              "direction": "higher",
+              "goodAt": 0.9,
+              "warnAt": 0.75
+            }
+          }
+        },
+        "groupBy": [
+          "region",
+          "state"
+        ],
+        "id": "root",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "scope": "filters"
+              },
+              "call": "clear"
+            }
+          }
+        },
+        "measures": [
+          {
+            "aggregate": "sum",
+            "field": "revenue",
+            "label": "Revenue"
+          },
+          {
+            "aggregate": "avg",
+            "field": "attainment",
+            "label": "Attainment"
+          }
+        ],
+        "style": "ledger",
+        "title": "Revenue by territory",
+        "variant": "grouped"
+      }
+    ],
+    "dataModel": {
+      "territory": [
+        {
+          "attainment": 0.92,
+          "region": "South",
+          "revenue": 1200,
+          "state": "TX"
+        },
+        {
+          "attainment": 0.71,
+          "region": "South",
+          "revenue": 800,
+          "state": "FL"
+        },
+        {
+          "attainment": 0.88,
+          "region": "West",
+          "revenue": 1500,
+          "state": "CA"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

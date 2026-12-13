@@ -1,0 +1,27 @@
+**Option A**. El objetivo es explorar bases arbitrarias a partir de sus estructuras reales, incluyendo claves omitidas, y no mantener un conjunto cerrado de modelos de negocio. Ampliar el schema plane aprovecha la integración más cercana al problema. B cambia más infraestructura de la necesaria; C es interesante para consultas estables, pero restringe la exploración que motiva esta feature.
+
+El coste aceptado es una evolución explícita del contrato del catálogo. La frontera recomendada es: conocimiento y gobierno reutilizables en core; fachada concreta nueva bajo `packages/ai-parrot-tools/src/parrot_tools/`; adaptación de los consumidores afectados en el mismo cambio. Para compartir lineage/guardas con `ai-parrot-semantic`, extraer solo las primitivas necesarias hacia un módulo común de core, manteniendo adaptadores y pruebas de la capa semántica. No copiar silenciosamente otro motor de políticas ni hacer que core dependa obligatoriamente de su satélite.
+
+No se necesitan embeddings para la primera versión: FTS, nombres, categorías, descripciones y expansión por relaciones constituyen un retrieval verificable. SQLite es apropiado para el catálogo local acordado; serializar escrituras y publicar snapshots atómicos. WAL permite lectores concurrentes pero mantiene un solo escritor y exige procesos en el mismo host: no diseñar un SQLite compartido por NFS. [SQLite WAL](https://www.sqlite.org/wal.html).
+
+Ampliar el catálogo SQLite existente con un grafo de dominio
+
+Hacer del catálogo de esquemas existente la autoridad del conocimiento físico y semántico. Ampliar su almacenamiento con identidades completas, relaciones tipadas, versiones, categorías y communities. Añadir una fachada de herramientas de descubrimiento/validación/ejecución para el agente y un núcleo compartido de gobierno SQL. Las proyecciones en memoria para algoritmos son derivadas y reconstruibles.
+
+**Pros:** reutiliza búsqueda, persistencia, introspección y conexión con DatabaseAgent; evita dos catálogos autoritativos; permite refresh granular y evidencia consultable; mantiene SQLite como despliegue único.
+
+**Cons:** hay que corregir supuestos actuales sobre identidad, actualización y completitud; el modelo wiki de aristas no basta por sí solo para claves compuestas y evidencia; el gobierno de columnas de la capa semántica requiere una extracción limitada o adaptación, no un import directo sin contratos.
+
+**Effort:** High.
+
+**Libraries / Tools:**
+
+| Package | Purpose | Notes |
+|---|---|---|
+| `aiosqlite>=0.17` | Persistencia async | Declarado en core; reutilizar política SQLite existente |
+| `sqlglot>=20.0` | AST, calificación, lineage y límites | Declarado en core; verificar API y versión mínima efectiva frente a `ai-parrot-semantic` |
+| `rapidfuzz>=3.0` | Candidatos por nombres y aliases | Declarado en core; no convierte similitud en prueba de join |
+| `networkx>=3.0`, `rustworkx>=0.15` | Communities y recorridos | Declarados en core; Louvain explícito, semilla/configuración registradas |
+| `asyncdb>=2.16.2` | Acceso pg/BigQuery | Base y extras ya declarados; verificar capacidades del adaptador de ejecución |
+
+**Existing Code to Reuse:** `packages/ai-parrot/src/parrot/knowledge/wiki/schema/service.py:46`, `store.py:48`, `producers/live.py:88`; `packages/ai-parrot/src/parrot/bots/database/toolkits/sql.py:46`; `packages/ai-parrot/src/parrot/knowledge/graphindex/communities.py:623`; primitivas de gobierno verificadas en Code Context.

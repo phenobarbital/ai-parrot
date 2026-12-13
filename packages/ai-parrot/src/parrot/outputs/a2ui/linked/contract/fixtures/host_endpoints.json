@@ -1,0 +1,34 @@
+{
+  "accept": [
+    "/reports/42/sources/sales/data",
+    "/v1/x_y-z~1.json"
+  ],
+  "reject": [
+    "https://x/y",
+    "//x/y",
+    "x/y",
+    "/a/../b",
+    "/a/./b",
+    "/.hidden",
+    "/a?b=1",
+    "/a#b",
+    "/a b",
+    "/a\\b",
+    "javascript:alert(1)",
+    "/a:b",
+    "/@evil/x",
+    "/ä",
+    "/a/",
+    "/",
+    "/.%2e%2fadmin",
+    "/%2e%2e/x",
+    "/%2E%2E/x",
+    "/a%2fb",
+    "/a%2Fb",
+    "/a%5cb",
+    "/a%00",
+    "/%252e%252e/x",
+    "/a%",
+    "/a\n"
+  ]
+}

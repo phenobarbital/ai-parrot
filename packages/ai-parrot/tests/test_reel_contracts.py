@@ -28,7 +28,7 @@ from parrot.models.google import (
 def test_legacy_model_alias_absent_uses_default():
     """Neither `model` nor `director_model` supplied: default director model, no warnings."""
     request = VideoReelRequest(prompt="a reel")
-    assert request.effective_director_model() == "gemini-2.5-flash"
+    assert request.effective_director_model() == "gemini-3.8-flash"
     assert request.deprecation_warnings() == []
 
 

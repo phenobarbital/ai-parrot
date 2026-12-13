@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import logging
@@ -440,14 +441,16 @@ def wrap_budgeted_async_generator(fn: Callable, *, method_name: str) -> Callable
             and current_budget_scope() is None
             and getattr(self, "_budget_defaults_active", False) is False
         ):
-            async for item in fn(self, *args, **kwargs):
-                yield item
+            async with contextlib.aclosing(fn(self, *args, **kwargs)) as inner:
+                async for item in inner:
+                    yield item
             return
         defaults = self._budget_defaults() if hasattr(self, "_budget_defaults") else BudgetDefaults()
         request = resolve_budget_request(kwargs, defaults=defaults, method_name=method_name)
         if not request.active:
-            async for item in fn(self, *args, **kwargs):
-                yield item
+            async with contextlib.aclosing(fn(self, *args, **kwargs)) as inner:
+                async for item in inner:
+                    yield item
             return
         gate = getattr(self, "_budget_gate", None)
         if gate is not None:
@@ -459,8 +462,9 @@ def wrap_budgeted_async_generator(fn: Callable, *, method_name: str) -> Callable
         )
         scope = await _enter_scope(self, request, method_name=method_name, state=state)
         async with scope:
-            async for item in fn(self, *args, **kwargs):
-                yield item
+            async with contextlib.aclosing(fn(self, *args, **kwargs)) as inner:
+                async for item in inner:
+                    yield item
 
     _amend_signature(fn, wrapper)
     wrapper.__parrot_budget_wrapped__ = True  # type: ignore[attr-defined]

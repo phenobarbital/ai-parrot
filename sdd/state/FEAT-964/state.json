@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-964",
+  "feature_slug": "amazon-ergo-code-seat",
+  "started_at": "2026-12-04T11:20:00Z",
+  "updated_at": "2026-12-04T11:58:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": null,
+    "raw_path": "sdd/state/FEAT-964/source.md",
+    "fetched_at": "2026-12-04T11:25:01Z",
+    "summary_oneline": "Add Amazon Ergo as a coding model and sdd-coder code seat; first the Bedrock enum + a live 4-way coding benchmark judged by a thinking model"
+  },
+  "mode": "auto",
+  "detected_mode": "enrichment",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:20:00Z",
+      "completed_at": "2026-12-04T11:25:01Z",
+      "duration_seconds": 301
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:25:01Z",
+      "completed_at": "2026-12-04T11:30:00Z",
+      "duration_seconds": 299,
+      "queries_total": 28,
+      "approved_by_user": true,
+      "approval_note": "No explicit 'y': the requester answered the plan gate by supplying the Hugging Face model card and requested no edits; treated as approval.",
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-964/research_plan.json",
+      "wiki_available": true
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:30:00Z",
+      "completed_at": "2026-12-04T11:41:08Z",
+      "duration_seconds": 668,
+      "queries_executed": 29,
+      "queries_skipped": 1,
+      "depth_reached": 1,
+      "files_read": 22,
+      "grep_calls": 24,
+      "git_calls": 10,
+      "truncated": false,
+      "truncation_reason": null,
+      "notes": "Q024 skipped (2,361-line file; id handling covered by F001), Q013 partly executed. Two unplanned follow-ups by the parent: Q029 live catalog listing + one inference call (F008), Q030 external documentation (F009). Wall time exceeded the 300 s profile because the read hook forced ranged reads; no query was dropped for it.",
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "started_at": "2026-12-04T11:30:00Z",
+            "completed_at": "2026-12-04T11:34:00Z",
+            "duration_seconds": 240,
+            "findings_count": 8,
+            "queries_executed": 18,
+            "queries_skipped": 1,
+            "error": null
+          },
+          "git": {
+            "status": "completed",
+            "started_at": "2026-12-04T11:30:00Z",
+            "completed_at": "2026-12-04T11:31:24Z",
+            "duration_seconds": 84,
+            "findings_count": 3,
+            "queries_executed": 3,
+            "queries_skipped": 0,
+            "error": null
+          },
+          "wiki": {
+            "status": "completed",
+            "started_at": "2026-12-04T11:30:00Z",
+            "completed_at": "2026-12-04T11:32:11Z",
+            "duration_seconds": 131,
+            "findings_count": 6,
+            "queries_executed": 6,
+            "queries_skipped": 0,
+            "error": null
+          }
+        },
+        "merge": {
+          "started_at": "2026-12-04T11:35:00Z",
+          "completed_at": "2026-12-04T11:41:08Z",
+          "input_count": 17,
+          "output_count": 7,
+          "merged_count": 10,
+          "audit_dir": "findings/.audit"
+        }
+      },
+      "citation_check": "inline (71 citations): 1 missing path — docs/dev_loop/nova-backend.md, cited from a commit's co-change list in F002; the other 7 flags were checker false positives (symbol label declared far above the cited lines)."
+    },
+    "synthesis": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:41:08Z",
+      "completed_at": "2026-12-04T11:45:00Z",
+      "duration_seconds": 232,
+      "synthesis_path": "sdd/state/FEAT-964/synthesis.json",
+      "thinking_path": null,
+      "overall_confidence": "medium",
+      "claims_total": 13,
+      "claims_high_conf": 7,
+      "claims_medium_conf": 4,
+      "claims_low_conf": 2,
+      "unknowns_count": 5,
+      "lint_passed": true,
+      "lint_iterations": 0
+    },
+    "qa": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:46:00Z",
+      "completed_at": "2026-12-04T11:56:00Z",
+      "duration_seconds": 600,
+      "questions_total": 5,
+      "questions_answered": 5,
+      "skipped_reason": null,
+      "notes": "One extra clarification asked (how the sdd_lsp task is chosen); U3 answered twice, final answer gpt-5.6-luna."
+    },
+    "output": {
+      "status": "completed",
+      "started_at": "2026-12-04T11:56:00Z",
+      "completed_at": "2026-12-04T11:58:00Z",
+      "duration_seconds": 120,
+      "proposal_path": "sdd/proposals/amazon-ergo-code-seat.proposal.md",
+      "commit_sha": null,
+      "commit_note": "state.json is part of the proposal commit, so it cannot hold that commit's own sha; see `git log -- sdd/proposals/amazon-ergo-code-seat.proposal.md`.",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Localization verified; the one architectural fork was settled in Q&A."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 22,
+    "grep_calls": 24,
+    "git_calls": 10,
+    "wall_seconds": 668
+  },
+  "errors": [],
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-964"
+  }
+}

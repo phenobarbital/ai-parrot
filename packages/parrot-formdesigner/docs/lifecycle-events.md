@@ -73,6 +73,8 @@ Every handler receives a `FormEventContext` instance as its only argument:
 | `payload` | `dict | None` | Submitted data (submit events only) |
 | `schema_dump` | `dict | None` | Rendered JSON Schema (onSchemaLoaded only) |
 | `error` | `Exception | None` | The exception that triggered onError |
+| `submission_id` | `str | None` | Id of the committed submission (onAfterSubmit only, FEAT-920) |
+| `llm_validation` | `dict | None` | The persisted plausibility verdict (onAfterSubmit only, FEAT-920) — see below |
 
 ### `EventResolution`
 
@@ -118,6 +120,44 @@ async def add_tenant_id(ctx):
     data["tenant_id"] = ctx.tenant
     return EventResolution(payload=data)
 ```
+
+---
+
+## onAfterSubmit — submission id and plausibility verdict (FEAT-920)
+
+`onAfterSubmit` fires once per **accepted** submission, after it is stored and
+forwarded, on every channel (HTTP, A2UI, audio — they all commit through
+`SubmissionPipeline`). Besides `payload` (the answers, unchanged), the context
+carries two fields for supervisory consumers such as a bus publisher:
+
+- `ctx.submission_id` — the id of the committed submission.
+- `ctx.llm_validation` — the answer-plausibility verdict exactly as persisted in
+  `FormSubmission.context["llm_validation"]`:
+  - a check that ran: the `PlausibilityReport` dump (`status="ok"`, per-field
+    `items`, `not_examined`, `threshold`, …), plus `acknowledged: true` when a
+    `review` refusal was reconfirmed;
+  - a configured check that **did not run** — `on_error="skip"` with the LLM
+    unavailable, or the `annotate` rate-limit skip: `status="skipped"` and its
+    `reason`, so an unavailable model never leaves a silent gap;
+  - `None` — no check was configured or requested for this submission.
+
+```python
+@register_form_event("survey.onAfterSubmit")
+async def publish_verdict(ctx):
+    verdict = ctx.llm_validation
+    if verdict is not None:
+        await bus.publish("survey.plausibility", {"submission_id": ctx.submission_id, **verdict})
+```
+
+Refused submissions (`review` without acknowledgement, `reject`, or
+`on_error="block"` with the LLM unavailable) never reach `onAfterSubmit`; the
+client gets the refusal instead.
+
+The dict is the persisted **audit** shape, so it includes `resolved_model`,
+`provider` and `usage` (FEAT-732). Handlers are trusted server code; one that
+forwards the verdict to a client-facing surface should drop
+`PLAUSIBILITY_AUDIT_FIELDS` (`parrot_formdesigner.core.llm_validation`), as
+`wire_report()` does. Every other event leaves both fields `None`.
 
 ---
 

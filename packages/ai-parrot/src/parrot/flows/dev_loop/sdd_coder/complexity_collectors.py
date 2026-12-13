@@ -7,6 +7,7 @@ filesystem access is limited to worktree contents and subprocess output capture.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
 import json
@@ -14,7 +15,7 @@ import logging
 import re
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Container, Dict, List, Optional, Tuple
 
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
@@ -30,6 +31,16 @@ logger = logging.getLogger(__name__)
 # Extensions treated as documentation/configuration (spec §2 item 1:
 # "Documentation/configuration gives not_applicable"), as opposed to a
 # programming-language source file Ruff cannot analyze (which is "unknown").
+#: Reason recorded when NO wiki plane exists in either the worktree or the
+#: main checkout. Deliberately distinct from "Blast radius incomplete (...)"
+#: and from a per-symbol "missing root" so telemetry can tell a missing
+#: PLANE apart from a missing SYMBOL.
+_PLANE_UNAVAILABLE_REASON = "Wiki plane unavailable (no .parrot/wiki in worktree or main checkout)"
+
+#: Location of the wiki plane relative to a checkout root. Git-ignored, and
+#: built only in the main checkout -- never inside a linked worktree.
+_WIKI_PLANE_RELPATH = Path(".parrot") / "wiki"
+
 _DOC_CONFIG_EXTENSIONS = frozenset(
     {".md", ".markdown", ".txt", ".rst", ".yaml", ".yml", ".json", ".toml", ".cfg", ".ini", ".csv", ".xml", ".html"}
 )
@@ -157,14 +168,28 @@ def _extract_section(task_content: str, heading: str) -> Optional[str]:
     return body[: next_heading.start()] if next_heading else body
 
 
+#: Reserved task ids (`TASK-<NNN>`) and a brief's local task ids
+#: (`HOTFIX-<KEY>-<n>`, FEAT-698). Same shape as `models._TASK_ID_RE`, unanchored
+#: so it can be found inside a `# <id> — <title>` header line.
+_TASK_ID_IN_HEADER_RE = re.compile(r"\b(TASK-\d{1,5}|HOTFIX-[A-Za-z0-9][A-Za-z0-9._-]*-\d{1,5})\b")
+
+
 def _extract_task_id(task_content: str) -> str:
-    """Extract task ID from task content."""
-    # Look for task ID in the first few lines
+    """Extract the task id from the task file's `# ` header.
+
+    Args:
+        task_content: Full text of the task file.
+
+    Returns:
+        The `TASK-<NNN>` or `HOTFIX-<KEY>-<n>` id found in the header.
+
+    Raises:
+        ValueError: No header within the first 10 lines carries a task id.
+    """
     lines = task_content.split("\n")[:10]
     for line in lines:
         if line.startswith("# "):
-            # Extract TASK-XXXX from header
-            match = re.search(r"(TASK-\d+)", line)
+            match = _TASK_ID_IN_HEADER_RE.search(line)
             if match:
                 return match.group(1)
     raise ValueError("Could not extract task ID from task content")
@@ -434,7 +459,6 @@ async def _collect_ruff_cyclomatic(
             # the installed ruff binary) -- not `{"diagnostics": [...]}`.
             try:
                 ruff_output = json.loads(result.stdout)
-                complexities = []
 
                 # A MODIFY target that fails to parse makes Ruff exit 1 with
                 # `code: "invalid-syntax"` diagnostics instead of any `C901`
@@ -466,33 +490,37 @@ async def _collect_ruff_cyclomatic(
                         {},
                     )
 
-                # Extract complexity values from diagnostics
-                for diagnostic in ruff_output:
-                    if diagnostic.get("code") == "C901":
-                        # Extract complexity value from message. Real format:
-                        # "`name` is too complex (11 > 0)" -- the value is the
-                        # first integer in the parens, not the parens' whole
-                        # content (which also has the threshold after "> ").
-                        message = diagnostic.get("message", "")
-                        match = re.search(r"\((\d+)\s*>", message)
-                        if match:
-                            complexities.append(int(match.group(1)))
-
+                # Extract complexity values from diagnostics, scoped to the
+                # functions the task's contract declares (spec §2 rules 1-6).
+                # The helper reads the MODIFY files, so it runs in a thread.
+                c901_diagnostics = [d for d in ruff_output if d.get("code") == "C901"]
+                complexities, file_max, scope_by_path = await asyncio.to_thread(
+                    _scope_cyclomatic_values, worktree, c901_diagnostics, contract
+                )
                 max_complexity = max(complexities) if complexities else 0
+                scoped_files = sum(1 for rule in scope_by_path.values() if rule == "symbols")
 
                 return (
                     {
                         "cyclomatic_max": MetricEvidence(
                             state="ok",
                             value=max_complexity,
-                            reason="Maximum cyclomatic complexity from Ruff C901 analysis",
+                            reason=(
+                                "Maximum cyclomatic complexity from Ruff C901 analysis "
+                                f"({scoped_files} of {len(scope_by_path)} MODIFY file(s) scoped to contract "
+                                f"symbols; file max {file_max})"
+                            ),
                             source="ruff_cyclomatic",
                         )
                     },
                     {},
                     {},
                     {"ruff": "unknown"},
-                    {"cyclomatic_values": complexities},
+                    {
+                        "cyclomatic_values": complexities,
+                        "cyclomatic_file_max": file_max,
+                        "cyclomatic_scope": scope_by_path,
+                    },
                 )
 
             except json.JSONDecodeError:
@@ -588,6 +616,98 @@ async def _collect_ruff_syntax(
             return ({}, {}, {}, {"ruff": "unknown"}, {})
 
 
+def _has_wiki_plane(root: Path) -> bool:
+    """Return whether `root` holds a built wiki plane.
+
+    Blocking filesystem probe — callers inside `async def` must off-load it
+    (ASYNC240); this module keeps no blocking path calls on the event loop.
+    """
+    return (root / _WIKI_PLANE_RELPATH).is_dir()
+
+
+def _git_common_dir(worktree: Path, timeout_seconds: int) -> Optional[str]:
+    """Return git's `--git-common-dir` for `worktree`, or `None` on any failure.
+
+    Deliberately NOT routed through `_run_subprocess`. That helper is the
+    collectors' *evidence* surface — callers and tests treat its calls as the
+    ordered sequence of analysis commands — whereas this is infrastructure
+    discovery that must not appear in, or consume from, that sequence.
+
+    Blocking (`subprocess.run`); callers inside `async def` must off-load it.
+
+    Args:
+        worktree: Directory to run git from.
+        timeout_seconds: Hard bound on the probe.
+
+    Returns:
+        The absolute path git reports, or `None` if git is missing, fails,
+        times out or reports nothing.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Wiki plane resolution: git rev-parse failed for %s: %s", worktree, exc)
+        return None
+
+    if result.returncode != 0:
+        return None
+
+    return result.stdout.strip() or None
+
+
+def _plane_root_from_common_dir(common_dir: str) -> Optional[Path]:
+    """Return the main checkout behind `common_dir` when it holds a wiki plane.
+
+    `common_dir` is git's `--git-common-dir`: the MAIN repository's `.git`, so
+    its parent is that checkout's root. Blocking (`resolve` + `is_dir`) —
+    callers inside `async def` must off-load it (ASYNC240).
+    """
+    main_checkout = Path(common_dir).resolve().parent
+    return main_checkout if _has_wiki_plane(main_checkout) else None
+
+
+async def _resolve_wiki_plane_root(worktree: Path, policy: ComplexityPolicy) -> Optional[Path]:
+    """Resolve the directory whose wiki plane the blast query must read.
+
+    `.parrot/wiki` is git-ignored and is built only in the MAIN checkout, so a
+    linked worktree has no plane of its own. Querying `symbols blast` with the
+    worktree path makes the CLI exit 1 ("Wiki not built yet for <path>"), which
+    would demote every contract-symbol task to `unknown` and route it to the
+    strong-model seats. Resolution order, first hit wins:
+
+    1. `<worktree>/.parrot/wiki` — a genuinely local plane (main-checkout runs,
+       test fixtures) keeps the previous behaviour unchanged.
+    2. the main checkout derived from `git rev-parse --path-format=absolute
+       --git-common-dir`, which resolves to the MAIN repository's `.git` even
+       when run from inside a linked worktree. Same technique as
+       `telemetry.resolve_durable_root`, which derives its root for the same
+       reason; nothing is imported from that module.
+    3. nothing — the caller reports a plane-unavailable `unknown`.
+
+    Args:
+        worktree: Absolute path of the worktree being assessed.
+        policy: Supplies the subprocess timeout and the output byte bound.
+
+    Returns:
+        The directory to hand the wiki CLI's `--path`, or `None` when neither
+        location holds a plane. Never raises: any git failure means "no plane".
+    """
+    if await asyncio.to_thread(_has_wiki_plane, worktree):
+        return worktree
+
+    common_dir = await asyncio.to_thread(_git_common_dir, worktree, policy.timeout_seconds)
+    if common_dir is None:
+        return None
+
+    return await asyncio.to_thread(_plane_root_from_common_dir, common_dir)
+
+
 async def _collect_wiki_blast(
     worktree: Path, contract: ComplexityContract, policy: ComplexityPolicy, semaphore: asyncio.Semaphore
 ) -> Tuple[Dict[str, MetricEvidence], Dict[str, Optional[str]], Dict[str, str], Dict[str, str], Dict[str, object]]:
@@ -611,6 +731,27 @@ async def _collect_wiki_blast(
                         "blast_symbols": MetricEvidence(
                             state=state,
                             reason=reason,
+                            source="wiki_collector",
+                        )
+                    },
+                    {},
+                    {},
+                    {},
+                    {},
+                )
+
+            # The wiki plane is git-ignored and built only in the MAIN checkout,
+            # so a linked worktree has none of its own (issue:9448f28680e0).
+            # Resolve it ONCE here: pointing `--path` at the worktree made the
+            # CLI exit 1 for every symbol, turning each assessment into a false
+            # `unknown` that ComplexityPolicy then routed like `complex`.
+            plane_root = await _resolve_wiki_plane_root(worktree, policy)
+            if plane_root is None:
+                return (
+                    {
+                        "blast_symbols": MetricEvidence(
+                            state="unknown",
+                            reason=_PLANE_UNAVAILABLE_REASON,
                             source="wiki_collector",
                         )
                     },
@@ -647,10 +788,13 @@ async def _collect_wiki_blast(
                         "symbols",
                         "blast",
                         "--path",
-                        # `worktree` is already required to be absolute
-                        # (validated in `collect_complexity`); `.absolute()`
-                        # is a redundant blocking pathlib call (ASYNC240).
-                        str(worktree),
+                        # The PLANE root, not the worktree: a linked worktree
+                        # has no `.parrot/wiki` and would make the CLI exit 1.
+                        # Already absolute (`collect_complexity` validates the
+                        # worktree; the git-derived root is resolved), so
+                        # `.absolute()` would be a redundant blocking pathlib
+                        # call (ASYNC240).
+                        str(plane_root),
                         "--depth",
                         "2",
                         "--no-inferred",
@@ -659,7 +803,7 @@ async def _collect_wiki_blast(
                         symbol,
                     ]
 
-                    result = await _run_subprocess(cmd, worktree, policy.timeout_seconds, policy.max_output_bytes)
+                    result = await _run_subprocess(cmd, plane_root, policy.timeout_seconds, policy.max_output_bytes)
 
                     if result.returncode != 0:
                         any_root_unreliable = True
@@ -668,10 +812,14 @@ async def _collect_wiki_blast(
 
                     # Parse output
                     try:
-                        blast_output = json.loads(result.stdout)
+                        # The CLI's stdout may open with log/banner lines
+                        # (navconfig prints them on import), so the JSON
+                        # document is located first (issue:ef570a9cba6e).
+                        blast_output, blast_json = _extract_json_object(result.stdout)
 
-                        # Hash the evidence
-                        evidence_hash = hashlib.sha256(result.stdout.encode()).hexdigest()
+                        # Hash the evidence: the JSON document only, so a
+                        # timestamped banner never changes the hash.
+                        evidence_hash = hashlib.sha256(blast_json.encode()).hexdigest()
                         wiki_hashes[symbol] = evidence_hash
 
                         # Extract impacted symbol IDs (deduplicated union, not a
@@ -1054,9 +1202,240 @@ class SubprocessResult:
         self.stderr = stderr
 
 
+_SUBPROCESS_READ_CHUNK = 65536
+
+
+def _function_qualnames(source: str) -> Dict[int, str]:
+    """Map the line of every `def` / `async def` in `source` to its dotted qualname.
+
+    Methods are `Class.method` and nested functions `outer.inner` (no `<locals>` segment).
+
+    Args:
+        source: Python source text.
+
+    Returns:
+        `{def line: qualname}` for every function in the module.
+
+    Raises:
+        SyntaxError: `source` does not parse.
+    """
+    qualnames: Dict[int, str] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qualname = f"{prefix}{child.name}"
+                if not isinstance(child, ast.ClassDef):
+                    qualnames[child.lineno] = qualname
+                visit(child, f"{qualname}.")
+            else:
+                visit(child, prefix)
+
+    visit(ast.parse(source), "")
+    return qualnames
+
+
+def _declared_qualnames(contract_symbols: Optional[Tuple[str, ...]], path: str) -> Tuple[str, ...]:
+    """Return the qualnames `contract_symbols` declares for the file `path`.
+
+    Args:
+        contract_symbols: `sym:<repo-relative-path>#<qualname>` entries, or `None` (legacy task).
+        path: Repo-relative path of one MODIFY target.
+
+    Returns:
+        The qualnames of the entries whose path part equals `path` exactly. `None`, entries
+        for other files and malformed entries yield nothing.
+    """
+    prefix = f"sym:{path}#"
+    return tuple(
+        symbol[len(prefix) :] for symbol in (contract_symbols or ()) if symbol.startswith(prefix) and symbol != prefix
+    )
+
+
+def _match_modify_path(filename: Optional[str], worktree: Path, paths: Container[str]) -> Optional[str]:
+    """Return the MODIFY target a ruff diagnostic's `filename` names, if any.
+
+    Args:
+        filename: The diagnostic's `filename`, or `None` when it has none.
+        worktree: Worktree root the MODIFY paths are relative to.
+        paths: Repo-relative paths of the Python MODIFY targets.
+
+    Returns:
+        The first of `filename` as given, relative to `worktree`, and relative to
+        `worktree.resolve()` that is in `paths`; `None` when none is, or there is no `filename`.
+    """
+    if not filename:
+        return None
+    candidates = [filename]
+    try:
+        candidates.append(str(Path(filename).relative_to(worktree)))
+    except ValueError:
+        pass
+    try:
+        candidates.append(str(Path(filename).relative_to(worktree.resolve())))
+    except (ValueError, OSError):
+        pass
+    return next((candidate for candidate in candidates if candidate in paths), None)
+
+
+def _scope_file_values(
+    worktree: Path, path: str, file_diagnostics: List[Tuple[dict, int]], declared: Tuple[str, ...]
+) -> Optional[List[int]]:
+    """Select the C901 values of one MODIFY file that fall inside its declared symbols.
+
+    Args:
+        worktree: Worktree root `path` is relative to.
+        path: Repo-relative path of the MODIFY target.
+        file_diagnostics: `(diagnostic, value)` pairs matched to `path`.
+        declared: Qualnames the contract declares for `path`.
+
+    Returns:
+        The values of the diagnostics located in a declared symbol (or nested in one), i.e.
+        the `"symbols"` rule. `None` means the whole-file rule applies: nothing is declared,
+        the file cannot be read or parsed, a diagnostic does not map to a function, or no
+        diagnostic falls inside a declared symbol.
+    """
+    if not declared:
+        return None
+    try:
+        qualnames = _function_qualnames((worktree / path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+        logger.debug("Cyclomatic scope falls back to whole-file for %s: %s", path, exc)
+        return None
+    in_scope: List[int] = []
+    for diagnostic, value in file_diagnostics:
+        row = (diagnostic.get("location") or {}).get("row")
+        if not isinstance(row, int) or row not in qualnames:
+            return None
+        qualname = qualnames[row]
+        if any(qualname == name or qualname.startswith(f"{name}.") for name in declared):
+            in_scope.append(value)
+    return in_scope or None
+
+
+def _scope_cyclomatic_values(
+    worktree: Path, diagnostics: List[dict], contract: ComplexityContract
+) -> Tuple[List[int], int, Dict[str, str]]:
+    """Select the C901 values that count for the task.
+
+    Args:
+        worktree: Worktree root the MODIFY paths are relative to.
+        diagnostics: Ruff diagnostics with `code == "C901"`.
+        contract: The task's complexity contract.
+
+    Returns:
+        `(counted_values, file_max, scope_by_path)`: the values that count, the maximum over
+        every C901 value seen (`0` when there are none), and the rule applied to each Python
+        MODIFY path (`"symbols"` or `"file"`).
+    """
+    # Value of a diagnostic: the first integer of "`name` is too complex (N > 0)".
+    # A diagnostic with no match is skipped, as the old inline loop did.
+    valued: List[Tuple[dict, int]] = []
+    for diagnostic in diagnostics:
+        match = re.search(r"\((\d+)\s*>", diagnostic.get("message", ""))
+        if match:
+            valued.append((diagnostic, int(match.group(1))))
+    file_max = max((value for _, value in valued), default=0)
+
+    python_modify_paths = [
+        target.path
+        for target in contract.targets
+        if target.action == "MODIFY" and target.path.endswith((".py", ".pyi"))
+    ]
+
+    # Group diagnostics by MODIFY Python target. `filename` is matched as
+    # given, then relative to `worktree`, then relative to
+    # `worktree.resolve()`; a diagnostic with no `filename`, or one that
+    # matches no target, ALWAYS counts.
+    by_path: Dict[str, List[Tuple[dict, int]]] = {path: [] for path in python_modify_paths}
+    unmatched: List[Tuple[dict, int]] = []
+    for diagnostic, value in valued:
+        matched_path = _match_modify_path(diagnostic.get("filename"), worktree, by_path)
+        if matched_path is None:
+            unmatched.append((diagnostic, value))
+        else:
+            by_path[matched_path].append((diagnostic, value))
+
+    counted: List[int] = [value for _, value in unmatched]
+    scope_by_path: Dict[str, str] = {}
+    for path in python_modify_paths:
+        file_diagnostics = by_path[path]
+        declared = _declared_qualnames(contract.contract_symbols, path)
+        in_scope = _scope_file_values(worktree, path, file_diagnostics, declared)
+        if in_scope is None:
+            scope_by_path[path] = "file"
+            counted.extend(value for _, value in file_diagnostics)
+        else:
+            scope_by_path[path] = "symbols"
+            counted.extend(in_scope)
+
+    return counted, file_max, scope_by_path
+
+
+async def _read_bounded(stream: asyncio.StreamReader, max_bytes: int) -> bytes:
+    """Drain `stream` to EOF, retaining at most `max_bytes` bytes.
+
+    Reads fixed chunks; once `max_bytes` is reached, later chunks are
+    discarded but the stream keeps being drained so the child process
+    never blocks on a full pipe (spec FEAT-663 §7).
+    """
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(_SUBPROCESS_READ_CHUNK)
+        if not chunk:
+            return bytes(buf)
+        if len(buf) < max_bytes:
+            buf.extend(chunk[: max_bytes - len(buf)])
+
+
+def _extract_json_object(stdout: str) -> Tuple[Dict[str, object], str]:
+    """Return the JSON object printed in `stdout` and its exact source text.
+
+    A CLI that imports `parrot` may print log or banner lines on stdout before
+    its `--json` document. The whole text is tried first; otherwise the first
+    line-initial `{` that starts a decodable JSON object is used, and anything
+    after that object is ignored.
+
+    Args:
+        stdout: Captured standard output of the command.
+
+    Returns:
+        The decoded object and the substring of `stdout` it was decoded from.
+
+    Raises:
+        json.JSONDecodeError: When `stdout` holds no JSON object.
+    """
+    decoder = json.JSONDecoder()
+    first_error: Optional[json.JSONDecodeError] = None
+    position = 0
+    while position < len(stdout):
+        if stdout[position] == "{":
+            try:
+                value, end = decoder.raw_decode(stdout, position)
+            except json.JSONDecodeError as exc:
+                first_error = first_error or exc
+            else:
+                if isinstance(value, dict):
+                    return value, stdout[position:end]
+        newline = stdout.find("\n", position)
+        if newline == -1:
+            break
+        position = newline + 1
+        while position < len(stdout) and stdout[position] in " \t\r":
+            position += 1
+    if first_error is not None:
+        raise first_error
+    raise json.JSONDecodeError("no JSON object in output", stdout, 0)
+
+
 async def _run_subprocess(cmd: List[str], cwd: Path, timeout_seconds: int, max_output_bytes: int) -> SubprocessResult:
-    """Run a subprocess with bounded output and timeout."""
-    # Create subprocess
+    """Run a subprocess with output bounded in bytes during capture.
+
+    stdout/stderr drains and the process wait run concurrently under one
+    timeout. The byte bound is applied while reading (never buffering the
+    full output), and decoding happens after the bound with
+    errors="replace" so a split multibyte sequence cannot raise.
+    """
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
@@ -1065,14 +1444,19 @@ async def _run_subprocess(cmd: List[str], cwd: Path, timeout_seconds: int, max_o
     )
 
     try:
-        # Wait for completion with timeout
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
-
-        # Decode output, limiting size
-        stdout_str = stdout.decode("utf-8", errors="replace")[:max_output_bytes]
-        stderr_str = stderr.decode("utf-8", errors="replace")[:max_output_bytes]
-
-        return SubprocessResult(proc.returncode, stdout_str, stderr_str)
+        stdout_b, stderr_b, _ = await asyncio.wait_for(
+            asyncio.gather(
+                _read_bounded(proc.stdout, max_output_bytes),
+                _read_bounded(proc.stderr, max_output_bytes),
+                proc.wait(),
+            ),
+            timeout=timeout_seconds,
+        )
+        return SubprocessResult(
+            proc.returncode,
+            stdout_b.decode("utf-8", errors="replace"),
+            stderr_b.decode("utf-8", errors="replace"),
+        )
 
     except (asyncio.TimeoutError, asyncio.CancelledError):
         # Kill and reap on EITHER a timeout OR the awaiting task being

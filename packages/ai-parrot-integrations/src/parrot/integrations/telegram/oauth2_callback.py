@@ -9,6 +9,15 @@ import html as html_mod
 
 from aiohttp import web
 from navconfig.logging import logging
+from parrot.integrations.telegram.browser_login import (
+    BROWSER_LOGIN_APP_KEY,
+    TELEGRAM_WRAPPERS_APP_KEY,
+    BrowserVerificationError,
+    BrowserVerifierUnavailableError,
+    is_browser_state,
+    render_browser_error,
+    render_browser_confirmation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,14 +134,71 @@ def _json_escape(value: str) -> str:
         JSON-safe quoted string.
     """
     import json as json_mod
+
     # Replace HTML-special chars with unicode escapes to prevent XSS.
     # Order matters: replace < and > first (they won't produce &), then &.
-    return (
-        json_mod.dumps(value)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
+    return json_mod.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def _browser_html(page: str, status: int) -> web.Response:
+    """Return a browser-mode HTML response with the requested status."""
+    return web.Response(
+        text=page,
+        content_type="text/html",
+        status=status,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
+
+
+async def _browser_oauth2_callback(request: web.Request, state: str) -> web.Response:
+    """Verify OAuth2 into a pending browser confirmation; never authenticate the chat here."""
+    registry = request.app.get(BROWSER_LOGIN_APP_KEY)
+    entry = registry.consume(state) if registry is not None else None
+    if entry is None:
+        logger.warning("Browser OAuth2 callback with unknown or expired state %s...", state[:8])
+        return _browser_html(
+            render_browser_error(
+                "This sign-in link has expired or was already used. Send /login in Telegram to start again."
+            ),
+            410,
+        )
+
+    code = request.query.get("code")
+    if request.query.get("error") or not code:
+        logger.warning("Browser OAuth2 callback without a code (provider error or cancel)")
+        return _browser_html(
+            render_browser_error("Sign-in was cancelled or failed. Send /login in Telegram to try again."),
+            400,
+        )
+
+    wrappers = request.app.get(TELEGRAM_WRAPPERS_APP_KEY, {})
+    wrapper = wrappers.get(entry.bot_id)
+    if wrapper is None:
+        logger.warning("Browser OAuth2 callback has no wrapper for bot %s", entry.bot_id)
+        return _browser_html(
+            render_browser_error("The bot is temporarily unavailable. Please try again later."),
+            503,
+        )
+
+    try:
+        confirmation_code = await wrapper._prepare_browser_login(
+            {"auth_method": "oauth2", "code": code, "state": state},
+            browser_entry=entry,
+        )
+    except BrowserVerificationError:
+        logger.warning("Browser OAuth2 callback failed identity verification")
+        return _browser_html(
+            render_browser_error("Sign-in could not be verified. Send /login in Telegram to try again."),
+            401,
+        )
+    except BrowserVerifierUnavailableError:
+        logger.warning("Browser OAuth2 callback verifier is unavailable")
+        return _browser_html(
+            render_browser_error("The bot is temporarily unavailable. Please try again later."),
+            503,
+        )
+
+    return _browser_html(render_browser_confirmation(entry.bot_username, confirmation_code), 200)
 
 
 async def oauth2_callback_handler(request: web.Request) -> web.Response:
@@ -140,6 +206,7 @@ async def oauth2_callback_handler(request: web.Request) -> web.Response:
 
     Extracts ``code`` and ``state`` from query parameters and returns
     an HTML page that passes them back to Telegram via WebApp.sendData().
+    Browser-namespace states complete server-side; all other states retain the legacy page.
 
     Args:
         request: The aiohttp request from the OAuth2 provider redirect.
@@ -147,6 +214,11 @@ async def oauth2_callback_handler(request: web.Request) -> web.Response:
     Returns:
         HTML response with Telegram WebApp integration script.
     """
+    # FEAT-854: route by the browser-state namespace BEFORE any legacy rendering.
+    browser_state = request.query.get("state")
+    if is_browser_state(browser_state):
+        return await _browser_oauth2_callback(request, browser_state)
+
     code = request.query.get("code")
     state = request.query.get("state")
     provider = request.query.get("provider", "google")
@@ -157,23 +229,17 @@ async def oauth2_callback_handler(request: web.Request) -> web.Response:
         error_desc = request.query.get("error_description", error)
         logger.warning("OAuth2 callback error: %s — %s", error, error_desc)
         safe_desc = html_mod.escape(error_desc)
-        html = _ERROR_HTML_TEMPLATE.format(
-            error_message=f"Authentication failed: {safe_desc}"
-        )
+        html = _ERROR_HTML_TEMPLATE.format(error_message=f"Authentication failed: {safe_desc}")
         return web.Response(text=html, content_type="text/html", status=200)
 
     if not code:
         logger.warning("OAuth2 callback missing 'code' parameter")
-        html = _ERROR_HTML_TEMPLATE.format(
-            error_message="Authentication failed: missing authorization code."
-        )
+        html = _ERROR_HTML_TEMPLATE.format(error_message="Authentication failed: missing authorization code.")
         return web.Response(text=html, content_type="text/html", status=400)
 
     if not state:
         logger.warning("OAuth2 callback missing 'state' parameter")
-        html = _ERROR_HTML_TEMPLATE.format(
-            error_message="Authentication failed: missing state parameter."
-        )
+        html = _ERROR_HTML_TEMPLATE.format(error_message="Authentication failed: missing state parameter.")
         return web.Response(text=html, content_type="text/html", status=400)
 
     logger.info(

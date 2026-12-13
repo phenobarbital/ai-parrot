@@ -16,6 +16,7 @@ Examples::
     db = MockDatabaseToolkit(tool_prefix="db")  # db_search_schema, …
     no = MockDatabaseToolkit(tool_prefix=None)   # search_schema, …
 """
+
 from __future__ import annotations
 
 import itertools
@@ -25,6 +26,7 @@ import pytest
 
 from parrot.bots.database.toolkits.base import DatabaseToolkit, TableMetadata
 from parrot.bots.database.models import QueryExecutionResponse
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 # Monotonically increasing counter used to generate unique database_type
 # values across factory calls.  Each MockDatabaseToolkit instance produced
@@ -74,6 +76,7 @@ class MockDatabaseToolkit(DatabaseToolkit):
             database_type=database_type,
             allowed_schemas=["public"],
             primary_schema="public",
+            data_catalog=TRUSTED_INTERNAL,
             **kwargs,
         )
         # Override as instance attribute so it takes effect before the lazy

@@ -27,6 +27,7 @@ Usage::
     # resources.driver = "bigquery"
     # resources.tables = {"bigquery:schema.table"}
 """
+
 from __future__ import annotations
 
 from typing import Optional
@@ -34,6 +35,8 @@ from typing import Optional
 import sqlglot
 from sqlglot import exp
 from pydantic import BaseModel, Field
+
+from parrot.utils.sql_cte import is_cte_reference
 
 
 class ReadOnlyViolation(Exception):
@@ -99,16 +102,12 @@ def physical_tables(sql: str, dialect: str) -> set[str]:
     # Read-only gate
     if not isinstance(tree, _READ_ONLY_TYPES):
         raise ReadOnlyViolation(
-            f"Statement type '{type(tree).__name__}' is not read-only; "
-            "only SELECT/UNION/SUBQUERY/WITH are allowed"
+            f"Statement type '{type(tree).__name__}' is not read-only; " "only SELECT/UNION/SUBQUERY/WITH are allowed"
         )
-
-    # Collect CTE alias names so we can exclude them from physical tables.
-    cte_names: set[str] = {c.alias_or_name for c in tree.find_all(exp.CTE)}
 
     tables: set[str] = set()
     for t in tree.find_all(exp.Table):
-        if t.name in cte_names:
+        if is_cte_reference(t, dialect):
             continue
         # Build a qualified name: catalog.schema.table, schema.table, or table.
         parts = [p for p in (t.catalog, t.db, t.name) if p]
@@ -165,9 +164,15 @@ def resolve_physical_resources(
         )
 
     if isinstance(source, QuerySlugSource):
-        # Slug resources are declared at registration time; the guard checks
-        # dataset-level grants for slugs via the existing L1 path.
-        return PhysicalResources()
+        # Mirror LinkedSurfaceService's persistence identity (service.py:118):
+        # DataPlanePolicyGuard gates source:read on
+        # "query_slug:<tenant|public>:<slug>" (FEAT-598 rev 0.3). An empty
+        # PhysicalResources here made AuthorizingDataSource a no-op for slug
+        # sources on the fetch/refresh path (issue:176ec55ba7c3).
+        return PhysicalResources(
+            source_type="query_slug",
+            source_id=f"{source.tenant or 'public'}:{source.slug}",
+        )
 
     if isinstance(source, InMemorySource):
         # In-memory DataFrames have no driver and no external data surface.

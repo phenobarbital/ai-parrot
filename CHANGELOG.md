@@ -9,6 +9,1262 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.0.0] — 2026-12-11 — Data Catalog, declarative Ontology Agent, session userdata, HITL card updates
+
+Major release: the session userdata hard cut and the Data Catalog gate below break existing code.
+Core and its siblings move to `3.0.0`; the `ai-parrot-client-*` satellites and
+`ai-parrot-openlit-bridge` move to `2.0.0` (no breaking change of their own). Every sibling now
+pins `ai-parrot>=3.0.0`.
+
+### Breaking
+- **Session userdata hard cut** (FEAT-999, #2338): `UserInfo`, `UserProfileKB`, `SessionStateKB`,
+  `EmployeeHierarchyKB`, `UserinfoTool`, `EmployeesTool` and the ArangoDB employee hierarchy are
+  removed. `UserPreferences` stays. Use the session userdata layer (below) instead.
+- **Data Catalog is the only path to data** for the query and database toolkits (FEAT-988, #2326).
+  A caller sees only the catalog entries its PBAC clearance allows, and a caller with no session
+  sees `public` entries only. `allow_uncataloged` keeps existing `parrot mcp-local querysource`
+  setups working during migration; it is off by default. Trusted in-process code passes
+  `data_catalog=TRUSTED_INTERNAL`.
+
+### Added
+- **Declarative Ontology Agent** (FEAT-1007, #2347): an ontology-governed `OntologyAgent` with
+  operation schemas, principal resolution, a policy catalog, policy-guarded tools, a per-turn tool
+  scope, a governed context and a graph seed loader. It builds on the company Ontology Agent
+  (FEAT-998, #2334) and the ontology agent and `IntentRouterMixin` fixes (FEAT-1003, #2340).
+- **Data Catalog** (FEAT-988, #2326): global and per-tenant entries, ordered confidentiality levels,
+  REST administration and refresh routes, and a migration set.
+- **Session userdata layer** (FEAT-999, #2338): a `userdata` prompt layer, a session profile
+  resolver, a Postgres employee hierarchy and self-scoped, authorized employee toolkits.
+- **HITL:**
+  - sent adaptive cards are updated in Teams (FEAT-993, #2328);
+  - approvers can give a reason or comment with a decision (FEAT-996, #2333);
+  - manager and channel fixes (FEAT-995, #2332).
+- **Voice:** append mode on `/ws/speak`, for streamed text-in narration (FEAT-997, #2331).
+- **A2UI:**
+  - the coverage and dashboard parity catalog, with its gates closed (FEAT-985, #2303);
+  - a catalog-driven A2UI authoring skill (FEAT-1002, #2339);
+  - linked-source requested-limit parity (FEAT-994, #2329).
+- **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, us-east-2) as a Bedrock model and an sdd-coder seat
+  (FEAT-964, #2304).
+- **Bots:** `AbstractBot` gains `agents_dir`, `assets_dir` and `skills_dir`, and
+  `IntentRouterMixin` renders enriched clarifications.
+- **SDD tooling:**
+  - ledger-to-Jira sync (FEAT-986, #2321);
+  - strong models are strong-only in the sdd-coder roster (FEAT-987, #2315, #2316);
+  - Antigravity twins finish a delegated fix (FEAT-991, #2322);
+  - installer asset gates in PR CI (FEAT-992, #2325);
+  - `close_resolved_issues` refuses an unreadable `--index` cleanly (FEAT-990, #2313).
+
+### Changed
+- **Python 3.11.5** is the minimum supported version (was 3.11.4); the patched dependencies need
+  it (#2352).
+- **`BaseBot.invoke()` delegates to `ask()`**, so it now runs the intent router and the
+  caller-identity binding; `VoiceBot` and `PandasAgent` follow (#2346). The governed ontology
+  `invoke()` runs one turn through `ask()` (#2351).
+- **Bedrock:** seven end-of-life models move to `RETIRED_MODELS`, and `translate()` raises
+  `RetiredModelError` (#2304). Pricing rows for qwen3-coder-next and kimi-k3 (#2308), and Kimi K3
+  routes to bedrock-runtime (#2314).
+- **Server:** handlers resolve a request-scope tenant set (FEAT-989, #2317).
+
+### Fixed
+- **Security:**
+  - CodeQL alerts: an employee ID in logs, SHA-1 over session keys, a backtracking regex, and
+    exception text returned to the client (#2349);
+  - Data Catalog: the UNPIVOT filter bypass, gaps in request-scoped tools, and table aliases that
+    rename columns under a forced filter;
+  - linked host-fetch hardening: an allow-list, a row cap and reactive hosts (FEAT-1004, #2342);
+  - session PDP checks are fresh and assurance-aware (FEAT-1005, #2343);
+  - `AbstractBot` tenant isolation and resilience (FEAT-1001, #2336);
+  - infographic generation runs through the chat's tenant-scoped lease (#2330);
+  - per-call tools are bound to the request instead of registered on the client.
+- **Dependencies:** high and moderate Dependabot alerts in filelock, lxml-html-clean, semver,
+  tornado, DOMPurify, unzipper, glob, svglib, Soup Sieve, PyTorch and Protobuf (#2350, #2352).
+- **Ontology agent:** `CompanyPolicyExecutor` setup is bounded by the execution timeout (#2335),
+  and demo mode recreates a stale seed database (#2344).
+- **Tools:** `EmployeeToolkit` traversal visibility (FEAT-1006, #2341).
+- **Bots:** the reserved agent-name env warning fires only when such a variable is set (#2327).
+- **Bedrock:** temperature is omitted for Amazon Ergo.
+- **SDD tooling:**
+  - `ensure_worktree` no longer strands a branch on an interrupted create (#2311) and resolves the
+    primary checkout from any directory (#2312);
+  - ledger host delivery never inherits the sandbox push guard (#2306);
+  - protected Codex reviews run from sandboxed workers (#2323);
+  - the experience namespace registers a repository-relative store (#2324);
+  - the packaged `AGY.md` is synced (#2318);
+  - test-scope never caches a test that drives a JS toolchain.
+- **Wiki:** the techwiki bundle's hyphenated titles and dangling links (#2348).
+- **Tests:** PostgreSQL `search_path` contract live evidence (FEAT-1000, #2337), and the 2.3.0
+  helper invocations in the wheel smoke (#2310).
+
+---
+
+## [2.3.0] — 2026-12-07 — A2UI parrot-catalog 1.8.0, schema-graph DatabaseToolkit, evolving user memory, voice endpoints
+
+Minor release. Core and its siblings move to `2.3.0`; the `ai-parrot-client-*` satellites and
+`ai-parrot-openlit-bridge` move to `1.3.0`. Every sibling now pins `ai-parrot>=2.3.0`.
+
+### Added
+- **A2UI parrot-catalog 1.8.0** with every gate open (#2300). The catalog exposes
+  `PARROT_CATALOG_VERSION`, and `validate_envelope` takes `props_mode`. New in this release:
+  - chart drill, tabs and selection phases (FEAT-983, #2299);
+  - `PhotoGallery` (FEAT-981, #2298);
+  - Map regions for us-states and ca-provinces (FEAT-982, #2297);
+  - Chart micro-charts (minibars, dots, thermometer) and pivot `sort` / `mutedRows` (FEAT-984, #2296);
+  - InfoCard `logo` and DataTable `pageSize` / `showCount` (FEAT-980, #2295);
+  - InfoCard `titleStyle` (FEAT-979, #2294);
+  - the overlays gate (#2293);
+  - Carlos-fidelity props (FEAT-977, #2290);
+  - linked host sources and a bindable KPICard trend (FEAT-972, #2288);
+  - the cross-filter gate (FEAT-950, #2289);
+  - the FilterBar v2 gate (FEAT-967, #2285).
+- **Schema-graph DatabaseToolkit** (FEAT-938, #2259): an ontology graph with governed SQL. Its
+  review gaps are closed: the SQL subset, column rights and legacy paths (FEAT-978, #2291),
+  and enrichment fixes (FEAT-976, #2292).
+- **Evolving user memory** (FEAT-942, #2260): confirmation, prospective intentions and a
+  deterministic gate.
+- **Voice speak and transcribe endpoints** over HTTP and WebSocket (FEAT-941, #2233).
+- **HITL:** tier lifecycle callbacks, requester confirmation and simpler multi-tier
+  definitions (FEAT-940, #2234).
+- **Gemini 4 client** with the Interactions API and managed agents (FEAT-937, #2235).
+- **AgentTalk:**
+  - rate limiting (FEAT-953, #2262);
+  - streamed messages carry data (FEAT-970, #2276);
+  - a stream failure contract, `PublicAgentError` (FEAT-973, #2281).
+- **Turns and events:** a `persist_turn` flag and host-authorized session identity (FEAT-975,
+  #2287). `AfterInvokeEvent` / `InvokeFailedEvent` carry the question, the response and
+  `turn_id` (FEAT-971, #2280).
+- **Remote agents** through the registry write handlers (FEAT-948, #2243).
+- **SDD tooling:**
+  - the Antigravity Agent as an sdd-coder seat (FEAT-966, #2278);
+  - `/sdd-brief` and `/sdd-fix` build through sdd-worker and sdd-coder seats (FEAT-965, #2277);
+  - coder engine fixes (FEAT-974, #2279; FEAT-946, #2241).
+
+### Changed
+- **Google:** deprecated Gemini models are migrated and the pricing catalog is updated (#2227).
+- **Agent handlers:** the LLM override policy lands (FEAT-956, #2253).
+- **Toolkits:** a toolkit process no longer loads the A2UI catalog (#2282).
+- **Wiki:**
+  - SQLite timing records are opt-in, and mcp-local logging stays at WARNING (#2284);
+  - federation routes bare overlay ids by `overlay_prefixes` (FEAT-945, #2240).
+
+### Fixed
+- **Security:** sandbox escapes through the CommandSanitizer path checks and ShellTool
+  `work_dir` / `env` (FEAT-939, #2230).
+- **Streaming:**
+  - SSE events and WebSocket authentication (FEAT-952, #2258);
+  - stream routes now match AgentTalk's identity handling (#2251);
+  - the WS stream route's URI policy uses the token's identity (#2255).
+- **Bots:**
+  - Claude on Bedrock works from a bot, and `ask_stream` forwards `max_iterations` (#2301);
+  - the custom-LLM opt-in persists and chat permissions are honored (#2257);
+  - terminal invalid-index hydration and a visible wrapper BLOCK (FEAT-957, #2256).
+- **Durable conversation memory:** the durable sequence-floor read on save is bounded (#2252).
+- **Dream:** interrupted publications are recovered and retry starvation is prevented (FEAT-944, #2239).
+- **HITL:** expense tier 3 sets its own requester message (#2244).
+- **A2UI:** `measure_first_shot` counts a provider truncation as a failed prompt (#2286).
+- **Observability:** agy (the Antigravity CLI) maps to `gen_ai.system` gemini (#2283).
+- **Wiki:**
+  - the glossary keeps the deprecated qualifier on expansion and per-sense lines (#2238);
+  - dangling techwiki `ref:` links no longer fail the bundle check (#2254).
+- **Tests:**
+  - test-scope reports record non-pytest runners (#2261);
+  - agent-memory test lifecycle debt (FEAT-947, #2242).
+
+---
+
+## [2.2.0] — 2026-12-02 — Agent Memory and Agent's Brain, durable conversation turns, procedural plane, wiki glossary
+
+Minor release. Core and its siblings move to `2.2.0`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.2.0`. Every sibling now pins
+`ai-parrot>=2.2.0`. The supported Python floor rises to `>=3.11.4`.
+
+### Added
+- **Agent Memory** (FEAT-892, FEAT-907): a unified memory mixin with user knowledge and
+  dynamics, configuration contracts, and automatic recall for user and episodic memory,
+  tested end to end (FEAT-904); cross-scope episodic citations and reviews (FEAT-903); shared
+  local embeddings and scoped semantic recall tools.
+- **Agent's Brain** (FEAT-889): an operational, tenant-scoped brain for any agent. Executed
+  tool attempts become tool episodes, and a user-memory forget reaches the brain pages
+  derived from that user's episodes.
+- **Durable conversation memory** (FEAT-886): event-driven turn persistence through a
+  ChatStorage subscriber, tombstone-first deletion, history hydration from ChatStorage, and
+  rich history. Turns are saved outbox-first, one at a time per session (FEAT-895).
+- **Procedural graph plane** (`procedure`, FEAT-891) with guards (FEAT-899).
+- **Expert stages and dispatch modes** (FEAT-890): a generic gate host and SDD expert
+  delegation (FEAT-778 phases 3–4).
+- **Accounting metrics layer** (FEAT-713): chart-of-accounts rollups compiled to
+  deterministic queries.
+- **WikiToolkit glossary of terms** (FEAT-917): glossary tools, term files and write-through.
+- **Agent as a local stdio MCP server** (FEAT-877).
+- **Redis user stores** (FEAT-878): local installs no longer need MongoDB; Studio handlers
+  dispatch BYOK Redis.
+- **Packaged PostgreSQL migrations** (FEAT-884).
+- **DatasetManager:** a semantic source via `add_semantic()` (FEAT-880), an optional dataset
+  router, and lower PandasAgent latency (FEAT-931).
+- **Bookstore:** notebooks over a shared PageIndex store (FEAT-876) and optional PyMuPDF
+  layout for PDF ingestion (FEAT-875).
+- **Per-agent environment LLM credentials** and a default key for AgentsFlow (FEAT-882).
+- **Skills:** a token limit, `/trigger` caching and skill loading routed by the question
+  (FEAT-910).
+- **SDD:** experience memory (`experience.pitfall`, FEAT-887) and
+  `parrot sdd experience export` (FEAT-905); the Necessity Ladder least-new-code gate
+  (FEAT-908); `--env KEY=VALUE` for `parrot sdd launch worker` (FEAT-929);
+  `parrot sdd task close` closes `/sdd-brief` tasks in place (FEAT-901); extra writable
+  sandbox paths declared by the operator.
+- **Voice:** a Gemini STT backend and a language hint for `AgentTranscribeOnly`.
+- **Server:** an `ENABLE_UI_ADMIN` flag that turns the admin UI routes on or off.
+- **OpenTelemetry attribution:** spans carry the agent and the tenant, including for agents
+  that override `ask`, and record model client latency.
+
+### Changed
+- **Gemini 4 support:** `google-genai>=3.6.1`; the Gemini API-key path pins `v1beta`.
+  Bookstore defaults to `google:gemini-3.5-flash`.
+- **Anthropic SDK** upgraded to `anthropic>=2.7.0`, adding Claude Fable 5.2 to
+  `AnthropicClient` (FEAT-911).
+- Model deprecation follow-ups: the o3/o3-pro Responses-only path and the gpt-5-nano
+  `max_tokens` exception are removed (FEAT-719).
+- The Studio Assistant's LLM provider is configurable, and its client is built through
+  `LLMFactory`.
+- The Claude agent prefers Claude Code session auth over `ANTHROPIC_API_KEY`.
+- Python floor `>=3.11.4` in every package and in both installers.
+- Dependencies: `onnxruntime>=1.32.0`, `pytest-asyncio` 1.5.0, `ipython` 9.18.1,
+  `mkdocs-glightbox>=0.5.3`.
+- The sdd-worker format hook runs black only when the repository configures `[tool.black]`.
+
+### Fixed
+- **OUTPUT guardrails:** `PandasAgent.ask` answers are scanned (FEAT-893), as are
+  presentation wrappers (FEAT-894) and the text answer beside a structured output
+  (FEAT-898); PandasAgent reuses guardrail verdicts (FEAT-923); governed frames stay out of
+  shared REPL state (FEAT-924).
+- **Tool isolation:** TOOL_OUTPUT guards (FEAT-932) and execution-policy routing (FEAT-933)
+  are applied per dispatch on shared tool instances; handler uploads and tools are isolated
+  (FEAT-928).
+- **ChatStorage hot tier:** it is never seeded partially or from the legacy prefix fallback,
+  and deleted turns are not resurrected. Conversation listing reads session tombstones in
+  one batch (FEAT-897).
+- GroqClient's streaming tool loop and default model (FEAT-896); PandasAgent early-return
+  persistence and Redis unset dimensions (FEAT-921).
+- Wiki and ledger SQLite hardening (FEAT-902); atomic gate transitions (FEAT-918); ledger
+  audit reports an invalid cursor and every append drains on cancellation (FEAT-919).
+- MS Teams shrinks oversize Adaptive Cards instead of dropping the turn. Dataset fetch
+  classifies terminal errors and stops retrying them. The formdesigner `promote()` upsert is
+  fixed. `onAfterSubmit` carries the plausibility verdict and the submission id (FEAT-920).
+  Telegram confirms browser logins (FEAT-906).
+- Cross-session recall provenance (FEAT-925); execution plan recovery and a checkpoint import
+  cycle (FEAT-926); the episodic cache and redacted reviews (FEAT-930).
+- Tooling: xdist workers in a worktree collect that worktree's tests (FEAT-912); pytest 9
+  strict markers (FEAT-913); the wheel smoke test (FEAT-915); wheel-only foreign repositories
+  (FEAT-922); MCP config hardening and legacy shell-prefix fixes (FEAT-881); a symlinked
+  legacy `bin/uv` guard (FEAT-872); Gemini Live envelope tests (FEAT-883).
+
+---
+
+## [2.1.3] — 2026-11-10 — PageIndex segment store and optimizer, ontology backend, AGY compatibility
+
+Patch release. Core and its siblings move to `2.1.3`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.1.3`. Every sibling now pins
+`ai-parrot>=2.1.3`.
+
+### Added
+- **PageIndex segment store:** immutable document revisions, `list_documents` / `outline` /
+  `read_pages` / `read_segments` read tools, and an injection scan on every import path.
+- **PageIndex layout structure builder:** heading detection, outline repair for out-of-order
+  bookmarks, anchored attach, and framed LLM structure prompts.
+- **PageIndex tree optimizer:** `optimize` with an evaluation harness, OKF alias resolution
+  and bundle export rewriting, and bounded LLM inputs.
+- **PageIndex local MCP toolkit:** `PageIndexToolkit` constructible without an LLM, bounded
+  retrieve output (`max_result_chars`), and a packaged template and example.
+- **Agentic retrieval** for PageIndex (deadline-bound snapshot) and for Bookstore
+  (`BookstoreOrigin`, `ask` and `doctor` CLI commands, frozen evaluation fixture).
+- **Ontology backend:** `PostgresOntologyStore`, snapshot store and sources, read-only
+  vocabulary HTTP routes, a shared conformance suite, and a CI job for the vocabulary
+  PostgreSQL tests.
+- **Postgres crew storage** (FEAT-860).
+- **Telegram browser auth and open mode:** dual-mode login pages (FEAT-854).
+- **Queued commands for integrations:** Telegram topic and reply routing for every result
+  type, paginated `GitToolkit` PR context reads, and full-review report rendering.
+- **Client tool loop capability:** a `supports_tool_loop` flag; `AbstractBot` warns once at
+  `configure()` when its client has no tool loop.
+- **Roost:** `RoostEndpoint` runs `WAKE_LLM` / `RUN_TOOL` turns in tracked background tasks.
+- **AGY (Google Antigravity) compatibility for SDD:** launcher preflight (refuses the snap
+  build, fails closed on the worker sandbox), a ported `sdd-autopilot`, Google sub-agents
+  (`sdd-coder`, `code-reviewer`, `qa-runner`), and an AGY permission hook.
+- **Review evidence:** `record_review` publishes a `ReviewArtifact`.
+
+### Changed
+- Installers pin the uv SHA-256, add a PowerShell probe, `--install-cli`, and a `py`
+  launcher; the POSIX and PowerShell installers resolve uv at runtime; the installers accept
+  the `pageindex` component.
+- Test scope: one green-cache namespace; contract runner settings reach the invocation.
+- `parrot doctor` references corrected to `parrot self doctor`.
+
+### Fixed
+- Dangerous-actions guard matches protected branches as whole tokens and refuses to disable
+  push protection over a common push URL.
+- `mcp-local`: a portable `--config` resolves from the main checkout inside a linked worktree.
+- The sandbox binds the sdd-coder evidence store (HOTFIX-c61e28722cca-1).
+- Bookstore `add_book` upserts the card before invalidating the graph.
+- Review-round fixes across PageIndex, ontology, Postgres crew storage, queued commands and
+  AGY: `zip(strict=True)`, JSON parsing when wrapped in prose, the generation grace floor,
+  and stdout purity of the stdio server.
+- CI fails PRs whose `uv.lock` is stale; the `ontology-store` extra is fixed in CI and the
+  lock is regenerated for the ontology extra.
+- Test suite: nine test files realigned after nightly failures; a stub-isolation guard covers
+  the whole `parrot` namespace; the Google installer tests stay out of the real `$HOME`.
+- Wiki: 35 dangling references unlinked.
+
+---
+
+## [2.1.2] — 2026-11-07 — Worktree root under .parrot/, --stale work-loss fixes, A2UI body limits
+
+Patch release. Core and its siblings move to `2.1.2`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.1.2`. Every sibling now pins
+`ai-parrot>=2.1.2`.
+
+### Changed
+- **Worktree root moves to `.parrot/worktrees/` (FEAT-802, hard cut).** The SDD worktree
+  root is resolved by `parrot.sdd.scripts.worktree_root` (`parrot sdd worktree root` prints
+  it; `WORKTREE_BASE_PATH` overrides it; `conf.WORKTREE_ROOT` / `WORKTREE_DIR` follow).
+  `parrot sdd install` and `parrot self doctor` refuse while worktrees remain registered
+  under the legacy `.claude/worktrees/` and print the migration recipe (`mv` +
+  `git worktree repair`); the dangerous-actions guard, the installer ignore block, the e2e
+  supervisor, every command/agent/rule twin and the human docs name the new default.
+  Orphan directories left under the legacy path are not scanned by `worktree remove --stale`.
+
+### Removed
+- **`/enable` OAuth2 compatibility route and `EnableResponse` (FEAT-821).** Integrations
+  enable through the current endpoint only.
+
+### Fixed
+- **`parrot sdd worktree remove --stale` work-loss holes (FEAT-823):** an orphan pool
+  directory still holding registered worktrees is refused (children listed with their
+  dirty/unpushed counts), a deregistered checkout whose `.git` survives is refused when it
+  has work to lose or its state cannot be read, and symlinks are skipped with a warning;
+  regression tests and the orphan taxonomy are documented in `/remove-worktree`.
+- **A2UI body limits (FEAT-822):** a capped body reader with `413` helpers, bound before the
+  read, so a sub-app's `client_max_size` no longer goes unenforced.
+- **Roost (FEAT-825/827):** `ask_agent` carries the conversation id; `MatrixCarrier` carries
+  `RoostMessage.hops`, with a Matrix crew wake adapter and an endpoint factory seam.
+- **`worktree sync-base` test gaps (FEAT-820):** `resolve_target` / `resolve_base_branch`,
+  the never-push guards and up-to-date advisory, the push-protection truth table, an
+  unrecovered abort and the CLI exit-code mapping are now covered.
+- `parrot sdd launch worker --tmux` crashed under `python -S` when importing `parrot`.
+- `parrot self doctor` gives each bwrap probe level a writable `/proc`.
+- `formdesigner` quotes SQL identifiers as defense in depth.
+- Dependencies: `pypdf` and `pyasn1` Dependabot high alerts patched; `maturin` 1.14.1 → 1.16.0.
+
+---
+
+## [2.1.1] — 2026-11-05 — First published 2.1.x; documentation site and technical-wiki fixes
+
+Patch release. Core and its siblings move to `2.1.1`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.1.1`. Every sibling now pins
+`ai-parrot>=2.1.1`.
+
+**`2.1.0` never reached PyPI** — its `deploy` job was skipped because the
+`smoke-sdd-foreign` release gate failed. `2.1.1` is therefore the first published
+`2.1.x`: everything listed under `[2.1.0]` ships here as well.
+
+### Added
+- **Informative documentation site (FEAT-803):** a GitHub Pages site with chapter
+  overviews (hub, core, data, integrations), tutorials (first chatbot, first agent,
+  first tool, deployment), a minimal-configuration section and a curated tools page,
+  built strictly with overlay verification.
+
+### Fixed
+- **Release gate (the `2.1.0` blocker):** `remove_worktree`, `techwiki_check`,
+  `worktree_baseline`, `worktree_push_protection` and `worktree_sync` were documented in
+  the installed markdown with no C3 scenario in `test_wheel_only_foreign_repo.py`, which
+  failed `smoke-sdd-foreign` and skipped the PyPI publish.
+- **Technical wiki (FEAT-818/819 + hotfixes):** generated API pages emit Markdown links
+  instead of `[[wiki links]]`; artifact-forbidden characters are sanitized out of page
+  names; a single API Reference index page is linked from the sidebar; links in generated
+  pages are rewritten and validated; a re-export is linked only when its target has a
+  page, and a generated page's final link is no longer re-resolved; a package with no
+  public members of its own still renders an index page.
+- `IdentifiedProduct` tolerates null LLM values.
+
+---
+
+## [2.1.0] — 2026-11-05 — Gemini 2.5 retirement, per-component LLM defaults, worktree sync-base, technical wiki
+
+Minor release. Core and its siblings move to `2.1.0`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.1.0`. Every sibling now pins
+`ai-parrot>=2.1.0`.
+
+### Breaking changes
+- **Gemini 2.5 retired from the catalogue (FEAT-798).** Google shuts down `gemini-2.5-pro` /
+  `gemini-2.5-flash` on 2026-12-01 (2.5 TTS / native-audio on 2026-11-17). `GoogleModel` drops
+  `GEMINI_2_5_PRO`, `GEMINI_2_5_FLASH` (+ `_PREVIEW`), `GEMINI_2_5_FLASH_TTS`, `GEMINI_2_5_PRO_TTS`
+  and `GEMINI_COMPUTER_USE`; `VertexAIModel` drops its two 2.5 members; `GoogleVoiceModel` loses its
+  2.5 members. Pro-class defaults move to `gemini-4-argon`, flash-class defaults to
+  `gemini-3.8-flash`, Live to `gemini-3.8-live`, TTS to `gemini-3.8-flash-tts`. `flash-lite` and
+  `flash-image` members stay. Code referencing the removed members must switch.
+
+### Added
+- **Per-component LLM defaults (FEAT-796):** `AGENT_LLM`, `CREW_LLM`,
+  `EXPERT_{JUDGMENT,BALANCED,TEMPLATED}_LLM` and `<COMPONENT>_<PROVIDER>_API_KEY` settings, with
+  per-component usage tags.
+- **`parrot sdd worktree sync-base` (FEAT-806)** — cherry-pick a base fix into a sandboxed
+  worktree, with a stale-base advisory; refusal classification and transport hardening
+  (FEAT-813/814). **`parrot sdd worktree baseline`** — a runnable base-ref checkout with native
+  `.so` files synced.
+- **Technical reference wiki (FEAT-801):** technical docs moved to `wiki/` (275 pages), an API
+  reference generator, a `techwiki.yml` sync workflow and the `ai-parrot[techwiki]` extra.
+- **SDD worker lifecycle:** tmux completion receipts and host notifications (FEAT-793);
+  `parrot sdd uninstall --stalled/--keep`, `parrot sdd worktree list|remove` and `/remove-worktree`
+  shipped to all hosts (FEAT-795); `parrot self doctor` detects bwrap nested-userns support; SDD
+  sandbox OS setup guide.
+- **Form designer:** BOOLEAN fields render Yes/No radios in HTML5 and PDF (FEAT-800).
+- **Studio prompt library:** `agent_id` and `sort_order` columns (migration 0009, FEAT-794).
+- GitHub reviewer test matrix completed (FEAT-817).
+
+### Fixed
+- Installer portability: Google config forms inferred per file, shared portable toolkit entries in
+  the user-global Gemini config, no guard hook baked to one machine's venv (FEAT-804).
+- SDD decisions: snapshot compares stored page hashes; ingest re-encodes legacy ADR envelopes
+  (fixes the `SNAPSHOT_UNSTABLE` gate); hashless pages refused (FEAT-807/808/809/810).
+- Native Claude sandbox becomes the default backend when launcher markers are present; the Bash
+  hook is idempotent so auto mode can review it; gh-only worker access with host-side `/sdd-done`;
+  persistent tiktoken cache for sandboxed workers; dirty guard checks tracked changes only.
+- sdd-coder: record tools accept validated review/feedback models; a failed native prepare frees
+  its seat; re-dispatched attempts take the next free slot (FEAT-812).
+- A2UI KPI: linked row-scalar bindings marked optional on empty snapshots (FEAT-816).
+- Ledger outbox sets aside unclaims of terminal issues instead of blocking the batch; wiki prunes
+  stale `wiki.db.bak-*` sidecars and reports malformed frontmatter as one warning.
+- TUI composer awaits `TextArea._on_key`; prompt library keeps `created_by` on update.
+
+### Dependencies
+- `google-genai>=2.34.0`, `pytest-asyncio` 1.4.1, `pytest-mock` 3.17.0.
+
+---
+
+## [2.0.0] — 2026-11-03 — Parrot installer and noun-grouped SDD CLI, Connections, Domain Experts, Squawk
+
+Major release. Core and its siblings move to `2.0.0`; the fifteen `ai-parrot-client-*`
+satellites and `ai-parrot-openlit-bridge` move to `1.0.0`. Every sibling now pins
+`ai-parrot>=2.0.0`.
+
+### Breaking changes
+- **SDD CLI is noun-grouped, with no aliases (FEAT-633 C26/C30).** `parrot sdd run <module>`
+  is gone: use `parrot sdd <noun> <verb>` (`task close|finalize|heal|review validate`,
+  `worktree ensure|guard`, `ids reserve|check`, `tests select|report|e2e-closeout`,
+  `closeout run|resolve-issues`, `docs parse`, `hooks dangerous-actions`).
+  `parrot devloop launch-worker` is now `parrot sdd launch worker` (+ `launch brief|fix`).
+  Repo-local `scripts/sdd/*` invocations move into the package.
+- **`bounded-source` toolkit moved to core** as `parrot.tools.optimizations` (FEAT-633 C35);
+  `parrot_tools.tool_optimizations.*` remain as aliases of the same modules.
+
+### Added
+- **Parrot installer (FEAT-633):** `parrot sdd install|status|uninstall` and
+  `parrot claude install` set up SDD in any git repo — commands, agents, hooks, ledger,
+  a managed `.gitignore` block (navconfig `env/.env`, `/logs/`, `/outputs/`, `.parrot/`),
+  base-branch preparation (`--base-branch`, `--hotfix-base`, `--push-base`), the
+  `sdd-coder` and `bounded-source` MCP toolkits with a seat-availability report, and a
+  portable Python dangerous-actions guard (`--no-dangerous-guard`). `parrot self doctor`
+  checks host configs for cross-repo collisions.
+- **Native Claude sandbox for SDD execution** (FEAT-768) and tmux worker sessions named
+  `sdd-<feat-id>-<slug>`.
+- **Connections** — principal-keyed delegated auth (FEAT-773) for CLI agents and local MCP
+  (FEAT-774), Web + Slack (FEAT-777), MS Teams (FEAT-775) and Telegram (FEAT-776), with a
+  default `allow_connections` policy.
+- **Domain Experts** (FEAT-778) with per-expert model overrides and Roost query traces (FEAT-790).
+- **Squawk**, a typed binary inter-agent protocol — tranche 1 (FEAT-746, `ai-parrot-squawk`).
+- Passkey (WebAuthn) sign-in in the Admin UI (FEAT-772); Semantic Layer example agents
+  (FEAT-769); unified usage and cost metrics per SDD spec (FEAT-783); SDD decision audit
+  (FEAT-784); studio named test conversations.
+
+### Fixed
+- Roost: caller authority, fail-closed serving, runtime budget enforcement and
+  PermissionContext binding (BRIEF-59d1cb0c9814, FEAT-786, FEAT-788).
+- Security: RBAC gate on `POST /forms/export`; `MCPToolAdapter` rejects undeclared and
+  reserved arguments; E2E exploration agents' Write tool confined; guard denies
+  `+refspec` force-pushes to protected branches (FEAT-792).
+- Identity Vault store bound at startup and AgentTalk wired into OAuth hydration;
+  Jira web OAuth2 registration (FEAT-791).
+- Gemini cache+tools 400 and verbatim stream chunks (FEAT-781); OpenAI completion params
+  (FEAT-770); CVE toolkit OSV CVSS scoring and malformed-body handling.
+- SDD: `ensure_worktree` recovers after a failed verification; `/sdd-spec` and `/sdd-task`
+  publish the base branch; parallel `/sdd-fix` sessions cannot close each other's claims.
+- OpenTelemetry and the default executor are torn down on shutdown.
+
+### Dependencies
+- `anthropic` 2.3.0, `claude-agent-sdk` 0.2.174, `sentence-transformers>=6.2.0`, `ruff>=0.17.2`,
+  `pylint` 4.1.3, `mkdocs-material>=9.8.0`.
+
+## [1.2.6] — 2026-10-29 — Follow-up suggestion chips, metric registry, A2UI diagrams, agent security guardrails
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.6`, `ai-parrot-server` to `1.3.5`,
+`parrot-formdesigner` to `1.3.2`, `ai-parrot-semantic` to `1.3.2`, the other core-line packages to `1.2.6`,
+satellites to `0.4.6`). Satellites are re-pinned to `ai-parrot>=1.2.6`.
+
+### Security
+
+- **Agent security guardrails (FEAT-761)** — jailbreak classifier on an engine chassis (bake-off-pinned
+  winner, DAN false-positive fixes, off-loop matcher), `PromptLeakageGuardrail` with canary redaction,
+  retrieved vector chunks scanned through the `TOOL_OUTPUT` pipeline, rendered-prompt capture, and
+  content-free security events.
+- **Metric registry tenant isolation** (FEAT-756 review) — per-call tenant isolation, no LLM-supplied
+  tenant argument, private metrics hidden from non-owners.
+- **Browsing recordings** — recording path overrides are confined and symlink escapes rejected.
+
+### Added
+
+- **Follow-up suggestion chips (FEAT-752)** — `SuggestionProvider` protocol + `SuggestionEngine` (skill,
+  presentation, explain and LLM providers, bounded total deadline), deferred suggestions in `ask_stream`
+  with a stream trailer, `AIMessage.suggestions`, a Svelte `SuggestionChips` row in AgentChat, Telegram
+  suggestion keyboards, and Studio configuration fields.
+- **Metric definition registry (FEAT-756)** — Postgres `MetricDefinition` store with compare-and-set
+  versioning, period presets / comparison windows / series buckets, source executors,
+  `MetricDefinitionsHandler` REST lane, Flex `kpi-table.md` importer, and a `MetricSuggestionProvider`.
+- **Inline A2UI component routing (FEAT-755)** — catalog JSON Schema → Pydantic structured output, inline
+  prompt builder and feasibility rules, `a2ui_component` kwarg on `ask()`.
+- **A2UI `MermaidDiagram` (FEAT-753)** — catalog component, builder and `MermaidDiagramTool`, fail-closed
+  source validator, Svelte renderer (mermaid ^11.17.2), degradation for SSR-HTML/PDF, Adaptive Cards and
+  interactive HTML.
+- **A2UI C4 diagrams (FEAT-754)** — `build_graph(level=)` + `build_c4_diagram`, C4 types/symbols and
+  projected boundary frames in `A2UIGraph`.
+- **Browsing session recording** — opt-in recording on both driver paths, finalized recording exposed on
+  close; Playwright is now the default driver.
+- **E2E browser screencast logs (FEAT-762)** — active-page screencast capture for the e2e-ui-tester
+  (`ai-parrot-server[screencast]` extra: `av`, `pillow`).
+- **SDD tooling** — `/sdd-done` closeout hooks (FEAT-764: `jira.transition`, `telegram.send`,
+  `push.send`, `webhook.post`; `--resolve-jira` removed), ledger outbox integration (FEAT-758), ADR-prefixed
+  aliases with exact/local resolution (FEAT-760), per-seat `effort` for sdd-coder seats.
+
+### Fixed
+
+- **Jira** — issue links built from the site URL instead of the API gateway.
+- **GitHub reviewer** — ticket / feature id resolved from branch and title, never the PR body.
+- **Telegram** — suggestion-keyboard guard no longer raises when the store was never set.
+- **Dev-loop sandbox** — sandboxed seats and `sdd-worker` never load the `user` setting source; RTK rewrite
+  applied inside the sandbox hook with its data dir kept read-only.
+- **sdd-coder** — stdin isolated at every MCP-served spawn site; silent exit paths logged.
+- **Semantic layer packaging** — version unpinned in the packaging test; conflicting `--package` flag dropped
+  from the CI sync.
+
+### Dependencies
+
+- `ruff` >=0.17.2 (dev), `mkdocs-material` >=9.8.0.
+
+---
+
+## [1.2.5] — 2026-10-27 — Semantic layer, Roost inter-agent protocol, MS Teams auth/forms hardening, ledger event sync
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.5`, `ai-parrot-server` to `1.3.4`,
+`parrot-formdesigner` to `1.3.1`, `ai-parrot-semantic` to `1.3.1`, the other core-line packages to `1.2.5`,
+satellites to `0.4.5`). Satellites are re-pinned to `ai-parrot>=1.2.5`.
+
+### Security
+
+- **Dependency CVE/GHSA bumps**: `dompurify` → 3.4.17 (GHSA-cg2g-xh64-v4q7, `SAFE_FOR_TEMPLATES` shadow-root
+  bypass), `Pillow` → >=13.0.0 (CVE-2026-112900), `pypdf` → 6.21.2 (CVE-2026-115572), `black` → 26.10.1
+  (CVE-2026-114134), `brotli`/`brotlicffi` → 1.2.1 (GHSA-9v8h-qqgm-4m35).
+- **Request-scoped RLS injection and non-shared dataset sources** (FEAT-738) — dataset-manager handlers no
+  longer leak row-level-security context or a shared source instance across requests.
+- **MS Teams submit-envelope fail-closed tenant isolation** (FEAT-733) — unsigned/mis-paired signing secrets
+  are refused rather than silently accepted; documents the escape hatch and tenant resolution.
+- **MS Teams user-auth lane hardening** (FEAT-729) — fail-closed exchange gate and Token Service user-id
+  fixes from code review.
+- **MS Teams FormDesigner mixin hardening** (FEAT-745) — wizard fall-through guard, fail-closed tenant map,
+  state cleanup.
+- **`repl_worker` unpickle allowlist widened** alongside the pandas-3 Arrow value fix (pre-existing allowlist
+  was too narrow for legitimate Arrow-backed DataFrame payloads).
+
+### Added
+
+- **Semantic Layer (FEAT-704)** — new `ai-parrot-semantic` package: governed metric queries for agents, with
+  security-gated raw SQL and guarded hand-off tools (M10b).
+- **Roost — local inter-agent sub-protocol over Squawk (FEAT-747)** — performatives, agent registry,
+  blackboard, Matrix/EventBus/working-memory integration for local inter-agent communication.
+- **A2UI dialect for `parrot-formdesigner` (FEAT-650)** — serve, export, and translate `FormSchema` ⇄ A2UI.
+- **Serve FormDesigner forms from a Teams agent (FEAT-734)** — `/getform` mixin + toolkit.
+- **FormDesigner validation audit trail (FEAT-732)** and **FormBuilder LLM-validation enforcement policy +
+  quota (FEAT-728)**.
+- **Materialize a chat turn as a linked widget (FEAT-757)** — A2UI linked-surface materialization for
+  agent-function/querysource-backed widgets.
+- **Parrot telemetry event fan-out (FEAT-710)** — lifecycle events now fan out to the EventBus.
+- **Shared Ledger Event Log (FEAT-694)** — cross-machine work-ledger sync via git hooks; retractable coder
+  feedback via `insight.superseded` tombstones (FEAT-723).
+- **`GitHubReviewer` — SDD spec as a second acceptance-criteria source (FEAT-759)**.
+- **Double-`configure()` is not a crash (FEAT-721)** and **worktree native artifact sync (FEAT-722)** —
+  `.so` artifacts now sync automatically into feature/attempt worktrees.
+- **Model deprecation follow-ups (FEAT-719)** — Veo → Omni, Computer Use 3.8, `gpt-transcribe`.
+
+### Fixed / Internal
+
+- **One importable identity per package test tree (FEAT-618/720)** — resolves wheel-layout test collection
+  collisions.
+- **Re-armed the observability auto-boot** (`set_bootstrap_hook`, FEAT-725).
+- **Configure-override idempotency & `speech_report` hardening** (FEAT-726); repaired
+  `test_configure_applies_tooling`, red since birth (FEAT-727).
+- **One owner for the Jira credential** (FEAT-735, vault token sync tech debt); `sdd_coder` MCP surface now
+  accepts every id/tier its engine already accepts (FEAT-736); plausibility coverage reporting and prompt
+  length caps (FEAT-737).
+- **Admin UI accepts every upload the backend stores, and reports what it stored** (FEAT-739); formdesigner
+  A2UI import/list membership + leak fixes (FEAT-743).
+- **`/sdd-fix` Fast lane now runs in its own worktree**, never the main checkout (FEAT-740).
+- **Reel unit tests**: repaired stale Veo fixtures and bounded per-test runtime (FEAT-744).
+- **`repl_worker` protocol fixes**: Arrow transport for DataFrame values (FEAT-750); snapshot survives
+  guard-refused values (FEAT-751).
+- Routine dependency bumps: `mkdocstrings`, `onnxruntime`, `aiounittest`.
+
+---
+
+## [1.2.4] — 2026-10-22 — Per-tenant skills, Fireflies insights agent, Jira CLI, OTLP metrics fan-out
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.4`, `ai-parrot-server` to `1.3.3`,
+the other core-line packages to `1.2.4`, satellites to `0.4.4`). Satellites are re-pinned to `ai-parrot>=1.2.4`.
+
+### Migration
+
+- **`navigator.ai_bots` must be homologated with `BotModel`** — `sdd/migrations/ai-bots-homologate-botmodel.sql`.
+  `BotModel` is `Meta.strict = True`, so asyncdb selects every declared field by name and a missing column
+  (e.g. `toolkit_config`) fails *every* bot load. FEAT-716 restores tolerance for legacy columns via a kwargs
+  fold, but running the migration is the supported path.
+
+### Security
+
+- **Locale-directory traversal in the narration engine** (CWE-22): locale directories are now selected from a
+  directory listing instead of being built from the caller's locale string.
+- **Chat-level authorization in `FirefliesInsightsAgent`** (FEAT-715), plus revision supersede and Jira markup
+  escaping.
+- **Per-tenant skill isolation (FEAT-707).** Tenant skill hardening, rejected empty tenant ids, tool-less
+  tenant layers, and HTTP handlers that drop any client-supplied tenant before forwarding.
+- **Wiki clone origin** is parsed as a host before matching (CodeQL `cs:228`); project/shared root walks never
+  climb into the system temp directory.
+- **Prompt-injection guardrail (FEAT-714).** `ThreatLevel` gains a total ordering so threat comparisons cannot
+  silently mis-rank; malformed threat levels are surfaced at debug rather than swallowed.
+
+### Added
+
+- **Per-tenant skills for `SkillRegistryMixin` (FEAT-707).** `AGENTS_DIR/{agent_id}/tenants/{tenant}/skills/`
+  shadows the global tree by name and `/trigger` per request (`global_only` skills cannot be shadowed, learned
+  skills stay global). `ask(tenant=...)` / `ask_stream(tenant=...)` binding hooks, a tenant-aware
+  `NarrativeMixin.narrate()`, and `parrot/skills/tenancy.py`. See `docs/skills/per-tenant-skills.md`.
+- **`FirefliesInsightsAgent` (FEAT-715)** — meeting-transcript insights with human-approved Jira ticket
+  creation — plus a wiki **inbox watcher** (`knowledge/wiki/inbox/watcher.py`) with a stability probe and a
+  lazy watchdog gate. Docs: `docs/agents/fireflies-insights.md`.
+- **Jira toolkit upgrades (FEAT-696).** Extracted 3LO OAuth helpers, a local token store and credential
+  resolver, a Jira Knowledge Base model (`jira_kb.py`, ruamel round-trip), and a `jira` CLI
+  (`auth`, `status`, `logout`, `sync-kb`). New dependency: `ruamel-yaml>=0.18`.
+- **Workday worker event history and job changes (FEAT-706).** `worker_event_history` / `worker_job_changes`
+  handlers and the `worker_event` model, plus `wd_get_position` and `wd_get_job_profile`. Docs:
+  `docs/tools/workday-worker-history.md`.
+- **OTLP metrics fan-out and env-level switches (FEAT-705).** `setup_telemetry()` now builds one metric
+  exporter per `otlp_targets` entry (with per-target headers), matching the trace path, and trace/metric
+  export can be toggled from the environment.
+- **Language-agnostic validation runners (FEAT-709).** A runner registry with pytest, vitest, cargo (stable
+  libtest text parser) and `parrot-e2e` adapters; verdict models and a `validation_failed` outcome; a
+  fail-closed task-tier gate with same-seat repair; a dispatcher `run_validation` tool; repo
+  `test_runners.toml` and UI vitest in the nightly matrix. Docs: `docs/dev_loop/validation-runners.md`.
+- **Contract-driven test selection (FEAT-699).** A Validation Contract in the spec template and `/sdd-spec`,
+  cached into the per-spec index header by `/sdd-task`; a content-addressed green cache across merges;
+  baseline-aware verdicts; a nightly full package-suite workflow on `dev` that fails on new reds. Docs:
+  `docs/sdd/test-selection-validation-contract.md`.
+- **Shared ledger event log (FEAT-694).** `sdd/ledger/events.jsonl` with managed `parrot-ledger` git hooks,
+  `/sdd-done` rotation, and a codex twin.
+- **`/sdd-brief` hotfix flow (FEAT-698).** Research-first briefs for hotfixes and single-issue fixes — no
+  FEAT/TASK ids, `HOTFIX-<KEY>-<N>` local ids, worktree provisioned via `ensure_worktree --brief-key`, and an
+  Antigravity twin that keeps each host's hand-off native.
+- **Parallel research for `/sdd-proposal` (FEAT-708).** Independent research lanes, citation-identity dedup
+  into canonical `F001+` findings, and citation verification through the new `sdd-contract-probe` agent
+  (which also gains a `file` check kind for `path:NN` citations).
+- **Code-enforced E2E closeout gate** in `/sdd-done` and both its twins; **ledger snapshot removal guard**
+  wired into CI (FEAT-712).
+- **GitHubReviewer and Jira standup.** Reports the tickets resolved or closed in the last 24 h, its own Google
+  key, open-only `today_pr`, a strict `/review_pr` gate. Docs: `docs/jira-standup.md`.
+
+### Changed
+
+- **`use_tools=False` is honoured** in `ask`, `ask_stream` and `conversation`, and in the generated prompt.
+- **dev-loop seats.** `luna` replaced by `sol` and `opus` added to the strong seat roster; in-process seat
+  `max_turns` scales with the task's declared file count; a `max_turns` overrun no longer suspends the seat.
+- **Scheduler.** The aiohttp Redis attachment is configurable via `SCHEDULER_REDIS`.
+- **Ledger audit (FEAT-717).** `claim_conflicts` is stateless; `live_claims()` filters superseded claims, and
+  `issue.superseded` supersedes a claim.
+
+### Fixed
+
+- **Images.** `parrot-formdesigner` applies EXIF orientation before generating thumbnails; zero-denominator
+  `IFDRational` and NaN/Inf convert to `None` for valid JSON (NAV-10288).
+- **Google Drive.** Download retry seeks back on `BinaryIO`; resumable chunks expose `Retry-After`.
+- **`AgentCrew.__init__`** honours all four Google credential signals.
+- **Telegram** renders a `/call` result as a code block, not as prose.
+- **Tool registration** keeps the class-name alias when every claimant is the same class.
+- **E2E `up`** keeps the detached daemon alive when the launcher exits.
+- **Wiki inbox** probes candidate stability concurrently.
+- **SDD infra.** Ledger snapshots are compared at the merge base; `sdd-contract-probe` is invocable on every
+  host; `check_task_graph` respects `parallelism_notes` that name the creator; `close_task.sh` resolves a
+  parrot-capable interpreter for its `task.closed` emission.
+
+---
+
+## [1.2.3] — 2026-10-16 — GraphIndex core seams, planogram appearance rules, Gemini upgrade
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.3`, `ai-parrot-server` to `1.3.2`,
+the other core-line packages to `1.2.3`, satellites to `0.4.3`). Satellites are re-pinned to `ai-parrot>=1.2.3`.
+
+### Removed
+
+- **GraphIndex legacy aliases (FEAT-540).** `OntologyGraphStore` and `execute_traversal` aliases are gone;
+  use `ArangoOntologyGraphStore` and its typed traversals. `persist.py` is now `persist_arango.py`
+  (`ArangoPersistence`).
+
+### Security
+
+- **Knowledge uploads are authorized before download** (Teams/Telegram, FEAT-647 follow-up).
+- **Google Drive `upload_file` path confinement** and conflict-behavior isolation (FEAT-690).
+- **Share-token viewers** get a proper viewer permission context on authenticated UI surfaces (FEAT-691).
+- **GitHub reviewer local repo wiki (FEAT-672).** Token-free git auth for private clone/pull, wiki build in
+  its own process group with group-wide kill (SIGKILL escalation), bounded wiki wait + shared read lease.
+
+### Added
+
+- **GraphIndex core seams (FEAT-540).** Graph backend registry, `NullPersistence`, `file_hashes`, conformance
+  suite; `WikiBackendSpec` registry with backend-neutral namespace dispatch; `query_templates` and
+  `ResolvedIntent` query/dialect; golden MCP manifests; SDK transport descriptors built from the operations
+  registry; actionable PG DSN errors.
+- **Planogram appearance rule (FEAT-683)** plus comparison-rule work: opt-in `visual_features` checklist and
+  superscript-cents prices on fact tags (FEAT-685), per-requirement text features (FEAT-687), fact-tag
+  end-to-end compare test (FEAT-674).
+- **Server web UI at site root.** `ai-parrot-server` serves navigator-auth login and the agent chat at `/`;
+  admin pages move under `/admin`.
+- **Wiki `ledger show` (FEAT-689)**; clock-safe, origin-checked last-writer-wins wiki sync with a cheap pull
+  page; chunked remote `wiki_sync_push` with a capped, locked server tool.
+- **`BasicAgent.setup_mcp_servers`.**
+
+### Changed
+
+- **Gemini upgrade (FEAT-688).** `google-genai` floor raised to `2.31.0`; `GoogleGenAIClient` routing gates.
+- **Scheduler (FEAT-676).** Deterministic interval/once trigger anchor for claims.
+- **`DatabaseAgent`** rejects unsupported `schema_plane` values (FEAT-679).
+- **Core `pydantic` pin relaxed** to `>=2.12.5,<3`.
+- **Dev tooling.** `flake8`, `black` and `py-spy` in the `ai-parrot` dev extra; flake8 config consolidated in
+  `.flake8` with 120-column lines.
+
+### Fixed
+
+- **Browsing/scraping executors (FEAT-681, FEAT-682, FEAT-684).** Obscura-safe load waits, page reads and a
+  CDP screenshot fallback in `PlaywrightDriver`; click text-contains and scroll-bottom height via
+  `driver.evaluate`; escaped text XPath, focused-element clearing, submit pseudo stripping.
+- **Compliance.** `TextMatcher` honours `match_type: "exact"`; out-of-vocabulary appearance answers coerce to
+  `unknown`.
+- **Decisions CLI (FEAT-675)** single-namespace `--ns` guard; narration engine fixes (FEAT-669).
+- **SDD infra.** `/sdd-done` closes ledger issues resolved by verified tasks (FEAT-671); hardened
+  `install_hooks` repo-root resolution; `sdd-next` workflow twin reconciled.
+
+---
+
+## [1.2.2] — 2026-10-14 — Voice-driven form filling, scheduler manager, wikitoolkit HTTP MCP
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.2`, `ai-parrot-server` to `1.3.1`,
+the other core-line packages to `1.2.2`, satellites to `0.4.2`). Satellites are re-pinned to `ai-parrot>=1.2.2`.
+
+### Rollback
+
+- **Do not downgrade below the audio-form voice post-processors (FEAT-653) once voice data exists.** Session
+  snapshots and `VoiceEvidenceEnvelope`s now carry `normalized_by` / `llm_confidence`; older models declare
+  `extra="forbid"` and reject them. No backward compatibility is provided.
+
+### Security
+
+- **Path traversal in the lexicon locale loader** (CWE-22): a crafted locale value could escape the lexicon
+  directory; the loader now validates against traversal.
+- **QuerySlug fetch-path authorization (FEAT-667).** Fail-closed slug authorization on the QuerySlugSource
+  fetch path.
+- **Tools hardening (PA-series).** Restricted `WeasyPrint` `url_fetcher` for PDF export; egress-guarded
+  resolver for HTTP sessions tools open themselves; confined screenshot destination and file name; per-tenant
+  built-in tool allow-list (`tenant_builtin_tools`); confined scraping/wiki/document_converter paths behind
+  host switches; no `trust_env` on guarded sessions.
+- **Studio hardening.** Per-tenant built-in/toolkit allow-lists enforced when a stored agent calls a tool;
+  host param hook receives the canonical slug; wiki assign route forwards host-forced constructor switches.
+
+### Added
+
+- **Voice-driven form filling (FEAT-649, FEAT-653, FEAT-654, FEAT-655, FEAT-656).** A complete audio-form
+  stack: protocol v2 events, voice evidence envelopes, narration engine (en/es lexicon), deterministic option
+  matcher + LLM refiner, answer plausibility checker, spoken value normalizers (number, phone, email, date,
+  time) with a calibration harness, WebSocket adapter rewrite, barge-in support with per-option narration
+  segments, active-session resume with split TTLs, client-submit mode, and DB migrations 009/010.
+- **Scheduler manager (FEAT-644).** `AgentSchedulerManager` with agent and crew resolvers, Redis-backed
+  coordination with namespaced prefixes, schedule state preserved across updates and lifecycle transitions,
+  and target-name-based callbacks.
+- **Teams and Telegram knowledge upload (FEAT-647).** Users can upload documents to the agent's knowledge
+  base through Teams and Telegram; `PageIndex` tree freshness check.
+- **Wikitoolkit HTTP MCP server (FEAT-569).** Remote wiki access: push/sync build/upsert/ingest, bulk ingest
+  tools, actor ContextVar, bearer auth, ArangoDB symbol plane, and `parrot claude install --remote` for Codex.
+- **Eval answer-accuracy metrics (FEAT-652).** LLM-as-judge scoring with rubrics, judge cache, baseline
+  store, and per-tag regression gating.
+- **Products-found for every planogram type (FEAT-648).** `products_found` on endcap and every
+  product-detecting type, with reporting docs and per-slot presence.
+- **A2UI lazy imports (FEAT-668).** PEP 562 deferred imports across `parrot.tools` and server handlers,
+  cutting cold-start time; import-isolation tests.
+- **Studio enhancements.** Per-request LLM-client credentials and `key_source`; catalogue decoration hook
+  with available/abstract flags; tenant-partitioned export store; host `TOOL_CALL` guardrails; host
+  toolkit-parameter hook; shared Redis conversation backend with TTL for Studio bots and the assistant;
+  model-param validation (Claude 5 unsupported params, Google anyOf/enum handling).
+
+### Changed
+
+- **Audio forms (FEAT-653):** the LLM value refiner can no longer turn a rules `confirm`/`rejected` into an
+  accepted answer (at most a confirm with the refined value); `llm_refine_timeout_s` is capped at 10 s;
+  relative dates/times never auto-accept without a valid session timezone; v1 `answer_accepted.value` stays a
+  string for numeric fields.
+
+### Fixed
+
+- **Planogram.** ProductCounter and GraphicPanelDisplay resolve their own layout profile (FEAT-651);
+  reference images skipped for types that do not use them.
+- **LSP.** Session source fixes and tests (FEAT-657); toolkit logging, canonical-root URI, and pyrightconfig
+  extends-chain follow (FEAT-658).
+- **SDD infra.** Bound `_run_subprocess` output in bytes (FEAT-663); AttemptRecord metrics populated from
+  trace, dead `result_limit` error code removed (FEAT-661); boundary-safe E2E bridge node-ID lookup
+  (FEAT-660); dead cap-escalation plumbing removed, ScopePlan dict fields frozen (FEAT-659); `ruff` B039/B904
+  in `openai_base.py` (FEAT-662).
+- **Transport JSON-2.** Wider create fallback detection; `get_views` mapping added (FEAT-664). Canvas
+  `InfographicCanvas` passes `shareToken` to `A2UISurface` (FEAT-666).
+- **Formdesigner.** Organization resolved from the authenticated user; PBAC setup is idempotent per app.
+- **Google client.** `anyOf` union values and optional-argument enum flattening preserved correctly.
+- **Studio.** Assistant keeps its conversation ID when the instance is missing on the worker; ending a test
+  session deletes its shared history; test/ask passes `user_id`/`session_id`.
+- **Jiratoolkit.** Import hygiene (FEAT-637 TASK-4137): test import-time side effects no longer shadow
+  `jira` / `parrot.interfaces.file`.
+- **STT language** pinned to the session locale, English by default.
+
+---
+
+## [1.2.1] — 2026-10-09 — Session files and document attachments, ink-wall planogram reporting, dependency security sweep
+
+Every distribution moves one patch step (`ai-parrot-pipelines` to `1.3.1`, the other core-line packages to `1.2.1`,
+satellites to `0.4.1`). Satellites are re-pinned to `ai-parrot>=1.2.1`.
+
+### Security
+
+- **`SessionFileToolkit.import_remote_file` no longer reads local files (FEAT-643).** Only remote backends are
+  accepted, so `fs`/`temp` are gone and a model can no longer pull files like `env/.env` from the server's working
+  directory into a Jira attachment. `remote_path` is validated (no traversal), and both write paths enforce a
+  per-file byte cap.
+- **Dependency advisories cleared.** About 50 Dependabot advisories are fixed: docling, asyncssh, pymongo, geopy,
+  `transformers>=5.3.0` (CVE-2026-4372), `weasyprint` 70.0, a `tinypool>=2.1.1` override, the admin UI (echarts 6,
+  vitest 4, uuid 13) and the WhatsApp bridge (`gorilla/websocket` 1.5.3).
+
+### Added
+
+- **Documents of any type reach the agent (FEAT-639).** `Agent.handle_files` now saves every upload, not only
+  tabular ones. An upload that comes with a prompt is ingested too. Telegram and MS Teams accept office documents,
+  and Jira attachments keep their original filename. A new `SessionFileToolkit` hands the files to tools, with
+  Jira attachment result models and a size limit. There are operator docs for the session file store.
+- **Ink-wall slot presence (FEAT-645).** Under an opt-in reporting policy, expected, found and missing products
+  are labelled by facing model or SKU, never by brand alone. Results include a per-slot presence list, and the
+  `sku` descriptor is kept.
+
+### Fixed
+
+- **Ink-wall registration and completeness (FEAT-646).** Bottom-shelf slots are no longer lost when price tags are
+  missing, and row blocks can span several bays. Completeness is graded, so one unresolved facing no longer makes
+  a whole ink-wall photo `inconclusive`.
+- Ink-wall reporting accepts SKUs given as integral floats. When `product` is `None`, the facing label is used.
+- The BotManager test-collection hang (FEAT-641) and order-dependent graph test collisions (FEAT-642) are fixed.
+- The jira-specialist daily standup greeting is localized, and its skip button works.
+- `sdd-coder`: a `run_chunk` handle is settled even when the runner finishes before registration.
+- The ledger's `close_issue` and `unclaim` are atomic, like `claim_issue`.
+- The deterministic E2E gate no longer blocks CI.
+
+---
+
+## [1.2.0] — 2026-10-08 — Agent Studio visibility and storage phase 2, scheduler delivery correctness, wikitoolkit lint/standup/inbox
+
+All twelve core-line distributions move one minor step (`ai-parrot-pipelines` to `1.3.0`, the rest to `1.2.0`).
+The seventeen satellites move to `0.4.0` and are re-pinned to `ai-parrot>=1.2.0`.
+
+Everything below comes after `1.1.0`; the FEAT-605 early subset (request-scope seam, `RequestScope`,
+`setup_studio_routes(prefix=…, view_wrapper=…)`, `BotManager.setup_registry_only`, `GET /me`, scope-only route gates,
+draft-activation `name_taken`, D1/D3) already shipped in `1.1.0`.
+
+### Breaking / upgrade notes
+
+- **Host tools without a declared `access` now require a human confirmation on every path.** A tool or toolkit
+  method that belongs to the host (`plugins.tools`, declared in `TOOL_REGISTRY` or found by the deprecated walk
+  fallback) and does not declare `access = "read"` (standalone tools) or list the method in `read_tools`
+  (toolkits) is treated as a write tool: it is `confirmation_required` for registry/YAML agents, `AgentTalk`,
+  crews, A2A, voice and the scheduler too — not only for Studio-built agents. Before upgrading, annotate every
+  read-only host tool with `access = "read"` / `read_tools`; unannotated ones stop executing until confirmed.
+- **The `database` storage backend now requires schema level 8.** Run the Studio migrations (`0006`–`0008`;
+  `parrot-studio-migrate`, verify with `parrot-studio-migrate --verify`) BEFORE deploying this release. A host
+  still at level 5 (`1.1.0`) resolves the backend to `unavailable` and every database-mode Studio route answers
+  `503 studio_storage_unavailable`, whatever the `*_STORE` switches say.
+
+### Added
+
+- **Agent Studio — owner-controlled visibility (FEAT-605 W2+).** Per-record `visibility`
+  (`private | tenant | groups`) with `allowed_groups`, and three new routes —
+  `PATCH /astudio/agents/{name}/visibility`, `/drafts/{name}/visibility`, `/skills/{id}/visibility`. Every route
+  follows one access rule (404 for an invisible record, identical to an absent one; 403 `not_manageable` for a
+  visible record the caller cannot manage), the assistant is partitioned by (tenant, user), and tool calls from
+  `test/ask`, chat and execute carry a `studio_scope`. Contract: `docs/agent_studio_api.md`; host guides
+  `docs/agentstudio/db-storage.md` and `docs/toolkits/host-toolkits.md`.
+- **Agent Studio database storage, waves 2–4 and phase 2 (FEAT-621).** Visibility columns and services over the
+  partitioned repositories, per-user LLM keys, credentials and toolkit overrides (migrations `0006`–`0008`).
+- **Agent Studio host toolkits, waves 2–4 (FEAT-622).** Tenant-bound tools and the scope gate, server-managed
+  parameters, strictly confirmed host write tools (walk-discovered host entries included) and the tenant tooling
+  policy on tooling writes.
+- New Studio error codes: `declarative_only`, `tenant_required`, `groups_required`, `groups_not_allowed` (422),
+  `studio_disabled` (404), `tenant_mismatch`, `authoring_denied`, `not_manageable` (403),
+  `reserved_config_key` (400); `name_taken` (409) now also covers agents, draft saves and skills.
+- `PUT`/`DELETE /astudio/agents/{name}/toolkits/{slug}` and `PUT …/mcp-servers` return the agent's `version` after the
+  write when the agent is a database-backed Studio agent (additive).
+
+### Changed
+
+- **Agent Studio, plain hosts too (FEAT-605):** duplicate names on agents, draft saves and skills answer
+  `409 name_taken` (no owner, source or tenant in the body) — previously `duplicate` / `name_collision` /
+  `not_owner`. Every agent/draft/skill item gains additive `tenant`, `owner`, `visibility`, `allowed_groups`,
+  `access` (`"global"` without a resolver) and, on single-record reads, `can_manage`. Non-private visibility
+  without a tenant is `422 tenant_required`. Reload, files GET and tool execute keep their old, ungated behaviour
+  without a resolver.
+- **Agent Studio (FEAT-605):** the 403 for "visible but not manageable" on a database-backed Studio record is now
+  `not_manageable` (it was `forbidden`).
+- **Agent Studio storage:** with the `database` backend the required migration level is 8 (phase 2 is part of
+  the release); `parrot-studio-migrate --verify` checks versions 1-8.
+- **Agent Studio UI backend gaps (FEAT-634).** Agent reads return the full definition (`llm`, `description`,
+  `system_prompt`, `model_params`, `category`), the LLM-client catalog lists models, BYOK personal-key clients are
+  scoped to one ask, and the toolkit allow-list check is a delta (an unrelated edit is no longer blocked by a
+  held disabled toolkit).
+- **Tool registry:** 43 duplicate `TOOL_REGISTRY` slugs removed (no more resolver warning on every startup),
+  class-name aliases normalise to the canonical slug, and the resolver is re-entrant, so a host module that
+  instantiates tools at import time can no longer deadlock it.
+
+### Added (other)
+
+- **Google Drive file manager (FEAT-608).** A `FileManagerInterface` backend for Google Drive (service account
+  or OAuth user), with uploads, downloads limited to the target directory, error mapping, a `gdrive` extra and an
+  opt-in live test suite. Guides: `gdrive-filemanager.md`, `google-oauth2.md`.
+- **JiraToolkit templates (FEAT-637).** Descriptions and comment bodies can be rendered from a house template
+  (fixed sections, mandatory blocks) rather than passed verbatim. Jira attachments now support DOCX as well.
+- **JiraSpecialist language split (FEAT-638).** The agent answers in the user's language but writes summaries,
+  descriptions and comments in the team's configured Jira language. Operational messages come from a catalog
+  with protected placeholders.
+- **Linked A2UI Python transforms (FEAT-636).** A linked data source can declare `transform.python`, a
+  registered `@infographic_transformer` that the server applies after the query slug runs. A new per-source data
+  endpoint returns the transformed rows to the renderer.
+- **wikitoolkit `lint` (FEAT-625).** A lint engine that works on any backend, with rule packs for the SQLite
+  plane, ArangoDB, the markdown/OKF export and the memories/ADR plane. It is available as `wikitoolkit lint` and
+  the `wiki_lint` MCP tool and returns a `LintReport`. OKF lint is now one of the rule packs.
+- **wikitoolkit `standup` (FEAT-627).** A one-page summary of open tickets, meetings, proposed decisions and
+  in-progress work, available as `wikitoolkit standup` and the `wiki_standup` MCP tool. It is built on a new,
+  additive `page_attrs` entity-attribute table.
+- **wikitoolkit `inbox` (FEAT-626).** One command ingests every document in the git-tracked `inbox/` folder,
+  with no mode flag and no human checkpoint. It reuses the FEAT-402/451 ingestion pipeline.
+
+### Fixed
+
+- **Scheduler under multiple gunicorn workers (FEAT-631).** Job listeners now run on the aiohttp path, so
+  successful DB schedules stamp `last_run`/`run_count`/`last_result`/`next_run`, send `send_result` and run
+  `CALLBACK_REGISTRY` callbacks again. `_job_context` no longer leaks, and the multi-worker issues an external
+  integrator reported are fixed.
+- **Scheduler delivery status (FEAT-635).** Delivery callbacks report `"sent"` only when
+  `notification_succeeded()` confirms the send, and `"failed"` with the provider error otherwise. Callbacks are
+  isolated from each other, and delivery results are saved on the schedule row instead of being dropped.
+- **Agent Studio:** a build whose version is no longer the head is never installed. An agent edited during every
+  rebuild is still served. Tenant callers never fall through to the tooling of global legacy agents.
+  `POST /agents/{name}/tools` fills server-managed parameters the same way `/toolkits` does.
+- `IntegrationBotManager.shutdown()` closes the MS Teams wrapper sessions.
+- Seasonal-detection tool output paths are sanitised (code scanning #218, #219).
+
+---
+
+## [1.1.0] — 2026-10-02 — Agent Studio multi-tenant storage, linked-dashboard derived sources, planogram fact tags
+
+Eleven core-line distributions move to `1.1.0` (`ai-parrot-pipelines` to `1.2.0`).
+The seventeen satellites move to `0.3.0` and are re-pinned to `ai-parrot>=1.1.0`.
+
+### Added
+
+- **FEAT-621: Agent Studio database storage.** Studio agents, drafts, assets,
+  tooling and the skill catalog can live in a database instead of the
+  filesystem: partitioned repositories (`StudioAgentRepository`,
+  `StudioDraftRepository`, `StudioAssetRepository`, `StudioToolingRepository`,
+  `StudioSkillCatalogRepository`) behind a `StudioRepositories` container,
+  `studio_transaction` primitives, migrations `0001`–`0005` with a checksummed
+  manifest and the `parrot-studio-migrate` CLI, backend selection through
+  `ensure_studio_storage`, and an `InMemoryStudioRepositories` fake for
+  DB-free tests.
+- **FEAT-605: Agent Studio tenant visibility.** A request-scope seam, host
+  mount hooks, a Studio base scope, scope-only route gates and a capabilities
+  endpoint `GET /me`; the API contract is documented first.
+- **FEAT-622: Agent Studio host toolkits.** `ToolkitResolver`, a tool-scope
+  contract and a tenant tooling policy enforced by a build hook that runs the
+  policy and secret checks before hydration (`precheck_toolkit` /
+  `precheck_mcp`); unknown tool shapes are refused.
+- **Linked dashboards: dashboard-owned data sources and derived views.**
+  `parrot_data_sources` gains a second source kind, `derived`
+  (`{"kind": "derived", "from": "<sibling>", "transform": {"ops": […]}}`): a
+  view computed from a sibling source's full frame with the transform DSL,
+  never fetched, snapshotted like any source and recomputed whenever its
+  parent runs. The Python executor, `LinkedSurfaceService`, surface
+  validation, the admin UI lane and the example lane all understand it, and
+  every `query_slug` source is now fetched once per pass however many widgets
+  bind it. `qs_build_linked_dashboard` takes a `sources` map owned by the
+  dashboard; each widget declares one data origin — `source` (direct binding,
+  or a derived view with `transform`), `slug` (its own source, the previous
+  shape) or `data` (inline rows). The Polestar example loads with 4
+  QuerySource calls instead of 8. Contract: regenerated `LinkedSources`
+  schema/TS types, `envelopes/linked_dashboard_derived.json` and
+  `parity/derived_dashboard.json`. Definition-only linked surfaces render
+  from a one-row probe; a finance linked-dashboard example ships alongside.
+- **FEAT-623: infographic / A2UI display hints.** Model display hints lowered
+  losslessly by the adapter, typed table columns from dtypes, `format_cell`
+  parity with `formatA2UIValue`, and admin-UI chart axis mapping with a dual
+  value axis.
+- **FEAT-624: planogram fact-tag rule.** Fact and price tags become a
+  first-class compliance rule.
+- **Planogram detection and registration.** Fixture ROI before LLM detection
+  with native `box_2d` boxes; ROI components as observed zones
+  (`roi_zone_labels`) and ROI unit boxes that split stacked detections and
+  recover misses; free-order and tiered shelves; shape-is-slot fixtures keep
+  one row per shelf and fill empty columns; identity resolved by contained
+  name and matched reference; zone-crop phrases count as text evidence.
+- **Teams notifications:** a card can play a podcast it does not host.
+
+### Changed
+
+- **Agent Studio drafts (FEAT-605, plain hosts too):** `POST /astudio/drafts/{name}/activate` now answers
+  `409 name_taken` instead of `409 name_collision` / `409 not_owner`; the body never discloses the owner.
+- **A2UI:** single query slugs and linked surfaces fetch from
+  `/api/v2/services/queries` instead of MultiQS.
+- **FEAT-620: test-scope impact.** `source_fanin` counts direct importers
+  (threshold 30) and `CORE_PATHS` is re-derived from them (724 → 29 entries),
+  so merge-tier selection stops escalating whole package suites.
+- Dependencies: `onnxruntime>=1.30.0`; `coverage` 7.16.2 (dev).
+
+### Fixed
+
+- **Agent Studio D1:** `POST /astudio/drafts` no longer overwrites another user's draft file or row; it answers
+  `409 name_taken` before anything is written (superusers and the owner are unaffected).
+- **Agent Studio D3:** draft activation with `replace=true` over an agent without an owner, or owned by someone
+  else, is refused (`409 name_taken`) unless the caller is a superuser.
+- **Agent Studio storage:** draft-ownership lookup errors fail closed; tooling
+  references key their sessions consistently; orphan deletes, atomic purge,
+  commit rollback and a `503` when storage is unavailable.
+- **Tooling policy** honours the global opt-in and requires host-toolkit
+  prefixes; a malformed dotted path resolves as unavailable.
+- **A2UI linked lane:** deadlock, stale derived joins, ignored params and
+  cycle-check findings fixed.
+- **Planogram:** surplus identities, foreign strays and mangled reference
+  labels; references never rename a product read as something else; oversized
+  fixture ROIs cut back; no synthesized bottom row once every shelf is
+  anchored; `reference_id` dropped without references; truncated responses
+  retried; converter no longer loses rules.
+- **Teams notifications:** no more `Action.OpenUrl` with a placeholder URL.
+
+---
+
+## [1.0.7] — 2026-10-01 — A2UI linked surfaces, SharePoint file manager, Hooba and Odoo toolkits
+
+Twelve core-line distributions move to `1.0.7` (`ai-parrot-pipelines` to `1.1.1`).
+The sixteen satellites move to `0.2.7` and are re-pinned to `ai-parrot>=1.0.7`.
+
+### Added
+
+- **FEAT-611 / FEAT-610: A2UI linked surfaces.** `qs_build_linked_surface`,
+  multi-slug query surfaces, an A2UI output mode in the chat selector, a Svelte
+  renderer that resolves v1.0 id-referenced children, and an end-to-end lane
+  (linked + parallel) with golden fixtures and PBAC grants.
+- **FEAT-603: SharePoint file manager.**
+- **FEAT-601: training agent** — durable guided-mode state, export tips,
+  WhatsApp `media_urls`.
+- **Hooba toolkit** working against the real Hooba API.
+- **Odoo toolkit upgrades** — `odoo_helpdesk` registered in `TOOL_REGISTRY`,
+  `get_ticket(include_history)`, `mass_update` post-condition checks.
+- **Form designer: idempotent file upload** via `X-Parrot-Client-Upload-Id`.
+- **Bookstore: `update_card` + `bookstore update`**, atomic re-index swap,
+  manual card edits preserved on in-place re-index.
+- **Admin UI:** canvas swap-with-chat layout and maximize.
+
+### Fixed
+
+- PBAC is built in `BotManager.setup()` before the app freezes; middleware
+  order corrected.
+- `frame_to_records`: UUID/inet cells stringified, non-UTF-8 cells sanitised,
+  float precision kept; pivot/join dtype parity between TS and pandas.
+- `jira_add_comment` now forwards `is_internal`.
+- Pillow bumped to `>=12.3.0` (Dependabot); CodeQL clear-text logging alert.
+- **sdd-coder merge-tier validation scope.** `coder_run_validation(tier='merge')`
+  planned its selection from the feature branch's whole cumulative diff against
+  `origin/dev`, so every merge re-validated every task merged before it; past a
+  few dozen changed files the impact cap and the core-path list escalate whole
+  package suites and the "changed scope" check degenerated into a serial,
+  monorepo-wide sweep (26 full suites on a mid-size feature). The engine now
+  resolves the fork point of the merged tasks' own attempt branches and plans
+  from there, falling back to the cumulative base when it cannot resolve one
+  (slower, never less covered). `tier='feature'` keeps the cumulative base on
+  purpose — it is the whole-feature gate.
+- **`coder_bg_wait`: the missing blocking wait for a background handle.** A
+  `coder_run_validation` handle raises no host task notification and
+  `coder_bg_status` is non-blocking by contract, so an orchestrator holding one
+  had no sanctioned way to wait — it ended its turn expecting a wake-up that
+  structurally never arrives, stalling unattended runs until a human intervened.
+  The new tool mirrors `coder_wait`'s bounded-blocking contract (1..300s),
+  checks ownership before waiting, and never cancels the supervised run.
+- **`sdd-worker` prompt twins reconciled.** `.claude/agents/sdd-worker.md` and
+  the packaged `_subagent_data/sdd-worker.md` had drifted into contradicting
+  each other about MCP server concurrency; `test_prompt_parity[sdd-worker]`
+  was red on `dev`. The packaged copy is byte-identical to the repo copy again.
+
+---
+
+## [1.0.6] — 2026-09-24 — Plan-then-execute hardening, tool-call delegates and Agent Studio tooling
+
+Twelve core-line distributions move to `1.0.6`. The sixteen satellites
+(`ai-parrot-client-*`, `ai-parrot-openlit-bridge`) move to `0.2.6` and are
+re-pinned to `ai-parrot>=1.0.6`.
+
+Code changed in eight distributions: `ai-parrot` (220 files),
+`ai-parrot-pipelines` (74), `ai-parrot-server` (61),
+`ai-parrot-integrations`, `ai-parrot-tools`, `ai-parrot-client-google`,
+`ai-parrot-client-anthropic`, `navrules`. The rest are version-only bumps.
+
+### Added
+
+- **FEAT-585: plan-then-execute hardening.** Checkpoint run resolver,
+  `PlanPlanner.replan` / `repair_delta`, delta eligibility/merge/validation
+  (`repair.py`) and a bounded `plan_repair(run_id)` runtime tool, covered by
+  crash-matrix, contention and budget integration tests.
+- **FEAT-590: tool-call delegates.** Plan-language discriminated union,
+  `PlanToolNode` invoke-hook refactor, `DelegateToolNode` + factory, and
+  `LlamaCppDelegate` / `NeedleDelegate` backends (new `needle` extra on
+  `ai-parrot`).
+- **FEAT-593: tool configuration in Agent Studio.** JSON Schema envelope for
+  toolkit config (`GET /toolkits/{slug}/schema`), `DatasourceSpec`
+  discriminated union, `AgentRegistry.update_agent_tooling()` atomic YAML
+  rewrite, per-session tooling persistence, schema-driven `SchemaForm` in the
+  Admin UI and a Chat "My tool settings" tab.
+- **FEAT-574: new planogram pipeline.** Provider-neutral `VisionAdapter` and
+  call sites, perceive/identify/compare cycle template, deterministic
+  registration, slot geometry, scoring and multi-photo merge, plus an
+  optional lazy `OcrReader` (`planogram` extra). `roi_client` and the
+  Google-only client are removed from `AbstractPipeline`.
+- **FEAT-592: Nova image planogram** example on AWS.
+- **FEAT-591: speech-report models** — multiple TTS backends for
+  `speech_report()`, documented.
+- **FEAT-578: ADR decision plane in the wiki.** Decision models, parser,
+  `DecisionService` (sync/generate/review/why), `compare_and_swap_page` on
+  every wiki store, `adr` CLI group and MCP decision tools.
+- **FEAT-589: Laya adoption** — async `LayaWorker`, token-budget preflight
+  and a paired primary/routed evaluation harness.
+- **FEAT-584: SDD execution optimization.** Durable execution evidence,
+  background validation supervisor, `coder_bg_status`, compact coder
+  responses and bounded concurrent read-only inspection.
+- **FEAT-572: `/sdd-fix` ledger lane** completed; **FEAT-586** install guide.
+
+### Changed
+
+- **FEAT-595:** a dedicated light `wikitoolkit` console entry for the Claude
+  hook, with stdlib prefilter and lazy imports.
+- **Import-time cuts:** `clients/base.py` no longer imports pandas or
+  `PythonREPLTool` eagerly; wiki/graphindex imports are lazy and excluded
+  directories are pruned during the walk.
+
+### Fixed
+
+- **FEAT-597 / FEAT-594 sdd-coder engine:** an attempt that changed nothing is
+  never merged; declared `sdd/` targets pass fidelity; retry-ladder hygiene;
+  outstanding MCP jobs count only still-running jobs; the engine extracts and
+  force-stages gitignored declared files.
+- **SDD tasks** no longer stall in `sdd/tasks/active`; worktree agents can
+  file ledger issues.
+- **Sandbox:** Claude's scratchpad root is bound through the private `/tmp`;
+  the command timeout is a backstop rather than the first kill.
+- **Scheduler:** the required checkpoint barrier fires in definition-driven
+  mode.
+- **Telegram:** `/add_mcp` DocumentDB persistence is gated behind
+  `USE_DOCUMENTDB` with a 10 s connect timeout.
+- **Google GenAI client** ensures its client before model calls.
+- **`speech_report()`** uses exactly `num_speakers` speakers.
+- **`DetectionBox`** `class_id` / `class_name` / `area` are optional.
+- **codex seats** receive a strict output schema and surface stdout errors.
+
+---
+
+## [1.0.5] — 2026-09-20 — SDD tooling, CLI agent UI and client reliability
+
+Twelve core-line distributions move to `1.0.5`. The sixteen satellites
+(`ai-parrot-client-*`, `ai-parrot-openlit-bridge`) move to `0.2.5` and are
+re-pinned to `ai-parrot>=1.0.5`.
+
+Code changed in eight distributions: `ai-parrot` (185 files),
+`ai-parrot-tools`, `ai-parrot-integrations`, `ai-parrot-client-google`,
+`ai-parrot-server`, `ai-parrot-client-jev`, `parrot-formdesigner`,
+`navrules`. The rest are version-only bumps.
+
+### Added
+
+- **FEAT-573: interactive `parrot agent <agent_id>` CLI.** The agent REPL
+  becomes a real terminal application — usable composer, readable
+  conversation rendering, discoverable commands and visible progress.
+- **FEAT-563: scoped test selection.** The SDD cycle no longer runs all
+  ~2,900 `test_*.py` modules; tasks select the tests that cover their scope,
+  with guard-bypass checks closed by code review.
+- **FEAT-564: video-reel Omni/Veo reliability.** Owner-checked job polling
+  and artifact delivery in `GoogleGenAIClient.generate_video_reel`; the owned
+  async Veo client is now closed on every exit path.
+- **FEAT-565: autonomous planogram compliance.** `examples/planogram/
+  planogram_check.py` runs the compliance algorithm end to end.
+- **FEAT-570: local-MCP toolkit exposure.** Builtin-consumer audit, a
+  cross-host command matrix and a no-secret integration test on top of the
+  FEAT-485/556 local-MCP machinery.
+- **FEAT-582: worktree-aware `/sdd-status`.** Task state is now read from the
+  feature's worktree, not only from the per-spec index on `dev`; `/sdd-next`
+  gains worktree progress annotations.
+- **FEAT-577 / FEAT-576: grounded, scoped SDD specs.** Specs record which
+  project and part of the codebase they concern, and spec authoring is
+  grounded in a brainstorm/proposal.
+- **FEAT-579: `invoke()` lifecycle telemetry** on the OpenAI-base clients,
+  wiring `BeforeClientCallEvent` / `AfterClientCallEvent` /
+  `ClientCallFailedEvent` through the invoke path.
+- **FEAT-580 (15/16 tasks): LSP evidence for SDD seats.** Bounded LSP
+  framing with a scripted fake server, Pyright process ownership, versioned
+  diagnostics, hash-verified definition/reference tools, checkpoint
+  diagnostics and a bounded CLI pilot runner. TASK-3514 remains in progress.
+
+### Changed
+
+- **FEAT-562 CI remediation closed out** — `test-core` workspace install and
+  the drifted-test repairs are complete.
+- **sdd-coder** requires strong-model seats for `unknown`-complexity tasks.
+- **`parrot codex install`** no longer accepts `--toolkits` /
+  `--all-toolkits`.
+- **FEAT-571 memory-dynamics** landed as research spikes (attribution
+  precision, brain-page state/lineage) rather than shipped behaviour, plus a
+  real repair to `UnifiedMemoryManager` episodic recording.
+
+### Fixed
+
+- **Security (CWE-209):** video-reel error responses no longer expose stack
+  traces.
+- **sdd-coder:** pool-based retry crashed on the native seat; retry-label
+  eligibility now fails closed (TASK-3554).
+- **sdd-worker:** sandboxed Bash calls are bounded, `aiosqlite` threads no
+  longer leak, and a worktree sandbox may administer sibling worktrees.
+- **`/sdd-done`** refuses `--merge` and `--sync-down` from inside a worktree.
+- **jev client:** session timeout is enforced and the answer kind
+  cross-checked.
+- **`GoogleGenAIClient`** API-key resolution.
+- **CLI console** TTY detection.
+- **Agent methods** are exposed correctly as MCP tools.
+- **CI `test-core`:** optional `duckduckgo-search` and `arxiv` imports are
+  guarded so core imports without those extras.
+- **`wikitoolkit status`** hints when the `sqlite3` CLI is missing.
+
+### Docs
+
+- SDD specs and task graphs landed for in-flight features: FEAT-572
+  (`/sdd-fix` ledger lane, 10/13), FEAT-574 (planogram pipeline),
+  FEAT-578 (spec wiki ADR), FEAT-581 (agentic E2E testing).
+
+---
+
 ## [1.0.4] — 2026-09-17
 
 Twelve core-line distributions move to `1.0.4`. The sixteen satellites

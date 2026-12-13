@@ -1,0 +1,68 @@
+{
+  "version": "v1.0",
+  "createSurface": {
+    "surfaceId": "example-narrative-infographic",
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": ["headline", "context", "result-card", "comparison", "attribution"]
+      },
+      {
+        "id": "headline",
+        "component": "Text",
+        "text": "A shorter support queue",
+        "variant": "body"
+      },
+      {
+        "id": "context",
+        "component": "Text",
+        "text": "The synthetic sample compares the same five-day period before and after a routing update.",
+        "variant": "body"
+      },
+      {"id": "result-card", "component": "Card", "child": "result"},
+      {
+        "id": "result",
+        "component": "Column",
+        "children": ["result-label", "result-value", "result-period"]
+      },
+      {
+        "id": "result-label",
+        "component": "Text",
+        "text": "Median wait time",
+        "variant": "body"
+      },
+      {
+        "id": "result-value",
+        "component": "Text",
+        "text": {"path": "/result/formattedMinutes"},
+        "variant": "body"
+      },
+      {
+        "id": "result-period",
+        "component": "Text",
+        "text": "Five business days",
+        "variant": "caption"
+      },
+      {
+        "id": "comparison",
+        "component": "Text",
+        "text": {"path": "/result/comparison"},
+        "variant": "body"
+      },
+      {
+        "id": "attribution",
+        "component": "Text",
+        "text": "Source: synthetic service-desk sample for illustration.",
+        "variant": "caption"
+      }
+    ],
+    "dataModel": {
+      "result": {
+        "formattedMinutes": "12 minutes",
+        "comparison": "Median wait time decreased from 18 to 12 minutes in the synthetic sample."
+      }
+    }
+  }
+}

@@ -1,0 +1,219 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-986",
+  "feature_slug": "wikitoolkit-ledger-sync-jira",
+  "started_at": "2026-12-07T20:05:00Z",
+  "updated_at": "2026-12-07T21:40:00Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "file_path": null,
+    "raw_path": "sdd/state/FEAT-986/source.md",
+    "fetched_at": "2026-12-07T20:05:00Z",
+    "summary_oneline": "wikitoolkit ledger export --jira: sync ledger issue groups to Jira (ticket per group, task per issue), close Jira task on ledger close"
+  },
+  "mode": "auto",
+  "detected_mode": "enrichment",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed",
+      "started_at": "2026-12-07T20:05:00Z",
+      "completed_at": "2026-12-07T20:06:00Z",
+      "duration_seconds": 60
+    },
+    "plan": {
+      "status": "completed",
+      "started_at": "2026-12-07T20:06:00Z",
+      "queries_total": 23,
+      "approved_by_user": true,
+      "plan_path": "sdd/state/FEAT-986/research_plan.json",
+      "wiki_available": true,
+      "completed_at": "2026-12-07T20:18:00Z",
+      "duration_seconds": 720,
+      "approval_note": "user: Proceed (default budget)",
+      "edited_by_user": false
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-07T20:18:30Z",
+      "parallel": {
+        "enabled": true,
+        "fallback_reason": null,
+        "lanes": {
+          "codebase": {
+            "status": "completed",
+            "started_at": "2026-12-07T20:19:00Z",
+            "completed_at": "2026-12-07T20:23:16Z",
+            "duration_seconds": 256,
+            "queries_executed": 11,
+            "queries_skipped": 0,
+            "files_read": 14,
+            "grep_calls": 19,
+            "git_calls": 0,
+            "findings": [
+              "FC-001",
+              "FC-002",
+              "FC-003",
+              "FC-004",
+              "FC-005",
+              "FC-006",
+              "FC-007",
+              "FC-008",
+              "FC-009"
+            ]
+          },
+          "git": {
+            "status": "completed",
+            "started_at": "2026-12-07T20:19:00Z",
+            "completed_at": "2026-12-07T20:20:09Z",
+            "duration_seconds": 69,
+            "queries_executed": 5,
+            "queries_skipped": 0,
+            "files_read": 0,
+            "grep_calls": 0,
+            "git_calls": 10,
+            "findings": [
+              "FG-001",
+              "FG-002",
+              "FG-003",
+              "FG-004"
+            ]
+          },
+          "wiki": {
+            "status": "completed",
+            "started_at": "2026-12-07T20:19:00Z",
+            "completed_at": "2026-12-07T20:25:48Z",
+            "duration_seconds": 408,
+            "queries_executed": 9,
+            "queries_skipped": 0,
+            "files_read": 2,
+            "grep_calls": 2,
+            "git_calls": 0,
+            "findings": [
+              "FW-001",
+              "FW-002",
+              "FW-003",
+              "FW-004",
+              "FW-005",
+              "FW-006",
+              "FW-007",
+              "FW-008",
+              "FW-009",
+              "FW-010",
+              "FW-011",
+              "FW-012"
+            ],
+            "note": "exceeded its 255 s wall slice (408 s); all queries completed, findings kept"
+          }
+        },
+        "merge": {
+          "started_at": "2026-12-07T20:40:00Z",
+          "completed_at": "2026-12-07T20:50:00Z",
+          "input_count": 25,
+          "output_count": 12,
+          "merged_count": 13,
+          "audit_dir": "findings/.audit",
+          "notes": "Topic clusters; shared (path,symbol) citations kept once in the earliest canonical with the widest line range; 3 manual drops recorded as [merge] Notes lines. F013/F014 added after merge as parent follow-ups (F001..F014, no gaps)."
+        }
+      },
+      "completed_at": "2026-12-07T20:55:00Z",
+      "duration_seconds": 2190,
+      "queries_executed": 27,
+      "queries_skipped": 0,
+      "depth_reached": 1,
+      "files_read": 16,
+      "grep_calls": 22,
+      "git_calls": 10,
+      "truncated": false,
+      "truncation_reason": null,
+      "notes": "All 23 planned queries + 2 git extras ran. Parent ran 2 depth-1 follow-ups (F013 jira_cli/jira_config outline \u2014 wiki, free; F014 live `ledger list --json` population count \u2014 counted as 1 grep). Wall clock overran the 300 s profile (wiki lane 408 s; parent merge + follow-ups ~30 min including user gate) \u2014 recorded honestly, nothing truncated. \u00a74e experts consult skipped: inline source, no existing document.",
+      "citation_check": {
+        "status": "completed",
+        "probes": 4,
+        "checks_total": 146,
+        "verified": 141,
+        "stale": 4,
+        "missing": 1,
+        "reclassified": "c0 (LedgerEventKind), c102 (SUPERSEDING_CLAIM_KINDS), c114 (DEV_LOOP_JIRA_TRANSITIONS_READY): `symbol` kind cannot match a module-level assignment; verified by anchor (c129 events.py:14, c143 conf.py:1061) and inline grep (shared_log.py:27).",
+        "expected_absent_confirmed": [
+          "c130 issue.linked not in ledger/index.py",
+          "c131 'jira' not in ledger/",
+          "c137 create_issue not in interfaces/jira",
+          "c138 transition_issue not in interfaces/jira"
+        ],
+        "tagged": {
+          "F006": [
+            "stale jiratoolkit.py:800",
+            "missing docs/auth/jira-credential-ownership.md"
+          ],
+          "F011": [
+            "stale conf.py:1061 (benign)"
+          ],
+          "F012": [
+            "stale config.py:75 line drift",
+            "stale config.py:51 (two forbid models)"
+          ]
+        },
+        "sheet": "sdd/state/FEAT-986/citation_probe_sheet.json"
+      }
+    },
+    "synthesis": {
+      "status": "completed",
+      "started_at": "2026-12-07T21:05:00Z",
+      "completed_at": "2026-12-07T21:20:00Z",
+      "duration_seconds": 900,
+      "synthesis_path": "sdd/state/FEAT-986/synthesis.json",
+      "thinking_path": "sdd/state/FEAT-986/synthesis.thinking.log",
+      "overall_confidence": "medium",
+      "claims_total": 19,
+      "claims_high_conf": 14,
+      "claims_medium_conf": 4,
+      "claims_low_conf": 1,
+      "unknowns_count": 5,
+      "lint_passed": true,
+      "lint_iterations": 1
+    },
+    "qa": {
+      "status": "completed",
+      "started_at": "2026-12-07T21:22:00Z",
+      "completed_at": "2026-12-07T21:30:00Z",
+      "duration_seconds": 480,
+      "questions_total": 5,
+      "questions_answered": 5,
+      "skipped_reason": null,
+      "notes": "U1 subgroup (departs from literal `export --jira`), U2 Epic+Task, U3 catch-all Epic, U4 reconcile + /sdd-done, U5 service account + sdd/config jira block."
+    },
+    "output": {
+      "status": "completed",
+      "started_at": "2026-12-07T21:30:00Z",
+      "completed_at": "2026-12-07T21:40:00Z",
+      "duration_seconds": 600,
+      "proposal_path": "sdd/proposals/wikitoolkit-ledger-sync-jira.proposal.md",
+      "commit_sha": null,
+      "commit_note": "state.json is part of the proposal commit, so it cannot hold that commit's own sha; see `git log -- sdd/proposals/wikitoolkit-ledger-sync-jira.proposal.md`.",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "Localization probe-verified; all five product forks resolved in Q&A."
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 16,
+    "grep_calls": 22,
+    "git_calls": 10,
+    "wall_seconds": 2190
+  },
+  "errors": [],
+  "resume_hint": {
+    "next_phase": "done",
+    "next_action": "/sdd-spec FEAT-986"
+  }
+}

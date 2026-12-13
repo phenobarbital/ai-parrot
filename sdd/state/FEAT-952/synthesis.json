@@ -1,0 +1,656 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-952",
+  "mode": "enrichment",
+  "summary_oneline": "Add an opt-in Server-Sent Events framing to AgentTalk's HTTP streaming path, alongside the existing chunked-aimessage format.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk.post",
+      "lines": "1809-1869, 2015-2024",
+      "role": "parses the `stream` / `suggestions_trailer` body flags, force-disables streaming for INFOGRAPHIC/INTERACTIVE, dispatches to the stream path",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk._handle_stream_response",
+      "lines": "2856-3021",
+      "role": "the only StreamResponse writer in AgentTalk: headers, text loop over bot.ask_stream, NUL-framed envelope, error frame, avatar/bifurcation side effects",
+      "evidence": [
+        "F001",
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk._write_auth_required_trailer",
+      "lines": "2812-2829",
+      "role": "writes the FEAT-777 auth_required trailer with hard-coded NUL framing",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk._write_suggestions_trailer",
+      "lines": "2831-2854",
+      "role": "writes the FEAT-752 suggestions trailer with hard-coded NUL framing",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/stream.py",
+      "symbol": "StreamHandler.stream_sse",
+      "lines": "114-187",
+      "role": "existing SSE endpoint over bot.ask_stream; reference frame grammar and tool_event subscription pattern",
+      "evidence": [
+        "F003",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/stream.py",
+      "symbol": "_tool_event_frame",
+      "lines": "21-55",
+      "role": "module-private builder of the tool_event frame body",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/stream.py",
+      "symbol": "_drain",
+      "lines": "58-63",
+      "role": "module-private writer that flushes queued tool_event frames as SSE data lines",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/abstract.py",
+      "symbol": "AbstractBot.ask_stream",
+      "lines": "5748-5775",
+      "role": "bot stream contract: str chunks then exactly one final AIMessage; no tool events in the iterator",
+      "evidence": [
+        "F004",
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/stream.ts",
+      "symbol": "streamChatWithAgent",
+      "lines": "179-214",
+      "role": "admin UI consumer of the chunked-aimessage grammar (fetch + getReader, splits on NUL)",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_agent_a2ui_stream.py",
+      "symbol": "test_agent_a2ui_stream",
+      "lines": "30",
+      "role": "source-level guard pinning the literal X-Parrot-Stream header assignment",
+      "evidence": [
+        "F006",
+        "F013"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_suggestions_trailer.py",
+      "symbol": "test_suggestions_trailer",
+      "lines": "143-158",
+      "role": "pins both X-Parrot-Stream header values and the trailer framing",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/unit/test_agenttalk_auth_required_stream.py",
+      "symbol": "test_agenttalk_stream_auth_required_trailer",
+      "lines": "38-58",
+      "role": "pins the NUL-prefixed auth_required trailer",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_stream_tool_events.py",
+      "symbol": "test_stream_tool_events",
+      "lines": "99-146",
+      "role": "existing test pattern for SSE frames with tool events",
+      "evidence": [
+        "F006",
+        "F009"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "The default stream wire contract (text/plain chunked, `X-Parrot-Stream: chunked-aimessage`, `\\n\\x00` + JSON envelope, NUL-framed trailers) is pinned by four tests, including a source-regex guard on the header literal, and by the admin UI parser.",
+      "evidence": [
+        "F001",
+        "F005",
+        "F006",
+        "F008",
+        "F013"
+      ],
+      "implication": "SSE must be opt-in and leave the default bytes and the header literal untouched."
+    },
+    {
+      "statement": "FEAT-752 set the precedent for wire extensions: a body flag popped before the bot call plus a distinct X-Parrot-Stream value.",
+      "evidence": [
+        "F001",
+        "F002",
+        "F008"
+      ],
+      "implication": "an SSE opt-in can follow the same compatibility strategy."
+    },
+    {
+      "statement": "bot.ask_stream yields only str chunks and one final AIMessage; tool lifecycle events exist only on the global lifecycle registry, scoped by turn_scope/in_turn_scope.",
+      "evidence": [
+        "F003",
+        "F004",
+        "F011"
+      ],
+      "implication": "text + final message need no bot change; tool_event frames require the registry subscription pattern of stream.py, which agent.py does not use today."
+    },
+    {
+      "statement": "The stream loop also feeds the avatar TTS speaker per chunk and publishes bifurcated structured output; openai_compat.py shares that bifurcation function.",
+      "evidence": [
+        "F001",
+        "F014"
+      ],
+      "implication": "any SSE branch must keep those side effects, so it belongs inside the same loop, not in a parallel handler."
+    },
+    {
+      "statement": "Four payload kinds travel in stream mode today: text chunk, final envelope (hand-built dict, not AIMessage.to_dict()), auth_required trailer, suggestions trailer; plus an error frame carrying str(e).",
+      "evidence": [
+        "F001",
+        "F002"
+      ],
+      "implication": "SSE needs an event for each to reach parity."
+    },
+    {
+      "statement": "Every existing SSE producer hand-rolls web.StreamResponse frames; no server-side SSE library is a dependency, and conventions differ (named events only in the planogram handler, comment keep-alives in a2ui.py and connection_events.py).",
+      "evidence": [
+        "F003"
+      ],
+      "implication": "no new dependency is needed, but there is no house frame grammar to inherit; one has to be chosen."
+    },
+    {
+      "statement": "AgentTalk is a POST endpoint with a JSON body and auth header; the UI has no EventSource usage and reads its only SSE stream through fetch + getReader.",
+      "evidence": [
+        "F003",
+        "F005"
+      ],
+      "implication": "SSE over POST (fetch-based clients) fits; browser EventSource (GET-only) is not a consumer."
+    },
+    {
+      "statement": "HumanInteractionInterrupt raised inside the stream loop is caught by the generic `except Exception` of _handle_stream_response, so no PausedEnvelope reaches a streaming client.",
+      "evidence": [
+        "F002"
+      ],
+      "implication": "pre-existing gap inferred from control flow, not covered by a test; SSE inherits it unless the feature addresses it."
+    },
+    {
+      "statement": "handlers/agent.py is very active (25 commits in 90 days, cancellation handling changed days ago); streaming is undocumented in wiki/bots/agent.md.",
+      "evidence": [
+        "F008",
+        "F012",
+        "F007"
+      ],
+      "implication": "keep the diff inside the stream path small; docs need a new section rather than an edit."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "SSE framing branch in AgentTalk's stream path, selected per request",
+        "role": "answers with `text/event-stream` and writes each payload as an SSE frame while reusing the existing ask_stream loop",
+        "if_not_built": "the source request itself (SSE in AgentTalk's HTTP streaming mode) stays unmet; SSE clients must keep parsing the NUL grammar",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "item": "Frame-writer seam for the stream path (chunked vs SSE)",
+        "role": "one place that knows how to write text, envelope, auth_required, suggestions and error for each framing",
+        "if_not_built": "the envelope and both trailer writers hard-code `\\n\\x00`, so SSE clients would lose auth_required and suggestions",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "item": "tool_event SSE frames from a per-request lifecycle subscription",
+        "role": "emit tool started/finished/failed events interleaved with text, scoped to the turn",
+        "if_not_built": "the v1 requirement set in Q&A (U3) is unmet; SSE clients see no tool activity during long tool runs",
+        "evidence": [
+          "F003",
+          "F009"
+        ]
+      },
+      {
+        "item": "SSE mode tests",
+        "role": "assert content type, frame order and payload parity with the chunked mode, and that the default mode is byte-identical",
+        "if_not_built": "the new wire contract is unpinned while the old one has four guards",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "item": "Documentation of the AgentTalk stream contract including SSE",
+        "role": "post() docstring plus a wiki section",
+        "if_not_built": "consumers cannot discover the opt-in or the event grammar; streaming is undocumented in the guide today",
+        "evidence": [
+          "F012",
+          "F007"
+        ]
+      }
+    ],
+    "deferred": [
+      {
+        "item": "Shared SSE helper module consolidating the eight hand-rolled producers",
+        "justify_later": "a second feature needing the same frame grammar"
+      },
+      {
+        "item": "GET endpoint consumable by browser EventSource",
+        "justify_later": "a consumer that cannot send POST + Authorization header"
+      },
+      {
+        "item": "Last-Event-ID resume / `id:` and `retry:` fields",
+        "justify_later": "a requirement to resume interrupted turns"
+      },
+      {
+        "item": "Keep-alive comment frames during long tool runs",
+        "justify_later": "evidence that a proxy drops idle AgentTalk streams (the chunked mode sends none today)"
+      },
+      {
+        "item": "`paused` event for HITL suspend in stream mode",
+        "justify_later": "confirmation by test that the interrupt is swallowed in stream mode, tracked as its own fix"
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "symbol": "AgentTalk.post",
+        "change": "read the SSE selector and pass it to the stream path; update the docstring",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "symbol": "AgentTalk._handle_stream_response",
+        "change": "headers and writes go through the selected framing; loop, avatar feed, bifurcation and cancellation stay as they are",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "symbol": "AgentTalk._write_auth_required_trailer",
+        "change": "emit through the framing seam",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "symbol": "AgentTalk._write_suggestions_trailer",
+        "change": "emit through the framing seam",
+        "evidence": [
+          "F002"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/stream.py",
+        "symbol": "_tool_event_frame",
+        "change": "make the tool_event frame builder reusable from AgentTalk (import or move to a shared place; decided in the spec)",
+        "evidence": [
+          "F003"
+        ]
+      }
+    ],
+    "untouched": [
+      "Default chunked-aimessage wire format, its header literal and the tests that pin it",
+      "bot.ask_stream / client contracts",
+      "StreamHandler routes under /bots/{bot_id}/stream/*",
+      "openai_compat.py, a2ui.py, connection_events.py, a2a and MCP SSE producers",
+      "Non-stream JSON responses, INFOGRAPHIC/INTERACTIVE modes (streaming stays force-disabled)",
+      "Admin UI (`stream.ts`, `AgentChat.svelte`) — stays on the chunked default (U4)"
+    ],
+    "patterns": [
+      {
+        "pattern": "Opt-in body flag popped before the bot call + distinct X-Parrot-Stream value (FEAT-752)",
+        "evidence": [
+          "F001",
+          "F008"
+        ]
+      },
+      {
+        "pattern": "SSE headers and `data: <json>\\n\\n` frames on web.StreamResponse, as in StreamHandler.stream_sse",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "pattern": "Per-request tool_event subscription via turn_scope/in_turn_scope with unsubscribe in finally (FEAT-573)",
+        "evidence": [
+          "F003",
+          "F009"
+        ]
+      },
+      {
+        "pattern": "Handler tests built with object.__new__(AgentTalk) and mocked write/drain",
+        "evidence": [
+          "F006"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Breaking the pinned default contract while refactoring the writers",
+        "mitigation": "default path byte-identical; keep the header literal; run the four guard tests",
+        "evidence": [
+          "F006",
+          "F008"
+        ]
+      },
+      {
+        "risk": "Multi-line text chunks in SSE",
+        "mitigation": "JSON-encode every data payload so a chunk never contains a raw newline (the stream.py approach)",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "risk": "Error frame leaks str(e) to clients",
+        "mitigation": "decide in the spec whether the SSE error event carries the raw message or a generic one, as stream.py does",
+        "evidence": [
+          "F001",
+          "F003"
+        ]
+      },
+      {
+        "risk": "Subclasses/reusers of AgentTalk (agent_voice.py, infographic.py, a2ui.py) inheriting the stream path",
+        "mitigation": "not verified whether they override it; check in the spec's codebase contract",
+        "evidence": [
+          "F003"
+        ]
+      },
+      {
+        "risk": "Concurrent edits to agent.py",
+        "mitigation": "small diff confined to the stream path; rebase before merge",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "risk": "Tool-event subscription adds a registry subscribe/unsubscribe and a late-event drain race to a loop whose cancellation handling changed days ago",
+        "mitigation": "copy the unsubscribe-in-finally and final-drain pattern of stream_sse; cover with a test modelled on test_stream_tool_events.py",
+        "evidence": [
+          "F003",
+          "F008",
+          "F009"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "AgentTalk has no SSE today: stream mode is text/plain chunked with X-Parrot-Stream: chunked-aimessage and a NUL-framed JSON envelope.",
+      "evidence": [
+        "F001",
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "Read of _handle_stream_response; `text/event-stream` absent from agent.py (probe c12)."
+    },
+    {
+      "id": "C2",
+      "statement": "Streaming is triggered only by the body flag `stream: true`; Accept is consulted only for output format.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct read of post() and _get_output_format."
+    },
+    {
+      "id": "C3",
+      "statement": "auth_required and suggestions travel as NUL-framed trailers written by two helpers that hard-code the framing.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct read of both helpers."
+    },
+    {
+      "id": "C4",
+      "statement": "The default format is pinned by four tests and by the admin UI parser.",
+      "evidence": [
+        "F005",
+        "F006",
+        "F013"
+      ],
+      "confidence": "high",
+      "reasoning": "Cited test lines and stream.ts read; files verified by probe."
+    },
+    {
+      "id": "C5",
+      "statement": "bot.ask_stream yields str chunks then one AIMessage and no tool events.",
+      "evidence": [
+        "F004",
+        "F011"
+      ],
+      "confidence": "high",
+      "reasoning": "Type signature read plus the homologation spec; base.py body only sampled."
+    },
+    {
+      "id": "C6",
+      "statement": "An SSE endpoint with tool_event frames already exists at /bots/{bot_id}/stream/sse but runs none of AgentTalk's PBAC, session tools, auth collection, suggestions or avatar logic.",
+      "evidence": [
+        "F003",
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct read of stream_sse."
+    },
+    {
+      "id": "C7",
+      "statement": "No server-side SSE library is in use; all producers hand-roll frames.",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Grep with zero hits, re-checked inline."
+    },
+    {
+      "id": "C8",
+      "statement": "SSE can be added as an opt-in framing inside the existing stream loop without changing the bot contract.",
+      "evidence": [
+        "F001",
+        "F004"
+      ],
+      "confidence": "medium",
+      "reasoning": "Follows from C1-C5; not prototyped."
+    },
+    {
+      "id": "C9",
+      "statement": "Emitting tool_event frames from AgentTalk needs the lifecycle-registry subscription, which agent.py does not use today.",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "agent.py has no get_global_registry/tool_event reference (probe c13, c14); whether AgentTalk's turn already runs inside a lifecycle turn_scope was not checked. Resolved by code check (U5)."
+    },
+    {
+      "id": "C10",
+      "statement": "A HITL interrupt raised mid-stream becomes an error frame instead of a PausedEnvelope.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "low",
+      "reasoning": "Inferred from control flow; no test read confirms it."
+    },
+    {
+      "id": "C11",
+      "statement": "The in-repo UI is the only consumer of the chunked format.",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "low",
+      "reasoning": "External frontends are not visible from this repository."
+    },
+    {
+      "id": "C12",
+      "statement": "AgentVoiceTalk inherits the stream path through AgentTalk.post; A2UIHandler and InfographicTalk do not stream through it.",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Code check: no override of _handle_stream_response, no caller outside agent.py (U6)."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "How should a client select SSE on AgentTalk?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "body field (e.g. stream_format: \"sse\") following the suggestions_trailer precedent",
+        "Accept: text/event-stream header together with stream: true",
+        "both, body field winning"
+      ],
+      "ask_user": true,
+      "user_answer": "Both: a body field and `Accept: text/event-stream` (with `stream: true`); the body field wins on conflict.",
+      "resolved": true
+    },
+    {
+      "id": "U2",
+      "question": "Which SSE frame grammar should AgentTalk emit?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "named events (event: chunk / message / auth_required / suggestions / error / done)",
+        "the unnamed data frames of StreamHandler.stream_sse ({content}, {type: ai_message}, [DONE]) extended with the trailers"
+      ],
+      "ask_user": true,
+      "user_answer": "Named events (event: chunk / message / auth_required / suggestions / error / done).",
+      "resolved": true
+    },
+    {
+      "id": "U3",
+      "question": "Should the SSE mode also emit tool_event frames (tool started/finished/failed) in this feature?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "yes, in v1",
+        "no, text + envelope + trailers only; tool events later"
+      ],
+      "ask_user": true,
+      "user_answer": "Yes, tool_event frames are part of v1.",
+      "resolved": true
+    },
+    {
+      "id": "U4",
+      "question": "Who consumes the SSE mode: does the admin UI migrate to it, or does it stay on the chunked default?",
+      "blocks_claims": [
+        "C11"
+      ],
+      "plausible_answers": [
+        "server only; UI stays on chunked",
+        "UI migrates to SSE in this feature"
+      ],
+      "ask_user": true,
+      "user_answer": "Server only; the admin UI stays on the chunked default.",
+      "resolved": true
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is high-confidence and confined to one handler; the remaining forks are four product decisions answered in Q&A, not architectural alternatives needing a brainstorm."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F011",
+      "F012",
+      "F013",
+      "F014"
+    ],
+    "findings_unused": [
+      "F010"
+    ],
+    "notes": "Citation probe: 39 checks, all verified (9 class-qualified/TypeScript checks re-run inline). Follow-up queries for the spec: do agent_voice.py/infographic.py override the stream path; does AgentTalk's turn run inside lifecycle turn_scope; read consumeStream in stream.ts. Side observation: stream.py:182 writes `error: Internal streaming error`, which is not an SSE data field."
+  },
+  "resolved_followups": [
+    {
+      "id": "U5",
+      "question": "Does AgentTalk's turn already run inside the lifecycle turn_scope, and which turn_id scopes the tool-event subscription?",
+      "blocks_claims": [
+        "C9"
+      ],
+      "user_answer": "No (code check): only handlers/stream.py and cli/session.py open it. The SSE branch opens its own turn_scope keyed by client_message_id, with a generated uuid when absent.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U6",
+      "question": "Do agent_voice.py / infographic.py override or inherit _handle_stream_response?",
+      "blocks_claims": [
+        "C12"
+      ],
+      "user_answer": "Code check: no override and no caller outside handlers/agent.py. AgentVoiceTalk/AgentTranscribeOnly reuse AgentTalk.post and gain SSE; A2UIHandler overrides post/get; InfographicTalk has no stream handling.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U7",
+      "question": "Name and values of the body selector",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "stream_format: \"chunked\" (default) | \"sse\", together with stream: true; stream stays boolean.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U8",
+      "question": "X-Parrot-Stream value for SSE responses",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "X-Parrot-Stream: sse; the default literal is untouched.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    },
+    {
+      "id": "U9",
+      "question": "Content of the SSE error event",
+      "blocks_claims": [
+        "C8"
+      ],
+      "user_answer": "Generic message plus turn_id; exception detail stays in the server log. Chunked error frame unchanged.",
+      "resolved": true,
+      "resolved_at": "2026-12-04"
+    }
+  ]
+}

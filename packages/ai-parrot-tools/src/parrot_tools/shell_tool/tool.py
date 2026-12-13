@@ -2,7 +2,6 @@
 from __future__ import annotations
 from typing import Any, Dict, List, Optional, Union
 import asyncio
-import os
 import re
 import json
 from ..abstract import AbstractTool
@@ -18,7 +17,7 @@ from .actions import (
     DeleteFile,
     CopyFile,
     MoveFile,
-    CheckExists
+    CheckExists,
 )
 from .engine import EvalAction
 from .security import (
@@ -42,9 +41,25 @@ class ShellTool(SecureShellMixin, AbstractTool):
         - Global and per-command work_dir, env
         - Optional PTY mode for interactive programs (merged stdout/stderr)
         - Live output callback hook
+
+    Under a security policy with ``sandbox_dir``, commands run in the sandbox
+    root by default; every ``work_dir`` (tool, command or plan step) must
+    resolve inside the sandbox, and ``env`` may only set the keys in
+    ``SecureShellMixin.allowed_env_keys`` / ``allowed_env_prefixes``. Commands
+    run through ``/bin/sh -c`` (not a login shell) with ``HOME`` set to
+    ``SANDBOX_HOME``.
+
+    ``sandbox_dir`` is a check of the command's words, not a containment
+    boundary: while the policy allows a program that runs code (an
+    interpreter, or anything at PERMISSIVE), that code reaches every file the
+    process can. ``SecurityPolicy.moderate()`` leaves the interpreters out of
+    its defaults under a ``sandbox_dir`` for that reason.
     """
+
     name: str = "shell"
-    description: str = "Execute shell commands with optional PTY, sequential/parallel control, and rich command objects."
+    description: str = (
+        "Execute shell commands with optional PTY, sequential/parallel control, and rich command objects."
+    )
     args_schema = ShellToolArgs
 
     def __init__(self, security_policy: Any = _NO_POLICY, **kwargs: Any) -> None:
@@ -77,17 +92,22 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: Optional[str] = None,
         pty: bool = False,
         env: Optional[Dict[str, str]] = None,
-        non_interactive: bool = False
+        non_interactive: bool = False,
     ) -> Dict[str, Any]:
+        # Without a sandbox this is ``work_dir or os.getcwd()``; with one, the
+        # sandbox root by default, and any other directory must lie inside it.
+        base_work_dir = self.confine_work_dir(work_dir)
+        # Checked here too so a plan of file steps cannot carry a refused env.
+        self.assert_env_safe(env)
         if plan:
             return await self._run_plan(
                 plan=plan,
                 ignore_errors=ignore_errors,
                 timeout=timeout,
-                work_dir=work_dir or os.getcwd(),
+                work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
-                non_interactive=non_interactive
+                non_interactive=non_interactive,
             )
         if command is not None:
             return await self._run_commands(
@@ -95,17 +115,16 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 parallel=parallel,
                 ignore_errors=ignore_errors,
                 timeout=timeout,
-                work_dir=work_dir or os.getcwd(),
+                work_dir=base_work_dir,
                 pty=pty,
                 env=env or {},
-                non_interactive=non_interactive
+                non_interactive=non_interactive,
             )
         return {"ok": True, "results": []}
 
     # ---- helpers ----
     def _normalize_to_objects(
-        self,
-        command: Union[str, List[Union[str, CommandObject, Dict[str, Any]]]]
+        self, command: Union[str, List[Union[str, CommandObject, Dict[str, Any]]]]
     ) -> List[CommandObject]:
         if isinstance(command, str):
             return [CommandObject(command=command)]
@@ -138,23 +157,30 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: str,
         pty: bool,
         env: Dict[str, str],
-        non_interactive: bool
+        non_interactive: bool,
     ) -> Dict[str, Any]:
         cmds = self._normalize_to_objects(command)
-        # Validate all commands before constructing actions
-        for c in cmds:
-            self.assert_command_safe(c.command)
+        # _make_action_from_cmdobj validates each command (with its working
+        # directory and environment), and every action is built before any runs,
+        # so a refused command stops the list before anything runs.
         actions = [
-            self._make_action_from_cmdobj(
-                c, timeout, work_dir, env, pty, non_interactive, ignore_errors
-            ) for c in cmds
+            self._make_action_from_cmdobj(c, timeout, work_dir, env, pty, non_interactive, ignore_errors) for c in cmds
         ]
+        # Under a sandbox_dir an earlier command can change what a later one's
+        # check resolved (a symlink it extracts or creates), so each command is
+        # checked again right before it runs, and the list runs one at a time.
+        sandboxed = self._sandbox_root() is not None
+        run_parallel = parallel and not sandboxed
 
         results: List[ActionResult] = []
-        if parallel and len(actions) > 1:
+        if run_parallel and len(actions) > 1:
             results = await asyncio.gather(*[a.run() for a in actions])
         else:
-            for act in actions:
+            for spec, act in zip(cmds, actions, strict=True):
+                if sandboxed:
+                    act = self._make_action_from_cmdobj(
+                        spec, timeout, work_dir, env, pty, non_interactive, ignore_errors
+                    )
                 r = await act.run()
                 results.append(r)
                 if not r.ok and not (ignore_errors or act.ignore_errors):
@@ -162,7 +188,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
 
         payload = [self._result_to_dict(r) for r in results]
         overall_ok = all(item["ok"] for item in payload) if payload else True
-        return {"ok": overall_ok, "parallel": parallel, "results": payload}
+        return {"ok": overall_ok, "parallel": run_parallel, "results": payload}
 
     def _make_action_from_cmdobj(
         self,
@@ -172,27 +198,40 @@ class ShellTool(SecureShellMixin, AbstractTool):
         base_env: Dict[str, str],
         tool_level_pty: bool,
         tool_level_non_interactive: bool,
-        tool_level_ignore_errors: bool
+        tool_level_ignore_errors: bool,
     ) -> BaseAction:
         timeout = spec.timeout if spec.timeout is not None else default_timeout
-        work_dir = spec.work_dir or base_work_dir
+        # Resolve and check where and with what environment the command runs,
+        # then validate the command against that directory, before building it.
+        work_dir = self.confine_work_dir(spec.work_dir, base_work_dir)
         env = dict(base_env)
         if spec.env:
             env.update(spec.env)
+        self.assert_env_safe(env)
         pty_mode = tool_level_pty if spec.pty is None else bool(spec.pty)
         non_interactive = tool_level_non_interactive if spec.non_interactive is None else bool(spec.non_interactive)
         ignore_errors = tool_level_ignore_errors if spec.ignore_errors is None else bool(spec.ignore_errors)
 
         raw = spec.command.strip()
+        self.assert_command_safe(raw, cwd=work_dir)
         common = dict(
-            cmd=raw, work_dir=work_dir, timeout=timeout, env=env,
-            pty_mode=pty_mode, stdin_lines=spec.stdin or [],
-            non_interactive=non_interactive, ignore_errors=ignore_errors,
-            live_callback=self._live_cb, sanitizer=self._sanitizer,
+            cmd=raw,
+            work_dir=work_dir,
+            timeout=timeout,
+            env=env,
+            pty_mode=pty_mode,
+            stdin_lines=spec.stdin or [],
+            non_interactive=non_interactive,
+            ignore_errors=ignore_errors,
+            live_callback=self._live_cb,
+            sanitizer=self._sanitizer,
         )
-        if raw.startswith("ls") or raw == "ls":
+        if raw.startswith("ls"):
             return ListFiles(type_name="list_files", **common)
-        elif raw.endswith(".sh") or raw.startswith("./") or raw.startswith("/"):
+        # ExecFile runs "/bin/sh <command>": the check read the first word as a
+        # program name, sh reads it as a script. Under a sandbox_dir the
+        # command runs as written instead (TASK-5933).
+        elif self._sandbox_root() is None and (raw.endswith(".sh") or raw.startswith(("./", "/"))):
             return ExecFile(type_name="exec_file", **common)
         else:
             return RunCommand(type_name="run_command", **common)
@@ -208,10 +247,33 @@ class ShellTool(SecureShellMixin, AbstractTool):
             "duration": round(r.duration, 4),
             "stdout": r.stdout,
             "stderr": r.stderr,
-            "metadata": r.metadata
+            "metadata": r.metadata,
         }
 
     # ---- plan mode ----
+    def _check_plan_overrides(self, steps: List[PlanStep], work_dir: str, env: Dict[str, str]) -> None:
+        """Check every ``work_dir`` and ``env`` override of a plan before it runs.
+
+        Each step is checked again when it is reached, because an earlier step
+        can change what a directory resolves to.
+
+        Args:
+            steps: The parsed plan steps.
+            work_dir: The already confined tool-level working directory.
+            env: The tool-level environment overrides.
+
+        Raises:
+            CommandSecurityError: If any override is refused by the sandbox.
+        """
+        for step in steps:
+            step_work_dir = self.confine_work_dir(step.work_dir, work_dir)
+            step_env = {**env, **(step.env or {})}
+            self.assert_env_safe(step_env)
+            if step.type in ("run_command", "exec_file", "list_files") and step.command:
+                for spec in self._normalize_to_objects(step.command):
+                    self.confine_work_dir(spec.work_dir, step_work_dir)
+                    self.assert_env_safe({**step_env, **(spec.env or {})})
+
     async def _run_plan(
         self,
         *,
@@ -221,18 +283,22 @@ class ShellTool(SecureShellMixin, AbstractTool):
         work_dir: str,
         pty: bool,
         env: Dict[str, str],
-        non_interactive: bool
+        non_interactive: bool,
     ) -> Dict[str, Any]:
         steps = [PlanStep(**s) if not isinstance(s, PlanStep) else s for s in plan]
+        # A refused work_dir or env on any step must stop the plan before step one.
+        self._check_plan_overrides(steps, work_dir, env)
         results: List[ActionResult] = []
 
         for idx, step in enumerate(steps):
             # Resolve per-step overrides
             step_timeout = step.timeout if step.timeout is not None else timeout
-            step_work_dir = step.work_dir or work_dir
+            step_work_dir = self.confine_work_dir(step.work_dir, work_dir)
             step_env = dict(env)
             if step.env:
                 step_env.update(step.env)
+            # Every step type, not only run_command: the same refusal applies everywhere.
+            self.assert_env_safe(step_env)
             step_pty = pty if step.pty is None else bool(step.pty)
             step_non_interactive = non_interactive if step.non_interactive is None else bool(step.non_interactive)
             step_ignore = ignore_errors if step.ignore_errors is None else bool(step.ignore_errors)
@@ -250,8 +316,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
                 # Only one command allowed per plan step for now to keep step/result alignment clean
                 if len(objs) != 1:
                     raise ValueError(f"Plan step {idx} expects exactly one command; got {len(objs)}.")
-                # Validate command before constructing action
-                self.assert_command_safe(objs[0].command)
+                # _make_action_from_cmdobj validates the command before building the action
                 action = self._make_action_from_cmdobj(
                     objs[0], step_timeout, step_work_dir, step_env, step_pty, step_non_interactive, step_ignore
                 )
@@ -278,14 +343,16 @@ class ShellTool(SecureShellMixin, AbstractTool):
                     sanitizer=self._sanitizer,
                 )
                 # attach options
-                setattr(rf, "_max_bytes", step.max_bytes)
-                setattr(rf, "_encoding", step.encoding or "utf-8")
+                rf._max_bytes = step.max_bytes
+                rf._encoding = step.encoding or "utf-8"
                 action = rf
             elif step.type == "write_file":
                 target = (step.path or rendered or "").strip()
                 if not target:
                     raise ValueError(f"Plan step {idx}: write_file requires 'path'.")
-                content_src: Any = rendered if rendered is not None else (src if src is not None else step.content or "")
+                content_src: Any = (
+                    rendered if rendered is not None else (src if src is not None else step.content or "")
+                )
                 # If content is not a string, JSON-dump it for safety
                 if not isinstance(content_src, str):
                     try:
@@ -357,13 +424,11 @@ class ShellTool(SecureShellMixin, AbstractTool):
                     src_text_or_obj=eval_src,
                     as_json=bool(step.as_json),
                     work_dir=step_work_dir,
-                    ignore_errors=step_ignore
+                    ignore_errors=step_ignore,
                 )
 
             else:
-                raise ValueError(
-                    f"Unsupported plan step type: {step.type}"
-                )
+                raise ValueError(f"Unsupported plan step type: {step.type}")
 
             # Run step
             r = await action.run()
@@ -397,7 +462,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             elif uses == "prev.stderr":
                 return base.stderr
             else:
-                return self._attr_path(self._ar_to_src(base), uses[len("prev."):])
+                return self._attr_path(self._ar_to_src(base), uses[len("prev.") :])
         m = re.match(r"result\[(\-?\d+)\](?:\.(stdout|stderr))?$", uses)
         if m:
             i = int(m.group(1))
@@ -426,7 +491,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             "exit_code": ar.exit_code,
             "metadata": ar.metadata,
             "cmd": ar.cmd,
-            "work_dir": ar.work_dir
+            "work_dir": ar.work_dir,
         }
 
     @staticmethod
@@ -462,6 +527,7 @@ class ShellTool(SecureShellMixin, AbstractTool):
             if key == "src":
                 return json.dumps(src) if isinstance(src, (dict, list)) else (src or "")
             return ""
+
         # {{ ... }}
         out = re.sub(r"\{\{\s*(.*?)\s*\}\}", repl_prev, out)
         return out

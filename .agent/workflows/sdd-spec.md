@@ -9,7 +9,7 @@ Scaffold a new Feature Specification using the SDD methodology.
 
 ## Usage
 ```
-/sdd-spec <feature-name> [--type feature|hotfix] [--base-branch <branch>] [-- free-form description and notes]
+/sdd-spec [<feature-slug>] [--type feature] [--base-branch <branch>] [--interview | --no-interview] [--resume [<staging-dir>]] [--research full|light|none] [--no-gate] [--budget tight|default|loose] [-- <notes>]
 ```
 
 `--type` / `--base-branch` are explicit overrides for the flow resolved in
@@ -17,13 +17,20 @@ Scaffold a new Feature Specification using the SDD methodology.
 `WorkKind` mapping (FEAT-466). Omit both to let §2d resolve the flow from
 the exploration doc (or default to `feature`/`dev` when none exists).
 
+With no brainstorm/proposal and no notes (or with `--interview`), run intake
+mode by following `sdd/templates/intake.procedure.md`; never in a non-interactive run.
+These intake flags are ignored (with a notice) on the carry-forward path.
+
 ## Guardrails
 - Always use the official template at `sdd/templates/spec.md`.
 - Do NOT write implementation bodies in the spec — but every §3 module MUST
   carry an **Interface Skeleton** (signatures, docstrings, `verified:` anchors;
   see §4 item 6). Bodies belong to task Implementation Blueprints (`/sdd-task`).
+- **Least new code**: every §3 module must pass the Necessity Ladder (§4c) —
+  it is new code only when a recorded search shows nothing existing covers
+  it. The ladder never cuts what §4c lists under "Never cut".
 - **Feature IDs are unique by construction**: new `FEAT-<NNN>` numbers are
-  reserved via `scripts/sdd/reserve_ids.py` (FEAT-387) — a git-native
+  reserved via `parrot.sdd.scripts.reserve_ids` (FEAT-387) — a git-native
   compare-and-swap ledger, not a manual "check existing specs" scan — so
   two `/sdd-spec` runs racing each other cannot silently collide on the
   same number. See §5 below. The one documented exception is intentional
@@ -40,8 +47,27 @@ the exploration doc (or default to `feature`/`dev` when none exists).
 ## Steps
 
 ### 1. Parse Input
-- **feature-name**: slug-friendly kebab-case. If not provided, ask.
+- **feature-name**: slug-friendly kebab-case. Optional in intake mode.
 - **free-form notes**: anything after `--`, used as Problem Statement seed.
+
+When no exploration doc exists AND no `--` notes were given, intake mode starts
+automatically. If the user cannot be asked questions, behave as `--no-interview`
+even without the flag. Cannot ask ⇒ `--no-interview`.
+
+### 1.5 Intake Mode (interactive only — FEAT-577)
+
+Runs only when §1's trigger rule selects it. Follow
+`sdd/templates/intake.procedure.md` §0–§8 end to end. It stages everything
+under `sdd/state/.intake/<slug>-<RUN_ID>/` (git-ignored; pruned after 10 days
+by a daily git hook), validated by `sdd/templates/intake.schema.json`, and returns
+one of two outcomes:
+
+- **handed off** (`phase: handed_off`) — the user chose `/sdd-brainstorm`; stop
+  here: no spec, no FEAT-ID.
+- **ready** (`phase: rounds_complete`) — continue at §2d with `doc_path=None`
+  and the Round 0 flow as `--type`/`--base-branch` overrides; §3b uses the
+  intake brief sources; §3 is skipped; §4 is seeded by the synthesis; §5
+  reserves the FEAT-ID unchanged; §6 promotes the staging dir.
 
 ### 2. Check for Prior Exploration (and carry it forward)
 
@@ -49,7 +75,7 @@ Look for prior exploration documents in `sdd/proposals/`:
 - `<feature-name>.brainstorm.md` → structured options analysis with a Recommended Option.
 - `<feature-name>.proposal.md` → discussion output.
 
-If neither exists, proceed to §3.
+If neither exists, proceed to §1.5 when intake mode is active, otherwise §3.
 
 **If a brainstorm exists, you MUST treat it as the authoritative input.**
 Do the following in order before writing anything or asking the user anything:
@@ -68,10 +94,12 @@ optional — every non-empty brainstorm section below has a target in the spec:
 | Feature Description → Internal Behavior | §2 Component Diagram + Integration Points |
 | Feature Description → Edge Cases & Error Handling | §7 Known Risks / Gotchas |
 | Capabilities (New + Modified) | §3 Module Breakdown (one module per capability as a starting point) |
+| Deferred Capabilities | §1 Non-Goals (`Deferred:` lines, verbatim) |
 | Impact & Integration table | §2 Integration Points |
 | Code Context (entire section) | §6 Codebase Contract (re-verify every reference — code may have shifted) |
 | Libraries / Tools table | §7 External Dependencies |
 | Parallelism Assessment | Worktree Strategy section |
+| Frontmatter `projects` / `tags` (FEAT-576) | Spec frontmatter `projects` / `tags` — verbatim; extend `projects` only with a distribution §4 research shows the feature touches |
 | Open Questions (see 2b) | §8 Open Questions (with resolved/unresolved state preserved) |
 
 Rejected options from the brainstorm are NOT carried into the spec body.
@@ -142,7 +170,7 @@ If K is zero, proceed directly to §3b without asking anything.
 #### 2d. Sync the Base Branch (FEAT-145, resolver added FEAT-466)
 
 Resolve `(TYPE, BASE_BRANCH)` deterministically via
-`scripts.sdd.sdd_meta.resolve_flow()` — explicit `--type`/`--base-branch`
+`parrot.sdd.scripts.sdd_meta.resolve_flow()` — explicit `--type`/`--base-branch`
 flags win over the brainstorm/proposal frontmatter, which wins over the
 default (`feature`/`dev`). Unlike a bare `parse()` call, `resolve_flow()`
 does NOT raise `FileNotFoundError` when no exploration doc exists — that is
@@ -150,30 +178,21 @@ exactly the dev-loop bug path's normal situation (no brainstorm, no
 proposal), and it is why this step no longer calls `parse()` directly:
 
 ```bash
-META=$(python -c "
-from pathlib import Path
-from scripts.sdd.sdd_meta import resolve_flow
-m = resolve_flow(
-    doc_path=Path('<brainstorm-or-proposal-path>') if '<exploration-doc-exists>' else None,
-    type_override='<--type value, or empty string if not passed>' or None,
-    base_branch_override='<--base-branch value, or empty string if not passed>' or None,
-)
-print(m.type, m.base_branch)")
-TYPE=$(echo "$META" | awk '{print $1}')
-BASE_BRANCH=$(echo "$META" | awk '{print $2}')
+# Include each flag only when it applies: --doc when an exploration doc exists,
+# --type / --base only when the user passed --type / --base-branch.
+META=$(parrot sdd docs resolve-flow \
+    --doc "<brainstorm-or-proposal-path>" \
+    --type "<--type value>" \
+    --base "<--base-branch value>")
+# META is JSON: {"type": "...", "base_branch": "..."}
+TYPE=$(echo "$META" | sed -n 's/.*"type": *"\([^"]*\)".*/\1/p')
+BASE_BRANCH=$(echo "$META" | sed -n 's/.*"base_branch": *"\([^"]*\)".*/\1/p')
 ```
 
-**Validation (hotfix/main):** `resolve_flow()` enforces `type='hotfix' ⇒
-base_branch='main'` internally (it returns a `FlowMeta`, whose own
-cross-field validator raises `ValueError` — this is NOT re-derived as a
-separate bash check). The `python -c` call above therefore exits non-zero
-and prints a traceback when a `--type hotfix --base-branch dev`-style
-combination (or hotfix frontmatter with a non-`main` base) is resolved. On
-that failure, abort with the same message as before:
+**Hotfixes are not specs (FEAT-698):** if `--type hotfix` was passed, or the exploration
+doc's frontmatter says `type: hotfix`, abort before resolving the flow:
 ```
-⚠️  type='hotfix' requires base_branch='main' (got base_branch='<value>').
-   Fix the brainstorm/proposal frontmatter (or --base-branch flag) and
-   re-run /sdd-spec.
+⚠️  /sdd-spec no longer scaffolds hotfixes — use /sdd-brief <source> (FEAT-698).
 ```
 
 **Validation (feature/not-main):** `FlowMeta` does NOT reject
@@ -182,14 +201,14 @@ intentionally a command-layer guard, FEAT-187) — so this check stays a
 manual bash condition after the resolver returns successfully. If
 `TYPE == "feature"` and `BASE_BRANCH == "main"`, abort:
 ```
-⚠️  type='feature' cannot base on 'main'. Features land on dev (default)
-   or staging (during a release freeze). For changes that must base on
-   main, set type='hotfix' in the document frontmatter.
+⚠️  type='feature' cannot base on the hotfix base branch. Features land on the
+   configured base_branch (default) or staging_branch (during a release freeze).
+   For changes that must base on the hotfix base, use /sdd-brief <source> (FEAT-698).
 ```
 
 Note: `staging` is a valid `base_branch` for `type: feature` during a release freeze
-(FEAT-187). Use `base_branch: staging` when applying stabilization fixes to a
-frozen release candidate.
+(FEAT-187). Use the `staging_branch` from `sdd/config.json` as `base_branch` when applying
+stabilization fixes to a frozen release candidate.
 
 **Sync:** before scaffolding, switch to the base branch and pull:
 ```bash
@@ -223,6 +242,7 @@ reason for spec §9 and the command continues. **This step must never abort
 - §2 found `<exploration-doc>` and its status is `accepted` (brainstorm
   `**Status**: accepted`, or proposal frontmatter `status: accepted`).
 - `command -v codex` succeeds.
+- **or** §1.5 ran and `intake.json.phase` is `rounds_complete`
 
 **Rules (identical to the Adversarial Cross-Check in `.claude/agents/code-reviewer.md`):**
 - **Never feed the reviewer your reasoning, draft, or preferred conclusion.**
@@ -238,9 +258,8 @@ reason for spec §9 and the command continues. **This step must never abort
   the repo ⇒ `REJECT` "path outside repository"; an unverifiable path ⇒
   `REJECT` "path not found".
 
-> **`agy` (Google Gemini / Antigravity) MUST NOT be used for this seat** — same
-> ban and same reason as for code review (`CLAUDE.md`, "Adversarial Second
-> Opinion"). With no `codex`, skip; do not substitute another external CLI.
+> Only the `codex` reviewer is used for this seat. With no `codex` (or when `reviewer`
+> in `sdd/config.json` is not `codex`), skip; do not substitute another external CLI.
 
 #### 3b.1 Detect and probe
 ```bash
@@ -265,17 +284,7 @@ if [ -z "$SKIP_REASON" ]; then
 fi
 if command -v codex >/dev/null 2>&1; then
   CODEX_VERSION="$(codex --version 2>/dev/null | awk '{print $2}')"
-  PROBE_OUTPUT="$(cat "$DR/probe.txt" 2>/dev/null || echo "")"
-  python -c "
-import json, sys
-json.dump({
-    'model': sys.argv[1],
-    'codex_cli_version': sys.argv[2],
-    'reasoning_effort': 'high',
-    'timeout_s': 600,
-    'probe_output': sys.argv[3],
-}, open(sys.argv[4], 'w'), indent=2)
-" "$MODEL" "$CODEX_VERSION" "$PROBE_OUTPUT" "$DR/run.json"
+  parrot sdd spec init-run "$DR" --model "$MODEL" --codex-version "$CODEX_VERSION" --probe-file "$DR/probe.txt"
 fi
 ```
 
@@ -291,24 +300,17 @@ the renderer, sourced from:
 - `open_questions.txt` ← the `[ ]` items of the exploration doc (or "none")
 - `question.txt` ← "Given this accepted design intent and these verified code anchors, how would you build it? What is missing, risky, or better done another way?"
 
+In intake mode, sources come from `synthesis.json` (FEAT-577):
+- `problem_statement.txt` ← synthesis `"problem_statement"`
+- `constraints_and_goals.txt` ← synthesis `"constraints"` + `"goals"`
+- `recommended_option_or_scope.txt` ← synthesis `"scope"` + `"approach"`
+- `code_context_paths.txt` ← synthesis `"code_context_paths"` (one per line)
+- `open_questions.txt` ← synthesis `"open_questions"` (or "none")
+- `question.txt` ← same as above
+
 ```bash
 if [ -z "$SKIP_REASON" ]; then
-  python - "$DR" <<'PY' || SKIP_REASON="brief rendering failed"
-import sys
-from pathlib import Path
-
-dr = Path(sys.argv[1])
-template = Path("sdd/templates/design_research.prompt.md").read_text(encoding="utf-8")
-names = [
-    "problem_statement", "constraints_and_goals", "recommended_option_or_scope",
-    "code_context_paths", "open_questions", "question",
-]
-for name in names:
-    value = (dr / f"{name}.txt").read_text(encoding="utf-8").strip()
-    template = template.replace("{{" + name + "}}", value)
-assert "{{" not in template, "unfilled placeholder remains"
-(dr / "brief.md").write_text(template, encoding="utf-8")
-PY
+  parrot sdd spec render-brief "$DR" || SKIP_REASON="brief rendering failed"
 fi
 ```
 FORBIDDEN in the brief: anything you have written for this spec, your
@@ -330,14 +332,7 @@ if [ -z "$SKIP_REASON" ]; then
   [ "$rc" -ne 0 ] && [ -z "$SKIP_REASON" ] && SKIP_REASON="codex exited $rc (see $DR/codex.log)"
   ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
   if [ -f "$DR/run.json" ]; then
-    python -c "
-import json, sys
-d = json.load(open(sys.argv[1]))
-d['started_at'] = sys.argv[2]
-d['ended_at'] = sys.argv[3]
-d['exit_code'] = int(sys.argv[4])
-json.dump(d, open(sys.argv[1], 'w'), indent=2)
-" "$DR/run.json" "$STARTED_AT" "$ENDED_AT" "$rc"
+    parrot sdd spec stamp-run "$DR" --started-at "$STARTED_AT" --ended-at "$ENDED_AT" --exit-code "$rc"
   fi
 fi
 ```
@@ -349,23 +344,14 @@ concurrency is provided for you.
 #### 3b.4 Validate and triage
 ```bash
 if [ -z "$SKIP_REASON" ]; then
-  python -c "
-import json, sys, jsonschema
-s = json.load(open('sdd/templates/design_research.schema.json'))
-d = json.load(open('$DR/suggestions.json'))
-jsonschema.Draft202012Validator(s).validate(d)
-print(len(d['suggestions']), 'suggestions')" || SKIP_REASON="suggestions.json failed schema validation"
+  parrot sdd spec validate-suggestions "$DR" || SKIP_REASON="suggestions.json failed schema validation"
 fi
 ```
 For each suggestion (when not skipped), for every `affected_paths` entry:
 1. **Containment check first**: resolve the path against `$REPO_ROOT` and confirm it
    stays inside it —
    ```bash
-   python -c "
-import os, sys
-p = os.path.realpath(sys.argv[1])
-root = os.path.realpath('$REPO_ROOT')
-sys.exit(0 if p == root or p.startswith(root + os.sep) else 1)" "<path>" \
+   parrot sdd spec check-path "<path>" --root "$REPO_ROOT" \
      || REASON="REJECT — path outside repository: <path>"
    ```
    A path that fails containment is `REJECT — path outside repository: <path>` and is
@@ -389,6 +375,8 @@ sys.exit(0 if p == root or p.startswith(root + os.sep) else 1)" "<path>" \
 
 ### 3. Ask Clarifying Questions (only what is genuinely missing)
 
+Skipped in intake mode — §1.5's adaptive rounds replace it.
+
 After §2c, you may ask the user **only** for gaps the brainstorm/proposal did
 not cover. Typical legitimate gaps:
 
@@ -410,11 +398,29 @@ not cover. Typical legitimate gaps:
 Ask in a single batch so the user answers once and you proceed. If there is
 nothing to ask, skip this step silently.
 
+### 3c. Consult experts (optional, advisory — FEAT-890)
+
+Run `parrot sdd experts consult --doc <source-doc> [--feature <FEAT-ID>]`, where `<source-doc>` is the brainstorm or proposal the spec derives from (the spec itself does not exist yet).
+This is optional and non-blocking — it gathers advisory contributions from domain experts
+before drafting the spec. The command writes findings to `sdd/state/.contributions/<doc-slug>/`.
+
+- **List findings**: read each `<expert>.json` in the contributions directory.
+- **Record each decision** with `parrot sdd experts triage <contribution> <finding-id> confirm|reject|escalate --reason "..."`;
+  a confirmed finding can later become an unreviewed decision with `parrot sdd experts promote <contribution> <finding-id>`.
+- **Triage each finding** as CONFIRM, REJECT, or ESCALATE:
+  - CONFIRM: fold the finding into the spec with a reference to the contribution file.
+  - REJECT: note the rejection reason in a brief comment; do not include in spec.
+  - ESCALATE: move the finding to §8 Open Questions — it requires human clarification.
+- **Promote contributions** (if FEAT-ID is known): after triage, promote
+  `sdd/state/.contributions/<doc-slug>/` to `sdd/state/<FEAT-ID>/contributions/`
+  like design research.
+
 ### 4. Research the Codebase & Build Codebase Contract
 Before writing the spec:
 - Read existing specs in `sdd/specs/` directory.
 - Identify related existing components (AbstractClient, AgentCrew, BaseLoader, etc.).
-- Note what can be reused vs. what must be created.
+- Note what can be reused vs. what must be created — §4c turns this note
+  into the spec's Necessity Ladder table.
 
 **CRITICAL — Codebase Contract Construction:**
 This step prevents AI hallucinations during implementation. You MUST:
@@ -438,6 +444,17 @@ This step prevents AI hallucinations during implementation. You MUST:
    each line that touches existing code carrying `# verified: path:NN`. These
    skeletons are what `/sdd-task` turns into per-task Implementation Blueprints,
    so a name fixed here is not renegotiable later.
+7. **Edit Sites (§6, Blueprint Anchors)**: for every file the §3 modules will
+   MODIFY, record the verbatim anchor line the change attaches to, its
+   `path:NN`, and its occurrence count (`grep -c '<anchor>' <path>`); for every
+   file they CREATE, record just the path. Record the base commit the table was
+   verified against. `/sdd-task` builds one Implementation Blueprint block per
+   row, so verifying the anchor once here replaces re-deriving it in each of the
+   feature's 15–30 tasks. Two rules keep the table from becoming a liability:
+   an occurrence count `> 1` means the anchor is ambiguous and must carry 2–3
+   lines of surrounding context, and the table lists only files the modules
+   actually touch — it is re-read on every downstream turn, so prose and
+   speculative rows are pure cost.
 
 #### Identify delegation-eligible modules
 
@@ -446,6 +463,80 @@ sub-table: for each module state whether its design is complete enough that
 implementing it is mechanical, and record the decided patterns and exact
 contracts (signatures, error codes, file layout). Architecture decisions
 stay with the thinking model — eligibility never delegates a design choice.
+
+### 4b. Retrieve Governing Decisions
+
+Before drafting §2, write the draft spec file with its frontmatter (`projects`, `tags`) and §1, then run:
+
+```bash
+wikitoolkit spec governing sdd/specs/<feature-name>.spec.md
+```
+
+Read every listed decision (rationale, consequences, supersession, freshness) and design §2–§7 within
+them. A spec that changes a governing decision must say so in `## Decisions` with `supersedes:` or
+`contradicts:` — never silently. When the command prints `decision audit not configured in this
+repository`, skip this step.
+
+### 4c. Necessity Ladder (least-new-code gate)
+
+Run after §4/§4b and before §5, over every candidate module: the brainstorm's
+Capabilities, the intake synthesis scope, and every `CONFIRM` from §3b/§3c.
+The amount of code a feature produces is fixed by its spec — `/sdd-task` and the
+coders can only build what the Interface Skeletons name — so the cut happens here.
+
+For each candidate, walk the rungs in order and **stop at the first one that
+fully covers it**. Record the result as one row of the spec's
+`#### Necessity Ladder` table (§3 of the template).
+
+| Rung | Question | If it holds | Evidence the row must carry |
+|---|---|---|---|
+| R1 | Does a §1 Goal or §5 criterion need it? | No → do not build it | A `Deferred:` line in §1 Non-Goals (no table row) |
+| R2 | Is it already in this repository (helper, base class, service, toolkit, pattern)? | Reuse it the way the neighbouring code does | `verified: path:NN`, also present in §6 |
+| R3 | Does the standard library do it? | Use it | The symbol (`asyncio.TaskGroup`) |
+| R4 | Is it a feature of the platform already in the stack (framework, database, runtime, browser)? | Use it — unless the repo has its own component for it, then R2 wins | The symbol + one `path:NN` where the stack already uses it |
+| R5 | Does a dependency already declared in the repo's manifests do it? | Use it | The manifest line (`pyproject.toml:NN`) + the symbol |
+| R6 | Can it be a single change at an existing site (one line, one argument, one config key)? | Do that | Its MODIFY row in §6 Edit Sites |
+| R7 | None of the above | Write the minimum that satisfies the criteria | The search that came back empty: at least one §6 "Does NOT Exist" entry + the query used |
+
+**Rules**
+
+1. **Search before you claim.** R2–R5 are claimed only with evidence read in
+   this run; R7 only after the R2–R5 searches are recorded. Use whatever the
+   repo offers (`grep`, ast-grep, the wiki), and check the in-house and
+   preferred packages your repository's conventions name (`sdd/CONVENTIONS.md`
+   § Reuse first) before any other dependency. A reuse you cannot verify does
+   not hold the rung — move down.
+2. **What R1 may cut without asking**: options, parameters, config keys,
+   abstraction layers, base classes with a single implementation,
+   compatibility shims and "for later" hooks that no Goal or criterion
+   requires. **What it may not**: a capability the accepted
+   brainstorm/proposal/intake requires, or a `[x]` resolved answer. Those are
+   kept; if you believe one is unnecessary, add a `[ ]` question to §8
+   (§2b rule 4) — never drop it silently, never ask in an unattended run.
+3. **Partial coverage.** When existing code covers part of a module, the row's
+   rung is that of the *remaining* new code, "Reuses" lists what is reused, and
+   the size estimate counts only the remainder.
+4. **The skeleton follows the ladder.** An R2–R6 row has no CREATE row in §6
+   Edit Sites and adds no public symbol beyond its call site. An R7 skeleton
+   holds only symbols a Goal or criterion needs. Existing layers, interfaces
+   and conventions stay as they are — the spec does not refactor neighbours.
+5. **Dependencies.** A package not yet in the manifests is allowed only when
+   the row shows R2–R5 failed and the code it replaces is substantial. Never
+   add one to save a few lines.
+6. **Never cut**, at any rung: validation at trust boundaries (request
+   handlers, tool arguments, parsed LLM output, external payloads); error
+   handling that prevents data loss; security (auth, secrets, sandboxing);
+   accessibility in UI; anything a governing decision (§4b) requires; hard
+   constraints from the exploration doc; the Validation Contract; anything the
+   user explicitly asked for.
+7. **Tests follow the new code.** Every R7 row with logic (a branch, a loop, a
+   parser, money, security) gets at least one §4 Unit Tests row. Reused code is
+   tested where it lives; do not add tests for it.
+8. **Shortcuts are written down.** A deliberately limited solution gets a row
+   in §7 Known Shortcuts, and its Interface Skeleton docstring says the
+   implementation carries `# shortcut: <limit>, <when to upgrade>`.
+9. **Size.** Each row carries a rough estimate of new non-test lines. It is a
+   reference for review, not a quota.
 
 ### 5. Scaffold the Spec
 1. Read the template at `sdd/templates/spec.md`. The template already contains
@@ -456,29 +547,19 @@ stay with the thinking model — eligibility never delegates a design choice.
      match this shape exactly:
      ```yaml
      ---
-     type: feature        # or: hotfix
-     base_branch: dev     # or: main (mandatory for hotfix)
+     type: feature
+     base_branch: <base_branch>     # the base_branch in sdd/config.json (staging_branch during a release freeze)
+     projects: [ai-parrot]  # FEAT-576 — parts of the codebase; carried from the brainstorm/proposal
+     tags: [memory]         # FEAT-576 — 2–6 kebab-case keywords; carried from the brainstorm/proposal
      # reuse_feature_id: FEAT-<NNN>   # OPTIONAL — only for an intentional
      #   multi-spec split of one initiative (see Guardrails); when present,
      #   skip the reserve_ids.py call below and use this ID verbatim.
      ---
      ```
-   - **Feature ID — SKIP ENTIRELY when `TYPE == "hotfix"` (FEAT-466).** A
-     bugfix is not a feature and reserves no `FEAT-<NNN>`: ledger ids exist
-     for features and the brainstorm → spec → task SDD flow, and a hotfix is
-     identified by its **Jira issue key** instead. Do NOT call
-     `reserve_ids.py --kind feature` on the hotfix path — write no
-     `FEAT-<NNN>` anywhere in the spec, and use the Jira key as the
-     document's identity line (`**Jira**: <KEY>` in place of `**Feature
-     ID**: FEAT-<NNN>`). This is not an oversight to fix later: it is the
-     whole point — the allocator's "current branch must equal
-     `--base-branch`" precondition (`reserve_ids.py`, `_assert_safe_to_reserve`)
-     would otherwise be
-     unreachable for a hotfix that has to reserve on `main` while another
-     worktree already has `main` checked out. Skipping reservation removes
-     the problem rather than solving it.
-
-     For `TYPE == "feature"`, **first check whether this slug already owns
+   - **projects / tags** (FEAT-576): copy from the exploration doc; with no
+     exploration doc, derive projects from §4 research (mapping in
+     `/sdd-brainstorm` §10) and propose 2–6 tags. Vocabulary: the project areas in `sdd/CONVENTIONS.md` (§ Project areas), or the `projects` list in `sdd/config.json` when set (unknown values warn).
+   - **Feature ID.** **First check whether this slug already owns
      an ID**. A slug has ONE feature ID for its lifetime: re-running
      `/sdd-spec` over an existing spec must REUSE that number, never
      reserve a second one. A second reservation forks the feature's
@@ -491,11 +572,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      `formfield-content-type` (FEAT-488 → FEAT-489), and cost a full run.
 
      ```bash
-     EXISTING=$(python -c "
-     from pathlib import Path
-     from scripts.sdd.reserve_ids import existing_feature_id
-     found = existing_feature_id(Path('.'), '<feature-name>')
-     print(found[0] if found else '')")
+     EXISTING=$(parrot sdd spec existing-feature-id "<feature-name>")
      ```
 
      If `$EXISTING` is non-empty, **use it verbatim as this spec's Feature
@@ -503,7 +580,7 @@ stay with the thinking model — eligibility never delegates a design choice.
      ("reusing FEAT-<NNN>, already owned by this slug"). Only when it is
      empty do you reserve:
      ```bash
-     FEAT_ID=$(python -m scripts.sdd.reserve_ids --kind feature --count 1 \
+     FEAT_ID=$(parrot sdd ids reserve --kind feature --count 1 \
        --base-branch "$BASE_BRANCH" --label <feature-name>)
      ```
      `reserve_ids.py` enforces the same rule itself and exits non-zero
@@ -538,6 +615,9 @@ stay with the thinking model — eligibility never delegates a design choice.
    body for a passage that reflects the resolution. If you cannot find
    one, you have failed to carry the decision forward — fix the spec
    before committing.
+5. Confirm the spec frontmatter carries the exploration doc's `projects` and
+   `tags` (FEAT-576) — `parrot sdd docs taxonomy "<spec>"` (JSON `{"projects": [...], "tags": [...]}`)
+   must list at least the carried values.
 
 **Worktree hint (new section in spec):**
 Include a `## Worktree Strategy` section in the spec with:
@@ -554,11 +634,97 @@ Include a `## Worktree Strategy` section in the spec with:
   `parallel: false`.
 - Cross-feature dependencies: list any specs that must be merged first.
 
+**Validation Contract hint (FEAT-699 — mandatory subsection, may be `none — fallback`):**
+Fill §4 `### Validation Contract` with the integration tests that prove THIS feature works: start from the
+§3 modules' existing test files and the §4 Integration Tests table, prefer files over node ids, never a
+directory, never a `real_llm` test. It replaces heuristic test breadth in every tier, so under-declaring
+narrows local coverage (a full-suite run is the backstop). Write `none — fallback` only when no
+existing test exercises the feature yet; the selector then uses its bounded fallback. Repos with `test_command` set in `sdd/config.json`: write `none — fallback`.
+
+**Runners, tiers and lift-on-read (FEAT-709):** the contract may also use the multi-runner `runners:` form
+(`- kind: pytest|vitest|cargo|parrot-e2e` blocks, see `sdd/templates/spec.md`) when the feature has
+non-pytest tests. Kinds, eligible tiers and settings come from the runner registry (built-ins merged with
+`.parrot/test_runners.toml`); `parrot-e2e` is merge/feature tier only, never task. The flat
+`tests:`/`markers:` form stays valid and is lifted on read to one pytest runner; `/sdd-task` always caches
+schema 2.
+
+**E2E plan hint (new section in spec, FEAT-581 — optional):**
+Only add this when the feature exercises the deterministic E2E gate
+(`parrot e2e run` / `parrot e2e verify`); otherwise omit both the
+frontmatter `e2e` key and the `### E2E Scenarios` subsection entirely — an
+absent `e2e` key defaults the later-generated plan's policy to `optional`
+(`parrot.e2e.plan.load_plan`). When it does apply:
+- Frontmatter `e2e: {policy, scenario_ids}` — `policy` MUST be exactly
+  `required`, `optional` or `none`; never write, coerce, or silently repair
+  an invalid value — `load_plan` fails plan loading closed on it instead.
+- Add `### E2E Scenarios` under §4 Test Specification: declare stable
+  `ScenarioSpec.id` values per scenario, its tier (`deterministic`, `live`
+  or `exploratory`) and whether it is `required`. A `required` policy
+  demands at least one required, codified (non-exploratory, node-bearing)
+  scenario — an empty or all-exploratory scenario list under `required` is
+  a spec defect, not something the plan loader defaults around.
+- Keep live and exploratory scenarios in separate rows from deterministic
+  ones and never describe them as "deterministic" — live scenarios need
+  explicit `PARROT_TEST_REAL_LLM=1` opt-in and a request budget;
+  exploratory scenarios carry no node IDs and can never be `required`.
+- The complete `e2e-plan.md` frontmatter (`schema_version`, `feature_id`,
+  `spec_path`, `policy`, `targets`, `scenarios`, `budget`, `run_timeout_s`)
+  is generated later, during task decomposition, once pytest node IDs are
+  frozen — the spec declares policy/scenario intent only, never fabricated
+  node IDs.
+
+**Documentation chapter hint (FEAT-801):**
+For `type: feature` specs, write the `docs:` frontmatter (`policy: required`, `pages: [wiki/...]`,
+optional `api_modules`) and `## 10. Documentation` listing the wiki pages this feature must deliver.
+For `type: hotfix` and `/sdd-brief`, set `policy: none` (or omit the key). The chapter is informational
+and never blocks closeout.
+
+### 5a. Lean Review (checks the Necessity Ladder — never asks)
+
+Run over the scaffolded spec before §5b. Every check is mechanical. A failing
+check is fixed in the spec and the review re-run; anything that needs a human
+becomes a `[ ]` item in §8. **Do not set `**Status**: approved` while a check
+fails.**
+
+| # | Check | How | On failure |
+|---|---|---|---|
+| L1 | Coverage | Every `### Module N` has exactly one ladder row, and every row names a module | Add the row, or move the module to Non-Goals as `Deferred:` |
+| L2 | Reuse evidence | For each R2/R4/R5 `path:NN`: `sed -n 'NNp' <path>` shows the cited symbol; every R2 anchor also appears in §6 | Re-verify, or move the row down a rung |
+| L3 | New-code proof | Each R7 row names at least one §6 "Does NOT Exist" entry and the query that came back empty | Run the search; if it finds something, the row becomes R2–R5 |
+| L4 | Files | Every CREATE row in §6 Edit Sites belongs to an R7 module | Turn it into a MODIFY of an existing file, or correct the rung |
+| L5 | Dependencies | For each §7 External Dependencies package, `grep -n '<package>'` in the repo's manifests; a package that is absent needs an R7 row naming it and why R2–R5 failed | Remove the package, or record the justification |
+| L6 | Traceability | Every public symbol in the Interface Skeletons is reachable from a "Serves" entry (a Goal or criterion) | Remove the symbol |
+| L7 | Speculation | Run the L7 scan below this table — each hit is in Non-Goals or backed by a criterion; an abstract base or Protocol with one implementation exists only when §7 Patterns to Follow requires it | Remove it, or cite the criterion |
+| L8 | Never cut | Every module that touches a trust boundary, persistence or auth still states its validation, error handling and security in the skeleton docstrings | Restore what was cut |
+| L9 | Tests | Every R7 row with logic has a §4 Unit Tests row; no test row targets reused code | Add or remove the test row |
+| L10 | Fidelity | No capability the exploration doc requires is missing from both §3 and §8 (pairs with §5 item 4) | Restore it, or open the §8 question |
+
+```bash
+# L7 — speculation scan (kept outside the table: a `|` inside a table cell needs escaping)
+grep -niE 'future|later|extensib|pluggable|generic|just in case' sdd/specs/<feature-name>.spec.md
+```
+
+Fill the table's `Totals` line once the checks pass; §7 prints it.
+
+### 5b. Consequence Gate
+
+Render, then check (read-only):
+
+```bash
+parrot sdd spec consequences sdd/specs/<feature-name>.spec.md --render
+parrot sdd spec consequences sdd/specs/<feature-name>.spec.md
+```
+
+Exit codes: `0` pass or skipped · `1` conflict · `2` invalid · `3` incomplete, stale or missing
+generated sections. **Refuse `**Status**: approved` on any non-zero exit** and report the findings;
+`skipped` (repository not configured) proceeds normally. Never hand-edit `## Governing Decisions` or
+`## Consequences` — re-run `--render` instead.
+
 ### 6. Commit the Spec
 
-> **CRITICAL — Worktrees branch from the current state of the repo.**
-> If the spec is not committed, any worktree created later will NOT see it,
-> and the `sdd-worker` agent will fail with "no spec found".
+> **CRITICAL — Worktrees branch from `origin/<BASE>`, not from the local branch.**
+> If the spec is not committed AND pushed, any worktree created later will NOT
+> see it, and the `sdd-worker` agent will fail with "no spec found".
 
 > **CRITICAL — Only commit the spec file. NEVER commit unrelated changes.**
 > Other files may be modified or unstaged in the working directory — do NOT
@@ -584,29 +750,73 @@ if [ -d "$DR" ]; then
   fi
 fi
 
+# Contributions promotion (FEAT-890) — promote .contributions/ to sdd/state/<FEAT-ID>/contributions/
+CONTRIB_STAGING="sdd/state/.contributions"
+if [ -d "$CONTRIB_STAGING" ]; then
+  CONTRIB_PROMOTED="sdd/state/$FEAT_ID/contributions"
+  if [ -e "$CONTRIB_PROMOTED" ]; then
+    echo "⚠️  $CONTRIB_PROMOTED already exists — leaving $CONTRIB_STAGING in place for manual review (run-id ${RUN_ID}); not overwriting existing contributions."
+  else
+    mkdir -p "sdd/state/$FEAT_ID" && cp -a "$CONTRIB_STAGING"/. "$CONTRIB_PROMOTED"/ \
+      && rm -rf "$CONTRIB_STAGING" \
+      && git add "$CONTRIB_PROMOTED/" \
+      || { echo "⚠️  Promotion of $CONTRIB_STAGING failed — left in place for inspection (run-id ${RUN_ID})." ; }
+  fi
+fi
+
+# Intake mode promotion (FEAT-577)
+if [ -d "$STAGE" ]; then
+  # Set feat_id and phase: committed in intake.json BEFORE staging
+  parrot sdd spec commit-intake "$STAGE/intake.json" --feat-id "$FEAT_ID"
+  
+  INTAKE_PROMOTED="sdd/state/$FEAT_ID/intake"
+  if [ -e "$INTAKE_PROMOTED" ]; then
+    echo "⚠️  $INTAKE_PROMOTED already exists — leaving intake staging in place for manual review (run-id ${RUN_ID}); not overwriting existing intake data."
+  else
+    mkdir -p "sdd/state/$FEAT_ID" && cp -a "$STAGE"/. "$INTAKE_PROMOTED"/ \
+      && rm -rf "$STAGE" \
+      && git add "$INTAKE_PROMOTED/" \
+      || { echo "⚠️  Promotion of $STAGE failed — left in place for inspection (run-id ${RUN_ID})." ; }
+  fi
+fi
+
 # 3. Verify ONLY those paths are staged
 git diff --cached --name-only
-# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*]
+# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*]
 # If ANY other files appear, run "git reset HEAD" and start over
 
 # 4. Commit
 git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>"
+
+# 5. Publish <BASE> — worktrees are created from origin/<BASE>, never from the local branch,
+#    so /sdd-start, sdd-worker and every worker launch cannot see an unpushed spec.
+#    The pull takes in the reserve_ids ledger commit, which is already on origin/<BASE>.
+BASE=$(git rev-parse --abbrev-ref HEAD)   # the branch the spec commit just landed on
+git pull --no-rebase --no-edit origin "$BASE" && git push origin "$BASE"
+```
+
+If the pull or the push fails, do not force anything. Stop and print:
+```
+⚠️  The spec is committed on local <BASE> but NOT on origin/<BASE>. Worktrees branch from
+   origin/<BASE>, so the next /sdd-start or worker launch will not find it. Reconcile, then run:
+   git pull --no-rebase origin <BASE> && git push origin <BASE>
 ```
 
 ### 7. Output
 
-**`TYPE == "feature"`:**
 ```
 ✅ Spec created and committed: sdd/specs/<feature-name>.spec.md
 
    Feature ID: FEAT-<ID>
    Module graph: <M> modules, <E> dependency edges, exclusive: <modules or "none">
+   Ladder: reuse <a> · stdlib/platform <b> · dependency <c> · single change <d> · new <e> · deferred <k> · est. new LOC <n>
    Design research: <N> suggestions — <C> confirmed / <R> rejected / <E> escalated   (model <MODEL>)
    # or:  Design research: skipped (<SKIP_REASON>)
+   Intake: research <depth> (confidence <c> | degraded | skipped), rounds <n>, open questions <m>, Jira <KEY | created KEY | none>
+   (intake mode only; after the output, run `/sdd-tojira` when Jira = create)
 
    To create a worktree for this feature after task decomposition:
-     git worktree add -b feat-<FEAT-ID>-<feature-name> \
-       .claude/worktrees/feat-<FEAT-ID>-<feature-name> HEAD
+     parrot sdd worktree ensure --slug <feature-name> --feature-id <FEAT-ID>
 
 Next:
   1. Review the spec — check Acceptance Criteria and Architectural Design.
@@ -614,33 +824,15 @@ Next:
   3. Run /sdd-task sdd/specs/<feature-name>.spec.md
 ```
 
-**`TYPE == "hotfix"` (FEAT-466 — no id reserved):**
-```
-✅ Spec created and committed: sdd/specs/<feature-name>.spec.md
-
-   Identity: Jira <KEY> (no FEAT-<NNN> reserved — a bugfix is not a feature)
-   Base branch: main
-
-   To create the worktree (origin/main, never HEAD/dev):
-     git worktree add -b hotfix-<KEY>-<feature-name> \
-       .claude/worktrees/hotfix-<KEY>-<feature-name> origin/main
-
-Next:
-  1. Review the spec — check Acceptance Criteria and Architectural Design.
-  2. Mark status: approved when ready.
-  3. Normally: skip /sdd-task and dispatch straight to development (the
-     single-agent path handles a one-or-two-commit hotfix directly from
-     the spec). Only run /sdd-task if this hotfix genuinely needs
-     decomposition — it will not reserve TASK-<NNN> ids either.
-```
-
 ## Reference
 - Template: `sdd/templates/spec.md`
 - Existing specs: `sdd/specs/`
 - SDD methodology: `sdd/WORKFLOW.md`
-- Worktree policy: `AGENTS.md` and `sdd/WORKFLOW.md`
+- Worktree policy: `sdd/WORKFLOW.md` (section "Git Configuration")
 - Design-research brief: `sdd/templates/design_research.prompt.md` (FEAT-545)
 - Design-research schema: `sdd/templates/design_research.schema.json` (FEAT-545)
+- Intake procedure: `sdd/templates/intake.procedure.md` (FEAT-577)
+- Intake schema: `sdd/templates/intake.schema.json` (FEAT-577)
 
 ## Anti-Hallucination Policy
 

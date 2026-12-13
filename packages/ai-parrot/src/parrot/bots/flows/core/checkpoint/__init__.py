@@ -5,6 +5,10 @@ recoverable *state* (expiring by default, opt-in durable), not audit
 *results*. See `sdd/specs/agentsflow-state-checkpointing.spec.md`.
 """
 
+# Pre-import flow.definition before checkpointer.py enters model.py so importing
+# parrot.bots.flows.core.checkpoint (or parrot.tools.execution_plan) first never
+# hits a partially-initialized checkpointer cycle through flow/__init__.py.
+import parrot.bots.flows.flow.definition  # noqa: F401
 from .checkpointer import FlowCheckpointer
 from .errors import (
     CheckpointFingerprintMismatchError,

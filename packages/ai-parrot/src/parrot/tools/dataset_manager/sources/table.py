@@ -8,6 +8,7 @@ receives full schema awareness before any data is fetched.
 At fetch time, the LLM provides a SQL statement which is validated to reference
 the registered table before execution.
 """
+
 from __future__ import annotations
 import hashlib
 import json
@@ -24,27 +25,24 @@ logger = logging.getLogger(__name__)
 
 # Canonical driver aliases map
 _DRIVER_ALIASES: Dict[str, str] = {
-    'postgresql': 'pg',
-    'postgres': 'pg',
-    'mariadb': 'mysql',
-    'bq': 'bigquery',
+    "postgresql": "pg",
+    "postgres": "pg",
+    "mariadb": "mysql",
+    "bq": "bigquery",
 }
 
 # Valid SQL identifier: letters, digits, underscores (no leading digit)
-_SAFE_IDENTIFIER_RE = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+_SAFE_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
-def _validate_identifier(name: str, label: str = 'identifier') -> None:
+def _validate_identifier(name: str, label: str = "identifier") -> None:
     """Validate that a name is a safe SQL identifier.
 
     Raises:
         ValueError: If the name contains unsafe characters.
     """
     if not _SAFE_IDENTIFIER_RE.match(name):
-        raise ValueError(
-            f"Unsafe SQL {label}: '{name}'. "
-            f"Only [a-zA-Z_][a-zA-Z0-9_]* is allowed."
-        )
+        raise ValueError(f"Unsafe SQL {label}: '{name}'. " f"Only [a-zA-Z_][a-zA-Z0-9_]* is allowed.")
 
 
 def _normalize_driver(driver: str) -> str:
@@ -57,7 +55,7 @@ def _normalize_driver(driver: str) -> str:
 # functions are the most common cross-dialect failure). Keyed by *canonical*
 # driver name as returned by ``_normalize_driver``.
 _SQL_DIALECT_HINTS: Dict[str, str] = {
-    'bigquery': (
+    "bigquery": (
         "SQL dialect: BigQuery GoogleSQL (standard SQL). "
         "Date math uses DATE_SUB/DATE_ADD/TIMESTAMP_SUB with a bare unit, e.g. "
         "DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY) — do NOT write "
@@ -65,12 +63,12 @@ _SQL_DIALECT_HINTS: Dict[str, str] = {
         "CURRENT_DATE() / CURRENT_TIMESTAMP() require parentheses. "
         "Truncate with DATE_TRUNC(date_col, MONTH) (column first, bare unit)."
     ),
-    'pg': (
+    "pg": (
         "SQL dialect: PostgreSQL. Date math uses INTERVAL string literals, e.g. "
         "CURRENT_DATE - INTERVAL '30 days'. Truncate with "
         "DATE_TRUNC('month', date_col) (unit first, as a string)."
     ),
-    'mysql': (
+    "mysql": (
         "SQL dialect: MySQL/MariaDB. Date math uses DATE_SUB/DATE_ADD with a "
         "bare unit, e.g. DATE_SUB(CURRENT_DATE, INTERVAL 30 DAY). Format/truncate "
         "dates with DATE_FORMAT(date_col, '%Y-%m-01'); there is no DATE_TRUNC."
@@ -84,7 +82,7 @@ def dialect_hint(driver: str) -> str:
     The driver is normalized first, so aliases like ``bq``/``postgres``/
     ``mariadb`` resolve to their canonical dialect hint.
     """
-    return _SQL_DIALECT_HINTS.get(_normalize_driver(driver), '')
+    return _SQL_DIALECT_HINTS.get(_normalize_driver(driver), "")
 
 
 def _resolve_credentials(driver: str) -> Tuple[Optional[Dict], Optional[str]]:
@@ -102,7 +100,7 @@ def _resolve_credentials(driver: str) -> Tuple[Optional[Dict], Optional[str]]:
     from pathlib import Path
     from navconfig import config
 
-    if driver == 'pg':
+    if driver == "pg":
         # Prefer DSN from querysource if available
         try:
             _qs_conf = lazy_import("querysource.conf", package_name="querysource", extra="db")
@@ -110,35 +108,33 @@ def _resolve_credentials(driver: str) -> Tuple[Optional[Dict], Optional[str]]:
                 return None, _qs_conf.default_dsn
         except (ImportError, Exception):
             pass
-        pg_password = config.get('PG_PWD') or config.get('PG_PASSWORD')
+        pg_password = config.get("PG_PWD") or config.get("PG_PASSWORD")
         return {
-            'host': config.get('PG_HOST', fallback='localhost'),
-            'port': config.get('PG_PORT', fallback='5432'),
-            'database': config.get('PG_DATABASE', fallback='postgres'),
-            'user': config.get('PG_USER', fallback='postgres'),
-            'password': pg_password,
+            "host": config.get("PG_HOST", fallback="localhost"),
+            "port": config.get("PG_PORT", fallback="5432"),
+            "database": config.get("PG_DATABASE", fallback="postgres"),
+            "user": config.get("PG_USER", fallback="postgres"),
+            "password": pg_password,
         }, None
 
-    if driver == 'bigquery':
+    if driver == "bigquery":
         bigquery_creds_path = (
-            config.get('BIGQUERY_CREDENTIALS')
-            or config.get('BIGQUERY_CREDENTIALS_PATH')
-            or config.get('GOOGLE_APPLICATION_CREDENTIALS')
+            config.get("BIGQUERY_CREDENTIALS")
+            or config.get("BIGQUERY_CREDENTIALS_PATH")
+            or config.get("GOOGLE_APPLICATION_CREDENTIALS")
         )
         return {
-            'credentials': (
-                Path(bigquery_creds_path).resolve() if bigquery_creds_path else None
-            ),
-            'project_id': config.get('BIGQUERY_PROJECT_ID'),
+            "credentials": (Path(bigquery_creds_path).resolve() if bigquery_creds_path else None),
+            "project_id": config.get("BIGQUERY_PROJECT_ID"),
         }, None
 
-    if driver in ('mysql', 'mariadb'):
+    if driver in ("mysql", "mariadb"):
         return {
-            'host': config.get('MYSQL_HOST', fallback='localhost'),
-            'port': config.get('MYSQL_PORT', fallback='3306'),
-            'database': config.get('MYSQL_DATABASE', fallback='mysql'),
-            'user': config.get('MYSQL_USER', fallback='root'),
-            'password': config.get('MYSQL_PASSWORD'),
+            "host": config.get("MYSQL_HOST", fallback="localhost"),
+            "port": config.get("MYSQL_PORT", fallback="3306"),
+            "database": config.get("MYSQL_DATABASE", fallback="mysql"),
+            "user": config.get("MYSQL_USER", fallback="root"),
+            "password": config.get("MYSQL_PASSWORD"),
         }, None
 
     # Unknown driver — return empty credentials; caller will likely fail at connect
@@ -198,17 +194,16 @@ class TableSource(DataSource):
         self._row_count_estimate: Optional[int] = None
         # Validate filter column names early
         for col_name in self._permanent_filter:
-            _validate_identifier(col_name, 'permanent_filter column')
+            _validate_identifier(col_name, "permanent_filter column")
         # Validate and store allowed_columns
         self._allowed_columns: Optional[List[str]] = None
         if allowed_columns is not None:
             if len(allowed_columns) == 0:
                 raise ValueError(
-                    "allowed_columns must not be an empty list. "
-                    "Pass None for no restriction, or a non-empty list."
+                    "allowed_columns must not be an empty list. " "Pass None for no restriction, or a non-empty list."
                 )
             for col_name in allowed_columns:
-                _validate_identifier(col_name, 'allowed_columns entry')
+                _validate_identifier(col_name, "allowed_columns entry")
             self._allowed_columns = list(allowed_columns)  # defensive copy
 
     # ─────────────────────────────────────────────────────────────
@@ -225,8 +220,8 @@ class TableSource(DataSource):
         Returns:
             Schema/dataset string, or None when ``self.table`` has no dot.
         """
-        if '.' in self.table:
-            return self.table.rsplit('.', 1)[0]
+        if "." in self.table:
+            return self.table.rsplit(".", 1)[0]
         return None
 
     @property
@@ -236,8 +231,8 @@ class TableSource(DataSource):
         Returns:
             Table name without schema/dataset prefix.
         """
-        if '.' in self.table:
-            return self.table.rsplit('.', 1)[1]
+        if "." in self.table:
+            return self.table.rsplit(".", 1)[1]
         return self.table
 
     @property
@@ -273,15 +268,13 @@ class TableSource(DataSource):
         allowed_set = set(self._allowed_columns)
 
         # 1. Extract SELECT clause (between SELECT and FROM)
-        select_match = re.search(
-            r'\bSELECT\b(.*?)\bFROM\b', sql, re.IGNORECASE | re.DOTALL
-        )
+        select_match = re.search(r"\bSELECT\b(.*?)\bFROM\b", sql, re.IGNORECASE | re.DOTALL)
         if select_match:
             select_clause = select_match.group(1).strip()
             # Check for bare * (not inside parentheses like COUNT(*))
             # Remove parenthesized expressions, then check for *
-            cleaned = re.sub(r'\([^)]*\)', '', select_clause)
-            if '*' in cleaned:
+            cleaned = re.sub(r"\([^)]*\)", "", select_clause)
+            if "*" in cleaned:
                 raise ValueError(
                     f"SELECT * is not allowed on '{self.table}'. "
                     f"This table is restricted to specific columns. "
@@ -293,34 +286,52 @@ class TableSource(DataSource):
             # Handle aliased columns: "col AS alias" or "col alias"
             # Strip aliases, then extract identifier tokens
             # Split by comma to get individual column expressions
-            col_exprs = [c.strip() for c in select_clause.split(',')]
+            col_exprs = [c.strip() for c in select_clause.split(",")]
             for expr in col_exprs:
                 # Remove parenthesized function calls
-                stripped = re.sub(r'\w+\s*\([^)]*\)', '', expr).strip()
+                stripped = re.sub(r"\w+\s*\([^)]*\)", "", expr).strip()
                 # Strip AS aliases: "col AS alias" → "col"
-                stripped = re.sub(
-                    r'\s+AS\s+\w+\s*$', '', stripped, flags=re.IGNORECASE
-                ).strip()
+                stripped = re.sub(r"\s+AS\s+\w+\s*$", "", stripped, flags=re.IGNORECASE).strip()
                 # Strip implicit aliases at end: "col alias" → "col"
-                stripped = re.sub(r'\s+\w+\s*$', '', stripped).strip()
+                stripped = re.sub(r"\s+\w+\s*$", "", stripped).strip()
                 # Strip schema/table prefix: "table.col" → "col"
-                if '.' in stripped:
-                    stripped = stripped.rsplit('.', 1)[-1].strip()
+                if "." in stripped:
+                    stripped = stripped.rsplit(".", 1)[-1].strip()
                 # Now check if remaining token looks like an identifier.
                 # Guard against SQL keywords that can be left behind after
                 # stripping nested function calls (e.g. "COALESCE(NULLIF(...))"
                 # reduces to "AS" after multi-pass substitution).
-                _SQL_KEYWORDS = frozenset({
-                    'AS', 'FROM', 'WHERE', 'SELECT', 'AND', 'OR', 'NOT',
-                    'IN', 'IS', 'NULL', 'ON', 'BY', 'HAVING', 'LIMIT',
-                    'OFFSET', 'UNION', 'ALL', 'DISTINCT', 'CASE', 'WHEN',
-                    'THEN', 'ELSE', 'END', 'BETWEEN', 'LIKE', 'EXISTS',
-                })
-                if (
-                    stripped
-                    and stripped.upper() not in _SQL_KEYWORDS
-                    and _SAFE_IDENTIFIER_RE.match(stripped)
-                ):
+                _SQL_KEYWORDS = frozenset(
+                    {
+                        "AS",
+                        "FROM",
+                        "WHERE",
+                        "SELECT",
+                        "AND",
+                        "OR",
+                        "NOT",
+                        "IN",
+                        "IS",
+                        "NULL",
+                        "ON",
+                        "BY",
+                        "HAVING",
+                        "LIMIT",
+                        "OFFSET",
+                        "UNION",
+                        "ALL",
+                        "DISTINCT",
+                        "CASE",
+                        "WHEN",
+                        "THEN",
+                        "ELSE",
+                        "END",
+                        "BETWEEN",
+                        "LIKE",
+                        "EXISTS",
+                    }
+                )
+                if stripped and stripped.upper() not in _SQL_KEYWORDS and _SAFE_IDENTIFIER_RE.match(stripped):
                     if stripped not in allowed_set:
                         raise ValueError(
                             f"Column '{stripped}' is not in the allowed column list "
@@ -338,10 +349,10 @@ class TableSource(DataSource):
         For BigQuery, schema_name is the dataset name.
         For PostgreSQL, schema_name defaults to 'public' when not specified.
         """
-        parts = self.table.split('.')
+        parts = self.table.split(".")
         if len(parts) >= 2:
             return parts[0], parts[1]
-        return 'public', parts[0]
+        return "public", parts[0]
 
     def _get_connection_args(self) -> Tuple[Optional[Dict], Optional[str]]:
         """Return (credentials, dsn) for AsyncDB construction.
@@ -371,10 +382,10 @@ class TableSource(DataSource):
             ValueError: If schema or table name contains unsafe characters.
         """
         schema_name, table_name = self._parse_table()
-        _validate_identifier(schema_name, 'schema name')
-        _validate_identifier(table_name, 'table name')
+        _validate_identifier(schema_name, "schema name")
+        _validate_identifier(table_name, "table name")
 
-        if self.driver == 'bigquery':
+        if self.driver == "bigquery":
             dataset = schema_name
             sql = (
                 f"SELECT column_name, data_type "
@@ -383,7 +394,7 @@ class TableSource(DataSource):
             )
             return sql, False
 
-        if self.driver == 'pg':
+        if self.driver == "pg":
             sql = (
                 "SELECT column_name, data_type "
                 "FROM information_schema.columns "
@@ -392,7 +403,7 @@ class TableSource(DataSource):
             )
             return sql, False
 
-        if self.driver == 'mysql':
+        if self.driver == "mysql":
             sql = (
                 "SELECT column_name, data_type "
                 "FROM information_schema.columns "
@@ -442,7 +453,7 @@ class TableSource(DataSource):
                 ``"max"`` keys (guard against misuse of the range form).
         """
         if not self._permanent_filter:
-            return ''
+            return ""
 
         parts: List[str] = []
         for col, val in self._permanent_filter.items():
@@ -457,12 +468,12 @@ class TableSource(DataSource):
                 hi = self._escape_value(val["max"])
                 parts.append(f"{col} BETWEEN {lo} AND {hi}")
             elif isinstance(val, (list, tuple)):
-                escaped = ', '.join(self._escape_value(v) for v in val)
+                escaped = ", ".join(self._escape_value(v) for v in val)
                 parts.append(f"{col} IN ({escaped})")
             else:
                 parts.append(f"{col} = {self._escape_value(val)}")
 
-        return ' AND '.join(parts)
+        return " AND ".join(parts)
 
     def _inject_permanent_filter(self, sql: str) -> str:
         """Inject the permanent filter clause into a SQL statement.
@@ -482,13 +493,13 @@ class TableSource(DataSource):
             return sql
 
         # Check if SQL already has a WHERE (case-insensitive)
-        where_match = re.search(r'\bWHERE\b', sql, re.IGNORECASE)
+        where_match = re.search(r"\bWHERE\b", sql, re.IGNORECASE)
         if where_match:
             # Insert AND <clause> right after the first WHERE ... before
             # ORDER BY / GROUP BY / LIMIT / HAVING / UNION or end
             tail_kw = re.search(
-                r'\b(ORDER\s+BY|GROUP\s+BY|HAVING|LIMIT|UNION|OFFSET)\b',
-                sql[where_match.end():],
+                r"\b(ORDER\s+BY|GROUP\s+BY|HAVING|LIMIT|UNION|OFFSET)\b",
+                sql[where_match.end() :],
                 re.IGNORECASE,
             )
             if tail_kw:
@@ -498,7 +509,7 @@ class TableSource(DataSource):
 
         # No WHERE — insert before trailing keywords or at end
         tail_kw = re.search(
-            r'\b(ORDER\s+BY|GROUP\s+BY|HAVING|LIMIT|UNION|OFFSET)\b',
+            r"\b(ORDER\s+BY|GROUP\s+BY|HAVING|LIMIT|UNION|OFFSET)\b",
             sql,
             re.IGNORECASE,
         )
@@ -531,21 +542,17 @@ class TableSource(DataSource):
             db = AsyncDB(self.driver, params=credentials)
 
         async with await db.connection() as conn:
-            conn.output_format('pandas')
+            conn.output_format("pandas")
             result, errors = await conn.query(sql)
 
             if errors:
-                raise RuntimeError(
-                    f"TableSource query failed on '{self.table}': {errors}"
-                )
+                raise RuntimeError(f"TableSource query failed on '{self.table}': {errors}")
 
             if result is None:
                 return pd.DataFrame()
 
             if not isinstance(result, pd.DataFrame):
-                raise RuntimeError(
-                    f"Expected pandas DataFrame but got {type(result).__name__}"
-                )
+                raise RuntimeError(f"Expected pandas DataFrame but got {type(result).__name__}")
 
             return result
 
@@ -579,17 +586,13 @@ class TableSource(DataSource):
                 if df.empty:
                     self._schema = {}
                 else:
-                    self._schema = {
-                        str(row['column_name']): str(row['data_type'])
-                        for _, row in df.iterrows()
-                    }
+                    self._schema = {str(row["column_name"]): str(row["data_type"]) for _, row in df.iterrows()}
 
         except Exception as exc:
             if self.strict_schema:
                 raise
             logger.warning(
-                "TableSource: schema prefetch failed for table '%s' via %s "
-                "(strict_schema=False): %s",
+                "TableSource: schema prefetch failed for table '%s' via %s " "(strict_schema=False): %s",
                 self.table,
                 self.driver,
                 exc,
@@ -599,21 +602,18 @@ class TableSource(DataSource):
         # Filter schema to allowed columns if restriction is set
         if self._allowed_columns is not None:
             full_schema = dict(self._schema)
-            self._schema = {
-                col: dtype for col, dtype in full_schema.items()
-                if col in self._allowed_columns
-            }
+            self._schema = {col: dtype for col, dtype in full_schema.items() if col in self._allowed_columns}
             missing = set(self._allowed_columns) - set(full_schema.keys())
             if missing:
                 if self.strict_schema:
                     raise ValueError(
-                        f"allowed_columns contains columns not found in table "
-                        f"'{self.table}': {sorted(missing)}"
+                        f"allowed_columns contains columns not found in table " f"'{self.table}': {sorted(missing)}"
                     )
                 else:
                     logger.warning(
                         "TableSource('%s'): allowed_columns not found in schema: %s",
-                        self.table, sorted(missing),
+                        self.table,
+                        sorted(missing),
                     )
 
         return self._schema
@@ -680,6 +680,9 @@ class TableSource(DataSource):
             )
         return ""
 
+    #: Set for datasets registered from the data catalog (FEAT-988).
+    catalog_confined: bool = False
+
     async def fetch(self, sql: Optional[str] = None, **params) -> pd.DataFrame:
         """Execute a SQL query against the registered table.
 
@@ -724,28 +727,28 @@ class TableSource(DataSource):
         # "dataset.dataset.table" (e.g. "pokemon.pokemon.fso_daily_summary")
         # which BigQuery interprets as "project.dataset.table", hitting the
         # wrong project.  Collapse to the correct two-part name.
-        if '.' in self.table:
+        if "." in self.table:
             triple_pattern = re.escape(f"{self.table.split('.')[0]}.{self.table}")
             sql = re.sub(
-                rf'\b{triple_pattern}\b',
+                rf"\b{triple_pattern}\b",
                 self.table,
                 sql,
                 count=0,
                 flags=re.IGNORECASE,
             )
 
-        if re.search(rf'\b{full_pattern}\b', sql, re.IGNORECASE):
+        if re.search(rf"\b{full_pattern}\b", sql, re.IGNORECASE):
             # SQL already uses the fully-qualified name — pass through.
             pass
-        elif '.' in self.table:
+        elif "." in self.table:
             # Registered table is schema-qualified; check for just the
             # table name and rewrite the SQL to use the full qualifier.
-            _schema_name, table_name = self.table.rsplit('.', 1)
+            _schema_name, table_name = self.table.rsplit(".", 1)
             short_pattern = re.escape(table_name)
-            if re.search(rf'\b{short_pattern}\b', sql, re.IGNORECASE):
+            if re.search(rf"\b{short_pattern}\b", sql, re.IGNORECASE):
                 # Replace the unqualified table name with the full reference
                 sql = re.sub(
-                    rf'\b{short_pattern}\b',
+                    rf"\b{short_pattern}\b",
                     self.table,
                     sql,
                     count=0,
@@ -753,7 +756,8 @@ class TableSource(DataSource):
                 )
                 logger.debug(
                     "Auto-qualified table name '%s' → '%s' in SQL",
-                    table_name, self.table,
+                    table_name,
+                    self.table,
                 )
             else:
                 raise ValueError(
@@ -774,6 +778,12 @@ class TableSource(DataSource):
         # Inject permanent filter as WHERE/AND conditions
         if self._permanent_filter:
             sql = self._inject_permanent_filter(sql)
+
+        if self.catalog_confined:
+            # The checks above are heuristics; a catalog dataset needs a parsed guarantee.
+            from parrot.datacatalog.confine import confine_table_sql
+
+            sql = confine_table_sql(sql, table=self.table, driver=self.driver, filters=self._permanent_filter)
 
         logger.info("TableSource('%s') executing SQL: %s", self.table, sql)
         df = await self._run_query(sql)
@@ -816,7 +826,7 @@ class TableSource(DataSource):
         if self._permanent_filter:
             desc += f" [permanent filter: {self._permanent_filter}]"
         if self._allowed_columns is not None:
-            col_list = ', '.join(self._allowed_columns)
+            col_list = ", ".join(self._allowed_columns)
             desc += (
                 f" [restricted to {len(self._allowed_columns)} columns: {col_list}]"
                 f" Only these columns may be used in queries."
@@ -839,13 +849,9 @@ class TableSource(DataSource):
         """
         base = f"table:{self.driver}:{self.table}"
         if self._permanent_filter:
-            suffix = hashlib.md5(
-                json.dumps(self._permanent_filter, sort_keys=True).encode()
-            ).hexdigest()[:8]
+            suffix = hashlib.md5(json.dumps(self._permanent_filter, sort_keys=True).encode()).hexdigest()[:8]
             base = f"{base}:f={suffix}"
         if self._allowed_columns is not None:
-            ac_suffix = hashlib.md5(
-                json.dumps(sorted(self._allowed_columns)).encode()
-            ).hexdigest()[:8]
+            ac_suffix = hashlib.md5(json.dumps(sorted(self._allowed_columns)).encode()).hexdigest()[:8]
             base = f"{base}:ac={ac_suffix}"
         return base

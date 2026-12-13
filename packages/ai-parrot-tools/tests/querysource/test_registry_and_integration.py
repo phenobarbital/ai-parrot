@@ -3,6 +3,7 @@
 import importlib
 import importlib.util
 import pytest
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools import TOOL_REGISTRY
 from .conftest import PIPELINE
 
@@ -20,7 +21,9 @@ def test_registry_has_no_stale_qsource_keys():
 async def test_component_catalog_real_registry():
     from parrot_tools.querysource import QuerysourceToolkit
 
-    docs = await QuerysourceToolkit(dsn="postgres://unused").list_components(category="Operators")
+    docs = await QuerysourceToolkit(dsn="postgres://unused", data_catalog=TRUSTED_INTERNAL).list_components(
+        category="Operators"
+    )
     names = {d.name for d in docs}
     assert {"Concat", "Join"} <= names and all(d.json_schema is not None for d in docs if d.name == "Concat")
 

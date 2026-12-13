@@ -13,6 +13,7 @@ from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
 from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from navconfig import config
 
+from parrot.human.journal import HitlAuditUnavailable
 from ...models import AIMessage, CompletionUsage, OutputFormat, StructuredOutputConfig, ToolCall
 from ...models.responses import InvokeResult
 from .models import THINKING_CAPABLE_ZAI_MODELS, ZaiModel
@@ -22,6 +23,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 
@@ -47,6 +49,8 @@ class ZaiClient(OpenAIBaseClient):
 
     client_type: str = "zai"
     client_name: str = "zai"
+    # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
+    credential_env = ('ZAI_API_KEY',)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("zai", "z.ai")
@@ -171,7 +175,7 @@ class ZaiClient(OpenAIBaseClient):
 
     def _prepare_zai_tools(self) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = []
-        for tool in self.tool_manager.all_tools():
+        for tool in self._visible_tools():
             tool_name = tool.name if hasattr(tool, "name") else tool.__class__.__name__
             if hasattr(tool, "input_schema") and tool.input_schema:
                 parameters = tool.input_schema
@@ -403,6 +407,8 @@ class ZaiClient(OpenAIBaseClient):
                     tool_call.execution_time = time.perf_counter() - started
                     tool_call.result = tool_result
                     content = json.dumps(tool_result, default=str)
+                except HitlAuditUnavailable:
+                    raise
                 except Exception as exc:
                     tool_call.error = str(exc)
                     content = f"Error: {exc}"
@@ -423,6 +429,7 @@ class ZaiClient(OpenAIBaseClient):
             result = response.choices[0].message
         return response, all_tool_calls
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -480,9 +487,6 @@ class ZaiClient(OpenAIBaseClient):
         )
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
-        if tools:
-            for tool in tools:
-                self.register_tool(tool)
 
         output_config = self._get_structured_config(structured_output)
         request_args: Dict[str, Any] = {
@@ -569,6 +573,7 @@ class ZaiClient(OpenAIBaseClient):
             input_tokens=ai_message.usage.prompt_tokens,
             output_tokens=ai_message.usage.completion_tokens,
             finish_reason=ai_message.stop_reason,
+            usage=ai_message.usage,
         )
         # FEAT-524: no memory write — AbstractBot.save_conversation_turn is the single writer.
         return ai_message
@@ -627,6 +632,7 @@ class ZaiClient(OpenAIBaseClient):
         for chunk in chunks:
             yield chunk
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -685,9 +691,6 @@ class ZaiClient(OpenAIBaseClient):
         )
 
         _use_tools = use_tools if use_tools is not None else self.enable_tools
-        if tools:
-            for tool in tools:
-                self.register_tool(tool)
 
         request_args: Dict[str, Any] = {
             "model": resolved_model,
@@ -771,6 +774,8 @@ class ZaiClient(OpenAIBaseClient):
                         tool_call.execution_time = time.perf_counter() - tool_started
                         tool_call.result = tool_result
                         tool_content = json.dumps(tool_result, default=str)
+                    except HitlAuditUnavailable:
+                        raise
                     except Exception as exc:
                         tool_call.error = str(exc)
                         tool_content = f"Error: {exc}"
@@ -850,17 +855,23 @@ class ZaiClient(OpenAIBaseClient):
             input_tokens=usage.prompt_tokens,
             output_tokens=usage.completion_tokens,
             finish_reason=finish_reason,
+            usage=usage,
         )
         # FEAT-524: no memory write — AbstractBot.save_conversation_turn is the single writer.
         yield ai_message
 
+    @request_scoped_tools
     async def resume(
         self,
         session_id: str,
         user_input: str,
         state: Dict[str, Any],
+        tools: list | None = None,
     ) -> AIMessage:
         """Resume a suspended ZaiClient execution after a HandoffTool / HITL pause.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Injects *user_input* into the suspended message history (as a ``tool``
         role message when ``state["tool_call_id"]`` is present, otherwise as a
@@ -948,6 +959,9 @@ class ZaiClient(OpenAIBaseClient):
                 except Exception as exc:
                     from parrot.core.exceptions import HumanInteractionInterrupt
 
+                    if isinstance(exc, HitlAuditUnavailable):
+                        raise
+
                     if isinstance(exc, HumanInteractionInterrupt):
                         exc.session_id = session_id
                         exc.messages = messages.copy()
@@ -981,6 +995,7 @@ class ZaiClient(OpenAIBaseClient):
             tool_calls=all_tool_calls,
         )
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,
@@ -1030,9 +1045,6 @@ class ZaiClient(OpenAIBaseClient):
             resolved_model = self._resolve_invoke_model(model)
             max_tokens = self._resolve_max_tokens(max_tokens, resolved_model, for_invoke=True)
 
-            if tools:
-                for tool_def in tools:
-                    self.register_tool(tool_def)
 
             messages: List[Dict[str, Any]] = [
                 {"role": "system", "content": resolved_system},

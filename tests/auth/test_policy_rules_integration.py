@@ -15,6 +15,7 @@ import asyncio
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import web
+from navigator_auth.abac.policies.resources import ResourceType
 
 from parrot.auth.models import PolicyRuleConfig
 from parrot.registry.registry import AgentRegistry, BotConfig
@@ -40,6 +41,18 @@ import parrot.bots.abstract as _bots_abstract  # noqa: F401
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _fake_resolver(mapping):
+    """Fake ToolkitResolver exposing ``mapping`` (slug -> dotted path) as parrot_tools entries."""
+    from parrot.tools.resolver import ToolkitEntry
+
+    resolver = MagicMock()
+    resolver.entries.return_value = [
+        ToolkitEntry(slug=k, dotted_path=v, source="parrot_tools") for k, v in mapping.items()
+    ]
+    resolver.resolve.return_value = None
+    return resolver
+
+
 def _make_concrete_bot(name: str = "test_bot", policy_rules=None):
     """Create a minimal AbstractBot subclass."""
     class ConcreteBot(AbstractBot):
@@ -62,8 +75,11 @@ def _make_mock_evaluator(allow_all: bool = True, allowed_agents: list | None = N
     """Create a mock PolicyEvaluator with configurable behaviour."""
     evaluator = MagicMock()
 
-    # check_access: allow or deny
-    def check_access(ctx, resource_type, name, action):
+    # check_access: allow or deny. Mirrors PolicyEvaluator.check_access, which
+    # also takes the tenant pair: AbstractBot.session() forwards org_id/client_id
+    # (TASK-6294). A narrower signature raises TypeError, which session() treats
+    # as an evaluator error and fails open — the deny path is never reached.
+    def check_access(ctx, resource_type, name, action, env=None, owner_reports_to=None, org_id=1, client_id=1):
         result = MagicMock()
         if allow_all:
             result.allowed = True
@@ -278,7 +294,9 @@ class TestScenario3PolicyRegistration:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["resources"] == ["agent:finance_bot"]
+        # register() hands the evaluator ResourcePolicy objects (via PolicyLoader), not dicts.
+        assert loaded[0].covers_resource(ResourceType.AGENT, "finance_bot")
+        assert not loaded[0].covers_resource(ResourceType.AGENT, "other_bot")
 
     def test_botconfig_policies_registered_on_register(self):
         """Policies from BotConfig.policies are loaded into evaluator."""
@@ -295,7 +313,8 @@ class TestScenario3PolicyRegistration:
 
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
-        assert loaded[0]["actions"] == ["agent:list"]
+        assert loaded[0].covers_action("agent:list")
+        assert not loaded[0].covers_action("agent:chat")
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +359,7 @@ class TestScenario4ToolListFilter:
         with patch('parrot.handlers.bots._PBAC_AVAILABLE', True), \
              patch('parrot.handlers.bots._core_build_eval_context', AsyncMock(return_value=MagicMock())), \
              patch('parrot.handlers.bots._ResourceType', MagicMock(TOOL='TOOL')), \
-             patch('parrot.handlers.bots.discover_all', return_value=mock_tools):
+             patch('parrot.handlers.bots.get_toolkit_resolver', return_value=_fake_resolver(mock_tools)):
             await handler.get()
 
         handler.json_response.assert_called_once()

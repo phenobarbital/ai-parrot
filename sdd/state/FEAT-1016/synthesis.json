@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1016",
+  "mode": "enrichment",
+  "summary_oneline": "BigQuery as an optional GCP knowledge backend, built on a fixed asyncdb driver and a shared layer extracted from the existing backends first, instead of a new kernel and five parallel implementations.",
+  "localization": [
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_arango.py", "symbol": "ArangoPersistence", "lines": "198-216", "role": "GraphPersistence written only against GraphDocumentStore; the class to generalize", "evidence": ["F002"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py", "symbol": "NodeVersionRow", "lines": "114-154", "role": "temporal/hybrid result models defined behind an asyncpg import", "evidence": ["F001"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py", "symbol": "_edge_key", "lines": "162-164", "role": "helper copied per backend", "evidence": ["F001"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py", "symbol": "_edge_key", "lines": "134-136", "role": "second copy of the same helper", "evidence": ["F001"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/backends.py", "symbol": "GraphBackendSpec", "lines": "22-52", "role": "registry entry; a new backend is one more spec with a lazy factory", "evidence": ["F003", "F002"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_validation.py", "symbol": "validate_sqlite_query", "lines": "252-273", "role": "sqlglot allowlist validator; only read dialect, labels and two allowlists are SQLite-specific", "evidence": ["F004"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py", "symbol": "SQLiteOntologyGraphStore", "lines": "188-206", "role": "reference store; about ten SQL-agnostic helpers are private to it", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/contracts.py", "symbol": "create_ontology_graph_store", "lines": "199-246", "role": "ontology backend registry and factory", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/validators.py", "symbol": "register_query_validator", "lines": "104-141", "role": "dialect validator registry", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/federated_store.py", "symbol": "FederatedGraphStore.__init__", "lines": "62-116", "role": "one-dialect invariant; plane options must be plain JSON-able values", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py", "symbol": "_BUILTIN_WIKI_BACKENDS", "lines": "714-789", "role": "wiki backend table", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/postgres_store.py", "symbol": "PostgresWikiStore", "lines": "1-50", "role": "U1 precedent and its documented gaps (orphan_sources, dump_edges)", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/sources_backend.py", "symbol": "register_source_backend", "lines": "87-116", "role": "source manifest registry; sync Protocol is enough for a sync client", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/pageindex/toolkit.py", "symbol": "PageIndexToolkit.__init__", "lines": "356-358", "role": "one of about 20 direct store constructions", "evidence": ["F005", "F014"]},
+    {"path": "packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py", "symbol": "BigQueryStore.add_documents", "lines": "518-545", "role": "streaming inserts with a sleep/poll loop", "evidence": ["F006"]},
+    {"path": "packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py", "symbol": "BigQueryStore.similarity_search", "lines": "612-632", "role": "embedding and metadata filters interpolated into SQL text", "evidence": ["F006"]},
+    {"path": ".venv/lib/python3.12/site-packages/asyncdb/drivers/bigquery.py", "symbol": "bigquery.write", "lines": "297-336", "role": "existing DataFrame load-job path with the disposition defect", "evidence": ["F008"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/schema/graph_adapters.py", "symbol": "BigQueryGraphAdapter", "lines": "667-706", "role": "existing async REST BigQuery client with dry-run, parameters and bytes-billed limit", "evidence": ["F007"]},
+    {"path": "packages/ai-parrot/src/parrot/interfaces/database.py", "symbol": "get_default_credentials", "lines": "560-572", "role": "existing BigQuery credential resolution", "evidence": ["F007"]},
+    {"path": "packages/ai-parrot/src/parrot/tools/databasequery/sources/bigquery.py", "symbol": "_validate_bq_resource", "lines": "20", "role": "existing project/dataset identifier validation", "evidence": ["F003", "F007"]},
+    {"path": "packages/ai-parrot/src/parrot/interfaces/duckdb_engine.py", "symbol": "DuckDBEngine.register", "lines": "94-138", "role": "Arrow snapshot engine, reusable unchanged for reads", "evidence": ["F009"]},
+    {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py", "symbol": "resolve_pg_settings", "lines": "31-110", "role": "framework-free settings resolver pattern", "evidence": ["F003"]},
+    {"path": "packages/ai-parrot/tests/knowledge/graphindex/persistence_conformance.py", "symbol": "ALL_CASES", "lines": "37-147", "role": "the only reusable backend conformance kit", "evidence": ["F010"]},
+    {"path": "docs/decisions/graph-backends-postgres-surrealdb.md", "symbol": "ADR-0010", "lines": "4-35", "role": "accepted decision this feature must amend", "evidence": ["F017"]}
+  ],
+  "constraints": [
+    {"statement": "ADR-0010 is accepted: PostgreSQL + SurrealDB replace ArangoDB; criteria include no paid SaaS and AWS deployability", "evidence": ["F017"], "implication": "BigQuery ships only as an opt-in GCP backend and needs an ADR amendment before the spec is accepted"},
+    {"statement": "Reuse-first convention names asyncdb for database drivers; three of four BigQuery integrations already use it", "evidence": ["F006", "F007", "F008"], "implication": "no new client wrapper in parrot; driver defects are fixed in asyncdb"},
+    {"statement": "The knowledge tree is framework-free and under import ceilings; it no longer imports parrot.conf", "evidence": ["F003", "F010"], "implication": "settings come from a resolver in the resolve_pg_settings style; BigQuery modules are reached only through lazy factories"},
+    {"statement": "FederatedGraphStore requires one dialect across planes and real ABC subclasses", "evidence": ["F003"], "implication": "a bqsql plane federates only with bqsql planes; the store subclasses the three ABCs"},
+    {"statement": "The SQLite validator rejects recursive CTEs", "evidence": ["F004"], "implication": "bqsql v1 rejects them too; multi-hop goes through is_reachable"},
+    {"statement": "DuckDBEngine keeps Arrow tables in Python and has no write path", "evidence": ["F009"], "implication": "the cache is a generation-keyed snapshot; a write replaces the affected table"},
+    {"statement": "Only GraphIndex has a backend conformance kit", "evidence": ["F010"], "implication": "ontology and wiki kits are written before the BigQuery stores"},
+    {"statement": "FEAT-1010 edits pageindex/toolkit.py in a local worktree", "evidence": ["F014"], "implication": "this feature does not touch the PageIndex toolkit"}
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {"item": "Shared graph primitives module (time, edge key, assertion JSON, row mappers, temporal/hybrid result models)", "if_not_built": "the BigQuery backend becomes the third or fourth copy of each helper and cannot return temporal/hybrid results without importing asyncpg"},
+      {"item": "Document-store persistence (generalized ArangoPersistence) registered per GraphDocumentStore backend", "if_not_built": "a separate persist_bigquery.py re-implements the base commit protocol already covered by existing tests"},
+      {"item": "make_sql_validator and the bqsql validator instance", "if_not_built": "a second 270-line AST walker drifts from the SQLite one"},
+      {"item": "Shared SQL ontology store helpers", "if_not_built": "identifier checks, JSON prep/decode and collection-bind rewriting are re-implemented"},
+      {"item": "Ontology store and wiki store conformance kits", "if_not_built": "backend parity is unverifiable for two of the three contract planes"},
+      {"item": "Tenant physical-name helper and BigQuerySettings resolver", "if_not_built": "a fifth tenant-naming rule and a parrot.conf import in the knowledge tree"},
+      {"item": "asyncdb bigquery driver fixes (off-loop queries, write disposition, awaited load job, ADC, Arrow fetch and write)", "if_not_built": "load jobs and Arrow hydration are unusable from async code and a parrot-side wrapper is needed after all"},
+      {"item": "BigQueryOntologyGraphStore (dialect bqsql)", "if_not_built": "no BigQuery ontology plane and no GraphIndex base contract on BigQuery"},
+      {"item": "GraphIndex bigquery backend spec (base contract through document-store persistence)", "if_not_built": "GraphIndex has no BigQuery option"},
+      {"item": "BigQueryWikiStore and a synchronous BigQuery source manifest backend", "if_not_built": "the wiki plane stays on sqlite/postgres/arangodb"},
+      {"item": "Generation-keyed snapshot wrapper over DuckDBEngine", "if_not_built": "agent loops pay one BigQuery round trip per call"},
+      {"item": "PageIndex one-way export to BigQuery and hydrate-to-disk", "if_not_built": "PageIndex trees have no durable cloud copy for cold workers"},
+      {"item": "ADR-0010 amendment", "if_not_built": "the feature contradicts an accepted decision"}
+    ],
+    "deferred": [
+      {"item": "PageIndex store protocols and backend registry", "would_justify": "a need to serve PageIndex reads directly from BigQuery without a local tree"},
+      {"item": "Depth-bounded recursive CTEs in bqsql", "would_justify": "a traversal that is_reachable and fixed-API neighbors cannot serve"},
+      {"item": "Write-through local cache and DuckDB FTS", "would_justify": "measured staleness or search latency that whole-table replace cannot meet"},
+      {"item": "Backend-neutral read-through cache above the contracts", "would_justify": "the same latency problem on SurrealDB or Postgres planes"},
+      {"item": "rustworkx serving layer over BigQuery snapshots", "would_justify": "graph analytics beyond neighbor/reachability"},
+      {"item": "ArangoDB removal, AQL to bqsql transpiler, cross-dialect federation, GCS/BI Engine/Spanner", "would_justify": "as stated in the brainstorm"}
+    ],
+    "modified": [
+      {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_arango.py", "change": "class generalized, alias kept", "evidence": ["F002"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py", "change": "imports shared helpers and result models", "evidence": ["F001"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py", "change": "imports shared helpers", "evidence": ["F001"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/graphindex/backends.py", "change": "lazy bigquery spec", "evidence": ["F003"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_validation.py", "change": "becomes a wrapper over the shared validator", "evidence": ["F004"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/ontology/sqlite_store.py", "change": "imports shared SQL store helpers", "evidence": ["F003"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/store.py", "change": "lazy bigquery entry", "evidence": ["F003"]},
+      {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/sources_backend.py", "change": "bridge error text generalized", "evidence": ["F003"]},
+      {"path": "packages/ai-parrot-embeddings/src/parrot/stores/bigquery.py", "change": "load jobs through asyncdb, parameterized search and filters", "evidence": ["F006", "F008"]},
+      {"path": "packages/ai-parrot/pyproject.toml", "change": "bigquery extra gains asyncdb[bigquery], bigquery-storage, db-dtypes", "evidence": ["F003", "F007"]}
+    ],
+    "untouched": ["PageIndex stores and toolkit", "parrot/clients/base.py", "DuckDBEngine", "BigQueryGraphAdapter", "FEAT-824 SurrealDB phases", "ArangoDB backends"],
+    "patterns": [
+      {"pattern": "lazy module:callable factory with extra install hint", "evidence": ["F002", "F003"]},
+      {"pattern": "resolve_pg_settings style settings", "evidence": ["F003"]},
+      {"pattern": "case_* conformance coroutines parametrized per backend", "evidence": ["F010"]},
+      {"pattern": "single-writer lock with commit recorded before mutations (document-store persistence)", "evidence": ["F002"]},
+      {"pattern": "rank_by_cosine fallback for small vector sets", "evidence": ["F003"]}
+    ],
+    "risks": [
+      {"risk": "asyncdb release is a hard prerequisite", "evidence": ["F008"]},
+      {"risk": "document-store persistence issues one query per document", "evidence": ["F002"]},
+      {"risk": "wiki callers branch on backend == arangodb and wikitoolkit serve refuses other backends", "evidence": ["F003"]},
+      {"risk": "refactor touches files FEAT-824 phases will also edit", "evidence": ["F012", "F017"]},
+      {"risk": "no offline BigQuery fake for conformance", "evidence": ["F010"]}
+    ]
+  },
+  "confidence_map": [
+    {"id": "C1", "statement": "ADR-0010 is accepted and its criteria exclude a paid SaaS backend", "evidence": ["F017"], "confidence": "high", "reasoning": "ADR read directly (status line and criteria list)."},
+    {"id": "C2", "statement": "ArangoPersistence depends only on GraphDocumentStore", "evidence": ["F002"], "confidence": "high", "reasoning": "Constructor and all store calls read; factory is the only Arango-specific code."},
+    {"id": "C3", "statement": "The helpers listed in F001 are duplicated across GraphIndex backends and no shared module exists", "evidence": ["F001", "F011"], "confidence": "high", "reasoning": "Line-cited copies plus git history without an extraction commit."},
+    {"id": "C4", "statement": "The SQLite validator is dialect-neutral except the parse dialect, labels and two allowlists, and rejects recursive CTEs", "evidence": ["F004"], "confidence": "high", "reasoning": "File read in full."},
+    {"id": "C5", "statement": "Three BigQuery client stacks exist; only BigQueryStore uses the raw client", "evidence": ["F006", "F007"], "confidence": "high", "reasoning": "Grep plus reads of each site."},
+    {"id": "C6", "statement": "The asyncdb driver has the five listed defects", "evidence": ["F008"], "confidence": "medium", "reasoning": "Read from source and spot-checked by grep; not executed against BigQuery."},
+    {"id": "C7", "statement": "BigQueryStore interpolates the embedding and metadata filters into SQL and uses streaming inserts", "evidence": ["F006"], "confidence": "high", "reasoning": "Lines 612-632 re-read during the citation check."},
+    {"id": "C8", "statement": "PageIndex stores are constructed directly in about 20 non-test sites", "evidence": ["F005"], "confidence": "high", "reasoning": "Grep over packages."},
+    {"id": "C9", "statement": "DuckDBEngine needs no change for a snapshot cache", "evidence": ["F009"], "confidence": "medium", "reasoning": "API fits; hydration cost and memory at real graph sizes are unmeasured."},
+    {"id": "C10", "statement": "Document-store persistence over BigQuery is fast enough for the base contract", "evidence": ["F002"], "confidence": "low", "reasoning": "It is per-document; batching through the snapshot is a design assumption."},
+    {"id": "C11", "statement": "Separate per-plane tables are safer than a shared U1 layout on BigQuery", "evidence": ["F003"], "confidence": "medium", "reasoning": "Inferred from the two documented gaps of the Postgres U1 store."},
+    {"id": "C12", "statement": "No remote branch or open PR competes for the registry files; FEAT-1010 is the only live collision", "evidence": ["F014", "F016"], "confidence": "medium", "reasoning": "PR #1288 overlap with wiki/store.py was not measured."},
+    {"id": "C13", "statement": "FEAT-824 SurrealDB phases will consume the same shared layer", "evidence": ["F017", "F012"], "confidence": "medium", "reasoning": "From the programme page dated 2026-11-07."},
+    {"id": "C14", "statement": "Ontology and wiki have no store conformance kit", "evidence": ["F010"], "confidence": "high", "reasoning": "Glob and read of the candidate files."}
+  ],
+  "unknowns": [
+    {"id": "U1", "question": "How does the proposal stand against ADR-0010?", "blocks_claims": ["C1"], "plausible_answers": ["optional GCP backend", "supersede the ADR", "narrow to analytics/RAG"], "ask_user": true, "user_answer": "Optional GCP backend"},
+    {"id": "U2", "question": "Which BigQuery client stack does the backend build on?", "blocks_claims": ["C5", "C6"], "plausible_answers": ["fix asyncdb driver", "new kernel on raw client", "extend the REST adapter"], "ask_user": true, "user_answer": "Fix asyncdb driver"},
+    {"id": "U3", "question": "What is the PageIndex plane in this feature?", "blocks_claims": ["C8"], "plausible_answers": ["export/hydrate only", "defer", "full protocol + registry"], "ask_user": true, "user_answer": "Export/hydrate only"},
+    {"id": "U4", "question": "Where does the shared-layer refactor land?", "blocks_claims": ["C3", "C13"], "plausible_answers": ["separate feature first", "wave 0 of this feature", "no refactor"], "ask_user": true, "user_answer": "Wave 0 of this feature"},
+    {"id": "U5", "question": "Which GraphIndex capabilities beyond the base contract (temporal, embeddings, hybrid, incremental) are in v1?", "blocks_claims": ["C10"], "plausible_answers": ["base contract only", "base + embeddings/hybrid", "all six protocols"], "ask_user": true, "user_answer": null}
+  ],
+  "recommended_next_command": {"command": "sdd-spec", "rationale": "The four architectural forks are decided and the change sites are localized; what remains are spec-level parameters."},
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": ["F001", "F002", "F003", "F004", "F005", "F006", "F007", "F008", "F009", "F010", "F011", "F012", "F014", "F016", "F017", "F018", "F019"],
+    "findings_unused": ["F013", "F015"],
+    "notes": "Follow-ups for the spec, answerable by reading: PR #1288 overlap with wiki/store.py; the import probe's forbidden-module list; runtime check of the asyncdb write disposition; interfaces/database.py passes table= to a driver expecting table_id= (latent bug, ledger candidate)."
+  }
+}

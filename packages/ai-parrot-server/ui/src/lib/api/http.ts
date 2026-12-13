@@ -160,10 +160,13 @@ function registerInterceptors(instance: AxiosInstance): void {
   );
 }
 
+/** Default HTTP timeout for agent API calls (8 minutes — multi-step skills can take several minutes). */
+export const DEFAULT_API_TIMEOUT_MS = 480_000;
+
 // Global API client singleton.
 const apiClient = axios.create({
   baseURL: config.apiBaseUrl,
-  timeout: 300000, // 5 minutes — agent queries can take a while.
+  timeout: DEFAULT_API_TIMEOUT_MS,
   withCredentials: config.apiWithCredentials,
   headers: {
     "Content-Type": "application/json",
@@ -184,7 +187,7 @@ export function createApiClient(baseURL?: string): AxiosInstance {
 
   const instance = axios.create({
     baseURL: normalizedBaseURL,
-    timeout: 300000,
+    timeout: DEFAULT_API_TIMEOUT_MS,
     withCredentials: config.apiWithCredentials,
     headers: {
       "Content-Type": "application/json",

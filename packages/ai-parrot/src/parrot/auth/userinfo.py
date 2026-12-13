@@ -1,18 +1,24 @@
-"""UserInfoService — curated, structured employee profile (FEAT-406).
+"""UserInfoService — curated, structured employee profile (FEAT-406, FEAT-999).
 
 Single source of truth for a user's curated `EmployeeProfile`, loaded from
-`auth.vw_users` via asyncdb and TTL-cached per user. Feeds both (a) PBAC
-`EvalContext`/attribute enrichment (TASK-2114) and (b) `UserinfoTool`
-(TASK-2113), which exposes it to the LLM as JSON for the session user only.
+`auth.vw_users` via asyncdb and TTL-cached per user. It feeds (a) PBAC
+`EvalContext`/attribute enrichment (TASK-2114), (b) the FEAT-999
+`SessionProfileResolver`, which renders the `<userdata>` prompt layer and
+backs the `UserToolkit`/`EmployeeToolkit` session tools, and (c) the
+hierarchy bridge: `EmployeeProfile.employee_id` carries
+`auth.vw_users.associate_id`, the same key `EMPLOYEES_TABLE` uses, so
+consumers never guess a user-id prefix.
 
-Coexists, untouched, alongside the existing prose-based `UserInfo` /
-`UserProfileKB` knowledge bases (`parrot/stores/kb/user.py`), which flatten
-the same `auth.vw_users` view into `<userdata>` "facts" for the system
-prompt — those KBs are NOT modified or replaced by this module (spec §1
-non-goal: "Migration/removal of UserInfo/UserProfileKB").
+This module is the single structured source of truth for the session user's
+profile: the legacy prose-based `UserInfo`/`UserProfileKB` knowledge bases
+(`parrot/stores/kb/user.py`) are superseded for these consumers and are
+removed by the FEAT-999 hard cut — new code must read the profile through
+`UserInfoService`, never through the prose KBs.
 
-See `sdd/specs/pbac-guardrails.spec.md` §3 Module 4.
+See `sdd/specs/pbac-guardrails.spec.md` §3 Module 4 and
+`sdd/specs/session-userdata-layer.spec.md` §3 Module 1.
 """
+
 import logging
 from typing import Any
 
@@ -34,6 +40,7 @@ class ManagerRef(BaseModel):
         display_name: The manager's display name, if known.
         email: The manager's email, if known.
     """
+
     user_id: int | str
     display_name: str | None = None
     email: str | None = None
@@ -43,9 +50,9 @@ class EmployeeProfile(BaseModel):
     """Curated, structured employee profile from `auth.vw_users`.
 
     The single structured source of truth for PBAC `EvalContext`
-    construction and for `UserinfoTool`'s JSON output — replacing ad hoc
-    prose-fact flattening for these two consumers (existing KBs are
-    unaffected).
+    construction, for the FEAT-999 `SessionProfileResolver` (`<userdata>`
+    prompt layer) and for the `UserToolkit`/`EmployeeToolkit` session
+    tools — replacing ad hoc prose-fact flattening for these consumers.
 
     Attributes:
         user_id: The user's unique identifier.
@@ -60,7 +67,11 @@ class EmployeeProfile(BaseModel):
         worker_type: The user's worker type (e.g. "FTE"), if known.
         manager: The user's manager, as a nested `ManagerRef`, or `None`
             if the user has no recorded manager.
+        employee_id: Hierarchy key: `auth.vw_users.associate_id` (=
+            `EMPLOYEES_TABLE.associate_id`), or `None` when the row has no
+            associate id.
     """
+
     user_id: int | str
     username: str | None = None
     display_name: str | None = None
@@ -72,6 +83,7 @@ class EmployeeProfile(BaseModel):
     programs: list[str] = []
     worker_type: str | None = None
     manager: ManagerRef | None = None
+    employee_id: str | None = None
 
 
 class UserInfoService:
@@ -111,11 +123,9 @@ class UserInfoService:
         if self._db is None:
             dsn = self._dsn
             if dsn is None:
-                _qs_conf = lazy_import(
-                    "querysource.conf", package_name="querysource", extra="db"
-                )
+                _qs_conf = lazy_import("querysource.conf", package_name="querysource", extra="db")
                 dsn = _qs_conf.default_dsn
-            self._db = AsyncDB('pg', dsn=dsn)
+            self._db = AsyncDB("pg", dsn=dsn)
         return self._db
 
     async def _fetch_manager(self, manager_id: Any) -> ManagerRef | None:
@@ -165,7 +175,8 @@ class UserInfoService:
             row = await conn.fetch_one(
                 """
                 SELECT user_id, display_name, username, email, job_code, title,
-                       department_code, worker_type, manager_id, groups, programs
+                       department_code, worker_type, manager_id, groups, programs,
+                       associate_id
                 FROM auth.vw_users WHERE user_id = $1
                 """,
                 user_id,
@@ -189,6 +200,44 @@ class UserInfoService:
             programs=list(row.get("programs") or []),
             worker_type=row.get("worker_type"),
             manager=manager,
+            employee_id=row.get("associate_id"),
         )
         await self._cache.set(cache_key, profile)
         return profile
+
+    async def get_profile_by_email(self, email: str) -> EmployeeProfile | None:
+        """Fetch the curated `EmployeeProfile` whose email matches `email`.
+
+        The match is case-insensitive. Used by chat integrations (MS Teams,
+        Slack) that know the user's email but not their navigator user id.
+
+        Args:
+            email: The email address to look up.
+
+        Returns:
+            The `EmployeeProfile` when exactly one `auth.vw_users` row matches;
+            `None` when the email is blank, when no row matches, or when more
+            than one row matches (an ambiguous identity is never resolved).
+        """
+        normalized = (email or "").strip()
+        if not normalized:
+            return None
+
+        db = self._get_db()
+        async with await db.connection() as conn:  # pylint: disable=E1101
+            rows = await conn.fetch_all(
+                """
+                SELECT user_id
+                FROM auth.vw_users WHERE lower(email) = lower($1)
+                LIMIT 2
+                """,
+                normalized,
+            )
+
+        rows = [dict(row) for row in (rows or [])]
+        if not rows:
+            return None
+        if len(rows) > 1:
+            self.logger.warning("get_profile_by_email: ambiguous email (%d rows)", len(rows))
+            return None
+        return await self.get_profile(rows[0]["user_id"])

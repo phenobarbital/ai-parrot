@@ -171,7 +171,7 @@ class A2AOrchestratorAgent(A2AClientMixin, OrchestratorAgent):
 
         orchestrator = A2AOrchestratorAgent(
             name="HybridOrchestrator",
-            llm="google:gemini-3.1-flash-lite-preview"
+            llm="google:gemini-3.5-flash-lite"
         )
         await orchestrator.configure()
 
@@ -270,6 +270,8 @@ Use `list_available_a2a_agents` to discover remote agents if needed.
         - Auto-connects to configured A2A endpoints
         """
         await super().configure(app)
+        if self.configure_skipped:
+            return
 
         # Add discovery tool
         self._discovery_tool = ListAvailableA2AAgentsTool(self)

@@ -1,10 +1,12 @@
 import itertools
+from importlib.resources import files
 
+import yaml
 import pytest
 
 from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.flows.dev_loop.sdd_coder import ChunkAssigner, RosterConfig, RosterProbe, RosterSeat, available_seats
-from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats
+from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, eligible_seats_for_tier, is_strong_seat
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
     ComplexityContract,
@@ -64,6 +66,30 @@ async def test_probe_codex_requires_binary():
     probe = RosterProbe(config_getter=lambda k, fallback=None: "x", which=lambda b: None)
     res = await probe.probe(RosterConfig(seats=[RosterSeat(label="c", backend="codex")]))
     assert not res[0].available and "not found" in res[0].reason
+
+
+async def test_roster_key_rule_google_antigravity():
+    probe = RosterProbe(config_getter=lambda k, fallback=None: None, which=lambda b: None)
+    seat = RosterSeat(label="ag", backend="google_antigravity", model="gemini-4-carbon")
+
+    result = (await probe.probe(RosterConfig(seats=[seat])))[0]
+
+    assert not result.available
+    assert "GEMINI_API_KEY" in result.reason
+    assert "GOOGLE_API_KEY" in result.reason
+
+
+async def test_roster_refuses_snap_agy(tmp_path):
+    wrapper = tmp_path / "agy"
+    wrapper.write_text('#!/bin/sh\nexec snap run agy "$@"\n', encoding="utf-8")
+    probe = RosterProbe(config_getter=lambda k, fallback=None: "x", which=lambda b: str(wrapper))
+    seat = RosterSeat(label="agy", backend="google_coding", model="auto")
+
+    result = (await probe.probe(RosterConfig(seats=[seat])))[0]
+
+    assert not result.available
+    assert "snap" in result.reason
+    assert "curl -fsSL https://antigravity.google/cli/install.sh | bash" in result.reason
 
 
 async def test_probe_native_always_available():
@@ -128,16 +154,94 @@ def _assessment(classification: str) -> ComplexityAssessment:
     )
 
 
-def test_eligible_seats_standard_returns_all_seats_unchanged():
+def test_eligible_seats_standard_excludes_strong_seats():
+    """FEAT-987: a strong seat never serves a standard task; order is kept."""
     policy = ComplexityPolicy(
         strong_models=(StrongModelIdentity(canonical_model="sonnet-5", backend="codex", model="claude-3-5-sonnet"),)
     )
     seats = [
         RosterSeat(label="q", backend="nova", model="nova-model"),
         RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet"),
+        RosterSeat(label="h", kind="native", model="haiku"),
     ]
     res = eligible_seats(_assessment("standard"), seats, policy)
-    assert res == seats
+    assert [s.label for s in res] == ["q", "h"]
+
+
+def test_eligible_seats_standard_all_seats_without_strong_models():
+    """FEAT-987 AC3: an empty strong_models keeps the old behaviour."""
+    seats = [
+        RosterSeat(label="q", backend="nova", model="nova-model"),
+        RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet"),
+    ]
+    assert eligible_seats(_assessment("standard"), seats, ComplexityPolicy()) == seats
+
+
+def test_is_strong_seat_mcp_and_native():
+    """FEAT-987: exact (backend, model) match; native seats match backend 'native'."""
+    policy = ComplexityPolicy(
+        strong_models=(
+            StrongModelIdentity(canonical_model="codex-strong", backend="codex", model="gpt-strong"),
+            StrongModelIdentity(canonical_model="native-strong", backend="native", model="opus"),
+        )
+    )
+
+    assert is_strong_seat(RosterSeat(label="codex", backend="codex", model="gpt-strong"), policy)
+    assert is_strong_seat(RosterSeat(label="native", kind="native", model="opus"), policy)
+    assert not is_strong_seat(RosterSeat(label="other", backend="nova", model="gpt-strong"), policy)
+    assert not is_strong_seat(RosterSeat(label="codex-strong", backend="codex", model="gpt-mini"), policy)
+
+
+def test_eligible_seats_partition():
+    """FEAT-987: standard and complex results are disjoint and cover every seat."""
+    policy = ComplexityPolicy(
+        strong_models=(
+            StrongModelIdentity(canonical_model="codex-strong", backend="codex", model="gpt-strong"),
+            StrongModelIdentity(canonical_model="native-strong", backend="native", model="opus"),
+        )
+    )
+    seats = [
+        RosterSeat(label="plain-a", backend="nova", model="qwen"),
+        RosterSeat(label="strong-a", backend="codex", model="gpt-strong"),
+        RosterSeat(label="plain-b", kind="native", model="haiku"),
+        RosterSeat(label="strong-b", kind="native", model="opus"),
+    ]
+
+    standard_labels = {seat.label for seat in eligible_seats(_assessment("standard"), seats, policy)}
+    complex_labels = {seat.label for seat in eligible_seats(_assessment("complex"), seats, policy)}
+
+    assert standard_labels.isdisjoint(complex_labels)
+    assert standard_labels | complex_labels == {seat.label for seat in seats}
+
+
+def test_eligible_seats_for_tier_plain_only():
+    """FEAT-987 AC4: standard and cheap hints return plain seats; complex returns strong seats."""
+    policy = ComplexityPolicy(
+        strong_models=(
+            StrongModelIdentity(canonical_model="codex-strong", backend="codex", model="gpt-strong"),
+            StrongModelIdentity(canonical_model="native-strong", backend="native", model="opus"),
+        )
+    )
+    seats = [
+        RosterSeat(label="strong-a", backend="codex", model="gpt-strong"),
+        RosterSeat(label="plain-a", backend="nova", model="qwen"),
+        RosterSeat(label="strong-b", kind="native", model="opus"),
+        RosterSeat(label="plain-b", kind="native", model="haiku"),
+    ]
+    config = RosterConfig(seats=seats)
+
+    assert [seat.label for seat in eligible_seats_for_tier("balanced", seats, policy, config)] == [
+        "plain-a",
+        "plain-b",
+    ]
+    assert [seat.label for seat in eligible_seats_for_tier("templated", seats, policy, config)] == [
+        "plain-a",
+        "plain-b",
+    ]
+    assert [seat.label for seat in eligible_seats_for_tier("judgment", seats, policy, config)] == [
+        "strong-a",
+        "strong-b",
+    ]
 
 
 def test_eligible_seats_complex_restricts_to_strong_models():
@@ -156,7 +260,53 @@ def test_eligible_seats_complex_restricts_to_strong_models():
     assert [s.label for s in res] == ["c", "h"]
 
 
-def test_eligible_seats_unknown_restricts_like_complex():
+def test_eligible_seats_unknown_restricts_to_strong_models():
+    """unknown requires the strong-model allowlist, exactly like complex.
+
+    Spec §2: "Both complex and unknown require the strong-model allowlist."
+    An unmeasured signal may be hiding a complex task, so it routes
+    conservatively rather than to the full roster.
+    """
+    policy = ComplexityPolicy(
+        strong_models=(
+            StrongModelIdentity(canonical_model="sonnet-5", backend="codex", model="claude-3-5-sonnet"),
+            StrongModelIdentity(canonical_model="native-sonnet", backend="native", model="claude-3-5-sonnet-native"),
+        )
+    )
+    seats = [
+        RosterSeat(label="q", backend="nova", model="nova-model"),
+        RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet"),
+        RosterSeat(label="h", kind="native", model="claude-3-5-sonnet-native"),
+    ]
+    res = eligible_seats(_assessment("unknown"), seats, policy)
+    assert [s.label for s in res] == ["c", "h"]
+
+
+def test_eligible_seats_unknown_excludes_every_weak_seat():
+    """Regression (ledger issue:e01c03baf493): when no seat is strong, an
+    `unknown` task gets an EMPTY eligible set -- so `plan()` raises a
+    `complex_model_unavailable` routing block instead of assigning a nova seat
+    that `_run_attempt`'s admission check would then refuse forever."""
+    policy = ComplexityPolicy(
+        strong_models=(StrongModelIdentity(canonical_model="sonnet-5", backend="codex", model="claude-3-5-sonnet"),)
+    )
+    seats = [
+        RosterSeat(label="glm", backend="nova", model="glm-4.6"),
+        RosterSeat(label="mistral", backend="nova", model="mistral-large"),
+        RosterSeat(label="qwen", backend="nova", model="qwen-3"),
+    ]
+    assert eligible_seats(_assessment("unknown"), seats, policy) == []
+
+
+@pytest.mark.parametrize("classification", ["standard", "complex", "unknown"])
+def test_eligible_seats_agrees_with_dispatch_admission(classification: str):
+    """Planner-side eligibility and dispatch-time admission must never disagree.
+
+    `SddCoderEngine._run_attempt` admits a strong seat only for complex/unknown
+    tasks and a plain seat only for standard tasks. A seat this function yields
+    but admission rejects is an undispatchable assignment -- the exact shape of
+    ledger issue:e01c03baf493.
+    """
     policy = ComplexityPolicy(
         strong_models=(StrongModelIdentity(canonical_model="sonnet-5", backend="codex", model="claude-3-5-sonnet"),)
     )
@@ -164,8 +314,9 @@ def test_eligible_seats_unknown_restricts_like_complex():
         RosterSeat(label="q", backend="nova", model="nova-model"),
         RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet"),
     ]
-    res = eligible_seats(_assessment("unknown"), seats, policy)
-    assert [s.label for s in res] == ["c"]
+    for seat in eligible_seats(_assessment(classification), seats, policy):
+        admitted = is_strong_seat(seat, policy) == (classification in ("complex", "unknown"))
+        assert admitted, f"{classification} task: seat {seat.label!r} is planned but dispatch would reject it"
 
 
 def test_eligible_seats_no_alias_match():
@@ -387,3 +538,42 @@ async def test_smoke_timeout_generates_typed_failure():
     assert not res.available
     assert "timed out" in res.reason.lower() or "timeout" in res.reason.lower()
     assert res.probe_exception_class in ("asyncio.TimeoutError", "TimeoutError")
+
+
+def test_shipped_template_has_two_retry_capable_strong_seats():
+    """FEAT-588 AC-8: the default roster must not be the zero-retry roster.
+
+    The retry ladder skips `kind: native`, so a template whose strong-model
+    allowlist resolves to one MCP seat gives every complex/unknown task an
+    empty retry set (issue:569e81756247).
+    """
+    template_path = files("parrot.mcp") / "_toolkit_templates" / "sdd-coder.yaml"
+    template = yaml.safe_load(template_path.read_text())
+    kwargs = template["sdd-coder"]["kwargs"]
+
+    seats = [RosterSeat(**seat) for seat in kwargs["roster"]]
+    policy = ComplexityPolicy(
+        strong_models=tuple(StrongModelIdentity(**sm) for sm in kwargs["complexity"]["strong_models"])
+    )
+
+    strong_seats = eligible_seats(_assessment("complex"), seats, policy)
+    retry_capable = [seat for seat in strong_seats if seat.kind != "native"]
+
+    assert len(retry_capable) >= 2, f"expected >=2 non-native strong seats, got {[s.label for s in retry_capable]}"
+
+
+def test_shipped_template_strong_plain_split():
+    """FEAT-987 AC10: the shipped roster's strong seats are exactly the owner's list."""
+    template_path = files("parrot.mcp") / "_toolkit_templates" / "sdd-coder.yaml"
+    kwargs = yaml.safe_load(template_path.read_text())["sdd-coder"]["kwargs"]
+    seats = [RosterSeat(**seat) for seat in kwargs["roster"]]
+    policy = ComplexityPolicy(
+        strong_models=tuple(StrongModelIdentity(**sm) for sm in kwargs["complexity"]["strong_models"])
+    )
+
+    strong = {seat.label for seat in eligible_seats(_assessment("complex"), seats, policy)}
+    plain = {seat.label for seat in eligible_seats(_assessment("standard"), seats, policy)}
+
+    assert strong == {"gpt-5.6-sol", "opus", "kimi-k3", "agy"}
+    assert plain == {"qwen", "ergo", "minimax", "gemini", "codex-spark", "gpt-5.6-terra", "haiku", "sonnet"}
+    assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"

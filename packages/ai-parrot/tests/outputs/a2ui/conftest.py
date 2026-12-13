@@ -21,3 +21,78 @@ def v1_schemas() -> dict:
         name: load_spec(name)
         for name in ("agent_to_renderer", "renderer_to_agent", "agent_capabilities", "catalog_definition")
     }
+
+
+@pytest.fixture
+def phase1(monkeypatch):
+    """Open the phase-1 gate for one test (the real gate stays closed until TASK-5979)."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", frozenset({"cross-filter"}))
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def filterbar_v2(monkeypatch):
+    """Open the filterbar-v2 gate for one test, on top of whatever is enabled (F1); clears the model cache."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", _interactions.ENABLED_FEATURES | {"filterbar-v2"})
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def filterbar_v2_disabled(monkeypatch):
+    """Remove only filterbar-v2 for one test; restore flags and clear the model cache on teardown."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", _interactions.ENABLED_FEATURES - {"filterbar-v2"})
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+@pytest.fixture
+def enable_all_features(monkeypatch):
+    """Enable every feature (the real Chart ``drill`` prop is offered once ``drill`` is enabled)."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(
+        _interactions,
+        "ENABLED_FEATURES",
+        frozenset(_interactions.FEATURE_REACTIONS)
+        | {"nested-grouping", "filterbar-v2", "ratio-subtotals", "grouped-interactions", "map-regions", "micro-charts"},
+    )
+    yield
+    monkeypatch.undo()
+    clear_model_cache()
+
+
+#: The gate set parrot-catalog 1.7.0 shipped. 1.8.0 opened the rest; tests of the CLOSED paths pin this named set
+#: explicitly instead of relying on the production state (never rewrite them to match the open state).
+GATES_1_7_0 = frozenset({"cross-filter", "filterbar-v2", "nested-grouping", "overlays"})
+
+
+@pytest.fixture
+def gates_1_7_0(monkeypatch):
+    """Run one test with exactly the gates 1.7.0 shipped (the 1.8.0 gates closed); clears the model cache."""
+    from parrot.outputs.a2ui.catalog._model import clear_model_cache
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
+    clear_model_cache()
+    monkeypatch.setattr(_interactions, "ENABLED_FEATURES", GATES_1_7_0)
+    yield
+    monkeypatch.undo()
+    clear_model_cache()

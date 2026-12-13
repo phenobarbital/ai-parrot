@@ -34,6 +34,7 @@ from typing import (
 )
 from aiohttp import web, WSMsgType
 from navconfig.logging import logging
+from parrot.human.ingress import _AUDIO_INGRESS_QUESTION, _voice_adapter_scope
 
 if TYPE_CHECKING:
     # Type-check-only import — VoiceProvider itself has no optional runtime
@@ -174,6 +175,7 @@ def resolve_voice_client_class(provider: "VoiceProvider"):
 
 
 @dataclass
+
 class BotConfig:
     """Configuration for VoiceBot creation."""
 
@@ -224,6 +226,33 @@ class BotConfig:
 # =============================================================================
 # Connection State
 # =============================================================================
+
+
+def configure_voice_memory(bot, logger, session_id) -> None:
+    """Best-effort conversation memory for a voice session: Redis, falling back to in-memory.
+
+    ``memory_type`` defaults to ``"auto"`` (FEAT-886), which may resolve to in-memory; voice wants cross-turn
+    persistence, so ``None`` / ``"memory"`` / ``"auto"`` become ``"redis"``. A Redis failure now raises from
+    ``configure_conversation_memory`` (no silent fallback), so the in-memory fallback is made here, explicitly.
+    """
+    if getattr(bot, "conversation_memory", None) is not None:
+        return
+    if not getattr(bot, "memory_type", None) or bot.memory_type in ("memory", "auto"):
+        bot.memory_type = "redis"
+    try:
+        bot.configure_conversation_memory()
+        return
+    except Exception:  # noqa: BLE001 - memory is best-effort, never block voice
+        logger.warning(
+            "VoiceChatHandler: Redis conversation memory unavailable for session %s; "
+            "falling back to in-memory.", session_id, exc_info=True,
+        )
+    try:
+        bot.memory_type = "memory"
+        bot.configure_conversation_memory()
+    except Exception:  # noqa: BLE001
+        logger.warning("VoiceChatHandler: could not configure any conversation memory for session %s.",
+                       session_id, exc_info=True)
 
 
 @dataclass
@@ -732,6 +761,12 @@ def _novel_assistant_text(candidate: str, already_sent: str, is_final: bool) -> 
     return candidate
 
 
+def _authenticated_user_id(connection: Any) -> Optional[str]:
+    """Return the verified user of a connection; client-supplied IDs do not count."""
+    user = connection.user if connection.authenticated else None
+    return user.user_id if user is not None else None
+
+
 class _HandlerVoiceSession(VoiceSession):
     """VoiceSession that relays through VoiceChatHandler's existing,
     richer WebSocket frame protocol instead of VoiceSession's own."""
@@ -758,6 +793,15 @@ class _HandlerVoiceSession(VoiceSession):
         # Assistant transcript already relayed this turn — see
         # _novel_assistant_text(); reset at the same turn boundary.
         self._assistant_text_sent: str = ""
+
+    def _turn_scope(self) -> contextlib.AbstractAsyncContextManager:
+        """Record one original message per turn, naming only an authenticated user."""
+        return _voice_adapter_scope(
+            self._connection.bot,
+            question=_AUDIO_INGRESS_QUESTION,
+            user_id=_authenticated_user_id(self._connection),
+            session_id=self.session_id,
+        )
 
     async def _send(self, payload: dict) -> None:
         # Code-review fix: route through the handler's own _send_message()
@@ -1149,6 +1193,7 @@ class VoiceChatHandler:
 
         self.logger.info(f"New WebSocket connection: {session_id} " f"(authenticated={connection.authenticated})")
 
+        auth_deadline: Optional[asyncio.Task] = None
         try:
             # Send connection confirmation
             await self._send_message(
@@ -1173,6 +1218,10 @@ class VoiceChatHandler:
                         },
                     },
                 )
+            elif self.require_auth and self.auth_timeout and self.auth_timeout > 0:
+                # Post-connection auth window: a socket that never sends a
+                # valid {"type": "auth"} is closed instead of idling forever.
+                auth_deadline = asyncio.create_task(self._enforce_auth_timeout(connection))
 
             # Process messages
             async for msg in ws:
@@ -1187,6 +1236,10 @@ class VoiceChatHandler:
                         await self._send_error(ws, str(e))
 
                 elif msg.type == WSMsgType.BINARY:
+                    # Raw audio is never accepted before auth when it is
+                    # required (the JSON path is gated in _handle_message).
+                    if self.require_auth and not connection.authenticated:
+                        continue
                     # Direct binary audio
                     if not connection.is_recording:
                         connection.stop_audio_sending = False
@@ -1200,6 +1253,10 @@ class VoiceChatHandler:
                         # for the same auto-start-on-first-chunk case.
                         if connection.streaming_mode == "streaming" and connection.voice_session is not None:
                             await connection.voice_session.start_turn()
+                    elif self._voice_turn_closed(connection):
+                        # Stale is_recording — see _handle_audio_data().
+                        connection.recording_start_time = datetime.now()
+                        await connection.voice_session.start_turn()
                     connection.is_recording = True
 
                     if connection.session_active and not connection.stop_audio_sending:
@@ -1225,11 +1282,25 @@ class VoiceChatHandler:
             self.logger.info("Connection cancelled: %s", session_id)
 
         finally:
+            if auth_deadline is not None:
+                auth_deadline.cancel()
             await self._cleanup_connection(connection)
             self.connections.pop(session_id, None)
             self.logger.info("Connection closed: %s", session_id)
 
         return ws
+
+    async def _enforce_auth_timeout(self, connection: WebSocketConnection) -> None:
+        """Close *connection* if it has not authenticated within ``auth_timeout``."""
+        await asyncio.sleep(self.auth_timeout)
+        if connection.authenticated or connection.ws.closed:
+            return
+        self.logger.warning(
+            "Session %s did not authenticate within %.0fs; closing",
+            connection.session_id,
+            self.auth_timeout,
+        )
+        await connection.ws.close(code=WS_CLOSE_UNAUTHENTICATED, message=b"authentication timeout")
 
     # =========================================================================
     # FEAT-537 — Broadcast control / input socket
@@ -1876,18 +1947,7 @@ class VoiceChatHandler:
         # the built-in in-memory fallback if Redis is unavailable.  Keyed by
         # connection.session_id, so turns accumulate across the session and
         # survive a GoAway reconnect.
-        try:
-            if getattr(connection.bot, "conversation_memory", None) is None:
-                if not getattr(connection.bot, "memory_type", None) or connection.bot.memory_type == "memory":
-                    connection.bot.memory_type = "redis"
-                connection.bot.configure_conversation_memory()
-        except Exception:  # noqa: BLE001 - memory is best-effort, never block voice
-            self.logger.warning(
-                "VoiceChatHandler: could not configure conversation memory "
-                "for session %s; continuing without cross-turn memory.",
-                connection.session_id,
-                exc_info=True,
-            )
+        configure_voice_memory(connection.bot, self.logger, connection.session_id)
 
         # Start voice task only for streaming mode
         connection.shutdown_event.clear()
@@ -2121,6 +2181,22 @@ class VoiceChatHandler:
             await self._handle_voice_binary_complete(connection, connection.audio_buffer)
             connection.audio_buffer = b""
 
+    @staticmethod
+    def _voice_turn_closed(connection: WebSocketConnection) -> bool:
+        """Whether a streaming connection has no open VoiceSession turn.
+
+        Args:
+            connection: The connection receiving audio.
+
+        Returns:
+            ``True`` when audio would be dropped because no turn is open.
+        """
+        return (
+            connection.streaming_mode == "streaming"
+            and connection.voice_session is not None
+            and not connection.voice_session.turn_open
+        )
+
     async def _handle_audio_data(self, connection: WebSocketConnection, message: Dict[str, Any]) -> None:
         """
         Receive audio chunk (base64).
@@ -2141,6 +2217,14 @@ class VoiceChatHandler:
             # start_turn() runs, TASK-2149).
             if connection.streaming_mode == "streaming" and connection.voice_session is not None:
                 await connection.voice_session.start_turn()
+        elif self._voice_turn_closed(connection):
+            # is_recording is stale: the provider ended the previous turn on
+            # its own (Nova closes its stream after every reply) and the
+            # client never sent stop_recording for it — the browser drops
+            # the mic on the first response_chunk without one. Without a
+            # fresh turn this audio, and the next end_turn(), go nowhere.
+            connection.recording_start_time = datetime.now()
+            await connection.voice_session.start_turn()
 
         connection.is_recording = True
 
@@ -2177,39 +2261,45 @@ class VoiceChatHandler:
         streaming = message.get("streaming", True)
 
         try:
-            if streaming:
-                # Streaming mode - send chunks as they arrive
-                async for response in connection.bot.ask(
-                    question=text,
-                    session_id=connection.session_id,
-                    user_id=connection.user_id,
-                ):
-                    await self._send_voice_response(connection, response)
-            else:
-                # Non-streaming mode - accumulate and send complete response
-                full_text = ""
-                full_audio = b""
-                tool_calls = []
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=text,
+                user_id=_authenticated_user_id(connection),
+                session_id=connection.session_id,
+            ):
+                if streaming:
+                    # Streaming mode - send chunks as they arrive
+                    async for response in connection.bot.ask(
+                        question=text,
+                        session_id=connection.session_id,
+                        user_id=connection.user_id,
+                    ):
+                        await self._send_voice_response(connection, response)
+                else:
+                    # Non-streaming mode - accumulate and send complete response
+                    full_text = ""
+                    full_audio = b""
+                    tool_calls = []
 
-                async for response in connection.bot.ask(
-                    question=text,
-                    session_id=connection.session_id,
-                    user_id=connection.user_id,
-                ):
-                    if response.text:
-                        full_text += response.text
-                    if response.audio_data:
-                        full_audio += response.audio_data
-                    if response.tool_calls:
-                        tool_calls.extend(response.tool_calls)
+                    async for response in connection.bot.ask(
+                        question=text,
+                        session_id=connection.session_id,
+                        user_id=connection.user_id,
+                    ):
+                        if response.text:
+                            full_text += response.text
+                        if response.audio_data:
+                            full_audio += response.audio_data
+                        if response.tool_calls:
+                            tool_calls.extend(response.tool_calls)
 
-                # Send complete response
-                await self._send_complete_voice_response(
-                    connection,
-                    text=full_text,
-                    audio_data=full_audio,
-                    tool_calls=tool_calls,
-                )
+                    # Send complete response
+                    await self._send_complete_voice_response(
+                        connection,
+                        text=full_text,
+                        audio_data=full_audio,
+                        tool_calls=tool_calls,
+                    )
 
         except Exception as e:
             self.logger.error("Error processing text: %s", e)
@@ -2272,11 +2362,17 @@ class VoiceChatHandler:
             )
 
             # Use non-streaming ask_voice
-            response = await connection.bot.ask_voice(
-                audio_input=audio_bytes,
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=_AUDIO_INGRESS_QUESTION,
+                user_id=_authenticated_user_id(connection),
                 session_id=connection.session_id,
-                user_id=connection.user_id,
-            )
+            ):
+                response = await connection.bot.ask_voice(
+                    audio_input=audio_bytes,
+                    session_id=connection.session_id,
+                    user_id=connection.user_id,
+                )
 
             # Send complete response
             await self._send_complete_voice_response(
@@ -2313,11 +2409,17 @@ class VoiceChatHandler:
                 },
             )
 
-            response = await connection.bot.ask_voice(
-                audio_input=audio_bytes,
+            async with _voice_adapter_scope(
+                connection.bot,
+                question=_AUDIO_INGRESS_QUESTION,
+                user_id=_authenticated_user_id(connection),
                 session_id=connection.session_id,
-                user_id=connection.user_id,
-            )
+            ):
+                response = await connection.bot.ask_voice(
+                    audio_input=audio_bytes,
+                    session_id=connection.session_id,
+                    user_id=connection.user_id,
+                )
 
             await self._send_complete_voice_response(
                 connection,

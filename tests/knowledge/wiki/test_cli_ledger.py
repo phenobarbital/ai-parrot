@@ -5,6 +5,7 @@ Tests CLI registration, exit codes, command behavior, and WikiStoreBusy handling
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 from pathlib import Path
@@ -15,8 +16,11 @@ import pytest
 from click.testing import CliRunner
 
 from parrot.knowledge.wiki.cli import ledger, wiki
+from parrot.knowledge.wiki.ledger.index import ClaimHeldByOther, LedgerIndex
+from parrot.knowledge.wiki.ledger.log import LedgerLog
 from parrot.knowledge.wiki.ledger.service import LedgerService
-from parrot.knowledge.wiki.store import WikiStoreBusy
+from parrot.knowledge.wiki.ledger.store import LedgerStore
+from parrot.knowledge.wiki.store import SQLitePragmaPolicy, WikiStoreBusy
 
 
 @pytest.fixture
@@ -195,6 +199,89 @@ def test_ledger_ready_lists_issues(runner: CliRunner, mock_ledger_service: Magic
     assert "critical" in result.output
 
 
+def _issue(**over: Any) -> dict[str, Any]:
+    """A public issue dict as LedgerService.get_issue returns it."""
+    row = {
+        "issue_id": "issue:abc123",
+        "title": "Broken thing",
+        "status": "open",
+        "kind": "bug",
+        "severity": "major",
+        "acknowledged": False,
+        "discovered_from": "spec:FEAT-689",
+        "about": ["sym:a.py#f"],
+        "claimed_by": None,
+        "closed_by": None,
+        "closed_reason": None,
+        "resolved_by": None,
+        "body": "Full body text",
+    }
+    row.update(over)
+    return row
+
+
+def test_cli_ledger_list_default_and_status_all(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """Default passes open+claimed; --status all passes every status."""
+    service = mock_ledger_service
+    service.list_issues = AsyncMock(return_value=[])
+
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        default_result = runner.invoke(ledger, ["list"])
+        all_result = runner.invoke(ledger, ["list", "--status", "all"])
+
+    assert default_result.exit_code == 0
+    assert all_result.exit_code == 0
+    assert service.list_issues.await_args_list[0].args[0] == ("open", "claimed")
+    assert service.list_issues.await_args_list[1].args[0] == ("open", "claimed", "closed", "superseded")
+
+
+def test_cli_ledger_list_json(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """--json stdout parses with json.loads and has an "issues" key."""
+    service = mock_ledger_service
+    service.list_issues = AsyncMock(return_value=[_issue()])
+
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        result = runner.invoke(ledger, ["list", "--json"])
+
+    assert result.exit_code == 0
+    assert json.loads(result.output)["issues"] == [_issue()]
+
+
+def test_cli_ledger_show_text_and_json(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """Text shows body and History lines; --json has issue+history; --no-history omits them."""
+    service = mock_ledger_service
+    issue = _issue()
+    history = [
+        {"event_id": "e1", "kind": "issue.opened", "actor": "agent:x", "ts": "2026-10-16T00:00:00+00:00", "payload": {}}
+    ]
+    service.get_issue = AsyncMock(return_value=issue)
+    service.issue_history = AsyncMock(return_value=history)
+
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        text_result = runner.invoke(ledger, ["show", "abc123"])
+        json_result = runner.invoke(ledger, ["show", "abc123", "--json"])
+        no_history_result = runner.invoke(ledger, ["show", "abc123", "--json", "--no-history"])
+
+    assert text_result.exit_code == 0
+    assert "Full body text" in text_result.output
+    assert "History:" in text_result.output
+    assert "2026-10-16T00:00:00+00:00 agent:x issue.opened" in text_result.output
+    assert json.loads(json_result.output) == {"issue": issue, "history": history}
+    assert json.loads(no_history_result.output) == {"issue": issue}
+
+
+def test_cli_ledger_show_unknown_exit_1(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """Unknown id exits 1 and names the normalized id."""
+    service = mock_ledger_service
+    service.get_issue = AsyncMock(return_value=None)
+
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        result = runner.invoke(ledger, ["show", "abc123"])
+
+    assert result.exit_code == 1
+    assert "issue:abc123" in result.output
+
+
 def test_ledger_close_command(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
     """Test ledger close command."""
     with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=mock_ledger_service):
@@ -204,6 +291,41 @@ def test_ledger_close_command(runner: CliRunner, mock_ledger_service: MagicMock)
         )
     assert result.exit_code == 0
     assert "Closed" in result.output
+
+
+def test_ledger_close_force_is_passed_through(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """`--force` reaches the service; without it the service is called with force=False."""
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=mock_ledger_service):
+        runner.invoke(ledger, ["close", "issue:abc123", "--reason", "fixed"])
+        assert mock_ledger_service.close_issue.call_args.kwargs["force"] is False
+        result = runner.invoke(ledger, ["close", "issue:abc123", "--reason", "fixed", "--force"])
+    assert result.exit_code == 0
+    assert mock_ledger_service.close_issue.call_args.kwargs["force"] is True
+
+
+def test_ledger_close_refuses_a_foreign_claim(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """A claim held by another actor exits 1 and names the claimant (issue:5439a91953a4)."""
+    service = mock_ledger_service
+    service.close_issue = AsyncMock(side_effect=ClaimHeldByOther("issue:abc123", "agent:sdd-fix:other", "agent:cli"))
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        result = runner.invoke(ledger, ["close", "issue:abc123", "--reason", "fixed"])
+    assert result.exit_code == 1
+    assert "agent:sdd-fix:other" in result.output
+    assert "--force" in result.output
+
+
+def test_ledger_unclaim_refuses_a_foreign_claim(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
+    """unclaim of another actor's claim exits 1; --force reaches the service."""
+    service = mock_ledger_service
+    service.unclaim = AsyncMock(side_effect=ClaimHeldByOther("issue:abc123", "agent:sdd-fix:other", "agent:cli"))
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        result = runner.invoke(ledger, ["unclaim", "issue:abc123", "--reason", "x"])
+        assert result.exit_code == 1
+        assert "agent:sdd-fix:other" in result.output
+        service.unclaim = AsyncMock(return_value=True)
+        result = runner.invoke(ledger, ["unclaim", "issue:abc123", "--reason", "x", "--force"])
+    assert result.exit_code == 0
+    assert service.unclaim.call_args.kwargs["force"] is True
 
 
 def test_ledger_close_busy_soft_success(runner: CliRunner, mock_ledger_service: MagicMock) -> None:
@@ -406,3 +528,27 @@ def test_ledger_audit_command(runner: CliRunner, mock_ledger_service: MagicMock)
     assert "Log size" in result.output
     assert "Total events" in result.output
     assert "SQLite" in result.output
+
+
+def _real_ledger_service(tmp_path: Path) -> LedgerService:
+    """Real service on tmp_path — mirrors tests/knowledge/wiki/test_ledger_service.py::ledger_service."""
+    ledger_dir = tmp_path / ".parrot" / "ledger"
+    ledger_dir.mkdir(parents=True)
+    store = LedgerStore(
+        ledger_dir / "ledger.db", wiki_name="ledger", sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1.0)
+    )
+    log = LedgerLog(str(ledger_dir / "events.jsonl"))
+    return LedgerService(LedgerIndex(store, log), store, log, tmp_path)
+
+
+def test_ledger_ready_cli_prints_severity_order(runner: CliRunner, tmp_path: Path) -> None:
+    """`ledger ready` inherits ready_work()'s canonical order (S6) — no CLI change needed."""
+    service = _real_ledger_service(tmp_path)
+    asyncio.run(service.open_issue(title="Low first in log", body="b", severity="low", discovered_from="task:TASK-1"))
+    asyncio.run(
+        service.open_issue(title="Major second in log", body="b", severity="major", discovered_from="task:TASK-1")
+    )
+    with patch("parrot.knowledge.wiki.cli.LedgerService.from_root", return_value=service):
+        result = runner.invoke(ledger, ["ready"])
+    assert result.exit_code == 0
+    assert result.output.index("[major]") < result.output.index("[low]")

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 
 from parrot.flows.dev_loop.agent_builder import (
+    scaled_max_turns,
     DEFAULT_LLM_MAX_TURNS,
     ENV_LLM_MAX_TURNS,
     build_dispatcher,
     parse_pool_env,
     resolve_pool_max,
 )
-from parrot.flows.dev_loop.models import DevAgentSpec, LLMCodeDispatchProfile
+from parrot.flows.dev_loop.models import DevAgentSpec, JudgeBackend, LLMCodeDispatchProfile
 
 
 def fake_getter(env: dict):
@@ -22,9 +25,10 @@ def fake_getter(env: dict):
 
 
 class TestBuildDispatcher:
+
     @pytest.mark.parametrize(
         "backend",
-        ["claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot"],
+        ["claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot", "google_antigravity"],
     )
     def test_all_backends_build(self, backend):
         dispatcher, profile = build_dispatcher(
@@ -98,6 +102,35 @@ class TestBuildDispatcher:
             config_getter=fake_getter({}),
         )
         assert profile.model == "claude-sonnet-4-6"
+
+    def test_build_dispatcher_google_antigravity(self):
+        _, default_profile = build_dispatcher(
+            DevAgentSpec(agent="google_antigravity"),
+            redis_url="redis://localhost:6379/0",
+            max_concurrent=1,
+            stream_ttl_seconds=3600,
+            config_getter=fake_getter({}),
+        )
+        _, configured_profile = build_dispatcher(
+            DevAgentSpec(agent="google_antigravity"),
+            redis_url="redis://localhost:6379/0",
+            max_concurrent=1,
+            stream_ttl_seconds=3600,
+            config_getter=fake_getter(
+                {
+                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL": "gemini-4-neon",
+                    "DEV_LOOP_GOOGLE_ANTIGRAVITY_BRIDGE": "remote_sync",
+                }
+            ),
+        )
+
+        assert default_profile.llm == "google_antigravity:gemini-4-carbon"
+        assert default_profile.bridge_mode == "local_tools"
+        assert configured_profile.llm == "google_antigravity:gemini-4-neon"
+        assert configured_profile.bridge_mode == "remote_sync"
+
+    def test_judge_backend_unchanged(self):
+        assert "google_antigravity" not in get_args(JudgeBackend)
 
 
 class TestLLMTurnBudget:
@@ -205,3 +238,31 @@ class TestResolvePoolMax:
 
     def test_clamped_to_at_least_one(self):
         assert resolve_pool_max(fake_getter({"DEV_LOOP_DEV_POOL_MAX": "0"})) == 1
+
+
+class TestScaledMaxTurns:
+    """Per-task turn scaling: the configured budget is the floor, the profile limit (100) the ceiling."""
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [(None, 60), (0, 60), (1, 60), (2, 60), (5, 60), (6, 66), (9, 84), (11, 96), (12, 100), (40, 100)],
+    )
+    def test_scaling_curve(self, declared, expected):
+        assert scaled_max_turns(60, declared) == expected
+
+    def test_base_above_ceiling_is_clamped(self):
+        assert scaled_max_turns(150, 3) == 100
+        assert scaled_max_turns(150, None) == 100
+
+    def test_never_below_base(self):
+        assert scaled_max_turns(90, 2) == 90
+
+    def test_per_file_is_tunable(self):
+        assert scaled_max_turns(60, 9, per_file=3) == 60
+        assert scaled_max_turns(60, 9, per_file=8) == 100
+
+    def test_ceiling_matches_the_profile_field_limit(self):
+        from parrot.flows.dev_loop.agent_builder import LLM_TURNS_CEILING
+
+        limit = next(m.le for m in LLMCodeDispatchProfile.model_fields["max_turns"].metadata if hasattr(m, "le"))
+        assert LLM_TURNS_CEILING == limit

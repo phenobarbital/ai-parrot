@@ -61,3 +61,36 @@ class TestFilterBarDegradation:
         assert "<select" not in doc
         assert "Filters:" in doc
         assert any(d["component"] == "Row" for d in degraded)
+
+
+# --- FEAT-967 TASK-6095: v2 controls in the static summary (real lowering) ---------------------------------
+async def test_v2_controls_static_summary():
+    opts = [{"label": "Xray", "value": "X"}, {"label": "Yankee", "value": "Y"}]
+    filters = [
+        {"column": "legacy", "label": "Legacy", "options": [{"label": "Only", "value": "o"}]},
+        {"control": "chips", "column": "simple", "label": "Simple", "options": opts, "multiple": True},
+        {"control": "select", "column": "defaulted", "label": "Defaulted", "options": opts, "default": ["X"]},
+        {"control": "toggle", "column": "t_off", "label": "ToggleOff", "value": "y"},
+        {"control": "toggle", "column": "t_on", "label": "ToggleOn", "value": "y", "default": True},
+        {"control": "select", "column": "derived", "label": "Derived", "optionsFrom": {}},
+        {"control": "dateRange", "column": "when", "label": "When"},
+        {"control": "search", "id": "q", "columns": ["a"], "label": "SearchBox"},
+    ]
+    env = CreateSurface(
+        surfaceId="s",
+        catalogId="c",
+        components=[Component(id="root", component="FilterBar", filters=filters)],
+        dataModel={},
+    )
+    art = await SSRHTMLRenderer().render(env)
+    doc = art.content.decode()
+    assert "Legacy = Only" in doc
+    assert "Simple = all" in doc
+    assert "Defaulted = not applied" in doc and "Defaulted = X" not in doc and "Xray" not in doc.split("Defaulted")[1][:30]
+    assert "ToggleOff = all" in doc
+    assert "ToggleOn = ToggleOn" in doc
+    assert "Derived = all" in doc
+    assert "When = all" in doc
+    assert "SearchBox" not in doc
+    degraded = [d for d in art.metadata["degraded"] if d["component"] == "Row"]
+    assert len(degraded) == 1

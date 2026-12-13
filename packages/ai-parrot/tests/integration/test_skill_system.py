@@ -16,6 +16,7 @@ from parrot.memory.skills.parsers import parse_skill_file
 from parrot.bots.prompts.layers import PromptLayer, RenderPhase
 from parrot.bots.prompts.builder import PromptBuilder
 from parrot.bots.middleware import PromptPipeline
+from parrot.skills.tenancy import set_active_skill
 
 
 RESUMEN_SKILL = """---
@@ -238,13 +239,16 @@ Traduce el texto al idioma solicitado.
         await mw.apply("/resumen text", {})
         assert bot._active_skill.name == "resumen"
 
+        # A new request starts with no request-local skill (the middleware keeps an already-active one).
         bot._active_skill = None
+        set_active_skill(None)
 
         # Test second skill
         await mw.apply("/traducir text", {})
         assert bot._active_skill.name == "traductor"
 
         bot._active_skill = None
+        set_active_skill(None)
 
         # Test alias trigger
         await mw.apply("/translate text", {})

@@ -77,6 +77,9 @@ else:
     async_default_dsn = None
     sqlalchemy_url = None
 
+# Admin DSN for schema migrations; defaults to the runtime DSN, which is already read/write.
+PARROT_ADMIN_DSN = config.get("PARROT_ADMIN_DSN", fallback=default_dsn)
+
 # Redis:
 CACHE_HOST = config.get("CACHE_HOST", fallback="localhost")
 CACHE_PORT = config.get("CACHE_PORT", fallback=6379)
@@ -96,6 +99,9 @@ ENABLE_DASHBOARDS = config.getboolean("ENABLE_DASHBOARDS", fallback=False)
 ENABLE_CREWS = config.getboolean("ENABLE_CREWS", fallback=False)
 ENABLE_DATABASE_BOTS = config.getboolean("ENABLE_DATABASE_BOTS", fallback=False)
 ENABLE_REGISTRY_BOTS = config.getboolean("ENABLE_REGISTRY_BOTS", fallback=True)
+# Opt-in DocumentDB persistence for optional features (e.g. Telegram /add_mcp).
+# Off by default so a deployment without DocumentDB never blocks on a connect.
+USE_DOCUMENTDB = config.getboolean("USE_DOCUMENTDB", fallback=False)
 # FEAT-249: enable the Redis structured-output transport (re-broadcasts
 # structured outputs from any ai-parrot worker to the AgentChat UI over Redis).
 # Renamed from ENABLE_LIVEAVATAR_VOICE (FEAT-243) — operators upgrading must
@@ -106,6 +112,13 @@ ENABLE_STRUCTURED_OUTPUT_TRANSPORT = config.getboolean("ENABLE_STRUCTURED_OUTPUT
 # to "global") fail closed instead. Defaults to false to preserve legacy
 # single-tenant deployment behavior.
 PARROT_SAAS_MODE = config.getboolean("PARROT_SAAS_MODE", fallback=False)
+
+# FEAT-598: default policy directory for the data-plane PBAC guard
+# (DataPlanePolicyGuard) built at BotManager startup via
+# parrot.auth.pbac.setup_dataplane_guard(). When the directory is missing
+# or navigator-auth is not installed, the guard is left unregistered and
+# linked A2UI surfaces keep answering 403 (fail-closed).
+PARROT_PBAC_POLICY_DIR = config.get("PARROT_PBAC_POLICY_DIR", fallback="policies")
 
 # Bot Model Table Configuration:
 PARROT_BOTS_TABLE = config.get("PARROT_BOTS_TABLE", fallback="ai_bots")
@@ -153,7 +166,7 @@ ONTOLOGY_CACHE_TTL = config.getint("ONTOLOGY_CACHE_TTL", fallback=86400)
 ONTOLOGY_MAX_TRAVERSAL_DEPTH = config.getint("ONTOLOGY_MAX_TRAVERSAL_DEPTH", fallback=4)
 
 # LLM model for dynamic AQL generation and intent detection.
-ONTOLOGY_AQL_MODEL = config.get("ONTOLOGY_AQL_MODEL", fallback="gemini-2.5-flash")
+ONTOLOGY_AQL_MODEL = config.get("ONTOLOGY_AQL_MODEL", fallback="gemini-3.8-flash")
 
 # Directory for review queue JSON files (ambiguous relation matches).
 # Defaults to {ONTOLOGY_DIR}/review/ at runtime when None.
@@ -161,11 +174,17 @@ ONTOLOGY_REVIEW_DIR = config.get("ONTOLOGY_REVIEW_DIR", fallback=None)
 if ONTOLOGY_REVIEW_DIR is not None:
     ONTOLOGY_REVIEW_DIR = Path(ONTOLOGY_REVIEW_DIR).resolve()
 
-# AgentStudio meta-agent (FEAT-467 TASK-2521): default LLM model for
-# AgentStudioAgent, overridable per-deployment. Per-user BYOK override
-# (when a stored Anthropic key exists) takes precedence at instance
-# build time — see parrot/bots/studio/agent.py.
-STUDIO_AGENT_MODEL = config.get("STUDIO_AGENT_MODEL", fallback="claude-opus-5")
+# AgentStudio meta-agent (FEAT-467 TASK-2521): which LLM provider drives
+# AgentStudioAgent (``STUDIO_AGENT_LLM``: ``anthropic`` (default), ``google``,
+# or any key registered in ``parrot.clients.factory.SUPPORTED_CLIENTS``) and
+# which model it uses (``STUDIO_AGENT_MODEL``). When the model is unset the
+# provider's own default applies (``anthropic`` -> ``claude-opus-5``,
+# ``google`` -> ``gemini-3.6-flash``) — a Claude model is never sent to
+# another provider. Per-user BYOK override (when a stored key for the
+# configured provider exists) takes precedence at instance build time — see
+# parrot/bots/studio/agent.py.
+STUDIO_AGENT_LLM = config.get("STUDIO_AGENT_LLM", fallback="anthropic")
+STUDIO_AGENT_MODEL = config.get("STUDIO_AGENT_MODEL", fallback=None)
 
 # Agents Directory
 AGENTS_DIR = config.get("AGENTS_DIR", fallback=BASE_DIR.joinpath("agents"))
@@ -173,6 +192,8 @@ if isinstance(AGENTS_DIR, str):
     AGENTS_DIR = Path(AGENTS_DIR).resolve()
 if not AGENTS_DIR.exists():
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+SKILL_MAX_TOKENS: int = config.getint("SKILL_MAX_TOKENS", fallback=1500)
 
 # Add AGENTS_DIR to sys.path for direct imports (e.g., from agents.troc import ...)
 # Remove if already present to avoid duplicates, then insert at position 0
@@ -190,6 +211,10 @@ if isinstance(MCP_SERVER_DIR, str):
     MCP_SERVER_DIR = Path(MCP_SERVER_DIR).resolve()
 if not MCP_SERVER_DIR.exists():
     MCP_SERVER_DIR.mkdir(parents=True, exist_ok=True)
+
+# Prompt caching default (FEAT-181). Bots that do not pass ``prompt_caching`` use this value;
+# set PROMPT_CACHING_ENABLED=false to turn provider-side prompt caching off process-wide.
+PROMPT_CACHING_ENABLED = config.getboolean("PROMPT_CACHING_ENABLED", fallback=True)
 
 # Agent Context Directory (FEAT-181: per-agent context files for prompt caching)
 # Each agent can have a Markdown context file at <AGENT_CONTEXT_DIR>/<agent_id>.md.
@@ -211,6 +236,11 @@ if isinstance(DOCKER_FILE_LOCATION, str):
 # Each bot's cleanup() coroutine is bounded by this value during aiohttp
 # on_cleanup. A timeout is logged as a warning and does not block others.
 BOT_CLEANUP_TIMEOUT = config.getint("BOT_CLEANUP_TIMEOUT", fallback=20)
+
+# AgentTalk scoped agent instances (FEAT-969): one instance per (tenant, agent, user, session).
+AGENT_TALK_SCOPED_AGENTS = config.getboolean("AGENT_TALK_SCOPED_AGENTS", fallback=True)
+AGENT_TALK_SCOPED_IDLE_TTL = config.getint("AGENT_TALK_SCOPED_IDLE_TTL", fallback=1800)
+AGENT_TALK_SCOPED_MAX_PER_USER = config.getint("AGENT_TALK_SCOPED_MAX_PER_USER", fallback=8)
 
 # MCP Server defaults
 MCP_SERVER_TRANSPORT = config.get("MCP_SERVER_TRANSPORT", fallback="http")
@@ -235,7 +265,9 @@ if not AGENTS_BOTS_PROMPT_DIR.exists():
     AGENTS_BOTS_PROMPT_DIR.mkdir(parents=True, exist_ok=True)
 
 # LLM Model
-DEFAULT_LLM_MODEL_NAME = config.get("LLM_MODEL_NAME", fallback="gemini-2.5-pro")
+# Opt-in global default for per-component LLM selection (FEAT-796), "provider:model".
+# Unset -> each component keeps its builtin default. Independent of LLM_MODEL below.
+DEFAULT_LLM: str | None = config.get("DEFAULT_LLM", fallback=None)
 
 
 ## MILVUS DB ##:
@@ -298,10 +330,15 @@ REDIS_DB = config.get("REDIS_DB", fallback=1)
 REDIS_URL = config.get("REDIS_URL", fallback=f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}")
 
 # Crew/flow execution result storage (FEAT-147)
-CREW_RESULT_STORAGE = config.get("CREW_RESULT_STORAGE", fallback="documentdb")
+CREW_RESULT_STORAGE = config.get("CREW_RESULT_STORAGE", fallback=None)  # FEAT-878: None → follows PARROT_USER_STORE
 CREW_RESULT_STORAGE_PG_DSN = config.get("CREW_RESULT_STORAGE_PG_DSN", fallback=default_dsn)
 CREW_RESULT_STORAGE_REDIS_URL = config.get("CREW_RESULT_STORAGE_REDIS_URL", fallback=REDIS_URL)
 CREW_RESULT_STORAGE_REDIS_TTL = int(config.get("CREW_RESULT_STORAGE_REDIS_TTL", fallback=604800))
+
+# Crew definition storage (FEAT-860)
+CREW_DEFINITION_STORAGE = config.get("CREW_DEFINITION_STORAGE", fallback="redis")
+CREW_DEFINITION_PG_DSN = config.get("CREW_DEFINITION_PG_DSN", fallback=default_dsn)
+CREW_DEFINITION_MIGRATION = config.getboolean("CREW_DEFINITION_MIGRATION", fallback=False)
 
 # AgentsFlow state checkpointing (FEAT-399)
 FLOW_CHECKPOINT_STORE = config.get("FLOW_CHECKPOINT_STORE", fallback="redis")
@@ -311,11 +348,18 @@ FLOW_CHECKPOINT_HISTORY = int(config.get("FLOW_CHECKPOINT_HISTORY", fallback=10)
 FLOW_CHECKPOINT_SHUTDOWN_DEADLINE = int(config.get("FLOW_CHECKPOINT_SHUTDOWN_DEADLINE", fallback=15))
 FLOW_CHECKPOINT_LEASE_TTL = int(config.get("FLOW_CHECKPOINT_LEASE_TTL", fallback=60))
 
+# FEAT-886: True only when the operator set REDIS_HISTORY_URL themselves. Captured BEFORE the host/port default
+# below is synthesized; REDIS_HISTORY_URL is the operator value when explicit, else the synthesized URL.
+_explicit_history_url = str(config.get("REDIS_HISTORY_URL", fallback="") or "").strip()
+REDIS_HISTORY_EXPLICIT: bool = bool(_explicit_history_url)
 REDIS_HISTORY_DB = config.get("REDIS_HISTORY_DB", fallback=3)
-REDIS_HISTORY_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_HISTORY_DB}"
+REDIS_HISTORY_URL = _explicit_history_url or f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_HISTORY_DB}"
 REDIS_SERVICES_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/4"
 REDIS_DATASET_DB = config.get("REDIS_DATASET_DB", fallback=3)
 REDIS_DATASET_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DATASET_DB}"
+
+# FEAT-886: hot-tier (ChatStorage Redis) history TTL in hours. 0 disables the TTL.
+CHAT_HOT_TTL_HOURS = int(config.get("CHAT_HOT_TTL_HOURS", fallback=48))
 
 
 def resolve_cert(crt):
@@ -377,6 +421,9 @@ ENABLE_AZURE_BOT = config.getboolean("ENABLE_AZURE_BOT", fallback=True)
 
 ## Google Services:
 GOOGLE_API_KEY = config.get("GOOGLE_API_KEY")
+# Default Google credential for crews built by the AgentCrew HTTP handlers
+# (FEAT-575). Unset -> crew Google clients fall back to GOOGLE_API_KEY.
+CREW_AI_KEY = config.get("CREW_AI_KEY")
 ### Google Service Credentials:
 GA_SERVICE_ACCOUNT_NAME = config.get("GA_SERVICE_ACCOUNT_NAME", fallback="google.json")
 GA_SERVICE_PATH = config.get("GA_SERVICE_PATH", fallback="env/google/")
@@ -399,7 +446,7 @@ SERPAPI_API_KEY = config.get("SERPAPI_API_KEY")
 
 # Groq API Key:
 GROQ_API_KEY = config.get("GROQ_API_KEY")
-DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="qwen/qwen3-32b")
+DEFAULT_GROQ_MODEL = config.get("DEFAULT_GROQ_MODEL", fallback="openai/gpt-oss-120b")
 
 # Ethical Principle:
 ETHICAL_PRINCIPLE = config.get(
@@ -438,9 +485,9 @@ GOOGLE_CREDENTIALS_FILE = Path(
 # import: parrot.clients.base -> parrot.memory -> parrot.tools ->
 # parrot.plugins -> parrot.conf -> parrot.clients.google.__init__ ->
 # parrot.clients.google.client -> parrot.clients.base (still mid-import).
-# "gemini-flash-latest" is GoogleModel.GEMINI_FLASH_LATEST.value, verified
+# "gemini-3.6-flash" is GoogleModel.GEMINI_FLASH_LATEST.value, verified
 # byte-identical in parrot/clients/google/models.py.
-DEFAULT_LLM_MODEL = config.get("LLM_MODEL", fallback="gemini-flash-latest")
+DEFAULT_LLM_MODEL = config.get("LLM_MODEL", fallback="gemini-3.6-flash")
 DEFAULT_LLM_TEMPERATURE = config.get("LLM_TEMPERATURE", fallback=0.1)
 
 """
@@ -470,6 +517,9 @@ ANTHROPIC_AWS_WORKSPACE_ID = config.get("ANTHROPIC_AWS_WORKSPACE_ID", fallback=N
 # not valid against it. AsyncAnthropicAWS takes it as ``api_key``.
 ANTHROPIC_AWS_API_KEY = config.get("ANTHROPIC_AWS_API_KEY", fallback=None)
 BEDROCK_AWS_REGION = config.get("BEDROCK_AWS_REGION", fallback=None)
+#: Bedrock API key (bearer token). When set, the Anthropic ``bedrock`` backend authenticates with it instead of
+#: AWS access keys, so S3-style AWS_KEY/AWS_SECRET in the same env do not collide with it.
+AWS_BEARER_TOKEN_BEDROCK = config.get("AWS_BEARER_TOKEN_BEDROCK", fallback=None)
 # Bedrock API key (bearer token, prefix "ABSK...") for NovaClient/
 # BedrockConverseBase — a dedicated, scoped alternative to the generic
 # AWS_ACCESS_KEY/AWS_SECRET_KEY IAM keypair (see BedrockConverseBase.__init__).
@@ -481,6 +531,12 @@ AWS_NOVA_API_KEY = config.get("AWS_NOVA_API_KEY", fallback=None)
 #   when unset, the base URL is constructed from the resolved region.
 BEDROCK_MANTLE_API_KEY = config.get("BEDROCK_MANTLE_API_KEY", fallback=None)
 BEDROCK_MANTLE_BASE_URL = config.get("BEDROCK_MANTLE_BASE_URL", fallback=None)
+AWS_NOVA_REGION = config.get("AWS_NOVA_REGION", fallback=None)
+# Dedicated Bedrock SigV4 credentials — the "bedrock" profile in
+# AWS_CREDENTIALS, isolated from S3/DynamoDB/monitoring keys.
+AWS_BEDROCK_KEY_ID = config.get("AWS_BEDROCK_KEY_ID", fallback=None)
+AWS_BEDROCK_SECRET_KEY = config.get("AWS_BEDROCK_SECRET_KEY", fallback=None)
+AWS_BEDROCK_REGION = config.get("AWS_BEDROCK_REGION", fallback=BEDROCK_AWS_REGION or AWS_NOVA_REGION or "us-east-2")
 
 # Backend (DynamoDB) credentials — kept separate from the general AWS_ACCESS_KEY/
 # AWS_SECRET_KEY so that the conversations/artifacts backend can run against a
@@ -535,6 +591,13 @@ AWS_CREDENTIALS = {
         "aws_secret": config.get("AWS_NOVA_SONIC_SECRET_KEY"),
         "region_name": config.get("AWS_NOVA_SONIC_REGION", fallback="us-east-1"),
     },
+    "bedrock": {
+        "use_credentials": bool(AWS_BEDROCK_KEY_ID and AWS_BEDROCK_SECRET_KEY),
+        "aws_key": AWS_BEDROCK_KEY_ID,
+        "aws_secret": AWS_BEDROCK_SECRET_KEY,
+        "aws_bearer_token": AWS_NOVA_API_KEY,
+        "region_name": AWS_BEDROCK_REGION,
+    },
 }
 
 """
@@ -568,6 +631,17 @@ PARROT_OVERFLOW_LOCAL_PATH = config.get(
     fallback=str(Path(_parrot_home_default) / "artifacts"),
 )
 PARROT_STORAGE_METRICS = config.get("PARROT_STORAGE_METRICS", fallback=None)
+
+# --- Durable conversation memory: turn bus (FEAT-886 M10) ---
+# Redis Streams bus that carries conversation.turn.completed to ChatStorage. Separate from the
+# observability fan-out bus. The outbox directory is REQUIRED (writable; one SQLite file per pod/pid).
+# PARROT_TURN_BUS_CHANNEL_PREFIX is the Redis STREAM prefix (a Streams EventBus ignores channel_prefix).
+# PARROT_TURN_BUS_DLQ_DSN is optional: without it, exhausted envelopes are retained as dead letters in a
+# local SQLite store next to the outbox (never dropped).
+PARROT_TURN_BUS_REDIS_URL = config.get("PARROT_TURN_BUS_REDIS_URL", fallback=None)
+PARROT_TURN_BUS_OUTBOX_DIR = config.get("PARROT_TURN_BUS_OUTBOX_DIR", fallback=None)
+PARROT_TURN_BUS_CHANNEL_PREFIX = config.get("PARROT_TURN_BUS_CHANNEL_PREFIX", fallback="parrot:turns:")
+PARROT_TURN_BUS_DLQ_DSN = config.get("PARROT_TURN_BUS_DLQ_DSN", fallback=None)
 
 ## Tools:
 OPENWEATHER_APPID = config.get("OPENWEATHER_APPID")
@@ -620,6 +694,10 @@ WORKDAY_CLIENT_SECRET = config.get("WORKDAY_CLIENT_SECRET")
 WORKDAY_TOKEN_URL = config.get("WORKDAY_TOKEN_URL")
 WORKDAY_WSDL_PATH = config.get(
     "WORKDAY_WSDL_PATH", fallback=BASE_DIR.joinpath("env", "workday", "staffing_custom_44_2.wsdl")
+)
+# Get_Positions only exists in the Staffing WSDL; WORKDAY_WSDL_PATH may point elsewhere.
+WORKDAY_WSDL_STAFFING = config.get(
+    "WORKDAY_WSDL_STAFFING", fallback=BASE_DIR.joinpath("env", "workday", "staffing_custom_44_2.wsdl")
 )
 WORKDAY_WSDL_TIME = config.get(
     "WORKDAY_WSDL_TIME", fallback=BASE_DIR.joinpath("env", "workday", "timetracking_custom_44_2.wsdl")
@@ -714,6 +792,11 @@ JIRA_API_TOKEN = config.get("JIRA_API_TOKEN", fallback="")
 JIRA_CLIENT_ID = config.get("JIRA_CLIENT_ID")
 JIRA_CLIENT_SECRET = config.get("JIRA_CLIENT_SECRET")
 JIRA_REDIRECT_URI = config.get("JIRA_REDIRECT_URI")
+# FEAT-773: legacy channel-scoped OAuth2 keys are read (and migrated) only until this ISO date/datetime.
+# Ops sets it to the S-1 prod deploy + 30 days; empty = window open.
+OAUTH2_LEGACY_KEYS_UNTIL = config.get("OAUTH2_LEGACY_KEYS_UNTIL", fallback="")
+# FEAT-773: YAML file of OAuth2ProviderDescriptor entries (client secrets come from OAUTH2_<PROVIDER>_*).
+OAUTH2_PROVIDERS_FILE = config.get("OAUTH2_PROVIDERS_FILE", fallback="")
 JIRA_OAUTH_REDIS_URL = config.get("JIRA_OAUTH_REDIS_URL", fallback="redis://localhost:6379/4")
 # OAuth2 web-channel origin allowlist — comma-separated string or list.
 # Used by IntegrationsHandler and jira_oauth_callback to validate that the
@@ -721,6 +804,11 @@ JIRA_OAUTH_REDIS_URL = config.get("JIRA_OAUTH_REDIS_URL", fallback="redis://loca
 WEB_OAUTH_ALLOWED_ORIGINS = config.get("WEB_OAUTH_ALLOWED_ORIGINS", fallback=[])
 if isinstance(WEB_OAUTH_ALLOWED_ORIGINS, str):
     WEB_OAUTH_ALLOWED_ORIGINS = [o.strip() for o in WEB_OAUTH_ALLOWED_ORIGINS.split(",") if o.strip()]
+# FEAT-777 (D5): base URL of the admin UI used in Slack /login account-link DMs. Required — no default;
+# when empty, Slack /login replies "account linking is not configured".
+CONNECTIONS_LINK_BASE_URL = config.get("CONNECTIONS_LINK_BASE_URL", fallback="")
+# FEAT-777: lifetime of a single-use channel-link nonce, in seconds.
+CHANNEL_LINK_TTL_SECONDS = config.getint("CHANNEL_LINK_TTL_SECONDS", fallback=600)
 JIRA_ALLOWED_REPORTERS: list[str] = config.getlist(
     "JIRA_ALLOWED_REPORTERS",
     fallback=[],
@@ -728,6 +816,14 @@ JIRA_ALLOWED_REPORTERS: list[str] = config.getlist(
 JIRA_DEFAULT_REPORTER: str | None = config.get(
     "JIRA_DEFAULT_REPORTER",
     fallback="jesuslarag@gmail.com",
+)
+# Telegram channel (or group) the JiraSpecialist posts its standup digests to —
+# e.g. the single list of developers who did not answer the morning standup,
+# which goes there instead of one DM per manager. Channel ids are negative
+# ("-1001234567890"), so this stays a string and the Telegram client coerces it.
+JIRA_TELEGRAM_PUBLIC_CHANNEL_ID: str | None = config.get(
+    "JIRA_TELEGRAM_PUBLIC_CHANNEL_ID",
+    fallback=None,
 )
 
 # ── GitHub Reviewer Agent ──
@@ -743,6 +839,12 @@ for _chat_id in _raw_pr_chat_ids:
 # Telegram chat / channel ID receiving the daily stale-PR summary. Accepts
 # either a numeric chat_id (e.g. -1001234567890) or a public @username.
 GITHUB_REVIEW_PUBLIC_CHANNEL_ID: str | None = config.get("GITHUB_REVIEW_PUBLIC_CHANNEL_ID", fallback=None)
+# Telegram chat / channel ID receiving the MANAGEMENT reports (today's PRs,
+# the weekly activity digest and the Jira ticket summary) — the reports people
+# read to follow the project, as opposed to the stale-PR nag that goes to the
+# public channel above. Same accepted shapes. Unset falls back to
+# GITHUB_REVIEW_PUBLIC_CHANNEL_ID so those reports never go silent.
+GITHUB_MANAGEMENT_TELEGRAM_CHAT_ID: str | None = config.get("GITHUB_MANAGEMENT_TELEGRAM_CHAT_ID", fallback=None)
 # Shared secret used by GitHub to sign webhook deliveries. Required when
 # HMAC verification is enabled on the GitHubWebhookHook.
 GITHUB_REVIEW_WEBHOOK_SECRET: str | None = config.get("GITHUB_REVIEW_WEBHOOK_SECRET", fallback=None)
@@ -752,12 +854,22 @@ GITHUB_REVIEW_WEBHOOK_PUBLIC_URL: str | None = config.get("GITHUB_REVIEW_WEBHOOK
 # Default GitHub repository in 'owner/name' format watched by the default
 # GitHubReviewer subclass. Multiple repositories = multiple subclasses.
 GITHUB_REVIEW_REPOSITORY: str | None = config.get("GITHUB_REVIEW_REPOSITORY", fallback=None)
+# Further owner/name repositories watched beside the primary; empty means single-repository mode.
+GITHUB_REVIEW_REPOSITORIES: list[str] = config.getlist("GITHUB_REVIEW_REPOSITORIES", fallback=[]) or []
 # Hours an open PR must remain unattended before the daily report announces
 # it to the public Telegram channel.
 GITHUB_REVIEW_STALE_AFTER_HOURS: int = config.getint("GITHUB_REVIEW_STALE_AFTER_HOURS", fallback=24)
 # Jira project key whose tickets the watched repository references. Drives
 # the `<PROJECT>-\d+` regex that extracts ticket keys from PR titles/bodies.
 GITHUB_REVIEW_JIRA_PROJECT: str = config.get("GITHUB_REVIEW_JIRA_PROJECT", fallback="NAV")
+# SDD feature identifier prefix used when a PR has no Jira ticket key.
+GITHUB_REVIEW_SDD_FEATURE_PREFIX: str = config.get("GITHUB_REVIEW_SDD_FEATURE_PREFIX", fallback="FEAT")
+# Enables the SDD acceptance-criteria fallback for configured reviewers.
+GITHUB_REVIEW_ENABLE_SDD_SPEC_FALLBACK: bool = config.getboolean(
+    "GITHUB_REVIEW_ENABLE_SDD_SPEC_FALLBACK", fallback=True
+)
+# Maximum number of candidate specification files read during a lookup.
+GITHUB_REVIEW_MAX_SPEC_SCAN_FILES: int = config.getint("GITHUB_REVIEW_MAX_SPEC_SCAN_FILES", fallback=500)
 # Per-prompt clamp on the diff fed to the reviewer LLM. Larger diffs are
 # truncated and the prompt notes the truncation so the model accounts for it.
 GITHUB_REVIEW_MAX_DIFF_BYTES: int = config.getint("GITHUB_REVIEW_MAX_DIFF_BYTES", fallback=50_000)
@@ -765,16 +877,54 @@ GITHUB_REVIEW_MAX_DIFF_BYTES: int = config.getint("GITHUB_REVIEW_MAX_DIFF_BYTES"
 # spliced into the LLM prompt. Prevents a single oversized ticket from
 # blowing the model's context window.
 GITHUB_REVIEW_MAX_TICKET_BYTES: int = config.getint("GITHUB_REVIEW_MAX_TICKET_BYTES", fallback=20_000)
+# Dedicated Google credential for the GitHub Reviewer agent, so its traffic
+# can be metered and rotated apart from the process-wide GOOGLE_API_KEY.
+# Unset -> the agent's Google client falls back to GOOGLE_API_KEY as before.
+GITHUB_REVIEW_GOOGLE_API_KEY: str | None = config.get("GITHUB_REVIEW_GOOGLE_API_KEY", fallback=None)
+
+# ── /review_pr — on-demand strict PR gate ──
+# Share of a PR's CI checks that must be green for the reviewer to approve it
+# ("all OK, or a great part of them"). Checks still running are excluded from
+# the ratio: a pending pipeline defers the verdict instead of failing it.
+# navconfig exposes no getfloat(), and a typo in the env must not kill startup.
+try:
+    GITHUB_REVIEW_MIN_CHECK_PASS_RATIO: float = float(config.get("GITHUB_REVIEW_MIN_CHECK_PASS_RATIO", fallback=0.8))
+except (TypeError, ValueError):
+    GITHUB_REVIEW_MIN_CHECK_PASS_RATIO = 0.8
+# Makes test evidence mandatory for /review_pr. CI is an OPTIONAL gate by
+# default: only a FAILING pipeline refuses a PR, while one that is absent or
+# unreadable (no checks on the commit, an outage, or a permission a
+# fine-grained PAT cannot hold) is a non-blocking warning — "no CI" is not
+# "CI failed". Set this true and missing evidence blocks (drafts) too.
+GITHUB_REVIEW_REQUIRE_CHECKS: bool = config.getboolean("GITHUB_REVIEW_REQUIRE_CHECKS", fallback=False)
 
 # Number of past weeks to consider when computing "silent contributors".
 GITHUB_REVIEW_WEEKLY_LOOKBACK_WEEKS: int = config.getint("GITHUB_REVIEW_WEEKLY_LOOKBACK_WEEKS", fallback=4)
 # A contributor with zero commits across this many consecutive recent
 # weeks is flagged in the weekly activity report as silent.
 GITHUB_REVIEW_SILENT_WEEKS_THRESHOLD: int = config.getint("GITHUB_REVIEW_SILENT_WEEKS_THRESHOLD", fallback=3)
+# GitHub computes /stats/* lazily: the first request on a cold repo returns 202
+# and only starts the computation, which takes minutes on a large repository —
+# longer than the toolkit's in-call 202 budget (~63s). When that budget runs
+# out the weekly report defers instead of failing: it waits this many seconds
+# and runs again, up to GITHUB_REVIEW_STATS_RETRY_MAX times, because the first
+# attempt is what warms GitHub's cache.
+GITHUB_REVIEW_STATS_RETRY_DELAY: int = config.getint("GITHUB_REVIEW_STATS_RETRY_DELAY", fallback=900)
+GITHUB_REVIEW_STATS_RETRY_MAX: int = config.getint("GITHUB_REVIEW_STATS_RETRY_MAX", fallback=3)
 # When True, the weekly report prose is generated by the agent's LLM.
 # Numbers always come from the structured summary; only the wording varies.
 # Falls back to the templated body on any LLM failure.
 GITHUB_REVIEW_USE_LLM_SUMMARY: bool = config.getboolean("GITHUB_REVIEW_USE_LLM_SUMMARY", fallback=False)
+GITHUB_REVIEW_WIKI_ENABLED: bool = config.getboolean("GITHUB_REVIEW_WIKI_ENABLED", fallback=False)
+GITHUB_REVIEW_CACHE_DIR: str = config.get("GITHUB_REVIEW_CACHE_DIR", fallback="~/.cache/parrot/github-reviewer")
+GITHUB_REVIEW_CLONE_BRANCH: str | None = config.get("GITHUB_REVIEW_CLONE_BRANCH", fallback=None)
+GITHUB_REVIEW_CLONE_DEPTH: int | None = config.getint("GITHUB_REVIEW_CLONE_DEPTH", fallback=None)
+GITHUB_REVIEW_CACHE_MAX_BYTES: int = config.getint("GITHUB_REVIEW_CACHE_MAX_BYTES", fallback=5 * 1024**3)
+GITHUB_REVIEW_BUILD_TIMEOUT: int = config.getint("GITHUB_REVIEW_BUILD_TIMEOUT", fallback=900)
+GITHUB_REVIEW_WIKI_CONTEXT_TOKENS: int = config.getint("GITHUB_REVIEW_WIKI_CONTEXT_TOKENS", fallback=4000)
+GITHUB_REVIEW_WIKI_WAIT: int = config.getint("GITHUB_REVIEW_WIKI_WAIT", fallback=120)
+GITHUB_REVIEW_FULL_MAX_TOOL_CALLS: int = config.getint("GITHUB_REVIEW_FULL_MAX_TOOL_CALLS", fallback=15)
+GITHUB_REVIEW_COMMAND_MAX_RUNTIME: int = config.getint("GITHUB_REVIEW_COMMAND_MAX_RUNTIME", fallback=1800)
 
 ## Vector Store Handler:
 VECTOR_HANDLER_MAX_FILE_SIZE = config.getint("VECTOR_HANDLER_MAX_FILE_SIZE", fallback=25 * 1024 * 1024)  # 25MB
@@ -784,7 +934,7 @@ VECTOR_HANDLER_MAX_FILE_SIZE = config.getint("VECTOR_HANDLER_MAX_FILE_SIZE", fal
 ## POST /api/v1/agents/infographic/render (data-splice/jinja HTML sources —
 ## NOT the block-spec metadata registry `parrot.helpers.infographics` uses
 ## for the pre-render 404 check; the two are intentionally separate
-## registries, see docs/api/infographic_render.md's Known Limitation).
+## registries, see wiki/server/api/infographic_render.md's Known Limitation).
 ## Comma-separated list of directories; empty by default — the render
 ## route logs a loud warning and every render request fails with
 ## TEMPLATE_ENGINE_UNSET until this is configured for a deployment.
@@ -803,6 +953,16 @@ ODOO_PASSWORD = config.get("ODOO_PASSWORD", fallback=None)
 ODOO_TIMEOUT = config.getint("ODOO_TIMEOUT", fallback=30)
 ODOO_VERIFY_SSL = config.getboolean("ODOO_VERIFY_SSL", fallback=True)
 
+# ── Odoo Helpdesk (Softhealer sh_all_in_one_helpdesk, dedicated instance — FEAT-616) ──
+# Never merged with the ODOO_* keys above: OdooHelpdeskToolkit reads only these.
+ODOO_HELPDESK_URL = config.get("ODOO_HELPDESK_URL", fallback=None)
+ODOO_HELPDESK_USER = config.get("ODOO_HELPDESK_USER", fallback=None)
+ODOO_HELPDESK_PASSWORD = config.get("ODOO_HELPDESK_PASSWORD", fallback=None)
+ODOO_HELPDESK_APIKEY = config.get("ODOO_HELPDESK_APIKEY", fallback=None)
+ODOO_HELPDESK_DATABASE = config.get("ODOO_HELPDESK_DATABASE", fallback="")
+ODOO_HELPDESK_TIMEOUT = config.getint("ODOO_HELPDESK_TIMEOUT", fallback=30)
+ODOO_HELPDESK_VERIFY_SSL = config.getboolean("ODOO_HELPDESK_VERIFY_SSL", fallback=True)
+
 # ── Zammad Helpdesk (REST API v1) ──
 ZAMMAD_INSTANCE = config.get("ZAMMAD_INSTANCE", fallback=None)
 ZAMMAD_TOKEN = config.get("ZAMMAD_TOKEN", fallback=None)
@@ -820,13 +980,12 @@ FLOW_MAX_CONCURRENT_RUNS: int = config.getint("FLOW_MAX_CONCURRENT_RUNS", fallba
 # comments / attachments / transitions. Empty string by default; downstream
 # code MUST tolerate the empty default (no error at import time).
 FLOW_BOT_JIRA_ACCOUNT_ID: str = config.get("FLOW_BOT_JIRA_ACCOUNT_ID", fallback="")
-# Absolute path under which feature worktrees are created.
-# Defaults to BASE_DIR/.claude/worktrees so the location is deterministic
-# regardless of the process's launch directory (FEAT-253 G1).
-# A relative value from the environment is joined onto BASE_DIR;
-# an absolute value is honored verbatim (R1 backward-compat).
-_wt: str = config.get("WORKTREE_BASE_PATH", fallback=str(BASE_DIR / ".claude/worktrees"))
-WORKTREE_BASE_PATH: str = os.path.normpath(_wt) if os.path.isabs(_wt) else os.path.normpath(str(BASE_DIR / _wt))
+# Absolute path under which feature worktrees are created (FEAT-802: one resolver,
+# parrot.sdd.config.worktree_root). Default BASE_DIR/.parrot/worktrees; a relative
+# WORKTREE_BASE_PATH joins BASE_DIR, an absolute one is honored verbatim (FEAT-253 G1).
+from parrot.sdd.config import worktree_root as _worktree_root  # noqa: E402 -- pydantic-only module, no cycle
+
+WORKTREE_BASE_PATH: str = str(_worktree_root(BASE_DIR, override=config.get("WORKTREE_BASE_PATH", fallback=None)))
 # FEAT-554: sdd-coder token telemetry. Master switch: False means no budget
 # scope is bound, no rows are written and no new payload is produced.
 DEV_LOOP_CODER_TELEMETRY: bool = config.getboolean("DEV_LOOP_CODER_TELEMETRY", fallback=False)
@@ -862,14 +1021,10 @@ DEV_LOOP_PLAN_LLM: str = config.get("DEV_LOOP_PLAN_LLM", fallback="")
 # must not import dev_loop). Each entry may be an "owner/name" slug or a JSON
 # object string; an empty list disables repo provisioning.
 DEV_LOOP_REPOS: list[str] = config.getlist("DEV_LOOP_REPOS", fallback=[]) or []
-# Absolute path for dev-loop clones (FEAT-253 G1).
-# Defaults to BASE_DIR/.claude/worktrees/repos (under WORKTREE_BASE_PATH) so
-# the dispatcher's cwd-safety guard (_enforce_cwd_under_worktree_base) passes.
+# Absolute path for dev-loop clones (FEAT-253 G1). Defaults to <WORKTREE_BASE_PATH>/repos so the
+# dispatcher's cwd-safety guard (_enforce_cwd_under_worktree_base) passes.
 # Same relative→join / absolute→verbatim rule as WORKTREE_BASE_PATH.
-_repos: str = config.get(
-    "DEV_LOOP_REPO_BASE_PATH",
-    fallback=str(BASE_DIR / ".claude/worktrees/repos"),
-)
+_repos: str = config.get("DEV_LOOP_REPO_BASE_PATH", fallback=f"{WORKTREE_BASE_PATH}/repos")
 DEV_LOOP_REPO_BASE_PATH: str = (
     os.path.normpath(_repos) if os.path.isabs(_repos) else os.path.normpath(str(BASE_DIR / _repos))
 )

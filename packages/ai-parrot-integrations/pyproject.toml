@@ -7,7 +7,7 @@ name = "ai-parrot-integrations"
 dynamic = ["version"]
 description = "Messaging channel integrations for AI-Parrot (Slack, Telegram, MS Teams, WhatsApp, Matrix, Voice)"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 license = "MIT"
 authors = [
     {name = "Jesus Lara", email = "jesuslara@phenobarbital.info"}
@@ -72,13 +72,16 @@ voice-local = [
     "faster-whisper",
 ]
 voice-openai = [
-    "openai>=3.3.1",
+    "openai>=3.31.0",
 ]
 voice-tts = [
     "pydub>=0.25",
 ]
 voice-supertonic = [
     "onnxruntime>=1.17",
+]
+voice-polly = [
+    "aioboto3>=13.2.0",
 ]
 voice-moonshine = [
     "useful-moonshine-onnx",
@@ -114,6 +117,7 @@ voice = [
     "ai-parrot-integrations[voice-openai]",
     "ai-parrot-integrations[voice-tts]",
     "ai-parrot-integrations[voice-supertonic]",
+    "ai-parrot-integrations[voice-polly]",
     "ai-parrot-integrations[voice-moonshine]",
 ]
 messaging = [

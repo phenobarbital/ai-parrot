@@ -27,6 +27,17 @@ report — never pick one silently.
 
 `ruff check` enforces the import bans (rule TID251); a banned import fails the task at the merge gate.
 
+## Reuse first — check these before writing new code
+| Need | Already in the stack |
+|---|---|
+| Database access and drivers | `asyncdb` |
+| Settings, environment and configuration | `navconfig` |
+| Authentication, authorization and sessions | `navigator-auth` |
+| Events and pub/sub between components | `navigator-eventbus` |
+
+Then the repository's own helpers, the standard library and any other declared dependency. A new
+package is added only when none of these covers the need and the code it replaces is substantial.
+
 ## Repository layout
 - uv **workspace**: every distribution lives under `packages/<dist>/src/`. There is **no** `parrot/` directory at the repo root.
 - Core source root: `packages/ai-parrot/src/parrot/`. Satellite packages merge into the same `parrot.*` namespace (PEP 420).
@@ -37,6 +48,7 @@ report — never pick one silently.
 ## Tooling — pick the mode that matches how you run
 - **Interactive shell** (humans, Claude Code, codex, agy): `source .venv/bin/activate` first; then `uv add` / `uv pip`, `pytest`, `ruff check`, `black`. Never run `python`/`uv`/`pip` outside the venv.
 - **Tool-driven coder without a shell** (dev-loop in-process seats): there is no shell — never try `source`, `cd`, pipes or `>`. Call the allowlisted binaries directly (`pytest`, `ruff`, `python`, `uv`); the host resolves them on its `PATH`. Do not create or look for a `.venv` inside your worktree — it is a bare git worktree.
+- **Worktrees**: the shared `.venv` is editable-installed against the **main checkout**, so a bare `pytest` inside a worktree imports the wrong branch — prefix with `PYTHONPATH=packages/<dist>/src` (one entry per changed package). Never `uv sync` inside a worktree: it repoints the shared venv's `.pth` and breaks `import parrot` for every session once the worktree is removed.
 - Common: `black` (line-length 120) formats; `ruff check` is the lint gate; tests use `pytest` + `pytest-asyncio`; run your task's tests before committing.
 
 ## Python

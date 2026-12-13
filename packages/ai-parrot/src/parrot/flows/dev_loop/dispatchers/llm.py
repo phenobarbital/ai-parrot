@@ -21,9 +21,10 @@ import re
 import shlex
 import shutil
 import time
+from contextvars import ContextVar
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, Type
 
 from pydantic import BaseModel, ValidationError
 
@@ -53,7 +54,9 @@ from parrot.flows.dev_loop.models.telemetry import (
     TurnUsage,
 )
 from parrot.flows.dev_loop.dispatchers.claude import ClaudeCodeDispatcher
+from parrot.flows.dev_loop.experience import ExperienceInterceptor
 from parrot.flows.dev_loop.models import DispatchEvent, DispatchLabels, LLMCodeDispatchProfile
+from parrot.flows.dev_loop.protected_paths import refuse_protected_write
 from parrot.flows.dev_loop.session_state import SessionHost
 from parrot.flows.dev_loop.worktree_environment import command_policy_error, protected_argv, validate_write_path
 from parrot.flows.dev_loop.test_scope.guard import GuardOutcome, guard_argv
@@ -62,6 +65,26 @@ from parrot.observability.context import usage_attribution
 
 if TYPE_CHECKING:
     from parrot.core.events.lifecycle import EventRegistry
+
+
+class ValidationCapability(Protocol):
+    """Engine-injected task-tier validation runner (FEAT-709).
+
+    The dispatcher never imports the engine: the owner binds an object with
+    this shape through :meth:`LLMCodeDispatcher.set_validation_runner`.
+    """
+
+    async def run(self, *, targets: Sequence[str]) -> Dict[str, Any]:
+        """Run the task's validation and return a structured verdict dict."""
+        ...
+
+
+# The capability bound for the current dispatch. A ContextVar (not an instance
+# attribute) because one dispatcher may serve ``max_concurrent`` dispatches at
+# once; each asyncio task carries its own binding.
+_VALIDATION_CAPABILITY_CTX: ContextVar[Optional[ValidationCapability]] = ContextVar(
+    "llm_dispatcher_validation_capability", default=None
+)
 
 
 class LLMCodeDispatcher:
@@ -111,6 +134,22 @@ class LLMCodeDispatcher:
                 tracked registry (e.g. never wired, or already closed).
         """
         self._event_registry_resolver = resolver
+
+    def set_validation_runner(self, capability: Optional[ValidationCapability]) -> None:
+        """Bind (or unbind with ``None``) the validation capability (FEAT-709).
+
+        The binding is stored in a ContextVar, so it applies to the calling
+        asyncio context and the dispatches awaited from it, never to other
+        concurrent dispatches served by this dispatcher.
+
+        Args:
+            capability: Object whose ``run(targets=...)`` returns a verdict dict.
+        """
+        _VALIDATION_CAPABILITY_CTX.set(capability)
+
+    def _current_validation_capability(self) -> Optional[ValidationCapability]:
+        """Return the capability bound for the current dispatch, if any."""
+        return _VALIDATION_CAPABILITY_CTX.get()
 
     @property
     def event_registry_resolver(self) -> Optional[Callable[[str], Optional["EventRegistry"]]]:
@@ -328,6 +367,7 @@ class LLMCodeDispatcher:
                 profile.timeout_seconds,
             )
             policy = self._observational_policy(profile)
+            interceptor = ExperienceInterceptor(session=run_id, cwd=cwd, seat=profile.llm)
             scope = None
             if policy is not None:
                 try:
@@ -555,6 +595,9 @@ class LLMCodeDispatcher:
                                 cwd=cwd,
                                 profile=profile,
                             )
+                            advice = await interceptor.after(tool_name, tool_args, tool_result)
+                            if advice:
+                                tool_result = {**tool_result, "experience_advice": advice}
                             if tool_result.get("ok") is False:
                                 self.logger.warning(
                                     "%s turn %d: %s failed: %s",
@@ -1420,6 +1463,15 @@ class LLMCodeDispatcher:
                 },
             ),
             self._function_tool(
+                "run_validation",
+                "Runs this task's validation and returns a structured verdict. Never returns raw test output.",
+                {
+                    "type": "object",
+                    "properties": {"targets": {"type": "array", "items": {"type": "string"}}},
+                    "additionalProperties": False,
+                },
+            ),
+            self._function_tool(
                 "run_command",
                 "Run an allow-listed argv command in the repository. There is "
                 "NO shell: `argv` is exec'd directly, so pipes, redirection, "
@@ -1492,6 +1544,8 @@ class LLMCodeDispatcher:
                 return self._tool_edit_file(cwd, tool_args, profile)
             if tool_name == "apply_patch":
                 return await self._tool_apply_patch(cwd, tool_args, profile)
+            if tool_name == "run_validation":
+                return await self._tool_run_validation(cwd, tool_args, profile)
             if tool_name == "run_command":
                 return await self._tool_run_command(cwd, tool_args, profile)
             return {"ok": False, "error": f"unknown tool {tool_name!r}"}
@@ -1737,6 +1791,7 @@ class LLMCodeDispatcher:
         path = self._resolve_repo_path(cwd, str(args["path"]))
         rel_path = os.path.relpath(path, cwd)
         validate_write_path(Path(cwd), Path(path))
+        refuse_protected_write(Path(cwd), Path(path))
         if not os.path.isfile(path):
             return {
                 "ok": False,
@@ -1827,6 +1882,7 @@ class LLMCodeDispatcher:
         path = self._resolve_repo_path(cwd, str(args["path"]))
         parent = os.path.dirname(path)
         validate_write_path(Path(cwd), Path(path))
+        refuse_protected_write(Path(cwd), Path(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         existed = os.path.exists(path)
@@ -1891,6 +1947,20 @@ class LLMCodeDispatcher:
             ),
         }
 
+    async def _tool_run_validation(
+        self,
+        cwd: str,
+        args: Dict[str, Any],
+        profile: LLMCodeDispatchProfile,
+    ) -> Dict[str, Any]:
+        """Run the bound task-tier validation; verdict data only (FEAT-709)."""
+        capability = self._current_validation_capability()
+        if capability is None:
+            return {"ok": False, "error": "validation capability not bound for this dispatch"}
+        targets = [str(t) for t in (args.get("targets") or [])]
+        verdict = await capability.run(targets=targets)
+        return {"ok": verdict.get("status") == "passed", "verdict": verdict}
+
     async def _tool_run_command(
         self,
         cwd: str,
@@ -1900,6 +1970,18 @@ class LLMCodeDispatcher:
         argv = args.get("argv")
         if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
             raise ValueError("argv must be a non-empty list of strings")
+        # Runner recognition runs BEFORE the allow-list so `pnpm exec vitest` /
+        # `cargo test` reach the capability even when the binary is not allow-listed.
+        try:
+            outcome: Optional[GuardOutcome] = await asyncio.to_thread(guard_argv, argv, worktree=Path(cwd))
+        except Exception as exc:  # noqa: BLE001 — a broken guard must never break the seat's command
+            self.logger.warning("test-scope guard failed for %s: %s — running command unchanged", argv, exc)
+            outcome = None
+        if outcome is not None and outcome.action == "block":
+            return {"ok": False, "exit_code": None, "stdout": "", "stderr": outcome.message}
+        if outcome is not None and outcome.action == "verdict":
+            self.logger.info("test-scope guard routed %s to the validation capability", argv)
+            return await self._tool_run_validation(cwd, {}, profile)
         command = os.path.basename(argv[0])
         if command not in set(profile.allowed_commands):
             return {
@@ -1941,16 +2023,6 @@ class LLMCodeDispatcher:
             int(args.get("timeout_seconds") or profile.command_timeout_seconds),
             profile.command_timeout_seconds,
         )
-        try:
-            outcome: Optional[GuardOutcome] = await asyncio.to_thread(guard_argv, argv, worktree=Path(cwd))
-        except Exception as exc:  # noqa: BLE001 — a broken guard must never break the seat's command
-            self.logger.warning("test-scope guard failed for %s: %s — running command unchanged", argv, exc)
-            outcome = None
-        if outcome is not None and outcome.action == "block":
-            return {"ok": False, "exit_code": None, "stdout": "", "stderr": outcome.message}
-        if outcome is not None and outcome.action == "rewrite":
-            self.logger.info("test-scope guard rewrote %s into %d invocation(s)", argv, len(outcome.argvs))
-            return await self._run_guarded_invocations(outcome.argvs, cwd=cwd, timeout=timeout, hint=outcome.message)
         if policy_error := command_policy_error(Path(run_cwd), argv):
             return {"ok": False, "exit_code": None, "stdout": "", "stderr": policy_error}
         result = await self._run_argv(argv, cwd=run_cwd, timeout=timeout)
@@ -2132,48 +2204,6 @@ class LLMCodeDispatcher:
             "search_files / write_file / edit_file for file work."
         )
 
-    async def _run_guarded_invocations(
-        self,
-        argvs: Sequence[Sequence[str]],
-        *,
-        cwd: str,
-        timeout: int,
-        hint: str,
-    ) -> Dict[str, Any]:
-        """Run the guard's replacement pytest invocations in order.
-
-        Each invocation runs from the attempt worktree root (plan paths are
-        repo-relative) through ``_run_argv``, so sandboxing is unchanged.
-
-        Args:
-            argvs: Replacement argvs produced by ``guard_argv``.
-            cwd: The attempt worktree root.
-            timeout: Per-invocation timeout in seconds.
-            hint: The guard's explanation, surfaced to the seat.
-
-        Returns:
-            One ``run_command`` result: merged stdout/stderr, the first
-            non-zero exit code (0 when all passed), ``ok`` and ``hint``.
-        """
-        stdout_parts: List[str] = []
-        stderr_parts: List[str] = []
-        exit_code: Optional[int] = 0
-        for invocation in argvs:
-            result = await self._run_argv(list(invocation), cwd=cwd, timeout=timeout)
-            header = f"$ {shlex.join(invocation)}\n"
-            stdout_parts.append(header + (result.get("stdout") or ""))
-            stderr_parts.append(result.get("stderr") or "")
-            invocation_exit = result.get("exit_code")
-            if exit_code == 0 and invocation_exit != 0:
-                exit_code = invocation_exit if invocation_exit is not None else 1
-        return {
-            "ok": exit_code == 0,
-            "exit_code": exit_code,
-            "stdout": "\n".join(stdout_parts),
-            "stderr": "\n".join(p for p in stderr_parts if p),
-            "hint": hint,
-        }
-
     async def _run_argv(
         self,
         argv: Sequence[str],
@@ -2189,7 +2219,7 @@ class LLMCodeDispatcher:
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=cwd,
-                stdin=asyncio.subprocess.PIPE if stdin is not None else None,
+                stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=8 * 1024 * 1024,
@@ -2229,7 +2259,7 @@ class LLMCodeDispatcher:
                 for token in parts[2:4]:
                     if token.startswith(("a/", "b/")):
                         path = token[2:]
-                        self._resolve_repo_path(cwd, path)
+                        refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
             elif raw.startswith(("--- ", "+++ ")):
                 token = raw[4:].strip().split("\t", 1)[0]
                 if token == "/dev/null":
@@ -2238,7 +2268,7 @@ class LLMCodeDispatcher:
                     path = token[2:]
                 else:
                     path = token
-                self._resolve_repo_path(cwd, path)
+                refuse_protected_write(Path(cwd), Path(self._resolve_repo_path(cwd, path)))
 
     def _resolve_repo_path(self, cwd: str, path: str) -> str:
         """Resolve a tool path against ``cwd``, confined to it.

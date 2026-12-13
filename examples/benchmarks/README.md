@@ -123,12 +123,17 @@ real toolkit to the sandbox (the binder injects a fake connection, so no I/O):
 
 ```python
 async def make_inventory_agent(sandbox):
-    toolkit = PostgresToolkit(dsn="postgresql://unused")  # never opened
+    toolkit = PostgresToolkit(dsn="postgresql://unused", data_catalog={})  # never opened
     sandbox.bind(toolkit)                                  # DatabaseToolkitBinder
     return DatabaseAgent(toolkits=[toolkit])
 ```
 
-See the commented block at the bottom of `agent_factory.py`.
+An empty grant matches every catalog entry visible to the caller, but access is
+still denied until the required `CatalogEntry` rows are provisioned. Set each
+entry's `connection_env` to the name of the environment variable that contains
+the connection DSN before running the real-agent benchmark. See the commented
+block at the bottom of `agent_factory.py`; a toolkit built without an explicit
+`data_catalog` denies every data operation.
 
 ## Seeding
 

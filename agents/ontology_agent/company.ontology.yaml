@@ -1,0 +1,155 @@
+name: company-demo
+version: "1.0"
+description: Cuatro capítulos con conocimiento y políticas ejecutables de solo lectura.
+# Planos de grafo (FEAT-1008). La raíz de cada plano SQLite la inyecta CompanyOntologyAgent desde
+# COMPANY_ONTOLOGY_ROOT: ``shared`` (<root>/shared) guarda la semilla de solo lectura y ``tenant``
+# (<root>/tenants) es la capa escribible del tenant, que tapa a la compartida documento a documento.
+planes:
+  shared:
+    kind: graph
+    owner: platform
+    tenant: shared
+    precedence: 0
+  tenant:
+    kind: graph
+    owner: demo-company
+    precedence: 10
+    writable: true
+entities:
+  Chapter:
+    collection: chapters
+    key_field: _key
+    properties:
+      - title: {type: string, required: true}
+  Policy:
+    collection: policies
+    key_field: policy_id
+    properties:
+      - operation_id: {type: string, required: true}
+      - revision: {type: int, required: true}
+      - enabled: {type: boolean, required: true}
+  Knowledge:
+    collection: knowledge
+    key_field: _key
+    properties:
+      - title: {type: string, required: true}
+      - body: {type: string, required: true}
+      - source: {type: string, required: true}
+  Source:
+    collection: sources
+    key_field: _key
+    properties:
+      - kind: {type: string, required: true}
+      - synthetic: {type: boolean, required: true}
+  Skill:
+    collection: skills
+    key_field: _key
+    properties:
+      - name: {type: string, required: true}
+      - path: {type: string, required: true}
+  Employee:
+    collection: employees
+    key_field: _key
+    properties:
+      - user_id: {type: string, required: true}
+      - name: {type: string, required: true}
+      - department: {type: string, required: true}
+      - roles: {type: list, required: true}
+relations:
+  governed_by: {from: Chapter, to: Policy, edge_collection: governed_by}
+  has_knowledge: {from: Chapter, to: Knowledge, edge_collection: has_knowledge}
+  uses_source: {from: Policy, to: Source, edge_collection: uses_source}
+governance:
+  policy_entity: Policy
+  knowledge_entity: Knowledge
+  group_entity: Chapter
+  group_title_field: title
+  principal:
+    entity: Employee
+    user_field: user_id
+    display_fields: [name, department]
+  groups:
+    finance: Read-only finance summaries and budget comparisons by period and currency.
+    hr: Fictional employee directory lookups.
+    labor: Self-service or HR-authorized fictional labor records.
+    operations: Bounded read-only Jira searches and aggregations.
+operations:
+  finance_overview:
+    group: finance
+    description: what the finance chapter covers and how to read its figures; needs no period
+    skill: finance-analysis
+    tools: []
+  finance_monthly_summary:
+    group: finance
+    description: actual revenue and expenses per currency for a period
+    skill: finance-analysis
+    tools:
+      - toolkit: DatasetManager
+        method: get_metadata
+        allowed_from: {name: datasets}
+      - toolkit: DatasetManager
+        method: fetch_dataset
+        allowed_from: {name: datasets}
+        guards: [readonly_sql]
+  finance_budget_variance:
+    group: finance
+    description: actual figures compared against the budget for a period
+    skill: finance-analysis
+    tools:
+      - toolkit: DatasetManager
+        method: get_metadata
+        allowed_from: {name: datasets}
+      - toolkit: DatasetManager
+        method: fetch_dataset
+        allowed_from: {name: datasets}
+        guards: [readonly_sql]
+  employee_profile:
+    group: hr
+    description: the public profile of one employee (name, department, role), looked up by employee id
+    skill: employee-directory
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: employee_profile
+  employees_by_department:
+    group: hr
+    description: the employees of one department
+    skill: employee-directory
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: employees_by_department
+  labor_records:
+    group: labor
+    description: contracts, time entries, leave balances or absences of one employee (record_kind)
+    skill: labor-management
+    tools:
+      - toolkit: DemoWorkforceToolkit
+        method: labor_records
+        principal_argument: employee_id
+  jira_search:
+    group: operations
+    description: lists the Jira issues of a project in a period
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_search_issues
+        max_rows_argument: max_results
+        guards: [jql_projects]
+  jira_count_by_status:
+    group: operations
+    description: counts the Jira issues of a project per status in a period
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_count_issues
+        guards: [jql_projects]
+  jira_search_aggregate:
+    group: operations
+    description: searches the Jira issues of a project in a period and aggregates them by status
+    skill: jira-operations
+    tools:
+      - toolkit: JiraToolkit
+        method: jira_search_issues
+        max_rows_argument: max_results
+        guards: [jql_projects]
+      - toolkit: JiraToolkit
+        method: jira_aggregate_data

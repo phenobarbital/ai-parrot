@@ -1,0 +1,307 @@
+{
+  "feature": "gemini4-carbon-compat",
+  "feature_id": "FEAT-937",
+  "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-02T15:54:03.467225+00:00",
+  "completed_at": "2026-12-02T22:29:44+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-client-google/tests/unit/test_entry_points.py",
+          "packages/ai-parrot-client-google/tests/unit/test_gemini4_capabilities.py",
+          "packages/ai-parrot-client-google/tests/unit/test_gemini4_client.py",
+          "packages/ai-parrot-client-google/tests/unit/test_gemini4_io.py",
+          "packages/ai-parrot/tests/bots/flows/crew/test_crew_credentials.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:7875a0900df3765f0f6dd8cabcb6110d61f017d71fa052ff3d3af89a93092a94"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5865",
+      "slug": "gemini4-model-agent-enums",
+      "title": "Gemini 4 model and managed-agent enums",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No prerequisite: owns models.py and test_gemini4_capabilities.py; crew credential edits use different files.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T16:37:57+00:00",
+      "file": "sdd/tasks/completed/TASK-5865-gemini4-model-agent-enums.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5866",
+      "slug": "gemini4-request-models",
+      "title": "Gemini 4 media and managed-agent request models",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5865"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5865 supplies Gemini4Model and ManagedAgent in models.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T16:44:40+00:00",
+      "file": "sdd/tasks/completed/TASK-5866-gemini4-request-models.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5867",
+      "slug": "gemini4-input-builders",
+      "title": "Gemini 4 input, generation config and tool builders",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5866"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5866 creates MediaInput/EnvironmentConfig/ManagedAgentConfig and both gemini4_io.py and test_gemini4_io.py; serialize their writers.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T16:54:22+00:00",
+      "file": "sdd/tasks/completed/TASK-5867-gemini4-input-builders.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5868",
+      "slug": "gemini4-output-sse",
+      "title": "Gemini 4 interaction output, usage and SSE normalization",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5867"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5867 modifies gemini4_io.py and test_gemini4_io.py; serialize the overlapping files after its input builders.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T17:06:10+00:00",
+      "file": "sdd/tasks/completed/TASK-5868-gemini4-output-sse.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5869",
+      "slug": "gemini4-client-ask",
+      "title": "GeminiClient initialization and asynchronous ask tool loop",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5868"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5868 completes gemini4_io input/output helpers and models consumed by GeminiClient; its chain supplies TASK-5865 enums.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T17:18:28+00:00",
+      "file": "sdd/tasks/completed/TASK-5869-gemini4-client-ask.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5870",
+      "slug": "gemini4-invoke-resume",
+      "title": "GeminiClient stateless invoke and HITL resume",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5869"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5869 creates GeminiClient and the fake SDK tests; this task modifies both gemini4.py and test_gemini4_client.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T17:33:17+00:00",
+      "file": "sdd/tasks/completed/TASK-5870-gemini4-invoke-resume.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5871",
+      "slug": "gemini4-streaming",
+      "title": "GeminiClient isolated streaming with continuation and tools",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5870"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5870 modifies gemini4.py and test_gemini4_client.py; serialize its writes before adding the streaming override.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T17:52:30+00:00",
+      "file": "sdd/tasks/completed/TASK-5871-gemini4-streaming.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5872",
+      "slug": "gemini4-background-lifecycle",
+      "title": "GeminiClient background interaction lifecycle",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5871"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5871 modifies the same gemini4.py and test_gemini4_client.py; serialize lifecycle additions after streaming.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T18:01:34+00:00",
+      "file": "sdd/tasks/completed/TASK-5872-gemini4-background-lifecycle.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5873",
+      "slug": "gemini4-managed-agents",
+      "title": "GeminiClient managed-agent invocation and streaming",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-5872"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5872 is the preceding writer of gemini4.py/test_gemini4_client.py; managed methods consume the established ask_stream lifecycle and IO models from TASK-5868.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T18:17:49+00:00",
+      "file": "sdd/tasks/completed/TASK-5873-gemini4-managed-agents.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5874",
+      "slug": "gemini4-environment-helpers",
+      "title": "GeminiClient asynchronous sandbox environment helpers",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5873"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5873 modifies gemini4.py and test_gemini4_client.py; serialize the final client-method additions after managed agents.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T18:29:01+00:00",
+      "file": "sdd/tasks/completed/TASK-5874-gemini4-environment-helpers.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5875",
+      "slug": "gemini4-crew-credentials",
+      "title": "Wire Gemini provider into crew credential resolution",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No prerequisite: changes only credentials.py and test_crew_credentials.py; provider-string coverage does not import the future GeminiClient.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T16:37:55+00:00",
+      "file": "sdd/tasks/completed/TASK-5875-gemini4-crew-credentials.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5876",
+      "slug": "gemini4-provider-registration",
+      "title": "Export GeminiClient and register its provider entry point",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5874",
+        "TASK-5875"
+      ],
+      "parallel": false,
+      "parallelism_notes": "TASK-5874 completes GeminiClient and its inherited dependency chain supplies all IO/enums; TASK-5875 supplies the gemini credential mapping consumed by factory/crew integration. Exclusive: edits pyproject.toml entry points and may refresh installed distribution metadata.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T22:20:24+00:00",
+      "file": "sdd/tasks/completed/TASK-5876-gemini4-provider-registration.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-5877",
+      "slug": "gemini4-documentation",
+      "title": "Documentation — wiki/clients/gemini4-client.md",
+      "feature_id": "FEAT-937",
+      "feature": "gemini4-carbon-compat",
+      "spec": "sdd/specs/gemini4-carbon-compat.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-5876"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-5876 supplies the public exports and entry point documented here; its transitive dependencies include every symbol-creating task (TASK-5865 through TASK-5874) and crew credential wiring TASK-5875.",
+      "assigned_to": null,
+      "started_at": "2026-12-02T16:31:03+00:00",
+      "completed_at": "2026-12-02T22:29:44+00:00",
+      "file": "sdd/tasks/completed/TASK-5877-gemini4-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "feature": "stores-arango-fixes",
+  "feature_id": "FEAT-955",
+  "spec": "sdd/specs/stores-arango-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T01:00:00+00:00",
+  "completed_at": "2026-12-04T00:11:10+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-embeddings/tests/test_store_filter_escaping.py",
+          "packages/ai-parrot-embeddings/tests/test_store_backends_present.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f767aa30f15ae3988645482ffc7182a98926afa5fc9d7466893919617e9a5815"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6002",
+      "slug": "stores-escape-metadata-filters",
+      "title": "Arango and Milvus stores escape metadata filter keys and values",
+      "feature_id": "FEAT-955",
+      "feature": "stores-arango-fixes",
+      "spec": "sdd/specs/stores-arango-fixes.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "single task; touches only stores/arango.py, stores/milvus.py and its new test file",
+      "assigned_to": null,
+      "started_at": "2026-12-04T00:07:47+00:00",
+      "completed_at": "2026-12-04T00:11:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6002-stores-escape-metadata-filters.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -1,29 +1,44 @@
 from __future__ import annotations
-from typing import Dict, List, Any, Optional, Set, Union, Callable, TYPE_CHECKING
+from typing import Dict, List, Any, Mapping, Optional, Set, Union, Callable, TYPE_CHECKING
 from collections.abc import Generator
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import logging
 from enum import Enum
 import aiohttp
 import pandas as pd
-from .abstract import AbstractTool, ToolResult, _run_tool_output_guardrails
+from .ambient_context import AMBIENT_PERMISSION_CONTEXT, ambient_permission_context
+from .abstract import (
+    AbstractTool,
+    ToolExecutionRoute,
+    ToolOutputGuards,
+    ToolResult,
+    _run_tool_output_guardrails,
+    tool_execution_route_scope,
+    tool_output_guards_scope,
+)
 from .compression import CompressionStage, CompressorRegistry
 from .compression import (
-    codecs as _compression_codecs,
-)  # noqa: F401 — import side effect: registers built-in codecs (json_compact, ...) before CompressorRegistry.load() validates the core manifest below
+    codecs as _compression_codecs,  # noqa: F401
+)  # noqa: F401 - import side effect: registers built-in codecs before CompressorRegistry.load()
 from .compression.budget import BudgetRouter
 from .compression.tee import CompressionTee
 from .mcp_mixin import MCPToolManagerMixin
 from ..a2a.models import RegisteredAgent, AgentCard
+from ..auth.credentials import CredentialRequired
 from ..auth.exceptions import AuthorizationRequired
+from ..auth.pending import record_auth_requirement
+from ..auth.retry_safety import current_turn_tracker
 from ..core.exceptions import BudgetError
+from ..memory.agent_memory.attribution import capture_tool_attempt
 
 if TYPE_CHECKING:
     from ..auth.permission import PermissionContext
     from ..auth.resolver import AbstractPermissionResolver
     from ..auth.grants import GrantGuard
     from ..auth.confirmation import ConfirmationGuard
+    from .toolkit import AbstractToolkit
 
 
 @dataclass(slots=True)
@@ -47,6 +62,28 @@ class ToolNameCollisionError(ValueError):
     tools fall back to the previous warn-and-skip behaviour to avoid
     breaking untouched toolkits during the migration.
     """
+
+
+def get_toolkit_owner(tool: Any) -> Optional["AbstractToolkit"]:
+    """Return the toolkit that owns ``tool``, or ``None``.
+
+    A toolkit is reachable two ways: it is registered directly (``tool`` IS
+    an ``AbstractToolkit``), or one of its methods is registered as a
+    ``ToolkitTool`` whose ``bound_method.__self__`` is the owner. Anything
+    else (plain ``AbstractTool``, ``ToolDefinition``, ``None``) has no owner.
+
+    Args:
+        tool: Any object a ``ToolManager`` iterable may yield.
+
+    Returns:
+        The owning ``AbstractToolkit`` instance, or ``None``.
+    """
+    from .toolkit import AbstractToolkit as _AbstractToolkit
+
+    if isinstance(tool, _AbstractToolkit):
+        return tool
+    owner = getattr(getattr(tool, "bound_method", None), "__self__", None)
+    return owner if isinstance(owner, _AbstractToolkit) else None
 
 
 class ToolFormat(Enum):
@@ -156,7 +193,7 @@ class ToolSchemaAdapter:
                     obj["additionalProperties"] = False
 
                 # Recursively clean nested objects
-                for key, value in obj.items():
+                for _key, value in obj.items():
                     remove_unsupported_constraints(value)
             elif isinstance(obj, list):
                 for item in obj:
@@ -370,9 +407,15 @@ class ToolManager(MCPToolManagerMixin):
 
         # Confirmation guard for per-call HITL review (optional — FEAT-235)
         self._confirmation_guard: Optional["ConfirmationGuard"] = None
+        # PA-9: host toolkit-parameter hook bound to this manager, see parrot.tools.host_hooks
+        self._toolkit_param_binding: Optional[tuple[Callable[..., Any], Any]] = None
+        # Mapping (the aiohttp app) the server-managed ``source="app"`` constructor params are filled from.
+        self._server_param_source: Optional[Any] = None
 
         # Execution policy: declarative tool → remote-executor routing.
         self._execution_policy = None
+        # FEAT-933: only the manager that set the policy closes its executors (a clone shares it by reference)
+        self._owns_execution_policy = False
         if execution_policy is not None:
             self.set_execution_policy(execution_policy)
 
@@ -435,7 +478,14 @@ class ToolManager(MCPToolManagerMixin):
         return self._execution_policy
 
     def set_execution_policy(self, policy: Any) -> None:
-        """Set the execution policy and apply it to already-registered tools.
+        """Set the execution policy; this manager owns it from now on.
+
+        Every dispatch of a tool this policy matches resolves its route from it
+        (:meth:`_execution_route_for`, FEAT-933). Already-registered tools get
+        the registration-time fallback route that direct ``tool.execute()``
+        calls, and dispatches through managers without a matching rule, use
+        (:meth:`_apply_execution_policy`). :meth:`close_executors`
+        closes the policy's executors only on the manager that set it.
 
         Args:
             policy: An :class:`~parrot.tools.executors.ExecutionPolicy`
@@ -449,14 +499,20 @@ class ToolManager(MCPToolManagerMixin):
         if not isinstance(policy, ExecutionPolicy):
             raise TypeError(f"execution_policy must be an ExecutionPolicy or dict, " f"got {type(policy).__name__}")
         self._execution_policy = policy
+        self._owns_execution_policy = True
         for tool in self._tools.values():
             self._apply_execution_policy(tool)
         self.logger.debug("Execution policy set with %d rule(s)", len(policy.rules))
 
     def _apply_execution_policy(self, tool: Any) -> None:
-        """Route *tool* through the policy, if one is set and it matches.
+        """Store the policy's fallback route on *tool*, if a rule matches.
 
-        Only :class:`AbstractTool` instances participate — plain
+        The route (``ExecutionPolicy.apply_to_tool``) is used by a direct
+        ``tool.execute()`` outside any ``ToolManager`` dispatch and by a dispatch
+        through a manager whose policy has no rule for the tool; a manager whose
+        policy matches resolves its own route per call
+        (:meth:`_execution_route_for`, FEAT-933). Only :class:`AbstractTool`
+        instances participate — plain
         ``ToolDefinition`` functions have no remote-execution seam.
         Failures are logged, never raised: a broken rule must not stop
         tool registration.
@@ -472,12 +528,87 @@ class ToolManager(MCPToolManagerMixin):
                 e,
             )
 
+    def _resolve_execution_tool(
+        self, tool_name: str, request_tools: Optional[Mapping[str, Any]] = None
+    ) -> Optional[Any]:
+        """Return the request-local tool first, then the persistent tool.
+
+        Never mutates ``self._tools``. An empty or ``None`` overlay falls
+        through to the persistent registry. Raises ``ValueError`` for an
+        overlay key that is not its tool's name; :meth:`_execute_tool_impl`
+        returns that as an error ``ToolResult``.
+        """
+        if request_tools:
+            overlay = self._validate_request_tools(request_tools)
+            tool = overlay.get(tool_name)
+            if tool is not None:
+                self._prepare_request_tool(tool)
+                return tool
+        return self._tools.get(tool_name)
+
+    @staticmethod
+    def _validate_request_tools(request_tools: Mapping[str, Any]) -> Dict[str, Any]:
+        """Copy an overlay after validating each key matches its tool name."""
+        for key, tool in request_tools.items():
+            if getattr(tool, "name", None) != key:
+                raise ValueError(f"request_tools key {key!r} does not match tool name {getattr(tool, 'name', None)!r}")
+        return dict(request_tools)
+
+    def _prepare_request_tool(self, tool: Any) -> None:
+        """Apply registration-time policy to a request-only tool without registering it.
+
+        ``enable_redaction`` and ``_tool_output_pipeline`` are not stamped here, nor anywhere at dispatch: for every
+        ``AbstractTool`` it dispatches, request-only or persistent, :meth:`_execute_tool_impl` binds this manager's
+        guards to that one call (:meth:`_output_guards_for`, FEAT-932).
+        """
+        if isinstance(tool, ToolDefinition):
+            self._warn_if_inert_grant(tool)
+        self._apply_execution_policy(tool)
+
+    def _execution_route_for(self, tool: Any) -> Optional[ToolExecutionRoute]:
+        """This manager's execution route for one dispatch of *tool* (FEAT-933).
+
+        Resolved per call. When this manager's policy has a rule for *tool*, that
+        rule decides where this call runs (``None`` — in-process — for a
+        tenant-bound tool), whatever another manager's policy chose. Otherwise
+        the call is fail-safe: it keeps the route registration gave the tool
+        (``tool._policy_route``), so a manager without a policy or without a
+        matching rule — a session manager built from a PATCH tool configuration,
+        say — never moves a sandboxed tool in-process.
+
+        Args:
+            tool: The tool about to be dispatched.
+
+        Returns:
+            The route, or ``None`` (in-process). ``None`` for a non-``AbstractTool``
+            and for a tool with a constructor ``executor=`` (``AbstractTool`` uses
+            that one itself). A rule that raises is logged, never raised, and the
+            registration fallback is used, as for a rule that failed at
+            registration.
+        """
+        if not isinstance(tool, AbstractTool) or tool.executor is not None:
+            return None
+        policy = self._execution_policy
+        if policy is not None:
+            try:
+                if policy.match(tool) is not None:
+                    return policy.route_for(tool)
+            except Exception as e:  # noqa: BLE001
+                self.logger.error(
+                    "Error resolving execution policy for tool %r: %s",
+                    getattr(tool, "name", tool),
+                    e,
+                )
+        return tool._policy_route
+
     async def close_executors(self) -> None:
         """Close every executor the execution policy instantiated.
 
-        Called from the owning bot's shutdown path. Idempotent.
+        Called from the owning bot's shutdown path. Idempotent. A no-op on a
+        :meth:`clone`: the policy is shared by reference and only the manager
+        that set it (:meth:`set_execution_policy`) closes its executors (FEAT-933).
         """
-        if self._execution_policy is not None:
+        if self._execution_policy is not None and self._owns_execution_policy:
             await self._execution_policy.close()
 
     # ── Credential Broker Methods (FEAT-264) ─────────────────────────────────────
@@ -550,6 +681,85 @@ class ToolManager(MCPToolManagerMixin):
             The ConfirmationGuard instance, or None if no guard is configured.
         """
         return self._confirmation_guard
+
+    # ── Host toolkit-parameter hook (PA-9) ─────────────────────────────────────
+
+    def set_toolkit_param_hook(self, hook: Optional[Callable[..., Any]], subject: Any = None) -> None:
+        """Bind (or clear, with ``None``) the host hook every toolkit this manager constructs goes through.
+
+        ``subject`` is the :class:`~parrot.tools.tooling_policy.ToolingSubject` handed to the hook; see
+        :mod:`parrot.tools.host_hooks` for the hook contract.
+        """
+        self._toolkit_param_binding = None if hook is None else (hook, subject)
+
+    def hooked_toolkit_params(
+        self, slug: str, params: Dict[str, Any], *, phase: Optional[str] = None
+    ) -> tuple[Dict[str, Any], tuple[str, ...]]:
+        """``(final constructor params, forced exclude_tools)`` of ``slug`` after the host hook.
+
+        Without a bound hook the params come back unchanged. Raises ``ToolParamRefused`` (a ``TenantToolingRefused``)
+        when the hook refuses; ``phase`` overrides the bound subject's phase (e.g. ``attach`` for a live assignment).
+        """
+        if self._toolkit_param_binding is None:
+            return dict(params), ()
+        from .host_hooks import run_toolkit_param_hook, split_exclude_tools
+
+        slug = self._canonical_slug(slug)  # the hook is keyed by the canonical slug, never the caller's spelling
+        hook, subject = self._toolkit_param_binding
+        if phase is not None and subject is not None:
+            subject = subject.model_copy(update={"phase": phase})
+        return split_exclude_tools(run_toolkit_param_hook(hook, slug, params, subject))
+
+    def set_server_param_source(self, source: Optional[Any]) -> None:
+        """Bind the mapping (the aiohttp app) every tool/toolkit this manager constructs gets its server-managed
+        ``source="app"`` constructor params from (e.g. ``artifact_store``), whichever path builds it."""
+        self._server_param_source = source
+
+    def server_filled_params(self, cls: type) -> Dict[str, Any]:
+        """Constructor values the server owns for ``cls``: ``source="app"`` params found in the bound source."""
+        source = self._server_param_source
+        declared = getattr(cls, "server_managed_params", None) or {}
+        if source is None or not declared:
+            return {}
+        from .server_params import constructor_server_params
+
+        return {
+            name: source[declared[name].key]
+            for name in constructor_server_params(cls)
+            if declared[name].source == "app" and source.get(declared[name].key) is not None
+        }
+
+    def build_toolkit(self, cls: type, slug: str, params: Dict[str, Any], *, phase: Optional[str] = None) -> Any:
+        """Construct ``cls(**params)`` for a toolkit OR a standalone tool: server-managed params filled, then the
+        host hook (forced values applied, ``exclude_tools`` set on the instance). Identical to ``cls(**params)``
+        when neither a hook nor a server-param source is bound."""
+        from .host_hooks import apply_exclude_tools
+
+        params = {**params, **self.server_filled_params(cls)}
+        final, exclude = self.hooked_toolkit_params(slug, params, phase=phase)
+        instance = cls(**final)
+        apply_exclude_tools(instance, exclude)
+        return instance
+
+    @staticmethod
+    def _canonical_slug(name: str) -> str:
+        """The canonical (lower-case registry) slug of ``name``: a case variant or class-name alias is resolved
+        (``RSS_Feed_Reader`` / ``RSSFeedReader`` → ``rss_feed_reader``); an unknown name is lower-cased."""
+        try:
+            from .resolver import get_toolkit_resolver
+
+            return get_toolkit_resolver().canonical_slug(name) or name.lower()
+        except Exception:  # pylint: disable=broad-except
+            return name.lower()
+
+    def _slug_of_class(self, cls: type) -> str:
+        """Best-effort registry slug of ``cls`` (class-name alias), else its lower-cased name."""
+        try:
+            from .resolver import get_toolkit_resolver
+
+            return get_toolkit_resolver().canonical_slug(cls.__name__) or cls.__name__.lower()
+        except Exception:  # pylint: disable=broad-except
+            return cls.__name__.lower()
 
     # ── Tool Search ────────────────────────────────────────────────────────────
 
@@ -1027,7 +1237,7 @@ class ToolManager(MCPToolManagerMixin):
         try:
             module = __import__(f"parrot.tools.{tool_file}", fromlist=[tool_name])
             cls = getattr(module, tool_name)
-            instance = cls(**kwargs)
+            instance = self.build_toolkit(cls, tool_name, kwargs)
             self.register_tool(instance)
             return True
         except (ImportError, AttributeError) as e:
@@ -1053,6 +1263,7 @@ class ToolManager(MCPToolManagerMixin):
         """
         from .discovery import discover_from_registry, resolve_class
         from .toolkit import AbstractToolkit
+        from .tooling_policy import ToolParamRefused
 
         registry = discover_from_registry()
         dotted_path = registry.get(tool_name)
@@ -1070,10 +1281,12 @@ class ToolManager(MCPToolManagerMixin):
 
         try:
             if isinstance(cls, type) and issubclass(cls, AbstractToolkit):
-                self.register_toolkit(cls, **kwargs)
+                self.register_toolkit(self.build_toolkit(cls, tool_name, kwargs))
             else:
-                self.register_tool(cls(**kwargs))
+                self.register_tool(self.build_toolkit(cls, tool_name, kwargs))
             return True
+        except ToolParamRefused:
+            raise  # a host refusal is not a "could not load" (the caller maps it to a 422 / failed build)
         except Exception as e:  # noqa: BLE001
             self.logger.error("Error instantiating tool %r (%s): %s", tool_name, dotted_path, e)
             return False
@@ -1081,6 +1294,12 @@ class ToolManager(MCPToolManagerMixin):
     def register_toolkit(self, toolkit: Union[str, "AbstractToolkit", type], **kwargs) -> List[AbstractTool]:
         """
         Register all tools from a toolkit.
+
+        Re-registration is a no-op that keeps the FIRST registration: when a
+        toolkit of the same exact class and the same ``tool_prefix`` is already
+        registered, its registered tools are returned and nothing is mutated —
+        a name or class is not even constructed. A name claimed by a DIFFERENT
+        owner still raises ``ToolNameCollisionError``.
 
         This method supports multiple input types:
         - String: Looks up the toolkit by name in SUPPORTED_TOOLKITS registry
@@ -1121,8 +1340,13 @@ class ToolManager(MCPToolManagerMixin):
             if toolkit_class is None:
                 available = ToolkitRegistry.list_toolkits()
                 raise ValueError(f"Unknown toolkit: '{toolkit}'. " f"Available toolkits: {available}")
+            existing = self._match_registered_toolkit(
+                toolkit_class, kwargs.get("tool_prefix", getattr(toolkit_class, "tool_prefix", None))
+            )
+            if existing is not None:
+                return self._keep_first(existing, candidate=None)
             try:
-                toolkit_instance = toolkit_class(**kwargs)
+                toolkit_instance = self.build_toolkit(toolkit_class, toolkit, kwargs)
             except Exception as e:
                 self.logger.error("Error instantiating toolkit %r: %s", toolkit, e)
                 raise
@@ -1130,8 +1354,13 @@ class ToolManager(MCPToolManagerMixin):
         elif isinstance(toolkit, type) and issubclass(toolkit, AbstractToolkit):
             # It's a toolkit class, instantiate it
             toolkit_name = toolkit.__name__
+            existing = self._match_registered_toolkit(
+                toolkit, kwargs.get("tool_prefix", getattr(toolkit, "tool_prefix", None))
+            )
+            if existing is not None:
+                return self._keep_first(existing, candidate=None)
             try:
-                toolkit_instance = toolkit(**kwargs)
+                toolkit_instance = self.build_toolkit(toolkit, self._slug_of_class(toolkit), kwargs)
             except Exception as e:
                 self.logger.error("Error instantiating toolkit class %r: %s", toolkit_name, e)
                 raise
@@ -1140,6 +1369,9 @@ class ToolManager(MCPToolManagerMixin):
             # Already an instance
             toolkit_instance = toolkit
             toolkit_name = toolkit.__class__.__name__
+            existing = self._match_registered_toolkit(type(toolkit), toolkit.tool_prefix)
+            if existing is not None:
+                return self._keep_first(existing, candidate=toolkit)
 
         else:
             raise ValueError(
@@ -1182,22 +1414,31 @@ class ToolManager(MCPToolManagerMixin):
 
         return registered_tools
 
-    def get_tool_schemas(self, provider_format: ToolFormat = ToolFormat.GENERIC) -> List[Dict[str, Any]]:
+    def get_tool_schemas(
+        self,
+        provider_format: ToolFormat = ToolFormat.GENERIC,
+        request_tools: Optional[Mapping[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Get tool schemas formatted for specific LLM provider.
 
         Args:
             provider_format: Target provider format
+            request_tools: Optional request-local tools, listed alongside the
+                registered ones and taking precedence by name. Never registered.
 
         Returns:
             List of tool schemas compatible with the provider
         """
-        if not self._tools:
+        tools = self._tools
+        if request_tools:
+            tools = {**self._tools, **self._validate_request_tools(request_tools)}
+        if not tools:
             return []
 
         client_tools = []
 
-        for tool_name, tool in self._tools.items():
+        for tool_name, tool in tools.items():
             try:
                 # Get tool schema
                 schema = self._extract_tool_schema(tool, tool_name)
@@ -1553,6 +1794,106 @@ class ToolManager(MCPToolManagerMixin):
         """The installed invocation observer, or ``None``."""
         return self._invocation_observer
 
+    async def _confirm_call(
+        self,
+        tool: Any,
+        tool_name: str,
+        tool_kind: str,
+        parameters: Dict[str, Any],
+        permission_context: Any,
+    ) -> tuple[Optional[ToolResult], Dict[str, Any], bool]:
+        """Run the optional ConfirmationGuard (FEAT-235) for one ``AbstractTool`` dispatch.
+
+        Honors the ``@tool(requires_confirmation=True)`` API (FEAT-474 G2). Purely additive: without a
+        configured guard nothing changes and the call is not approved.
+
+        Returns:
+            ``(refusal, parameters, approved)`` — ``refusal`` is a ``ToolResult`` when the human declined
+            (the dispatch must stop), ``parameters`` may have been edited by the human, and ``approved`` is
+            True only when a guard decided ``confirmed`` (FEAT-622 M8: that binds the approval token).
+        """
+        if self._confirmation_guard is None:
+            return None, parameters, False
+        decision = await self._confirmation_guard.confirm(
+            tool=tool, parameters=parameters, permission_context=permission_context
+        )
+        if not decision.allowed:
+            self._log_enforcement(tool_name, tool_kind, "confirmation", "deny", permission_context, decision.reason)
+            refusal = ToolResult(
+                success=False,
+                status=decision.status,  # "cancelled" | "timeout"
+                error=f"Confirmation {decision.status}: {decision.reason}",
+                result=None,
+            )
+            return refusal, parameters, False
+        self._log_enforcement(tool_name, tool_kind, "confirmation", "allow", permission_context, decision.reason)
+        if decision.parameters is not None:
+            # Use the (possibly edited and re-validated) parameters
+            parameters = decision.parameters
+        return None, parameters, decision.status == "confirmed"
+
+    def _output_guards_for(self, tool: AbstractTool) -> ToolOutputGuards:
+        """The TOOL_OUTPUT guards THIS manager applies to ``tool``'s results (FEAT-932).
+
+        Redaction is this manager's flag OR the tool's own (a tool that opted
+        in itself, or was stamped at registration, is never scrubbed less
+        than before). The pipeline is exactly this manager's —
+        ``None`` falls back to the default ``SecretsGuardrail`` — which is
+        what the former dispatch-time stamp wrote onto the instance.
+
+        Args:
+            tool: The tool being dispatched.
+
+        Returns:
+            The guards bound for this dispatch; nothing is written onto ``tool``.
+        """
+        return ToolOutputGuards(
+            enable_redaction=bool(self.enable_redaction or tool.enable_redaction),
+            pipeline=self._tool_output_pipeline,
+        )
+
+    @staticmethod
+    async def _call_tool_execute(
+        tool: Any,
+        exec_kwargs: Dict[str, Any],
+        parameters: Dict[str, Any],
+        approved: bool,
+        *,
+        guards: Optional[ToolOutputGuards] = None,
+        route: Optional[ToolExecutionRoute] = None,
+    ) -> Any:
+        """``tool.execute(**exec_kwargs)`` under this dispatch's guards and route.
+
+        Runs under the approval token only when a guard confirmed the call,
+        inside :func:`tool_output_guards_scope` when ``guards`` is given
+        (FEAT-932), and always inside :func:`tool_execution_route_scope`
+        (FEAT-933) — entered and exited in this task, around the awaited
+        ``execute()``, so a concurrent dispatch of the same shared instance
+        through another manager cannot change the guards or the route this
+        call uses.
+
+        Args:
+            tool: The tool to execute.
+            exec_kwargs: Keyword arguments for ``tool.execute()``.
+            parameters: The (possibly confirmed and edited) tool parameters.
+            approved: Whether a confirmation guard approved this call.
+            guards: The dispatching manager's TOOL_OUTPUT guards, or ``None``.
+            route: This dispatch's execution route for ``tool``
+                (:meth:`_execution_route_for`); ``None`` runs it in-process
+                (unless it has a constructor ``executor=``).
+
+        Returns:
+            Whatever ``tool.execute()`` returned.
+        """
+        with tool_execution_route_scope(tool, route):
+            with tool_output_guards_scope(guards) if guards is not None else nullcontext():
+                if not approved:
+                    return await tool.execute(**exec_kwargs)
+                from ..auth.confirmation import _approved_call  # pylint: disable=import-outside-toplevel
+
+                with _approved_call(tool, parameters):
+                    return await tool.execute(**exec_kwargs)
+
     async def _observed(
         self,
         observation: Optional["_Observation"],
@@ -1560,6 +1901,7 @@ class ToolManager(MCPToolManagerMixin):
         call: Any,
         *,
         sync: bool = False,
+        gated: bool = False,
     ) -> Any:
         """Run one execution attempt, observed when an observer is installed.
 
@@ -1580,6 +1922,8 @@ class ToolManager(MCPToolManagerMixin):
             sync: When ``True``, ``call`` returns a plain value rather
                 than an awaitable — the legacy inline synchronous path,
                 preserved exactly.
+            gated: True when ``call`` runs AbstractTool.execute, which reports its own
+                body/pre-body marks.
 
         Returns:
             Whatever the attempt returned.
@@ -1589,21 +1933,41 @@ class ToolManager(MCPToolManagerMixin):
                 ``CancelledError`` is recorded and re-raised, never
                 swallowed.
         """
-        observer = self._invocation_observer
-        if observer is None or observation is None:
-            return call() if sync else await call()
+        tracker = current_turn_tracker()
+        if tracker is not None:
+            tracker.mark_dispatch()
+            if not gated:
+                tracker.mark_body_started()  # a plain function's call IS its body
 
-        observed = await observer.begin(tool_name)
-        observation.executed = True
+        observer = self._invocation_observer
+        observed = None
+        if observer is not None and observation is not None:
+            observed = await observer.begin(tool_name)
+            observation.executed = True
         try:
             result = call() if sync else await call()
         except asyncio.CancelledError:
-            await observer.cancelled(observed)
+            if observed is not None:
+                await observer.cancelled(observed)
+            try:
+                await capture_tool_attempt(tool_name, terminal="cancelled")
+            except Exception as exc:  # noqa: BLE001 - memory capture cannot replace cancellation
+                self.logger.warning("tool memory capture failed: %s", type(exc).__name__)
             raise
         except BaseException as exc:  # noqa: BLE001 — classified, then re-raised
-            await observer.finish(observed, exception=exc)
+            if observed is not None:
+                await observer.finish(observed, exception=exc)
+            try:
+                await capture_tool_attempt(tool_name, terminal="raised", exception=exc)
+            except Exception as capture_exc:  # noqa: BLE001 - preserve the execution exception
+                self.logger.warning("tool memory capture failed: %s", type(capture_exc).__name__)
             raise
-        await observer.finish(observed, value=result)
+        if observed is not None:
+            await observer.finish(observed, value=result)
+        try:
+            await capture_tool_attempt(tool_name, terminal="returned", returned=result)
+        except Exception as exc:  # noqa: BLE001 - memory capture cannot replace the tool result
+            self.logger.warning("tool memory capture failed: %s", type(exc).__name__)
         return result
 
     async def execute_tool(
@@ -1613,6 +1977,7 @@ class ToolManager(MCPToolManagerMixin):
         permission_context: Optional["PermissionContext"] = None,
         *,
         return_tool_result: bool = False,
+        request_tools: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Execute a registered tool function.
 
@@ -1635,14 +2000,23 @@ class ToolManager(MCPToolManagerMixin):
             permission_context: Optional permission context (see
                 :meth:`_execute_tool_impl`).
             return_tool_result: Opt-in full-result mode (FEAT-536).
+            request_tools: Optional request-local tools, which take
+                precedence over persistent registrations without modifying
+                the manager registry.
 
         Returns:
             Exactly what :meth:`_execute_tool_impl` returns.
         """
+        if permission_context is AMBIENT_PERMISSION_CONTEXT:
+            permission_context = ambient_permission_context()
         observer = self._invocation_observer
         if observer is None:
             return await self._execute_tool_impl(
-                tool_name, parameters, permission_context, return_tool_result=return_tool_result
+                tool_name,
+                parameters,
+                permission_context,
+                return_tool_result=return_tool_result,
+                request_tools=request_tools,
             )
 
         # Per-dispatch, never instance state: two concurrent dispatches on
@@ -1656,6 +2030,7 @@ class ToolManager(MCPToolManagerMixin):
                 permission_context,
                 return_tool_result=return_tool_result,
                 observation=observation,
+                request_tools=request_tools,
             )
         except asyncio.CancelledError:
             raise
@@ -1675,6 +2050,7 @@ class ToolManager(MCPToolManagerMixin):
         *,
         return_tool_result: bool = False,
         observation: Optional["_Observation"] = None,
+        request_tools: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Execute a registered tool function.
 
@@ -1711,6 +2087,10 @@ class ToolManager(MCPToolManagerMixin):
                 instance/envelope is never mutated. Uses the exact same
                 dispatch and enforcement path exactly once; never executes
                 the tool twice or bypasses the manager.
+            request_tools: Optional request-local tools that take precedence
+                over persistent registrations without mutating ``self._tools``.
+                A key that is not its tool's name returns an error
+                ``ToolResult`` before any guard runs (both modes).
 
         Returns:
             Tool execution result — a raw value/exception by default, or
@@ -1723,7 +2103,12 @@ class ToolManager(MCPToolManagerMixin):
                 dispatch exceptions and ``CancelledError``, which always
                 propagate).
         """
-        if tool_name not in self._tools:
+        try:
+            resolved_tool = self._resolve_execution_tool(tool_name, request_tools)
+        except ValueError as exc:
+            # A malformed request_tools overlay is a tool error, enveloped like an unknown tool.
+            return ToolResult(success=False, status="error", error=str(exc), result=None)
+        if resolved_tool is None:
             return ToolResult(success=False, status="not_found", error=f"Tool '{tool_name}' not found", result=None)
         # FEAT-536 TASK-2938: only set once the AbstractTool full-result
         # branch below has actually acquired the tool instance's lock —
@@ -1731,7 +2116,7 @@ class ToolManager(MCPToolManagerMixin):
         # every exit path (return or exception) while it is held.
         full_result_lock: Optional[asyncio.Lock] = None
         try:
-            tool = self._tools[tool_name]
+            tool = resolved_tool
             tool_kind = "tool_definition" if isinstance(tool, ToolDefinition) else "abstract_tool"
 
             # === TOOL_CALL guardrail pipeline (FEAT-406) ===
@@ -1932,8 +2317,8 @@ class ToolManager(MCPToolManagerMixin):
             elif isinstance(tool, AbstractTool):
                 if return_tool_result:
                     # FEAT-536 TASK-2938: serialize complete-result calls to
-                    # THIS instance — from pipeline stamping (right below)
-                    # through `tool.execute()` through result copying in
+                    # THIS instance — through `tool.execute()` (which sets
+                    # the shared `_current_pctx`) through result copying in
                     # `_finish_abstract_tool_full_result()` — because a
                     # `ToolManager.clone()` shares tool *instances* by
                     # reference across managers. Different tool instances
@@ -1944,15 +2329,16 @@ class ToolManager(MCPToolManagerMixin):
                     _fr_lock = tool._get_full_result_lock()
                     await _fr_lock.acquire()
                     full_result_lock = _fr_lock
-                # Redaction opt-in: stamp the owning agent's flag onto the tool
-                # so AbstractTool.execute() scrubs only for flagged agents.
-                if self.enable_redaction and not tool.enable_redaction:
-                    tool.enable_redaction = True
-                # FEAT-396: keep the per-bot TOOL_OUTPUT pipeline reference
-                # in sync too (defensive re-stamp, mirrors enable_redaction
-                # above — see add_tool()/register_tool()).
-                if getattr(tool, "_tool_output_pipeline", None) is not self._tool_output_pipeline:
-                    tool._tool_output_pipeline = self._tool_output_pipeline
+                # FEAT-932: this manager's redaction flag and TOOL_OUTPUT
+                # pipeline travel with THIS call (`_call_tool_execute` binds
+                # them around `tool.execute()`); nothing is stamped onto the
+                # shared instance, so a concurrent dispatch through another
+                # manager can neither replace nor inherit them.
+                output_guards = self._output_guards_for(tool)
+                # FEAT-933: likewise this dispatch's execution route — this manager's own when its policy matches,
+                # else the tool's registration fallback — resolved per call and bound to this instance around
+                # `tool.execute()`; `None` runs it in-process.
+                execution_route = self._execution_route_for(tool)
 
                 # === Grant guard check (FEAT-211) ===
                 # If a GrantGuard is configured and the tool requires a grant,
@@ -1981,43 +2367,12 @@ class ToolManager(MCPToolManagerMixin):
                         )
                 # === End grant guard ===
 
-                # === Confirmation guard check (FEAT-235) ===
-                # If a ConfirmationGuard is configured and the tool requires
-                # confirmation, ask the human before dispatching to tool.execute().
-                # Dispatch order is locked: grant → confirm.
-                # This is purely additive: without a guard the path is unchanged.
-                if self._confirmation_guard is not None:
-                    confirm_decision = await self._confirmation_guard.confirm(
-                        tool=tool,
-                        parameters=parameters,
-                        permission_context=permission_context,
-                    )
-                    if not confirm_decision.allowed:
-                        self._log_enforcement(
-                            tool_name,
-                            tool_kind,
-                            "confirmation",
-                            "deny",
-                            permission_context,
-                            confirm_decision.reason,
-                        )
-                        return ToolResult(
-                            success=False,
-                            status=confirm_decision.status,  # "cancelled" | "timeout"
-                            error=f"Confirmation {confirm_decision.status}: {confirm_decision.reason}",
-                            result=None,
-                        )
-                    self._log_enforcement(
-                        tool_name,
-                        tool_kind,
-                        "confirmation",
-                        "allow",
-                        permission_context,
-                        confirm_decision.reason,
-                    )
-                    if confirm_decision.parameters is not None:
-                        # Use the (possibly edited and re-validated) parameters
-                        parameters = confirm_decision.parameters
+                # === Confirmation guard check (FEAT-235) — see _confirm_call ===
+                refusal, parameters, approved = await self._confirm_call(
+                    tool, tool_name, tool_kind, parameters, permission_context
+                )
+                if refusal is not None:
+                    return refusal
                 # === End confirmation guard ===
 
                 # Propagate permission context and resolver to tool.execute()
@@ -2035,7 +2390,14 @@ class ToolManager(MCPToolManagerMixin):
                         exec_kwargs.setdefault("_cred_channel", getattr(permission_context, "channel", "unknown"))
                         exec_kwargs.setdefault("_cred_user_id", getattr(permission_context, "user_id", None))
 
-                result = await self._observed(observation, tool_name, lambda: tool.execute(**exec_kwargs))
+                result = await self._observed(
+                    observation,
+                    tool_name,
+                    lambda: self._call_tool_execute(
+                        tool, exec_kwargs, parameters, approved, guards=output_guards, route=execution_route
+                    ),
+                    gated=True,
+                )
 
                 if return_tool_result:
                     # Opt-in complete-result mode (TASK-2937): use the same
@@ -2121,23 +2483,24 @@ class ToolManager(MCPToolManagerMixin):
                 return out
             else:
                 raise ValueError(f"Unknown tool type: {type(tool)}")
-        except AuthorizationRequired as auth_exc:
+        except (AuthorizationRequired, CredentialRequired) as auth_exc:
+            payload = (
+                auth_exc.to_payload(tool_name=tool_name)
+                if isinstance(auth_exc, CredentialRequired)
+                else auth_exc.to_payload()
+            )
             self.logger.info(
                 "Authorization required for tool %s: provider=%s",
                 tool_name,
-                auth_exc.provider,
+                payload.provider,
             )
+            record_auth_requirement(payload)
             return ToolResult(
                 success=False,
                 status="authorization_required",
                 result=None,
-                error=auth_exc.message,
-                metadata={
-                    "auth_url": auth_exc.auth_url,
-                    "provider": auth_exc.provider,
-                    "scopes": list(auth_exc.scopes),
-                    "tool_name": auth_exc.tool_name,
-                },
+                error=payload.message,
+                metadata=payload.model_dump(),
             )
         except Exception as e:
             self.logger.error("Error executing tool %s: %s", tool_name, e)
@@ -2275,6 +2638,11 @@ class ToolManager(MCPToolManagerMixin):
         except BudgetError:
             raise  # FEAT-550 §3 M3: never serialize budget control as model input
         except Exception as e:
+            # FEAT-951: a failed HITL audit write stops the turn.
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": str(e)}
 
     async def _apply_output_guards(
@@ -2293,8 +2661,8 @@ class ToolManager(MCPToolManagerMixin):
         Shared by every ``return_tool_result=True`` code path in this
         module: the success and non-success branches of
         :meth:`_finish_abstract_tool_full_result` (``AbstractTool``/
-        ``ToolkitTool``, passing that tool's own
-        ``enable_redaction``/``_tool_output_pipeline``) — so a non-success
+        ``ToolkitTool``, passing this manager's guards for that tool —
+        :meth:`_output_guards_for`, FEAT-932) — so a non-success
         envelope that happens to carry these fields is never returned
         unguarded just because today's in-tree consumers
         (``_map_tool_result_to_nova``, ``LiveToolAdapter.execute_tool``)
@@ -2419,10 +2787,10 @@ class ToolManager(MCPToolManagerMixin):
           dict so the tool-owned envelope's ``metadata`` is never
           mutated. Compression runs on ``result`` only;
           ``voice_text``/``display_data`` are never compressed but DO
-          run through the tool's configured TOOL_OUTPUT guard/redaction
-          helper (FEAT-536 TASK-2938) when
-          ``tool.enable_redaction or tool._has_tool_output_guardrails()``
-          — the same gate ``AbstractTool.execute()`` already uses for
+          run through THIS manager's TOOL_OUTPUT guard/redaction helper
+          (FEAT-536 TASK-2938) with ``self._output_guards_for(tool)`` —
+          the same guards (FEAT-932) ``AbstractTool.execute()`` already
+          applied inside this dispatch to
           ``result``/``error``/``metadata`` (never processed twice here;
           only the two newly-exposed fields are handled in this method).
           A ``display_data`` value that no longer has dict shape after
@@ -2483,9 +2851,10 @@ class ToolManager(MCPToolManagerMixin):
             # relying on every future caller to re-derive that gate.
             if result.voice_text is not None or result.display_data is not None:
                 non_success_meta: Dict[str, Any] = dict(result.metadata) if result.metadata else {}
+                non_success_guards = self._output_guards_for(tool)
                 guarded_voice, guarded_display = await self._apply_output_guards(
-                    tool.enable_redaction,
-                    tool._tool_output_pipeline,
+                    non_success_guards.enable_redaction,
+                    non_success_guards.pipeline,
                     tool_name,
                     result.voice_text,
                     result.display_data,
@@ -2527,9 +2896,12 @@ class ToolManager(MCPToolManagerMixin):
         # (already handled once inside `tool.execute()` above, before this
         # method ran). `_apply_output_guards()` is shared with the
         # non-success branch above and the plain-``ToolDefinition`` full-
-        # result path in ``execute_tool()`` (code-review finding).
+        # result path in ``execute_tool()`` (code-review finding). The guards
+        # are this manager's (FEAT-932), not whatever the shared instance
+        # was last stamped with.
+        guards = self._output_guards_for(tool)
         voice_text, display_data = await self._apply_output_guards(
-            tool.enable_redaction, tool._tool_output_pipeline, tool_name, result.voice_text, result.display_data, meta
+            guards.enable_redaction, guards.pipeline, tool_name, result.voice_text, result.display_data, meta
         )
 
         return result.model_copy(
@@ -2570,6 +2942,72 @@ class ToolManager(MCPToolManagerMixin):
             name = f"{base}_{i}"
         return name
 
+    def _registered_toolkit_owners(self) -> List["AbstractToolkit"]:
+        """Return unique toolkit owners of registered tools in registration order."""
+        owners: List[Any] = []
+        seen: Set[int] = set()
+        for tool in self._tools.values():
+            owner = get_toolkit_owner(tool)
+            if owner is None or id(owner) in seen:
+                continue
+            seen.add(id(owner))
+            owners.append(owner)
+        return owners
+
+    def find_registered_toolkit(
+        self,
+        toolkit_cls: type,
+        *,
+        tool_prefix: Optional[str] = None,
+    ) -> Optional["AbstractToolkit"]:
+        """Return the first registered instance of ``toolkit_cls``, or ``None``.
+
+        Matches on the exact class and, when ``tool_prefix`` is given, on an
+        equal prefix. A ``None`` prefix means that no prefix filter is applied.
+
+        Args:
+            toolkit_cls: The toolkit class to find.
+            tool_prefix: Optional prefix filter.
+
+        Returns:
+            The first matching registered toolkit, or ``None``.
+        """
+        for owner in self._registered_toolkit_owners():
+            if type(owner) is not toolkit_cls:
+                continue
+            if tool_prefix is not None and owner.tool_prefix != tool_prefix:
+                continue
+            return owner
+        return None
+
+    def _match_registered_toolkit(self, toolkit_cls: type, tool_prefix: Optional[str]) -> Optional["AbstractToolkit"]:
+        """Return an exact-class and exact-prefix registered toolkit, if any."""
+        for owner in self._registered_toolkit_owners():
+            if type(owner) is toolkit_cls and owner.tool_prefix == tool_prefix:
+                return owner
+        return None
+
+    def _registered_tools_of(self, owner: "AbstractToolkit") -> List[AbstractTool]:
+        """Return tools registered from ``owner`` in registration order."""
+        return [tool for tool in self._tools.values() if get_toolkit_owner(tool) is owner]
+
+    def _keep_first(self, existing: "AbstractToolkit", candidate: Optional["AbstractToolkit"]) -> List[AbstractTool]:
+        """Log a keep-first skip and return the existing owner's tools."""
+        if candidate is not None and candidate is not existing:
+            self.logger.warning(
+                "Toolkit %s (tool_prefix=%r) is already registered; keeping the first instance "
+                "and ignoring the new one.",
+                type(existing).__name__,
+                existing.tool_prefix,
+            )
+        else:
+            self.logger.debug(
+                "Toolkit %s (tool_prefix=%r) is already registered; keeping the first instance.",
+                type(existing).__name__,
+                existing.tool_prefix,
+            )
+        return self._registered_tools_of(existing)
+
     def _find_working_memory_toolkit(self) -> Optional[Any]:
         """Locate an already-registered ``WorkingMemoryToolkit`` instance.
 
@@ -2586,7 +3024,7 @@ class ToolManager(MCPToolManagerMixin):
         from .working_memory import WorkingMemoryToolkit
 
         for tool in self._tools.values():
-            owner = getattr(getattr(tool, "bound_method", None), "__self__", None)
+            owner = get_toolkit_owner(tool)
             if isinstance(owner, WorkingMemoryToolkit):
                 return owner
         return None
@@ -2634,6 +3072,16 @@ class ToolManager(MCPToolManagerMixin):
               registered — a shared tee would let one session's teed
               payloads evict another's.
 
+        Carried by reference (the owning bot's guardrail configuration —
+        a clone must never be a way around it):
+            - ``_tool_call_pipeline`` (PA-10, TOOL_CALL guardrails)
+            - ``enable_redaction`` and ``_tool_output_pipeline`` (FEAT-932,
+              TOOL_OUTPUT guards; applied per dispatch, never stamped onto
+              the shared tool instances)
+            - ``_execution_policy`` (FEAT-933, executor routing; resolved per
+              dispatch, not owned by the clone, so its ``close_executors()``
+              leaves the bot's executors open)
+
         Args:
             include_search_tool: Whether the clone should auto-register the
                 ``search_tools`` meta-tool. Defaults to ``False`` so the
@@ -2654,6 +3102,19 @@ class ToolManager(MCPToolManagerMixin):
         # FEAT-264: carry the credential broker so cloned managers retain gating
         if self._broker is not None:
             new_tm._broker = self._broker
+        new_tm._server_param_source = self._server_param_source
+        new_tm._toolkit_param_binding = self._toolkit_param_binding  # PA-9: a clone keeps constructing through the hook
+        # PA-10: a per-session clone (user toolkit overrides) must keep the bot's TOOL_CALL guardrails: the pipeline is
+        # the bot's, shared by reference, so a clone can never be the way around a host guardrail
+        new_tm._tool_call_pipeline = self._tool_call_pipeline
+        # FEAT-932: the same holds for TOOL_OUTPUT — a clone applies the bot's redaction flag and TOOL_OUTPUT pipeline
+        # (shared by reference) to every result it dispatches; without them a session's tool results skipped the bot's
+        # output guardrails
+        new_tm.enable_redaction = self.enable_redaction
+        new_tm._tool_output_pipeline = self._tool_output_pipeline
+        # FEAT-933: and for the execution policy — toolkits registered into the clone (FEAT-593 overrides) and every
+        # dispatch through it follow the bot's routing; shared by reference, not owned (close_executors is a no-op here)
+        new_tm._execution_policy = self._execution_policy
         # Share tool references. Tools that respect the per-invocation
         # CredentialResolver contract are safe; stateful toolkits caching
         # tokens on ``self`` should implement their own per-user clone.

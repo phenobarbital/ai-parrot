@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -22,11 +23,15 @@ from parrot.knowledge.wiki.ledger.events import (
     IssueAcknowledgedPayload,
     IssueClaimedPayload,
     IssueClosedPayload,
+    IssueLinkedPayload,
     IssueOpenedPayload,
+    IssueUnclaimedPayload,
     LedgerEvent,
 )
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
+from parrot.knowledge.wiki.ledger.store import LedgerCursorInvalid
 from parrot.knowledge.wiki.store import WikiPageRecord
+from parrot.knowledge.wiki.timing import emit_timing, timing_outcome
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import aiosqlite
@@ -34,6 +39,51 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from parrot.knowledge.wiki.ledger.store import LedgerStore
 
 logger = logging.getLogger(__name__)
+
+
+def _emit_timing(store: "LedgerStore", phase: str, started: float, outcome: str, **counts: int | bool) -> None:
+    """Emit an opt-in ``ledger.sync`` timing record (see :mod:`parrot.knowledge.wiki.timing`)."""
+    emit_timing("ledger.sync", phase, started, outcome, db_name=store.db_path.name, **counts)
+
+
+class ClaimHeldByOther(Exception):
+    """A close/unclaim was refused because another actor holds the issue's claim.
+
+    Raised by :meth:`LedgerIndex.close_issue` and :meth:`LedgerIndex.unclaim_issue`
+    when the issue is ``claimed`` by an actor other than the caller and ``force``
+    was not passed — so one session can no longer close or release an issue a
+    parallel session claimed (issue:5439a91953a4).
+
+    Attributes:
+        issue_id: The issue whose claim is held.
+        claimed_by: The actor holding the claim.
+        actor: The actor whose close/unclaim was refused.
+    """
+
+    def __init__(self, issue_id: str, claimed_by: str, actor: str) -> None:
+        self.issue_id = issue_id
+        self.claimed_by = claimed_by
+        self.actor = actor
+        super().__init__(f"{issue_id} is claimed by {claimed_by!r}, not {actor!r}; pass force to override")
+
+
+def _check_claim_owner(issue_id: str, state: dict[str, Any], actor: str, force: bool) -> None:
+    """Raise :class:`ClaimHeldByOther` when ``state`` is claimed by someone other than ``actor``.
+
+    Args:
+        issue_id: Issue being closed or unclaimed.
+        state: The issue's current materialized state.
+        actor: Actor attempting the write.
+        force: When true, the check is skipped (an explicit, deliberate override).
+
+    Raises:
+        ClaimHeldByOther: The issue is ``claimed`` by a different actor and ``force`` is false.
+    """
+    claimed_by = state.get("claimed_by")
+    if force or state.get("status") != "claimed" or not claimed_by or claimed_by == actor:
+        return
+    raise ClaimHeldByOther(issue_id, claimed_by, actor)
+
 
 # An issue page's ``body`` column carries a machine-readable state header —
 # a single-line JSON object wrapped in an HTML comment — followed by a
@@ -70,10 +120,14 @@ def _decode_issue_body(body: str | None) -> dict[str, Any] | None:
     """
     if not body or not body.startswith(_STATE_PREFIX):
         return None
-    end = body.find(_STATE_SUFFIX)
+    # The header is always the first line; search only there so that a
+    # literal "-->" inside the JSON payload (e.g. Mermaid syntax "A-->B")
+    # does not trick find() into truncating the header early.
+    first_line, _, _ = body.partition("\n")
+    end = first_line.rfind(_STATE_SUFFIX)
     if end == -1:
         return None
-    raw = body[len(_STATE_PREFIX) : end].strip()
+    raw = first_line[len(_STATE_PREFIX) : end].strip()
     try:
         decoded = json.loads(raw)
     except json.JSONDecodeError:
@@ -116,6 +170,10 @@ class LedgerIndex:
             await self._apply_issue_closed(event, conn)
         elif event.kind == "issue.superseded":
             await self._apply_issue_superseded(event, conn)
+        elif event.kind == "issue.unclaimed":
+            await self._apply_issue_unclaimed(event, conn)
+        elif event.kind == "issue.linked":
+            await self._apply_issue_linked(event, conn)
         # task.*, spec.*, insight.* reduction is out of this task's scope
         # (Modules 7/8/12); unknown kinds are ignored rather than raising so
         # replay never breaks on a future event kind it doesn't own yet.
@@ -226,6 +284,45 @@ class LedgerIndex:
         state["status"] = "superseded"
         await self._write_issue(conn, event.subject, state, event.actor, event.ts)
 
+    async def _apply_issue_unclaimed(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
+        """Revert ``claimed -> open`` and clear ``claimed_by``; any other status is a no-op.
+
+        Reverse of :meth:`_apply_issue_claimed` (FEAT-572 Module 2): a page that is
+        ``open``, ``closed``, ``superseded`` or missing is left untouched.
+        """
+        payload = IssueUnclaimedPayload(**event.payload)
+        state = await self._read_issue(conn, event.subject)
+        if state is None or state.get("status") != "claimed":
+            return
+        state["status"] = "open"
+        state["claimed_by"] = None
+        await self._write_issue(conn, event.subject, state, event.actor, event.ts)
+        await self.store.add_edges_in(conn, [(event.subject, payload.unclaimed_by, "unclaimed-by", "asserted")])
+
+    async def _apply_issue_linked(self, event: LedgerEvent, conn: "aiosqlite.Connection") -> None:
+        """Store the external-tracker link on the issue state under ``external`` (FEAT-986).
+
+        Pure: no I/O besides the page write. The issue ``status`` never changes.
+        A missing page is a no-op; the first link in log order wins; a later event
+        with the same key only merges ``done`` and fills a null ``parent_key``.
+        """
+        payload = IssueLinkedPayload(**event.payload)
+        state = await self._read_issue(conn, event.subject)
+        if state is None:
+            return
+        current = state.get("external")
+        if not current:
+            state["external"] = payload.model_dump()
+        elif current.get("key") == payload.key:
+            merged = dict(current)
+            merged["done"] = bool(merged.get("done")) or payload.done
+            if merged.get("parent_key") is None and payload.parent_key is not None:
+                merged["parent_key"] = payload.parent_key
+            state["external"] = merged
+        else:
+            return  # R-d: a different key never replaces the first link
+        await self._write_issue(conn, event.subject, state, event.actor, event.ts)
+
     # ------------------------------------------------------------------
     # Cursor / replay
     # ------------------------------------------------------------------
@@ -243,7 +340,7 @@ class LedgerIndex:
         )
 
     async def sync(self, conn: "aiosqlite.Connection | None" = None) -> int:
-        """Apply events after the persisted cursor up to the log tip; advance the cursor.
+        """Skip writer acquisition only for a validated standalone no-op.
 
         Args:
             conn: An already-open write connection (reused by ``claim_issue``);
@@ -255,12 +352,36 @@ class LedgerIndex:
         if conn is not None:
             applied, _offset, _event_id = await self._sync_locked(conn)
             return applied
+
+        probe_started = time.perf_counter()
+        try:
+            try:
+                first_cursor = await self.store.read_cursor()
+            except LedgerCursorInvalid:
+                pass
+            else:
+                probe_result = await asyncio.to_thread(self.log.probe_cursor, *first_cursor)
+                if probe_result == "current":
+                    try:
+                        if first_cursor == await self.store.read_cursor():
+                            _emit_timing(self.store, "sync_probe", probe_started, "success", fast_path=True)
+                            return 0
+                    except LedgerCursorInvalid:
+                        pass
+        except BaseException as exc:
+            _emit_timing(self.store, "sync_probe", probe_started, timing_outcome(exc), fast_path=False)
+            raise
+        _emit_timing(self.store, "sync_probe", probe_started, "success", fast_path=False)
+
         async with self.store.ledger_transaction("ledger.sync") as new_conn:
             applied, _offset, _event_id = await self._sync_locked(new_conn)
             return applied
 
     async def _sync_locked(self, conn: "aiosqlite.Connection") -> tuple[int, int, str | None]:
-        """Read the persisted cursor and apply forward from it to the log tip.
+        """Read this transaction's cursor and explicitly rebuild malformed state.
+
+        The ``replay`` timing record is inclusive of this locked reduction only.
+        Chained claim replay remains outside this method, so it is not counted twice.
 
         Returns:
             ``(applied_count, cursor_offset, cursor_event_id)`` reflecting
@@ -269,8 +390,23 @@ class LedgerIndex:
             new was found). The cursor is already persisted for this
             connection's transaction when ``applied_count > 0``.
         """
-        offset, last_event_id = await self.store.read_cursor()
-        return await self._apply_from(conn, offset, last_event_id)
+        replay_started = time.perf_counter()
+        try:
+            try:
+                offset, last_event_id = await self.store.read_cursor_in(conn)
+            except LedgerCursorInvalid:
+                try:
+                    logger.warning("Ledger cursor is invalid; rebuilding the materialized ledger projection.")
+                except BaseException:
+                    pass
+                result = await self._rebuild_locked_with_cursor(conn)
+            else:
+                result = await self._apply_from(conn, offset, last_event_id)
+        except BaseException as exc:
+            _emit_timing(self.store, "replay", replay_started, timing_outcome(exc))
+            raise
+        _emit_timing(self.store, "replay", replay_started, "success", applied_events=result[0])
+        return result
 
     async def _apply_from(
         self, conn: "aiosqlite.Connection", offset: int, last_event_id: str | None
@@ -279,9 +415,8 @@ class LedgerIndex:
 
         Never re-reads the cursor from storage — callers (like
         :meth:`claim_issue`) that need to continue a scan from a position
-        established earlier IN THE SAME transaction pass it in directly,
-        since ``read_cursor()`` uses a separate connection that cannot see
-        this transaction's own uncommitted cursor advance.
+        established earlier IN THE SAME transaction pass it in directly so
+        the cursor remains visible within the caller's transaction.
 
         Returns:
             ``(applied_count, cursor_offset, cursor_event_id)``. The
@@ -309,10 +444,8 @@ class LedgerIndex:
             if first_event is None or first_event.event_id != last_event_id:
                 # The event the cursor points at is gone or changed — the log
                 # is no longer contiguous with what we last saw. Full rebuild.
-                # `_rebuild_locked` returns its own resulting cursor directly
-                # rather than this reading it back via `read_cursor()`, which
-                # uses a separate connection and cannot see `conn`'s own
-                # still-uncommitted write.
+                # `_rebuild_locked` returns its own resulting cursor directly,
+                # preserving this transaction's uncommitted state.
                 return await self._rebuild_locked_with_cursor(conn)
             # first_event matches what we last applied; it is not reapplied.
         elif offset != 0:
@@ -350,9 +483,8 @@ class LedgerIndex:
         """Do the rebuild work and return the resulting cursor directly.
 
         Used by :meth:`_apply_from` so a caller chaining a second pass in
-        the same transaction (``claim_issue``) never has to read the
-        cursor back through a separate connection, which cannot see this
-        transaction's own still-uncommitted write.
+        the same transaction (``claim_issue``) keeps its resulting cursor
+        without a redundant read.
         """
         await conn.execute("DELETE FROM pages")
         await conn.execute("DELETE FROM edges")
@@ -376,6 +508,25 @@ class LedgerIndex:
         if applied:
             await self._write_cursor(conn, cursor_line_start, cursor_event_id)
         return applied, cursor_line_start, cursor_event_id
+
+    async def _append_durably(self, event: LedgerEvent) -> tuple[str, int]:
+        """Drain a dispatched append/fsync before propagating cancellation.
+
+        Delegates to :func:`~parrot.knowledge.wiki.ledger.log.append_durably` (FEAT-919); kept as a
+        method so claim, close and unclaim share one seam.
+
+        Args:
+            event: The event to durably append to the ledger log.
+
+        Returns:
+            The event id and informational byte offset returned by the log.
+
+        Raises:
+            asyncio.CancelledError: If the caller is cancelled after the append
+                is dispatched. The append is still drained before cancellation
+                is re-raised.
+        """
+        return await append_durably(self.log, event)
 
     # ------------------------------------------------------------------
     # Atomic claim
@@ -435,7 +586,91 @@ class LedgerIndex:
             # LedgerLog.append() is a blocking syscall sequence
             # (open/lseek/write/fsync) — off-thread so it never blocks the
             # event loop while this transaction is held open.
-            await asyncio.to_thread(self.log.append, event)
+            await self._append_durably(event)
+            await self._apply_from(conn, offset, last_event_id)
+            return True
+
+    async def close_issue(
+        self, issue_id: str, actor: str, reason: str, resolved_by: str | None = None, force: bool = False
+    ) -> bool:
+        """Atomically close an open or claimed issue.
+
+        Same atomic pattern as :meth:`claim_issue`: sync, check, append,
+        re-apply — all under one ``ledger_transaction``, so a busy sync
+        cannot leave the read stale. A ``claimed`` issue closes only for its
+        claimant unless ``force`` is set; the check runs inside the same
+        transaction, so it cannot race a concurrent claim.
+
+        Args:
+            issue_id: Issue to close, e.g. ``issue:3f8a1c9e``.
+            actor: Actor closing the issue, e.g. ``agent:sdd-fix``.
+            reason: Reason for closing.
+            resolved_by: Evidence ref, e.g. ``commit:<sha>`` or ``task:TASK-<NNN>``.
+            force: Close even when another actor holds the claim (deliberate hand-off,
+                e.g. ``/sdd-done`` closing an issue a ``/sdd-fix`` session claimed).
+
+        Returns:
+            ``True`` if this call closed the issue, ``False`` if it was
+            missing, already closed, or superseded.
+
+        Raises:
+            ClaimHeldByOther: The issue is claimed by another actor and ``force`` is false.
+        """
+        async with self.store.ledger_transaction("ledger.close") as conn:
+            _applied, offset, last_event_id = await self._sync_locked(conn)
+
+            state = await self._read_issue(conn, issue_id)
+            if state is None or state.get("status") not in ("open", "claimed"):
+                logger.warning(
+                    "Refusing issue.closed for %s: missing or status=%r",
+                    issue_id,
+                    state and state.get("status"),
+                )
+                return False
+            _check_claim_owner(issue_id, state, actor, force)
+
+            payload: dict[str, Any] = {"reason": reason, "closed_by": actor}
+            if resolved_by is not None:
+                payload["resolved_by"] = resolved_by
+            event = LedgerEvent(kind="issue.closed", subject=issue_id, actor=actor, payload=payload)
+            await self._append_durably(event)
+            await self._apply_from(conn, offset, last_event_id)
+            return True
+
+    async def unclaim_issue(self, issue_id: str, actor: str, reason: str, force: bool = False) -> bool:
+        """Atomically unclaim a claimed issue, returning it to the ready pool.
+
+        Same atomic pattern as :meth:`claim_issue`/:meth:`close_issue`. Only the
+        claimant may release a claim unless ``force`` is set.
+
+        Args:
+            issue_id: Issue to unclaim, e.g. ``issue:3f8a1c9e``.
+            actor: Actor releasing the claim.
+            reason: Reason for unclaiming.
+            force: Release even when another actor holds the claim (e.g. a stale claim).
+
+        Returns:
+            ``True`` if this call unclaimed the issue, ``False`` if it was
+            not in ``claimed`` status.
+
+        Raises:
+            ClaimHeldByOther: The issue is claimed by another actor and ``force`` is false.
+        """
+        async with self.store.ledger_transaction("ledger.unclaim") as conn:
+            _applied, offset, last_event_id = await self._sync_locked(conn)
+
+            state = await self._read_issue(conn, issue_id)
+            if state is None or state.get("status") != "claimed":
+                return False
+            _check_claim_owner(issue_id, state, actor, force)
+
+            event = LedgerEvent(
+                kind="issue.unclaimed",
+                subject=issue_id,
+                actor=actor,
+                payload={"unclaimed_by": actor, "reason": reason},
+            )
+            await self._append_durably(event)
             await self._apply_from(conn, offset, last_event_id)
             return True
 

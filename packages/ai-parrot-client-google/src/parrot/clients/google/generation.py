@@ -1,7 +1,6 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Union, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Literal, Optional, Union, Sequence
 import logging
-import warnings
 import asyncio
 import contextlib
 from datetime import datetime
@@ -52,6 +51,13 @@ from ...models.google import (
     MusicGenre,
     MusicMood,
     LyriaModel,
+    LyriaScale,
+    LyriaMusicMode,
+    LyriaAudioMimeType,
+    LyriaAudioFormat,
+    LyriaWeightedPrompt,
+    LyriaGenerationRequest,
+    LyriaGenerationResult,
     AspectRatio,
     ImageResolution,
     ConversationalScriptConfig,
@@ -62,6 +68,23 @@ from ...models.google import (
     ReelArtifact,
     ReelResult,
     ReelSceneResult,
+)
+from .lyria import (
+    INTERACTION_IN_PROGRESS_STATUSES,
+    LYRIA_CLIP_DURATION_SECONDS,
+    LYRIA_CLIP_MODEL,
+    LYRIA_REALTIME_MODEL,
+    LyriaLiveSession,
+    LyriaStreamEvent,
+    build_interactions_input,
+    build_live_music_config,
+    compose_lyria_prompt,
+    extract_interaction_audio_and_text,
+    materialize_interaction_audio,
+    normalize_lyria_model,
+    normalize_weighted_prompts,
+    parse_interactions_sse_event,
+    resolve_lyria_generation_request,
 )
 from .models import GoogleModel
 from ...exceptions import SpeechGenerationError
@@ -402,7 +425,7 @@ class GoogleGeneration:
     async def create_conversation_script(
         self,
         report_data: ConversationalScriptConfig,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
         temperature: float = 0.7,
@@ -569,7 +592,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
     async def generate_speech(
         self,
         prompt_data: SpeechGenerationPrompt,
-        model: Union[str, GoogleModel] = GoogleModel.GEMINI_2_5_FLASH_TTS,
+        model: Union[str, GoogleModel] = GoogleModel.GEMINI_3_8_FLASH_TTS,
         output_directory: Optional[Path] = None,
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
@@ -927,14 +950,14 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         self,
         prompt: Union[str, VideoGenInput],
         output_directory: Optional[Union[str, Path]] = None,
-        model: Union[str, GoogleModel] = GoogleModel.VEO_3_1,
+        model: Optional[str] = None,
         aspect_ratio: Union[str, AspectRatio] = AspectRatio.RATIO_16_9,
         negative_prompt: Optional[str] = None,
         number_of_videos: int = 1,
         reference_image: Optional[Union[str, Path, Image.Image]] = None,
         generate_image_first: bool = False,
         image_prompt: Optional[str] = None,
-        duration: int = 8,
+        duration: Optional[int] = None,
         resolution: Optional[str] = None,
         person_generation: str = "allow_adult",
         include_audio: bool = True,
@@ -947,26 +970,10 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         session_id: Optional[str] = None,
         **kwargs: Any,
     ) -> AIMessage:
-        """
-        Generates videos using Google's Veo models.
+        """Generate videos through the FEAT-564 profile registry.
 
-        Accepts either a plain ``str`` prompt or a fully-specified
-        :class:`~parrot.models.VideoGenInput` object.  Individual kwargs always
-        take precedence over fields inside ``VideoGenInput``.
-
-        Supports:
-        - Text-to-video (all models)
-        - Image-to-video / image animation (all models)
-        - First-and-last-frame interpolation (VEO 3.1 only)
-        - Reference image guidance — up to 3 images (VEO 3.1 only)
-        - Video extension (VEO 3.1 only)
-        - Resolution control: 720p / 1080p / 4k (VEO 3.1 only)
-        - Audio stripping via moviepy when ``include_audio=False``
-
-        Duration rules:
-        - VEO 3.1: 4s / 6s / 8s (default 8)
-        - VEO 2.0: 5s / 6s / 8s
-        - Must be 8s when using 1080p/4k resolution, reference images, or extension.
+        ``model`` None resolves to the registry default for this client's API
+        surface. Unsupported options fail validation before a provider call.
         """
         # --- Unpack VideoGenInput when given as structured input -----------------
         if isinstance(prompt, VideoGenInput):
@@ -974,7 +981,8 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
             prompt_text = vin.prompt
             # kwargs supplied explicitly override VideoGenInput fields
             negative_prompt = negative_prompt if negative_prompt is not None else vin.negative_prompt
-            duration = duration if duration != 8 else vin.duration
+            # VideoGenInput.duration defaults to 8 (a Veo value), so 8 there means "unset".
+            duration = duration if duration is not None else (vin.duration if vin.duration != 8 else None)
             aspect_ratio = aspect_ratio if aspect_ratio != AspectRatio.RATIO_16_9 else vin.aspect_ratio
             resolution = resolution if resolution is not None else vin.resolution
             person_generation = person_generation if person_generation != "allow_adult" else vin.person_generation
@@ -997,14 +1005,30 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         else:
             prompt_text = prompt
 
-        # --- Model resolution ---------------------------------------------------
-        model_str = model.value if isinstance(model, GoogleModel) else model
+        from .reel.download import ProviderMediaDownloader
+        from .reel.omni import OmniClipAdapter
+        from .reel.profiles import VideoProfileRegistry, VideoRequestOptions
+        from .reel.veo import VeoClipAdapter
 
-        _veo31_models = {GoogleModel.VEO_3_1.value, GoogleModel.VEO_3_1_FAST.value}
-        is_veo31 = model_str in _veo31_models
+        api_surface = "vertex" if getattr(self, "vertexai", False) else "gemini_developer"
+        registry = VideoProfileRegistry.default()
+        model_id = getattr(model, "value", model) or registry.default_video_model(api_surface)
+        profile = registry.resolve(model_id, api_surface)
 
-        if not any(m in model_str for m in ["veo", "video"]):
-            self.logger.warning(f"Model {model_str!r} may not be a video generation model.")
+        # ``duration`` None means "provider default"; an explicit value (8 included)
+        # is validated against the profile and rejected when unsupported (Omni).
+        duration_seconds = duration
+        options = VideoRequestOptions(
+            resolution=resolution.value if isinstance(resolution, VideoResolution) else resolution,
+            duration_seconds=duration_seconds,
+            number_of_videos=number_of_videos,
+            has_starting_frame=generate_image_first or reference_image is not None,
+            has_last_frame=last_frame is not None,
+            reference_image_count=len(reference_images or []),
+            extends_video=extend_video is not None,
+            audio_mode="native" if include_audio else "muted",
+        )
+        registry.validate_request(profile, request=options)
 
         # --- Output directory ---------------------------------------------------
         if output_directory:
@@ -1016,195 +1040,87 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
 
         # --- Aspect ratio normalisation ----------------------------------------
         ar_str = aspect_ratio.value if isinstance(aspect_ratio, AspectRatio) else str(aspect_ratio)
-        # VEO models only support 16:9 and 9:16
-        if ar_str not in ("16:9", "9:16"):
-            self.logger.warning(f"Unsupported aspect ratio {ar_str!r} for VEO models; falling back to '16:9'.")
-            ar_str = "16:9"
-
-        # --- Reference image (starting frame) ----------------------------------
-        ref_img_pil: Optional[Image.Image] = None
+        starting_frame: Optional[Path] = None
         if generate_image_first:
             self.logger.info("Generating reference image for video...")
             img_response = await self.generate_image(
                 prompt=image_prompt or prompt_text, aspect_ratio=ar_str, output_directory=str(out_dir)
             )
             if img_response.images:
-                ref_img_pil = Image.open(img_response.images[0])
+                starting_frame = Path(img_response.images[0])
                 self.logger.info(f"Generated reference image: {img_response.images[0]}")
             else:
                 self.logger.warning("Failed to generate reference image, proceeding without it.")
         elif reference_image:
-            ref_img_pil = self._load_image(reference_image)
+            starting_frame = Path(reference_image)
 
-        def _pil_to_types_image(img: Image.Image) -> types.Image:
-            """Convert PIL Image to ``types.Image`` (JPEG bytes)."""
-            buf = io.BytesIO()
-            converted = img.convert("RGB") if img.mode in ("RGBA", "P") else img
-            converted.save(buf, format="JPEG")
-            return types.Image(image_bytes=buf.getvalue(), mime_type="image/jpeg")
+        deadline = time.monotonic() + _reel_scene_deadline_seconds()
+        from .reel.errors import ReelErrorCode, ReelValidationError
 
-        # --- Build GenerateVideosConfig ----------------------------------------
-        # FEAT-564 TASK-3324: the wire value is lowercase (verified: reel/profiles.py's
-        # person_generation_values, reel/veo.py's adapter) — the SDK previously
-        # uppercased this, which the SDK serializes as-is (uppercase survives).
-        pg_val = person_generation.lower() if isinstance(person_generation, str) else person_generation
-        # VEO 3.x only accepts specific personGeneration values, and they differ
-        # by modality (per https://ai.google.dev/gemini-api/docs/video):
-        #   - text-to-video & extension: 'allow_all' only
-        #   - image-to-video / interpolation / reference images: 'allow_adult' only
-        # 'dont_allow' is never supported on VEO 3.x. Force the correct value to
-        # avoid a 400 INVALID_ARGUMENT.
-        if is_veo31:
-            is_image_to_video = ref_img_pil is not None or bool(reference_images) or last_frame is not None
-            required = "allow_adult" if is_image_to_video else "allow_all"
-            if pg_val != required:
-                self.logger.warning(
-                    f"person_generation={pg_val!r} is not supported by VEO 3.x for "
-                    f"{'image-to-video' if is_image_to_video else 'text-to-video'}; "
-                    f"overriding to {required!r}."
-                )
-                pg_val = required
-        config_kwargs: dict = {
-            "aspect_ratio": ar_str,
-            "negative_prompt": negative_prompt,
-            "number_of_videos": number_of_videos,
-            "person_generation": pg_val,
-            "duration_seconds": duration,
-        }
-
-        # Resolution — VEO 3.1 only
-        if resolution is not None:
-            if is_veo31:
-                res_str = resolution.value if isinstance(resolution, VideoResolution) else resolution
-                # Force duration=8 for 1080p/4k
-                if res_str in ("1080p", "4k") and duration != 8:
-                    self.logger.warning(f"Resolution {res_str!r} requires duration=8; overriding duration.")
-                    config_kwargs["duration_seconds"] = 8
-                config_kwargs["resolution"] = res_str
-            else:
-                self.logger.warning(f"Resolution parameter is not supported by model {model_str!r}; ignoring.")
-
-        # Seed — VEO 3.x only
-        if seed is not None and is_veo31:
-            config_kwargs["seed"] = seed
-
-        # Last frame (interpolation) — VEO 3.1 only
-        if last_frame is not None:
-            if is_veo31:
-                config_kwargs["last_frame"] = _pil_to_types_image(self._load_image(last_frame))
-            else:
-                self.logger.warning("last_frame is only supported on VEO 3.1 models; ignoring.")
-
-        # Reference images — VEO 3.1 only (requires duration=8)
-        ref_image_objects: Optional[List] = None
-        if reference_images:
-            if is_veo31:
-                if len(reference_images) > 3:
-                    self.logger.warning("Only up to 3 reference images supported; using first 3.")
-                    reference_images = reference_images[:3]
-                ref_image_objects = [
-                    types.VideoGenerationReferenceImage(
-                        image=_pil_to_types_image(self._load_image(img)),
-                        reference_type=reference_type,
-                    )
-                    for img in reference_images
-                ]
-                # Reference images require duration=8
-                config_kwargs["duration_seconds"] = 8
-            else:
-                self.logger.warning("reference_images are only supported on VEO 3.1 models; ignoring.")
-
-        if ref_image_objects:
-            config_kwargs["reference_images"] = ref_image_objects
-
-        config = types.GenerateVideosConfig(**config_kwargs)
-
-        # --- Build generate_videos kwargs --------------------------------------
-        gen_kwargs: dict = {
-            "model": model_str,
-            "prompt": prompt_text,
-            "config": config,
-        }
-
-        # Starting frame (image-to-video)
-        if ref_img_pil is not None:
-            gen_kwargs["image"] = _pil_to_types_image(ref_img_pil)
-
-        # Video extension — VEO 3.1 only
-        if extend_video is not None:
-            if is_veo31:
-                gen_kwargs["video"] = extend_video
-                # Extension requires 720p
-                if resolution and resolution not in ("720p", VideoResolution.RES_720P):
-                    self.logger.warning("Video extension only supports 720p resolution; overriding.")
-                    config_kwargs["resolution"] = "720p"
-                    config_kwargs["duration_seconds"] = 8
-                    gen_kwargs["config"] = types.GenerateVideosConfig(**config_kwargs)
-            else:
-                self.logger.warning("Video extension is only supported on VEO 3.1 models; ignoring.")
-
-        self.logger.info(
-            f"Starting video generation: model={model_str!r}, duration={duration}s, "
-            f"resolution={resolution or 'default'}, aspect={ar_str}, audio={include_audio}"
-        )
-
-        try:
-            client = await self.get_client()
-
-            # LRO — start operation
-            operation = await client.aio.models.generate_videos(**gen_kwargs)
-            self.logger.info(f"Video generation started: operation={operation.name!r}")
-
-            # Poll
-            poll_interval = 10
-            while not operation.done:
-                self.logger.debug("Waiting for video generation...")
-                await asyncio.sleep(poll_interval)
-                operation = await client.aio.operations.get(operation)
-
-            if operation.error:
-                raise RuntimeError(f"Video generation failed: {operation.error}")
-
-            # Download and save
-            response = operation.response or operation.result
-            generated_videos = response.generated_videos if response else None
-            if not generated_videos:
-                # Check if videos were filtered by safety (RAI)
-                rai_count = getattr(response, "rai_media_filtered_count", None)
-                rai_reasons = getattr(response, "rai_media_filtered_reasons", None)
-                if rai_count or rai_reasons:
-                    raise RuntimeError(
-                        f"Video blocked by content safety filter: "
-                        f"{rai_count or 0} video(s) filtered. "
-                        f"Reasons: {rai_reasons or 'not specified'}. "
-                        f"Try rephrasing the prompt."
-                    )
-                raise RuntimeError("Video generation completed but returned no videos. " "The API response was empty.")
-            generated_paths: List[Path] = []
-            for i, vid in enumerate(generated_videos):
-                video_bytes = await client.aio.files.download(file=vid.video)
-                saved_path = await self._async_save_video_file(video_bytes, out_dir, i)
-
-                # Strip audio if requested
-                if not include_audio:
-                    saved_path = await self._strip_audio(saved_path)
-
-                generated_paths.append(saved_path)
-
-            return AIMessageFactory.from_video(
-                output=response,
-                files=generated_paths,
-                input=prompt_text,
-                model=model_str,
-                provider="google_genai",
-                usage=CompletionUsage(),
-                user_id=user_id,
-                session_id=session_id,
+        def _reject(option: str) -> None:
+            raise ReelValidationError(
+                ReelErrorCode.UNSUPPORTED_OPTION,
+                f"Model {profile.model_id!r} does not support option {option!r}.",
             )
 
-        except Exception as e:
-            self.logger.error(f"Video generation failed: {e}")
-            raise
+        if profile.backend == "omni":
+            # Options the Omni Interactions path cannot honour are rejected, never dropped silently.
+            if negative_prompt:
+                _reject("negative_prompt")
+            if seed is not None:
+                _reject("seed")
+            if person_generation != "allow_adult":
+                _reject("person_generation")
+            if reference_type != "asset":
+                _reject("reference_type")
+            if image_prompt:
+                _reject("image_prompt")
+            clips = await OmniClipAdapter(self, ProviderMediaDownloader()).generate_many(
+                profile=profile,
+                prompt=prompt_text,
+                output_directory=out_dir,
+                aspect_ratio=ar_str,
+                number_of_videos=number_of_videos,
+                deadline=deadline,
+            )
+        else:
+            for name, value in (
+                ("last_frame", last_frame),
+                ("reference_images", reference_images),
+                ("extend_video", extend_video),
+                ("seed", seed),
+                ("negative_prompt", negative_prompt),
+            ):
+                if value:
+                    _reject(name)
+            adapter = VeoClipAdapter(self)
+            clips = [
+                await adapter.generate(
+                    profile=profile,
+                    prompt=prompt_text,
+                    output_directory=out_dir,
+                    aspect_ratio=ar_str,
+                    resolution=options.resolution or "",
+                    target_duration_seconds=float(duration or 8),
+                    starting_frame=starting_frame,
+                    deadline=deadline,
+                )
+                for _ in range(number_of_videos)
+            ]
+
+        generated_paths = [clip.local_path for clip in clips]
+        if not include_audio:
+            generated_paths = [await self._strip_audio(path) for path in generated_paths]
+        return AIMessageFactory.from_video(
+            output=None,
+            files=generated_paths,
+            input=prompt_text,
+            model=model_id,
+            provider="google_genai",
+            usage=CompletionUsage(),
+            user_id=user_id,
+            session_id=session_id,
+        )
 
     async def _async_save_video_file(
         self, video_bytes: bytes, output_directory: Path, video_number: int = 0, mime_format: str = "video/mp4"
@@ -1244,6 +1160,37 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         self.logger.info(f"Stripped audio from {video_path}")
         return video_path
 
+    def live_music_session(
+        self,
+        *,
+        model: Union[str, LyriaModel, GoogleModel] = LYRIA_REALTIME_MODEL,
+        client: Optional[Any] = None,
+        api_version: Optional[str] = None,
+    ) -> LyriaLiveSession:
+        """Create an interactive Lyria RealTime Live Music WebSocket session.
+
+        Returns an async context manager (:class:`LyriaLiveSession`) exposing the
+        full Gemini Live Music API: dynamic ``set_weighted_prompts()``,
+        ``set_config()`` (BPM, density, brightness, guidance, scale, stem muting,
+        generation mode), ``play()``, ``pause()``, ``stop()``, ``reset_context()``,
+        and ``receive_audio_chunks()``.
+
+        Args:
+            model: RealTime Lyria model ID (default ``"models/lyria-realtime-exp"``).
+            client: Optional caller-owned ``genai.Client`` (never closed by the session).
+            api_version: API version for internally created client (default ``"v1alpha"``).
+
+        Returns:
+            An unconnected :class:`LyriaLiveSession` async context manager.
+        """
+        resolved = normalize_lyria_model(model, default=LYRIA_REALTIME_MODEL)
+        return LyriaLiveSession(
+            self,
+            model=resolved,
+            client=client,
+            api_version=api_version,
+        )
+
     async def generate_music_stream(
         self,
         prompt: str,
@@ -1255,122 +1202,140 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         brightness: float = 0.5,
         timeout: int = 300,
         *,
+        weighted_prompts: Optional[
+            Sequence[Union[str, tuple[str, float], LyriaWeightedPrompt, Dict[str, Any], Any]]
+        ] = None,
+        guidance: Optional[float] = None,
+        top_k: Optional[int] = None,
+        seed: Optional[int] = None,
+        scale: Optional[Union[str, LyriaScale, Any]] = None,
+        mute_bass: Optional[bool] = None,
+        mute_drums: Optional[bool] = None,
+        only_bass_and_drums: Optional[bool] = None,
+        music_generation_mode: Optional[Union[str, LyriaMusicMode, Any]] = None,
+        model: Union[str, LyriaModel, GoogleModel] = LYRIA_REALTIME_MODEL,
         client: Optional[Any] = None,
         api_version: Optional[str] = None,
     ) -> AsyncIterator[bytes]:
-        """
-        Stream music using Lyria RealTime API.
+        """Stream music using the Lyria RealTime Live Music API.
 
-        Yields raw 48kHz stereo PCM audio chunks. Use generate_music_batch()
-        if you want complete WAV files instead of a stream.
+        Yields raw 48 kHz stereo 16-bit PCM audio chunks. Use :meth:`generate_music`
+        for Lyria 3.5 / Lyria 3 Pro / Lyria 3 Clip tracks with vocals and lyrics, or
+        :meth:`live_music_session` for interactive real-time steering.
 
         Args:
             prompt: Text description of the music.
-            genre: Music genre (see MusicGenre enum).
-            mood: Mood description (see MusicMood enum).
+            genre: Music genre (see :class:`MusicGenre`).
+            mood: Mood description (see :class:`MusicMood`).
             bpm: Beats per minute (60-200).
             temperature: Creativity (0.0-3.0).
             density: Note density (0.0-1.0).
             brightness: Tonal brightness (0.0-1.0).
-            timeout: Max duration in seconds to keep the connection open.
-            client: FEAT-564 (TASK-3327): an already-constructed, caller-owned
-                ``genai.Client`` to use instead of building one here. When
-                supplied, the CALLER owns and closes it — this method never
-                closes an injected client. Existing callers are unaffected
-                (defaults to ``None``, preserving the built-in client path).
-            api_version: FEAT-564 (TASK-3327): overrides the API version used
-                when this method builds its OWN client (ignored when
-                ``client`` is supplied). Defaults to the existing hardcoded
-                ``"v1alpha"`` for full backward compatibility.
+            timeout: Max duration in seconds to keep the stream open.
+            weighted_prompts: Additional weighted prompts blended with ``prompt``.
+            guidance: Prompt adherence guidance (0.0-6.0).
+            top_k: Top-K sampling limit (1-1000).
+            seed: Random seed for reproducible RealTime generation.
+            scale: Musical key/scale (:class:`LyriaScale` or ``types.Scale``).
+            mute_bass: Mute bass stem in the real-time mix.
+            mute_drums: Mute drums stem in the real-time mix.
+            only_bass_and_drums: Output only bass and drums stems.
+            music_generation_mode: Generation mode (``QUALITY``, ``DIVERSITY``, ``VOCALIZATION``).
+            model: RealTime model ID (default ``"models/lyria-realtime-exp"``).
+            client: Optional caller-owned ``genai.Client`` (never closed by this method).
+            api_version: Overrides API version when this method builds its own client
+                (defaults to ``"v1alpha"``).
 
         Yields:
-            Audio chunks (bytes) in raw PCM format.
-
-        Note:
-            Renamed from generate_music() for API clarity.
+            Raw PCM audio chunk bytes.
         """
+        prompts = normalize_weighted_prompts(
+            prompt=prompt,
+            genre=genre,
+            mood=mood,
+            weighted_prompts=weighted_prompts,
+        )
+        config = build_live_music_config(
+            bpm=bpm,
+            temperature=temperature,
+            density=density,
+            brightness=brightness,
+            guidance=guidance,
+            top_k=top_k,
+            seed=seed,
+            scale=scale,
+            mute_bass=mute_bass,
+            mute_drums=mute_drums,
+            only_bass_and_drums=only_bass_and_drums,
+            music_generation_mode=music_generation_mode,
+        )
+
+        resolved_model = normalize_lyria_model(model, default=LYRIA_REALTIME_MODEL)
+        if not resolved_model.startswith("models/"):
+            resolved_model = f"models/{resolved_model}"
+
+        owned_client = None
         if client is not None:
             music_client = client
         else:
-            # Lyria RealTime requires the v1alpha API version by default;
-            # existing callers keep getting exactly that unless they pass
-            # api_version= explicitly.
-            music_client = await self.get_client(http_options={"api_version": api_version or "v1alpha"})
-
-        # Build prompts
-        prompts = [types.WeightedPrompt(text=prompt, weight=1.0)]
-        if genre:
-            prompts.append(types.WeightedPrompt(text=f"Genre: {genre}", weight=0.8))
-        if mood:
-            prompts.append(types.WeightedPrompt(text=f"Mood: {mood}", weight=0.8))
-
-        # Config
-        config = types.LiveMusicGenerationConfig(
-            bpm=bpm, temperature=temperature, density=density, brightness=brightness
-        )
+            music_client = await self.get_client(http_options={"api_version": api_version or "v1beta"})
+            owned_client = music_client
 
         try:
-            async with music_client.aio.live.music.connect(model="models/lyria-realtime-exp") as session:
-                # Queue to communicate between background receiver and main yielder
-                queue = asyncio.Queue()
+            async with music_client.aio.live.music.connect(model=resolved_model) as session:
+                queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
 
-                async def receive_audio():
-                    """Background task to receive audio from session."""
+                async def receive_audio() -> None:
+                    """Background task to receive audio chunks and log filtered prompts."""
                     msg_count = 0
                     chunk_count = 0
                     try:
                         async for message in session.receive():
                             msg_count += 1
-                            if msg_count <= 3:
-                                # Log structure of first few messages for debugging
-                                self.logger.debug(
-                                    f"Lyria msg #{msg_count}: type={type(message).__name__}, "
-                                    f"attrs={[a for a in dir(message) if not a.startswith('_')]}"
+                            filtered = getattr(message, "filtered_prompt", None)
+                            if filtered is not None:
+                                self.logger.warning(
+                                    "Lyria RealTime filtered prompt %r: %s",
+                                    getattr(filtered, "text", None),
+                                    getattr(filtered, "filtered_reason", None),
                                 )
-                                if hasattr(message, "server_content"):
-                                    sc = message.server_content
-                                    if sc:
-                                        self.logger.debug(
-                                            f"  server_content attrs={[a for a in dir(sc) if not a.startswith('_')]}"
-                                        )
-                                        if hasattr(sc, "audio_chunks") and sc.audio_chunks:
-                                            self.logger.debug(
-                                                f"  audio_chunks count={len(sc.audio_chunks)}, "
-                                                f"first chunk attrs={[a for a in dir(sc.audio_chunks[0]) if not a.startswith('_')]}"
-                                            )
-                                    else:
-                                        self.logger.debug("  server_content is None/empty")
-                            if message.server_content and message.server_content.audio_chunks:
-                                for chunk in message.server_content.audio_chunks:
+                            if msg_count <= 3:
+                                self.logger.debug(
+                                    "Lyria msg #%d: type=%s",
+                                    msg_count,
+                                    type(message).__name__,
+                                )
+                            sc = getattr(message, "server_content", None)
+                            if sc and getattr(sc, "audio_chunks", None):
+                                for chunk in sc.audio_chunks:
                                     if chunk.data:
                                         chunk_count += 1
                                         await queue.put(chunk.data)
-                            await asyncio.sleep(0.001)  # Yield control
-                    except Exception as e:
-                        self.logger.error(f"Error receiving music audio: {e}")
+                            await asyncio.sleep(0.001)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        self.logger.error(f"Error receiving music audio: {exc}")
                     finally:
                         self.logger.info(
                             f"Lyria receive_audio done: {msg_count} messages, {chunk_count} chunks extracted"
                         )
-                        await queue.put(None)  # Signal end
+                        await queue.put(None)
 
                 receiver_task = asyncio.create_task(receive_audio())
 
                 try:
-                    # Send config and prompts
                     await session.set_weighted_prompts(prompts=prompts)
                     await session.set_music_generation_config(config=config)
                     self.logger.info("Lyria: prompts and config sent, starting playback...")
 
-                    # Start playback
                     await session.play()
                     self.logger.info("Lyria: playback started, waiting for audio chunks...")
 
-                    # Yield audio chunks
-                    start_time = time.time()
+                    start_time = time.monotonic()
                     chunks_received = 0
                     while True:
-                        elapsed = time.time() - start_time
+                        elapsed = time.monotonic() - start_time
                         if elapsed > timeout:
                             self.logger.info(
                                 f"Music generation complete: {elapsed:.1f}s "
@@ -1379,9 +1344,8 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
                             break
 
                         try:
-                            chunk = await asyncio.wait_for(queue.get(), timeout=5.0)
+                            chunk = await asyncio.wait_for(queue.get(), timeout=min(5.0, max(0.1, timeout - elapsed)))
                         except asyncio.TimeoutError:
-                            # No chunk in 5s — loop back to check wall-clock timeout
                             continue
 
                         if chunk is None:
@@ -1390,46 +1354,413 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
                         chunks_received += 1
                         yield chunk
                 finally:
+                    with contextlib.suppress(Exception):
+                        await session.stop()
                     receiver_task.cancel()
-                    try:
+                    with contextlib.suppress(asyncio.CancelledError):
                         await receiver_task
-                    except asyncio.CancelledError:
-                        pass
 
         except Exception as e:
             self.logger.error(f"Music generation failed: {e}")
             raise
+        finally:
+            if owned_client is not None:
+                with contextlib.suppress(Exception):
+                    await owned_client.aio.aclose()
 
     async def generate_music(
         self,
-        prompt: str,
+        prompt: Union[str, LyriaGenerationRequest],
+        *,
+        model: Optional[Union[str, LyriaModel, GoogleModel]] = None,
         genre: Optional[Union[str, MusicGenre]] = None,
         mood: Optional[Union[str, MusicMood]] = None,
-        bpm: int = 90,
-        temperature: float = 1.0,
-        density: float = 0.5,
-        brightness: float = 0.5,
-        timeout: int = 300,
-    ) -> AsyncIterator[bytes]:
-        """
-        Deprecated: Use generate_music_stream() instead.
+        bpm: Optional[int] = None,
+        lyrics: Optional[str] = None,
+        instrumental: Optional[bool] = None,
+        duration_hint: Optional[str] = None,
+        timeline: Optional[Sequence[str]] = None,
+        language: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        reference_images: Optional[Sequence[Any]] = None,
+        response_modalities: Optional[List[Literal["audio", "text"]]] = None,
+        audio_format: Optional[Union[LyriaAudioFormat, Dict[str, Any], LyriaAudioMimeType, str]] = None,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        seed: Optional[int] = None,
+        system_instruction: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        store: Optional[bool] = None,
+        background: Optional[bool] = None,
+        service_tier: Optional[Literal["flex", "standard", "priority", "deferred"]] = None,
+        output_directory: Optional[Union[str, Path]] = None,
+        save_to_disk: bool = True,
+        as_base64: bool = False,
+        timeout: Optional[int] = None,
+        poll_interval: float = 2.0,
+        client: Optional[Any] = None,
+    ) -> AIMessage:
+        """Generate music using Google Lyria 3.5, Lyria 3 Pro, or Lyria 3 Clip via Interactions API.
 
-        This method is deprecated and will be removed in a future version.
+        Supports full-length songs with expressive vocals and time-aligned lyrics
+        (``lyria-3.5`` / ``lyria-3-pro-preview``), fixed 30-second clips
+        (``lyria-3-clip-preview``), multimodal image inspiration (up to 10 stills),
+        custom audio output formats (``AudioResponseFormat``), multi-turn refinement
+        via ``previous_interaction_id``, and optional background polling.
+
+        For low-latency interactive WebSocket streaming, use :meth:`generate_music_stream`
+        or :meth:`live_music_session`. For legacy Vertex AI ``lyria-002``, use
+        :meth:`generate_music_batch`.
+
+        Args:
+            prompt: Natural-language prompt string or :class:`LyriaGenerationRequest`.
+            model: Lyria model ID (default ``"lyria-3.5"``; also ``"lyria-3-pro-preview"``
+                and ``"lyria-3-clip-preview"``).
+            genre: Optional music genre hint.
+            mood: Optional mood hint.
+            bpm: Optional tempo conditioning in BPM.
+            lyrics: Optional custom lyrics or section markers (``[Verse]``, ``[Chorus]``, etc.).
+            instrumental: When True, instructs Lyria to omit vocals.
+            duration_hint: Optional song length / timeline hint (ignored on 30s Clip model).
+            language: Optional vocal/lyric language.
+            negative_prompt: Musical elements or instruments to avoid.
+            reference_images: Up to 10 reference images (paths, URIs, data URLs, bytes, or PIL Images).
+            response_modalities: Output modalities (e.g. ``["audio", "text"]`` or ``["audio"]``).
+            audio_format: Output container/codec preferences (:class:`LyriaAudioFormat`, dict, or MIME string).
+            temperature: Sampling temperature (0.0-3.0).
+            top_p: Nucleus sampling probability (0.0-1.0).
+            seed: Optional random seed.
+            system_instruction: Optional system instruction.
+            previous_interaction_id: Previous interaction ID for multi-turn refinement.
+            store: Whether Gemini persists the interaction server-side.
+            background: Run asynchronously and poll ``interactions.get`` until completion.
+            service_tier: Optional Gemini service tier.
+            output_directory: Directory to save the generated audio file.
+            save_to_disk: When True (default), writes the audio file to disk.
+            as_base64: When True, includes base64-encoded audio in ``AIMessage.data``.
+            timeout: Max request / polling timeout in seconds.
+            poll_interval: Polling interval in seconds when ``background=True``.
+            client: Optional caller-owned ``genai.Client`` (never closed by this method).
+
+        Returns:
+            :class:`AIMessage` whose ``output`` is :class:`LyriaGenerationResult`,
+            ``response`` contains generated lyrics/structure text (when returned),
+            ``files`` / ``media`` list the saved audio path, and ``metadata["lyria"]``
+            holds the serialized result dict.
         """
-        warnings.warn(
-            "generate_music() is deprecated, use generate_music_stream() instead", DeprecationWarning, stacklevel=2
-        )
-        async for chunk in self.generate_music_stream(
-            prompt=prompt,
+        req, raw_refs = resolve_lyria_generation_request(
+            prompt,
+            model=model,
             genre=genre,
             mood=mood,
             bpm=bpm,
+            lyrics=lyrics,
+            instrumental=instrumental,
+            duration_hint=duration_hint,
+            timeline=timeline,
+            language=language,
+            negative_prompt=negative_prompt,
+            reference_images=reference_images,
+            response_modalities=response_modalities,
+            audio_format=audio_format,
             temperature=temperature,
-            density=density,
-            brightness=brightness,
+            top_p=top_p,
+            seed=seed,
+            system_instruction=system_instruction,
+            previous_interaction_id=previous_interaction_id,
+            store=store,
+            background=background,
+            service_tier=service_tier,
             timeout=timeout,
-        ):
-            yield chunk
+            client_model=self.model,
+        )
+
+        composed_prompt = compose_lyria_prompt(
+            req.prompt,
+            genre=req.genre,
+            mood=req.mood,
+            bpm=req.bpm,
+            lyrics=req.lyrics,
+            instrumental=req.instrumental,
+            duration_hint=req.duration_hint,
+            timeline=req.timeline,
+            language=req.language,
+            negative_prompt=req.negative_prompt,
+            model=req.model,
+        )
+        interactions_input = await build_interactions_input(composed_prompt, reference_images=raw_refs)
+
+        body: Dict[str, Any] = {
+            "model": req.model,
+            "input": interactions_input,
+        }
+        if req.response_modalities is not None:
+            body["response_modalities"] = list(req.response_modalities)
+        if req.audio_format is not None:
+            body["response_format"] = req.audio_format.to_response_format()
+
+        gen_config: Dict[str, Any] = {}
+        if req.temperature is not None:
+            gen_config["temperature"] = req.temperature
+        if req.top_p is not None:
+            gen_config["top_p"] = req.top_p
+        if req.seed is not None:
+            gen_config["seed"] = req.seed
+        if gen_config:
+            body["generation_config"] = gen_config
+
+        if req.system_instruction is not None:
+            body["system_instruction"] = req.system_instruction
+        if req.previous_interaction_id is not None:
+            body["previous_interaction_id"] = req.previous_interaction_id
+        if req.store is not None:
+            body["store"] = req.store
+        if req.background:
+            body["background"] = True
+        if req.service_tier is not None:
+            body["service_tier"] = req.service_tier
+
+        owned_client = None
+        if client is not None:
+            music_client = client
+        else:
+            music_client = await self.get_client(model=req.model)
+            owned_client = music_client
+
+        start_time = time.monotonic()
+        try:
+            if not hasattr(music_client.aio, "interactions"):
+                raise RuntimeError(
+                    "The installed google-genai SDK does not expose 'aio.interactions'. "
+                    "Upgrade google-genai to use Lyria 3 / 3.5."
+                )
+
+            self.logger.info(f"Generating music via Lyria Interactions API: model={req.model}")
+            interaction = await music_client.aio.interactions.create(
+                timeout=float(req.timeout),
+                **body,
+            )
+
+            # Poll if background mode returned an in-progress interaction.
+            status = getattr(interaction, "status", None)
+            status_val = getattr(status, "value", status)
+            if status_val in INTERACTION_IN_PROGRESS_STATUSES:
+                inter_id = getattr(interaction, "id", None)
+                if not inter_id:
+                    raise RuntimeError(f"Lyria interaction returned status={status_val!r} without an interaction id.")
+                deadline = start_time + req.timeout
+                while status_val in INTERACTION_IN_PROGRESS_STATUSES:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(
+                            f"Lyria background interaction {inter_id!r} timed out after {req.timeout}s."
+                        )
+                    await asyncio.sleep(min(poll_interval, remaining))
+                    interaction = await music_client.aio.interactions.get(inter_id)
+                    status = getattr(interaction, "status", None)
+                    status_val = getattr(status, "value", status)
+
+            audio_content, lyrics_text, usage = extract_interaction_audio_and_text(interaction)
+            raw_bytes, saved_path, mime_type = await materialize_interaction_audio(
+                audio_content,
+                output_directory=output_directory,
+                save_to_disk=save_to_disk,
+                api_key=getattr(self, "api_key", None),
+                timeout=max(10.0, float(req.timeout) - (time.monotonic() - start_time)),
+            )
+        finally:
+            if owned_client is not None:
+                with contextlib.suppress(Exception):
+                    await owned_client.aio.aclose()
+
+        elapsed = round(time.monotonic() - start_time, 3)
+        interaction_id = getattr(interaction, "id", None) or None
+        final_status = getattr(getattr(interaction, "status", None), "value", getattr(interaction, "status", "completed"))
+        is_clip = req.model.removeprefix("models/") == LYRIA_CLIP_MODEL
+
+        result = LyriaGenerationResult(
+            interaction_id=interaction_id,
+            model=req.model,
+            status=str(final_status or "completed"),
+            file_path=str(saved_path) if saved_path is not None else None,
+            audio_uri=getattr(audio_content, "uri", None),
+            mime_type=mime_type,
+            sample_rate=getattr(audio_content, "sample_rate", None),
+            channels=getattr(audio_content, "channels", None),
+            size_bytes=len(raw_bytes),
+            lyrics=lyrics_text,
+            duration_seconds=LYRIA_CLIP_DURATION_SECONDS if is_clip else None,
+            prompt_used=composed_prompt,
+        )
+
+        paths = [saved_path] if saved_path is not None else []
+        data_payload: Optional[Dict[str, Any]] = None
+        if as_base64:
+            data_payload = {
+                "audio_base64": base64.b64encode(raw_bytes).decode("ascii"),
+                "mime_type": mime_type,
+            }
+
+        return AIMessage(
+            input=req.prompt,
+            output=result,
+            response=lyrics_text or "Music generated successfully.",
+            data=data_payload,
+            files=paths,
+            media=paths,
+            media_urls=[result.audio_uri] if result.audio_uri else [],
+            model=req.model,
+            provider="google",
+            usage=usage,
+            response_time=elapsed,
+            metadata={
+                "lyria": result.model_dump(),
+                "interaction_id": interaction_id,
+                "mime_type": mime_type,
+                "lyrics": lyrics_text,
+            },
+        )
+
+    async def generate_music_clip(
+        self,
+        prompt: Union[str, LyriaGenerationRequest],
+        **kwargs: Any,
+    ) -> AIMessage:
+        """Generate a fast fixed 30-second music clip using Lyria 3 Clip (``lyria-3-clip-preview``).
+
+        Convenience wrapper around :meth:`generate_music` that pins
+        ``model="lyria-3-clip-preview"``. All keyword arguments accepted by
+        :meth:`generate_music` are forwarded.
+        """
+        kwargs["model"] = LYRIA_CLIP_MODEL
+        return await self.generate_music(prompt, **kwargs)
+
+    async def generate_music_interactions_stream(
+        self,
+        prompt: Union[str, LyriaGenerationRequest],
+        *,
+        model: Optional[Union[str, LyriaModel, GoogleModel]] = None,
+        genre: Optional[Union[str, MusicGenre]] = None,
+        mood: Optional[Union[str, MusicMood]] = None,
+        bpm: Optional[int] = None,
+        lyrics: Optional[str] = None,
+        instrumental: Optional[bool] = None,
+        duration_hint: Optional[str] = None,
+        timeline: Optional[Sequence[str]] = None,
+        language: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        reference_images: Optional[Sequence[Any]] = None,
+        response_modalities: Optional[List[Literal["audio", "text"]]] = None,
+        audio_format: Optional[Union[LyriaAudioFormat, Dict[str, Any], LyriaAudioMimeType, str]] = None,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        seed: Optional[int] = None,
+        system_instruction: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+        store: Optional[bool] = None,
+        service_tier: Optional[Literal["flex", "standard", "priority", "deferred"]] = None,
+        timeout: Optional[int] = None,
+        client: Optional[Any] = None,
+    ) -> AsyncIterator[LyriaStreamEvent]:
+        """Stream music and lyrics events from Lyria 3.5 / 3 Pro / 3 Clip via Interactions SSE.
+
+        Yields :class:`LyriaStreamEvent` items for audio chunks (``event_type="audio"``),
+        lyric/structure text deltas (``event_type="text"``), lifecycle updates, and completion.
+        """
+        req, raw_refs = resolve_lyria_generation_request(
+            prompt,
+            model=model,
+            genre=genre,
+            mood=mood,
+            bpm=bpm,
+            lyrics=lyrics,
+            instrumental=instrumental,
+            duration_hint=duration_hint,
+            timeline=timeline,
+            language=language,
+            negative_prompt=negative_prompt,
+            reference_images=reference_images,
+            response_modalities=response_modalities,
+            audio_format=audio_format,
+            temperature=temperature,
+            top_p=top_p,
+            seed=seed,
+            system_instruction=system_instruction,
+            previous_interaction_id=previous_interaction_id,
+            store=store,
+            service_tier=service_tier,
+            timeout=timeout,
+            client_model=self.model,
+        )
+
+        composed_prompt = compose_lyria_prompt(
+            req.prompt,
+            genre=req.genre,
+            mood=req.mood,
+            bpm=req.bpm,
+            lyrics=req.lyrics,
+            instrumental=req.instrumental,
+            duration_hint=req.duration_hint,
+            timeline=req.timeline,
+            language=req.language,
+            negative_prompt=req.negative_prompt,
+            model=req.model,
+        )
+        interactions_input = await build_interactions_input(composed_prompt, reference_images=raw_refs)
+
+        body: Dict[str, Any] = {
+            "model": req.model,
+            "input": interactions_input,
+            "stream": True,
+        }
+        if req.response_modalities is not None:
+            body["response_modalities"] = list(req.response_modalities)
+        if req.audio_format is not None:
+            body["response_format"] = req.audio_format.to_response_format()
+        gen_config: Dict[str, Any] = {}
+        if req.temperature is not None:
+            gen_config["temperature"] = req.temperature
+        if req.top_p is not None:
+            gen_config["top_p"] = req.top_p
+        if req.seed is not None:
+            gen_config["seed"] = req.seed
+        if gen_config:
+            body["generation_config"] = gen_config
+        if req.system_instruction is not None:
+            body["system_instruction"] = req.system_instruction
+        if req.previous_interaction_id is not None:
+            body["previous_interaction_id"] = req.previous_interaction_id
+        if req.store is not None:
+            body["store"] = req.store
+        if req.service_tier is not None:
+            body["service_tier"] = req.service_tier
+
+        owned_client = None
+        if client is not None:
+            music_client = client
+        else:
+            music_client = await self.get_client(model=req.model)
+            owned_client = music_client
+
+        try:
+            if not hasattr(music_client.aio, "interactions"):
+                raise RuntimeError(
+                    "The installed google-genai SDK does not expose 'aio.interactions'. "
+                    "Upgrade google-genai to use Lyria 3 / 3.5."
+                )
+
+            stream = await music_client.aio.interactions.create(
+                timeout=float(req.timeout),
+                **body,
+            )
+            async for raw_event in stream:
+                parsed = parse_interactions_sse_event(raw_event)
+                if parsed is not None:
+                    yield parsed
+        finally:
+            if owned_client is not None:
+                with contextlib.suppress(Exception):
+                    await owned_client.aio.aclose()
 
     async def generate_music_batch(
         self,
@@ -1441,13 +1772,15 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         genre: Optional[Union[str, MusicGenre]] = None,
         mood: Optional[Union[str, MusicMood]] = None,
         timeout: int = 120,
+        model: Union[str, LyriaModel] = LyriaModel.LYRIA_002,
     ) -> List[Path]:
         """
         Generate music using Vertex AI Lyria batch API.
 
         Returns complete 30-second WAV files (48kHz stereo). This method uses
         the Vertex AI REST API for batch generation, as opposed to
-        generate_music_stream() which uses the Gemini Live API for streaming.
+        generate_music() (Lyria 3.5 / 3 Pro / 3 Clip via Interactions API) and
+        generate_music_stream() (Lyria RealTime via Live Music WebSocket API).
 
         Args:
             prompt: Text description of desired music in US English.
@@ -1458,6 +1791,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
             genre: Music genre hint (appended to prompt).
             mood: Music mood hint (appended to prompt).
             timeout: Request timeout in seconds.
+            model: Vertex AI Lyria model ID (default ``LyriaModel.LYRIA_002``).
 
         Returns:
             List of Paths to generated WAV files.
@@ -1480,7 +1814,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
 
         # Check Vertex AI is configured
         if not getattr(self, "vertexai", False):
-            raise RuntimeError("generate_music_batch requires Vertex AI. " "Initialize client with vertexai=True")
+            raise RuntimeError("generate_music_batch requires Vertex AI. Initialize client with vertexai=True")
 
         # 2. Build prompt with genre/mood
         full_prompt = prompt.strip()
@@ -1494,26 +1828,32 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         self.logger.info(f"Generating music batch: '{full_prompt[:50]}...'")
 
         # 3. Build request payload
-        instance = {"prompt": full_prompt}
+        instance: Dict[str, Any] = {"prompt": full_prompt}
         if negative_prompt:
             instance["negative_prompt"] = negative_prompt
         if seed is not None:
             instance["seed"] = seed
 
-        payload = {"instances": [instance], "parameters": {}}
+        payload: Dict[str, Any] = {"instances": [instance], "parameters": {}}
         if sample_count > 1:
             payload["parameters"]["sample_count"] = sample_count
 
-        # 4. Build endpoint URL
+        # 4. Build endpoint URL (Vertex AI Lyria :predict is regional; 'global' is invalid)
         location = getattr(self, "vertex_location", None) or "us-central1"
+        if location == "global":
+            self.logger.warning(
+                "Vertex AI Lyria batch (:predict) does not support location='global'; falling back to 'us-central1'."
+            )
+            location = "us-central1"
         project = getattr(self, "vertex_project", None)
         if not project:
             raise RuntimeError("VERTEX_PROJECT_ID not configured")
 
+        model_id = model.value if isinstance(model, LyriaModel) else str(model)
         endpoint_url = (
             f"https://{location}-aiplatform.googleapis.com/v1/"
             f"projects/{project}/locations/{location}/"
-            f"publishers/google/models/{LyriaModel.LYRIA_002.value}:predict"
+            f"publishers/google/models/{model_id}:predict"
         )
 
         # 5. Get credentials
@@ -1665,7 +2005,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
 
         Args:
             prompt: Text prompt or ``ImageGenerationPrompt`` describing the image.
-            model: Model to use (default: gemini-3.1-flash-image-preview).
+            model: Model to use (default: gemini-nano-banana-2.1).
             reference_images: List of reference images (path or PIL.Image).
             google_search: Whether to use Google Search grounding (if supported).
             aspect_ratio: Aspect ratio for the generated image.
@@ -1706,7 +2046,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
                 return getattr(vin, field)
             return default
 
-        model = _resolve(model, "model", GoogleModel.GEMINI_3_1_FLASH_IMAGE)
+        model = _resolve(model, "model", GoogleModel.GEMINI_NANO_BANANA_2_1)
         aspect_ratio = _resolve(aspect_ratio, "aspect_ratio", AspectRatio.RATIO_16_9)
         resolution = _resolve(resolution, "resolution", ImageResolution.RES_2K)
         number_of_images = _resolve(number_of_images, "number_of_images", 1)
@@ -1970,7 +2310,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         reference_image: Optional[Path] = None,
         output_directory: Optional[Path] = None,
         mime_format: str = "video/mp4",
-        model: Union[str, GoogleModel] = GoogleModel.VEO_3_1,
+        model: Optional[str] = None,
     ) -> AIMessage:
         """
         Generate a video using the specified model and prompt (handler-facing method).
@@ -1980,35 +2320,24 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         """
         if isinstance(prompt, VideoGenerationPrompt) and prompt.model:
             model = prompt.model
-        model_str = model.value if isinstance(model, GoogleModel) else model
-
-        _valid_models = {
-            GoogleModel.VEO_3_1.value,
-            GoogleModel.VEO_3_1_FAST.value,
-            GoogleModel.VEO_3_1_LITE.value,
-        }
-        if model_str not in _valid_models:
-            raise ValueError(
-                f"generate_videos: unsupported model {model_str!r}. " f"Valid models: {sorted(_valid_models)}"
-            )
 
         prompt_text = prompt.prompt if isinstance(prompt, VideoGenerationPrompt) else prompt
         aspect_ratio = prompt.aspect_ratio if isinstance(prompt, VideoGenerationPrompt) else "16:9"
         negative_prompt = prompt.negative_prompt if isinstance(prompt, VideoGenerationPrompt) else None
         resolution = prompt.resolution if isinstance(prompt, VideoGenerationPrompt) else None
-        duration = prompt.duration if isinstance(prompt, VideoGenerationPrompt) else 8
+        duration = prompt.duration if isinstance(prompt, VideoGenerationPrompt) else None
         seed = prompt.seed if isinstance(prompt, VideoGenerationPrompt) else None
         include_audio = prompt.include_audio if isinstance(prompt, VideoGenerationPrompt) else True
 
         return await self.video_generation(
             prompt=prompt_text,
-            model=model_str,
+            model=model,
             output_directory=output_directory,
             reference_image=reference_image,
             aspect_ratio=aspect_ratio,
             negative_prompt=negative_prompt or None,
             resolution=resolution,
-            duration=duration or 8,
+            duration=duration,
             seed=seed,
             include_audio=include_audio,
         )
@@ -2436,7 +2765,7 @@ Before finalizing, scan and fix any gendered terms. If any banned term appears, 
         Args:
             prompt: The reel's high-level prompt.
             model: The director model to use (FEAT-564 TASK-3330: was
-                hardcoded to ``GoogleModel.GEMINI_2_5_FLASH``; now forwarded
+                hardcoded to ``GoogleModel.GEMINI_3_8_FLASH``; now forwarded
                 from ``VideoReelRequest.effective_director_model()``).
         """
         system_instruction = """

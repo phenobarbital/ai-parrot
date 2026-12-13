@@ -34,20 +34,12 @@ class OpenAIModel(Enum):
     GPT5_2 = "gpt-5.2"
     GPT5_2_PRO = "gpt-5.2-pro"
     GPT5_1 = "gpt-5.1"
-    GPT5 = "gpt-5"
-    GPT5_PRO = "gpt-5-pro"
-    GPT5_MINI = "gpt-5-mini"
-    GPT5_NANO = "gpt-5-nano"
     CHAT_LATEST = "chat-latest"
 
     # gpt-4 family (only what the upstream catalog lists as current)
     GPT4_1 = "gpt-4.1"
     GPT4_1_MINI = "gpt-4.1-mini"
     GPT4O_MINI = "gpt-4o-mini"
-
-    # reasoning
-    O3 = "o3"
-    O3_PRO = "o3-pro"
 
     # realtime + audio
     GPT_REALTIME_2_1 = "gpt-realtime-2.1"
@@ -83,6 +75,13 @@ class DeprecationInfo(BaseModel):
 
 
 DEPRECATIONS: dict[str, DeprecationInfo] = {
+    # shutoff 2026-12-11 (including the undated aliases)
+    "gpt-5-2025-08-07": DeprecationInfo(shutoff=date(2026, 12, 11), alias="gpt-5"),
+    "gpt-5-mini-2025-08-07": DeprecationInfo(shutoff=date(2026, 12, 11), alias="gpt-5-mini"),
+    "gpt-5-nano-2025-08-07": DeprecationInfo(shutoff=date(2026, 12, 11), alias="gpt-5-nano"),
+    "gpt-5-pro-2025-10-06": DeprecationInfo(shutoff=date(2026, 12, 11), alias="gpt-5-pro"),
+    "o3-2025-04-16": DeprecationInfo(shutoff=date(2026, 12, 11), alias="o3"),
+    "o3-pro-2025-06-10": DeprecationInfo(shutoff=date(2026, 12, 11), alias="o3-pro"),
     # shutoff 2026-10-23
     "gpt-3.5-turbo-0125": DeprecationInfo(shutoff=date(2026, 10, 23), ft_shutoff=date(2026, 10, 23)),
     "gpt-4-0613": DeprecationInfo(shutoff=date(2026, 10, 23), ft_shutoff=date(2026, 10, 23), alias="gpt-4"),
@@ -179,8 +178,8 @@ def is_deprecated(model: Union[str, OpenAIModel]) -> bool:
         is_deprecated("gpt-4-turbo-2024-04-09")  # True — direct key
         is_deprecated("gpt-4-turbo")              # True — alias of dead family
         is_deprecated("gpt-4.1-nano")             # True — deprecated alias
-        is_deprecated("gpt-5-mini")               # False
-        is_deprecated(OpenAIModel.GPT5_MINI)      # False
+        is_deprecated("gpt-5-mini")               # True
+        is_deprecated(OpenAIModel.GPT5_4_MINI)     # False
     """
     s = _coerce(model)
     if s in DEPRECATIONS:
@@ -207,19 +206,15 @@ def get_shutoff_date(model: Union[str, OpenAIModel]) -> Optional[date]:
     return None
 
 
-# Migration target per spec §8 Q3 — using interpretation (b).
-# TODO(spec §8 Q3): contract may switch to canonical-alias semantics.
-_MIGRATION_TARGET = "gpt-5-mini"
+# Keep migration advice on the supported client-wide default.
+_MIGRATION_TARGET = OpenAIModel.GPT5_4_MINI.value
 
 
 def resolve_alias(model: Union[str, OpenAIModel]) -> str:
     """Map a deprecated model ID to the recommended migration target.
 
-    Per spec §8 Q3 — currently using interpretation (b): deprecated IDs
-    are mapped to the new client-wide default ``gpt-5-mini``.
+    Deprecated IDs are mapped to the client-wide default ``gpt-5.4-mini``.
     Pass-through for non-deprecated IDs.
-
-    TODO(spec §8 Q3): revisit if interpretation (a) (canonical-alias) is preferred.
     """
     s = _coerce(model)
     if is_deprecated(s):

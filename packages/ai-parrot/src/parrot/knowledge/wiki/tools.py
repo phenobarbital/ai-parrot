@@ -1,785 +1,106 @@
-"""Wiki AbstractTool wrappers (FEAT-403 Module 5).
+"""Lazy compatibility exports for moved wiki AbstractTools."""
 
-Six `AbstractTool` subclasses that expose the wiki retrieval/authoring
-surface (`BaseWikiStore`) as native tools, so they can be registered with
-a `StdioMCPServer` (core) and appear as first-class MCP tools at
-tool-selection time — equal standing with Grep/Read instead of competing
-via a Bash-invoked CLI.
-"""
+from typing import Any
 
-import asyncio
-import hashlib
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import TYPE_CHECKING, Union
-
-from pydantic import BaseModel, Field
-
-from parrot.knowledge.wiki.bookkeeper import WikiBookkeeper
-from parrot.knowledge.wiki.context import DEFAULT_BUDGET_TOKENS, pack_results
-from parrot.knowledge.wiki.project import WikiProjectConfig
-from parrot.knowledge.wiki.store import BaseWikiStore, WikiPageRecord, estimate_tokens
-from parrot.tools.abstract import AbstractTool, ToolResult
-
-
-def _scoped_store(store: BaseWikiStore, namespace: str | None) -> BaseWikiStore:
-    """Narrow a (possibly federated) store to one namespace selector.
-
-    A plain store has no namespaces, so the selector is a no-op there —
-    that keeps every existing caller (and the ``AsyncMock`` stores the
-    tool tests use) working untouched.
-
-    Args:
-        store: The store the tool holds.
-        namespace: The ``namespace`` tool argument.
-
-    Returns:
-        The store to read from.
-
-    Raises:
-        KeyError: When a federated store does not serve ``namespace``.
-    """
-    if not namespace:
-        return store
-    from parrot.knowledge.wiki.federation import FederatedWikiStore
-
-    if not isinstance(store, FederatedWikiStore):
-        return store
-    return store.scoped(namespace)
-
-
-def _reject_foreign_id(store: BaseWikiStore, page_id: str) -> str | None:
-    """Explain why a write cannot target ``page_id``, or ``None`` if it can.
-
-    Writes through these tools always land on the local plane; a
-    namespaced page belongs to somebody else's wiki, which is reachable
-    only through the CLI's explicit ``--ns`` write path (FEAT-450, U2).
-    Detecting that up front keeps the tools returning structured errors
-    instead of letting the store's ``ValueError`` escape mid-write.
-
-    Args:
-        store: The store the tool holds.
-        page_id: The page id supplied by the caller.
-
-    Returns:
-        An error message, or ``None`` when the id is local.
-    """
-    from parrot.knowledge.wiki.context import split_namespaced_id
-
-    namespace, _local = split_namespaced_id(page_id)
-    if namespace is None:
-        return None
-    if namespace not in getattr(store, "namespaces", {}):
-        return f"Unknown namespace {namespace!r} in page id {page_id!r}."
-    return (
-        f"Page {page_id!r} belongs to namespace {namespace!r}, which is "
-        "read-only here. Writes to a namespace go through the CLI: "
-        f"`wikitoolkit <command> --ns {namespace}`."
-    )
-
-
-_LEDGER_KIND_PREFIXES = ("issue:", "task:", "spec:", "insight:")
-
-
-def _qualify_ledger_target(target: str) -> str:
-    """Foreign-qualify a provenance target that names a ledger kind.
-
-    Ledger kinds (``issue:``, ``task:``, ``spec:``, ``insight:``) live in
-    the ledger's overlay namespace (FEAT-566), not this ``wiki.db`` plane —
-    an edge pointing at one must carry the ``ledger::`` qualifier so
-    :meth:`~parrot.knowledge.wiki.federation.FederatedWikiStore._assert_local_or_foreign_destination`
-    stores it verbatim instead of mistaking it for a local page id.
-    Already-qualified ids (containing ``::``) and code-plane targets
-    (``sym:``, ``file:``, ...) pass through unchanged.
-
-    Args:
-        target: Raw provenance target, e.g. ``"task:TASK-3200"``.
-
-    Returns:
-        The target, foreign-qualified when it names a ledger kind.
-    """
-    if "::" in target:
-        return target
-    if target.startswith(_LEDGER_KIND_PREFIXES):
-        return f"ledger::{target}"
-    return target
-
-
-def _unknown_namespace_error(store: BaseWikiStore, namespace: str) -> str:
-    """Message for a ``namespace`` argument the store does not serve."""
-    known = ", ".join(sorted(getattr(store, "namespaces", {}))) or "(none)"
-    return f"Unknown namespace {namespace!r}. Known: {known} " "(plus 'all', 'local')."
-
-
-#: search_fts() over-fetch multiplier for wiki_query (FEAT-498): 3x
-#: search_fts's own default limit (10), so filtering out sym: stubs by
-#: default still leaves a full page of non-symbol results.
-_QUERY_FETCH_LIMIT = 30
-
-#: Shared description of the optional ``namespace`` argument (FEAT-450).
-_NAMESPACE_DESC = (
-    "Federated namespace to read: a namespace name, 'all' to broadcast, "
-    "'local' for this repo's own wiki. Omit for the default routing "
-    "(broadcast when namespaces are configured)."
+from parrot.knowledge.wiki.bookkeeper import WikiBookkeeper  # noqa: F401 -- tests patch tools.WikiBookkeeper
+from parrot.knowledge.wiki.ledger.operations import (  # noqa: F401 -- re-exported: the ledger schemas moved
+    LedgerClaimInput,
+    LedgerCloseInput,
+    LedgerContextInput,
+    LedgerListInput,
+    LedgerOpenInput,
+    LedgerReadyInput,
+    LedgerShowInput,
+    op_ledger_claim,
+    op_ledger_close,
+    op_ledger_context,
+    op_ledger_list,
+    op_ledger_open,
+    op_ledger_ready,
+    op_ledger_show,
+)
+from parrot.knowledge.wiki.operations import (  # noqa: F401 -- re-exported for structural/decisions tools, the CLI and existing tests
+    HASHES_MAX_IDS,
+    INGEST_MAX_BYTES,
+    INGEST_MAX_SLICES,
+    SYNC_PULL_MAX,
+    SYNC_PUSH_MAX_BYTES,
+    SYNC_PUSH_MAX_PAGES,
+    IngestBatchInput,
+    IngestBatchReport,
+    PageHashesInput,
+    SourceSlicePayload,
+    SyncPagesInput,
+    _INGEST_LOCK,
+    op_ingest_batch,
+    op_page_hashes,
+    op_sync_pull,
+    op_sync_push,
+    op_vault_ingest,
+    _LEDGER_KIND_PREFIXES,
+    _NAMESPACE_DESC,
+    _QUERY_FETCH_LIMIT,
+    OperationResult,
+    VaultIngestInput,
+    WikiLintInput,
+    WikiNoteInput,
+    WikiPageInput,
+    WikiQueryInput,
+    WikiRelatedInput,
+    WikiRememberInput,
+    WikiStandupInput,
+    WikiStatusInput,
+    _qualify_ledger_target,
+    _reject_foreign_id,
+    _reject_managed_page,
+    _scoped_store,
+    _StorageDirConfig,
+    _unknown_namespace_error,
+    op_lint,
+    op_note,
+    op_page,
+    op_query,
+    op_related,
+    op_remember,
+    op_standup,
+    op_status,
 )
 
-
-class WikiQueryInput(BaseModel):
-    question: str = Field(..., description="Search question for the knowledge graph")
-    budget_tokens: int = Field(default=DEFAULT_BUDGET_TOKENS, description="Token budget for results")
-    namespace: str | None = Field(default=None, description=_NAMESPACE_DESC)
-    include_symbols: bool = Field(
-        default=False,
-        description=(
-            "Include sym: (function/class/method) stubs in results "
-            "(FEAT-498). Off by default — use wiki_symbol_lookup for "
-            "symbol-specific search; set True to see symbols mixed in "
-            "with files/concepts here."
-        ),
-    )
-
-
-class WikiPageInput(BaseModel):
-    page_id: str = Field(
-        ...,
-        description=("Page ID from wiki_query results; may carry a namespace " "prefix (ns::file:a.py)"),
-    )
-    namespace: str | None = Field(default=None, description=_NAMESPACE_DESC)
-
-
-class WikiRelatedInput(BaseModel):
-    page_id: str = Field(
-        ...,
-        description=("Page ID to find related pages for; may carry a namespace " "prefix (ns::dir:pkg)"),
-    )
-    namespace: str | None = Field(default=None, description=_NAMESPACE_DESC)
-
-
-class WikiRememberInput(BaseModel):
-    fact: str = Field(..., description="Knowledge to save")
-    category: str = Field(default="note", description="note|decision|lesson|concept")
-    title: str | None = Field(default=None, description="Short title")
-    link_page_id: str | None = Field(default=None, description="Page to link to")
-    rel: str | None = Field(default="references", description="Relation type")
-    derived_from: str | None = Field(default=None, description="Originating task, review, or spec id")
-    about: list[str] | None = Field(default=None, description="Target symbol or file ids")
-
-
-class WikiNoteInput(BaseModel):
-    page_id: str = Field(..., description="Page to append note to")
-    text: str = Field(..., description="Note text")
-
-
-class VaultIngestInput(BaseModel):
-    vault_path: str | None = Field(
-        default=None,
-        description=(
-            "Obsidian vault directory (absolute or project-relative). "
-            "Omit to use the project's configured/auto-detected vault."
-        ),
-    )
-    force: bool = Field(
-        default=False,
-        description="Re-ingest every note, ignoring staleness tracking.",
-    )
-
-
-class WikiStatusInput(BaseModel):
-    pass
-
-
-class WikiQueryTool(AbstractTool):
-    """Search the codebase knowledge graph for files, modules, symbols, or
-    concepts. Returns ranked page stubs with IDs for drill-down. Use
-    BEFORE grep/find/Read on large repos."""
-
-    name = "wiki_query"
-    description = (
-        "Search the codebase knowledge graph for files, modules, symbols, "
-        "or concepts. Returns ranked page stubs with IDs for drill-down. "
-        "Use BEFORE grep/find/Read on large repos. When federated "
-        "namespaces are configured this searches all of them and foreign "
-        "page IDs come back prefixed (ns::file:a.py); pass `namespace` to "
-        "search just one."
-    )
-    args_schema = WikiQueryInput
-
-    def __init__(self, store: BaseWikiStore):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-
-    async def _execute(
-        self,
-        question: str,
-        budget_tokens: int = DEFAULT_BUDGET_TOKENS,
-        namespace: str | None = None,
-        include_symbols: bool = False,
-    ) -> str:
-        try:
-            store = _scoped_store(self._store, namespace)
-        except KeyError:
-            return _unknown_namespace_error(self._store, str(namespace))
-        # FEAT-498: sym: pages share the pages_fts index, so a plain
-        # search_fts() would mix them into every wiki_query result.
-        # Over-fetch (limit*3) to compensate for the ones dropped, so a
-        # question with few non-symbol hits doesn't come back thin.
-        results = await store.search_fts(question, limit=_QUERY_FETCH_LIMIT)
-        if not include_symbols:
-            results = [r for r in results if r.get("category") != "symbol"]
-        packed = pack_results(results, budget_tokens=budget_tokens)
-        return packed.text
-
-
-class WikiPageTool(AbstractTool):
-    """Read a full wiki page by ID — file summaries, API outlines, content.
-    Use IDs returned by wiki_query."""
-
-    name = "wiki_page"
-    description = (
-        "Read a full wiki page by ID — file summaries, API outlines, "
-        "content. Use IDs returned by wiki_query, including namespaced "
-        "ones (ns::file:a.py)."
-    )
-    args_schema = WikiPageInput
-
-    def __init__(self, store: BaseWikiStore):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-
-    async def _execute(self, page_id: str, namespace: str | None = None) -> ToolResult:
-        try:
-            store = _scoped_store(self._store, namespace)
-        except KeyError:
-            return ToolResult(
-                success=False,
-                status="error",
-                result=None,
-                error=_unknown_namespace_error(self._store, str(namespace)),
-            )
-        page = await store.get_page(page_id, include_body=True)
-        if page is None:
-            return ToolResult(
-                success=False,
-                status="error",
-                result=None,
-                error=f"Page not found: {page_id}",
-            )
-        return ToolResult(result=page)
-
-
-class WikiRelatedTool(AbstractTool):
-    """Follow typed edges (contains, references) from a wiki page to
-    discover connected files and modules."""
-
-    name = "wiki_related"
-    description = (
-        "Follow typed edges (contains, references) from a wiki page to "
-        "discover connected files and modules. Accepts namespaced page "
-        "IDs (ns::dir:pkg) and returns neighbours from the same plane."
-    )
-    args_schema = WikiRelatedInput
-
-    def __init__(self, store: BaseWikiStore):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-
-    async def _execute(self, page_id: str, namespace: str | None = None) -> ToolResult:
-        try:
-            store = _scoped_store(self._store, namespace)
-        except KeyError:
-            return ToolResult(
-                success=False,
-                status="error",
-                result=None,
-                error=_unknown_namespace_error(self._store, str(namespace)),
-            )
-        neighbors = await store.neighbors(page_id)
-        # Wrapped under a key (not a bare list) so the adapter's JSON
-        # encoding path (dict → json.dumps) applies to this result too.
-        return ToolResult(result={"neighbors": neighbors})
-
-
-class WikiRememberTool(AbstractTool):
-    """Save durable knowledge to the knowledge graph — decisions, gotchas,
-    cross-file relationships. Survives across sessions."""
-
-    name = "wiki_remember"
-    description = (
-        "Save durable knowledge to the knowledge graph — decisions, "
-        "gotchas, cross-file relationships. Survives across sessions."
-    )
-    args_schema = WikiRememberInput
-
-    def __init__(self, store: BaseWikiStore, storage_dir: Path | None = None):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-        self._storage_dir = storage_dir
-
-    async def _execute(
-        self,
-        fact: str,
-        category: str = "note",
-        title: str | None = None,
-        link_page_id: str | None = None,
-        rel: str | None = "references",
-        derived_from: str | None = None,
-        about: list[str] | None = None,
-    ) -> ToolResult:
-        # Validate the link target BEFORE the first write: a namespaced
-        # id would otherwise fail at add_edges, leaving the memory page
-        # written and the call reported as an error.
-        if link_page_id:
-            refusal = _reject_foreign_id(self._store, link_page_id)
-            if refusal:
-                return ToolResult(success=False, status="error", result=None, error=refusal)
-
-        # Deterministic id from title+category (mirrors cli.py:remember —
-        # re-remembering the same thing updates rather than duplicates).
-        resolved_title = (title or fact.strip().splitlines()[0][:80]).strip()
-        page_id = "mem-" + hashlib.sha1(f"{resolved_title}::{category}".encode()).hexdigest()[:12]
-
-        await self._store.upsert_pages(
-            [
-                WikiPageRecord(
-                    concept_id=page_id,
-                    node_id=page_id,
-                    title=resolved_title,
-                    category=category,
-                    summary=fact[:300],
-                    body=fact,
-                    token_count=estimate_tokens(fact),
-                    origin="memory",
-                    asserted_by="agent:mcp",
-                )
-            ]
-        )
-
-        edges = []
-        linked = False
-        if link_page_id:
-            edges.append((page_id, link_page_id, rel or "references", "asserted"))
-            linked = True
-
-        # Add provenance edges. A target naming a ledger kind (task:, spec:,
-        # issue:, insight:) is foreign to this wiki.db plane and must be
-        # qualified so `_assert_local_or_foreign_destination` (federation.py)
-        # stores it verbatim instead of treating it as a local reference;
-        # code-plane targets (sym:, file:, ...) stay unqualified.
-        if derived_from:
-            edges.append((page_id, _qualify_ledger_target(derived_from), "derived-from", "asserted"))
-
-        for target in about or []:
-            edges.append((page_id, _qualify_ledger_target(target), "about", "asserted"))
-
-        if edges:
-            await self._store.add_edges(edges)
-
-        if self._storage_dir is not None:
-            # The store write above already succeeded — a failure logging
-            # to the audit trail must not turn a successful remember into
-            # a reported tool error (this call is otherwise unguarded, same
-            # as cli.py's remember command).
-            try:
-                WikiBookkeeper().log_operation(
-                    self._storage_dir,
-                    "REMEMBER",
-                    f"page_id: {page_id}, title: {resolved_title!r}, " f"category: {category}, by: agent:mcp",
-                )
-            except OSError as exc:
-                self.logger.warning("Failed to log REMEMBER to wiki audit trail: %s", exc)
-
-        return ToolResult(
-            result={
-                "page_id": page_id,
-                "title": resolved_title,
-                "category": category,
-                "linked": linked,
-            }
-        )
-
-
-class WikiNoteTool(AbstractTool):
-    """Append a dated note to an existing wiki page."""
-
-    name = "wiki_note"
-    description = "Append a dated note to an existing wiki page."
-    args_schema = WikiNoteInput
-
-    def __init__(self, store: BaseWikiStore, storage_dir: Path | None = None):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-        self._storage_dir = storage_dir
-
-    async def _execute(self, page_id: str, text: str) -> ToolResult:
-        # Read-modify-write pattern (mirrors cli.py:1741-1790) — there is
-        # no store.add_note(); notes are appended to the body in-process.
-        page = await self._store.get_page(page_id, include_body=True)
-        if page is None:
-            return ToolResult(
-                success=False,
-                status="error",
-                result=None,
-                error=f"Page not found: {page_id}",
-            )
-        # A federated read returns the page with its id QUALIFIED; writing
-        # that straight back would be a write into a foreign namespace.
-        refusal = _reject_foreign_id(self._store, str(page["concept_id"]))
-        if refusal:
-            return ToolResult(success=False, status="error", result=None, error=refusal)
-
-        stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d")
-        body = str(page.get("body") or "")
-        body += f"\n\n> **Note ({stamp}, agent:mcp):** {text}"
-
-        await self._store.upsert_pages(
-            [
-                WikiPageRecord(
-                    concept_id=page["concept_id"],
-                    node_id=page.get("node_id"),
-                    title=page.get("title") or page["concept_id"],
-                    category=page.get("category") or "concept",
-                    summary=page.get("summary") or "",
-                    body=body,
-                    source_id=page.get("source_id"),
-                    token_count=estimate_tokens(body),
-                    origin=page.get("origin") or "ingest",
-                    asserted_by="agent:mcp",
-                )
-            ]
-        )
-
-        if self._storage_dir is not None:
-            # Same rationale as WikiRememberTool — an audit-log failure
-            # must not mask the note that was already saved successfully.
-            try:
-                WikiBookkeeper().log_operation(
-                    self._storage_dir,
-                    "NOTE",
-                    f"page_id: {page['concept_id']}, by: agent:mcp",
-                )
-            except OSError as exc:
-                self.logger.warning("Failed to log NOTE to wiki audit trail: %s", exc)
-
-        return ToolResult(result={"page_id": page["concept_id"], "status": "noted"})
-
-
-class WikiStatusTool(AbstractTool):
-    """Check knowledge graph health: page count, staleness, last build time."""
-
-    name = "wiki_status"
-    description = "Check knowledge graph health: page count, staleness, last build time."
-    args_schema = WikiStatusInput
-
-    def __init__(self, store: BaseWikiStore):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-
-    async def _execute(self) -> ToolResult:
-        stats = await self._store.stats()
-        return ToolResult(result=stats)
-
-
-class VaultIngestTool(AbstractTool):
-    """(Re)build the wiki retrieval plane from an Obsidian vault."""
-
-    name = "vault_ingest"
-    description = (
-        "Ingest (or refresh) an Obsidian vault into the wiki knowledge "
-        "base: one page per note, wikilink/embed/tag edges, FTS-searchable "
-        "via wiki_query. Incremental — unchanged notes are skipped unless "
-        "force=true. No LLM calls."
-    )
-    args_schema = VaultIngestInput
-
-    def __init__(
-        self,
-        store: BaseWikiStore,
-        root: Path,
-        config: WikiProjectConfig,
-    ):
-        super().__init__(name=self.name, description=self.description)
-        self._store = store
-        self._root = root
-        self._config = config
-
-    async def _execute(
-        self,
-        vault_path: str | None = None,
-        force: bool = False,
-        **kwargs,
-    ) -> ToolResult:
-        # Lazy imports: cli pulls click + scanners; keep the MCP server's
-        # module import light and stdout-clean.
-        from parrot.knowledge.wiki.cli import (
-            _ingest_files,
-            _open_sources,
-            _prune_removed,
-        )
-        from parrot.knowledge.wiki.project import (
-            resolve_vault_dir,
-            wiki_write_lock,
-        )
-        from parrot.knowledge.wiki.vault_scan import scan_vault
-
-        vault = resolve_vault_dir(self._root, self._config, override=vault_path)
-        if vault is None:
-            return ToolResult(
-                success=False,
-                status="error",
-                result=None,
-                error=(
-                    "No Obsidian vault found: pass vault_path, set "
-                    "'vault_dir' in .parrot/wiki.json, or run inside a "
-                    "vault (.obsidian/ directory)."
-                ),
-            )
-
-        storage = self._config.storage_path(self._root)
-        with wiki_write_lock(storage) as acquired:
-            if not acquired:
-                return ToolResult(
-                    success=False,
-                    status="error",
-                    result=None,
-                    error=("Another wiki writer (build/upsert) is in progress " "— retry once it finishes."),
-                )
-            scan, stats = await asyncio.to_thread(
-                scan_vault,
-                vault,
-                self._config.body_max_chars,
-                self._config.max_file_kb * 1024,
-            )
-            sources = _open_sources(self._root, self._config, store=self._store)
-            counts = await _ingest_files(self._store, sources, vault, scan, force=force)
-            await self._store.upsert_pages(scan.dir_records)
-            await self._store.add_edges(scan.dir_edges)
-            # scope="root": this plane may also hold the repo's own
-            # codebase pages — prune only what lives under the vault
-            # (FEAT-450, D4.4).
-            removed = await _prune_removed(self._store, sources, vault, scan, scope="root")
-            store_stats = await self._store.stats()
-
-        try:
-            WikiBookkeeper().log_operation(
-                storage,
-                "VAULT_INGEST",
-                f"vault: {vault}, notes: {stats.notes}, tags: {stats.tags}, "
-                f"ingested: {counts.get('written', 0)}, removed: {removed}, "
-                f"by: agent:mcp",
-            )
-        except OSError as exc:
-            self.logger.warning("Failed to log VAULT_INGEST to wiki audit trail: %s", exc)
-
-        return ToolResult(
-            result={
-                "vault": str(vault),
-                "notes": stats.notes,
-                "tags": stats.tags,
-                "wikilink_edges": stats.wikilink_edges,
-                "embed_edges": stats.embed_edges,
-                "unresolved_links": len(stats.unresolved_links),
-                "ingested": counts.get("written", 0),
-                "unchanged": counts.get("unchanged", 0),
-                "removed": removed,
-                "skipped": len(scan.skipped),
-                "pages_total": store_stats.get("pages", 0),
-                "edges_total": store_stats.get("edges", 0),
-            }
-        )
-
-
-# ------------------------------------------------------------------
-# Ledger MCP Tools (FEAT-566 Module 8)
-# ------------------------------------------------------------------
-
-if TYPE_CHECKING:
-    from parrot.knowledge.wiki.ledger.service import LedgerService
-
-
-class LedgerOpenInput(BaseModel):
-    title: str = Field(..., description="Issue title")
-    body: str = Field(..., description="Issue description")
-    kind: str = Field(default="bug", description="Issue kind: bug|task|insight|spec")
-    severity: str = Field(default="minor", description="Issue severity: minor|major|critical")
-    discovered_from: str = Field(default="", description="Source of discovery")
-    about: list[str] | None = Field(default=None, description="List of related page IDs")
-
-
-class LedgerReadyInput(BaseModel):
-    kind: str | None = Field(default=None, description="Filter by issue kind: bug|task|insight|spec")
-
-
-class LedgerClaimInput(BaseModel):
-    issue_id: str = Field(..., description="Issue ID to claim")
-
-
-class LedgerCloseInput(BaseModel):
-    issue_id: str = Field(..., description="Issue ID to close")
-    reason: str = Field(..., description="Reason for closing")
-
-
-class LedgerContextInput(BaseModel):
-    file_paths: list[str] = Field(..., description="File paths to scope context to")
-    max_tokens: int = Field(default=3000, description="Maximum tokens in response")
-
-
-class LedgerOpenTool(AbstractTool):
-    """Open a new issue in the SDD work ledger."""
-
-    name = "ledger_open"
-    description = "Open a new issue in the SDD work ledger."
-    args_schema = LedgerOpenInput
-
-    def __init__(self, ledger_service: "LedgerService"):
-        super().__init__(name=self.name, description=self.description)
-        self._ledger_service = ledger_service
-
-    async def _execute(
-        self,
-        title: str,
-        body: str,
-        kind: str = "bug",
-        severity: str = "minor",
-        discovered_from: str = "",
-        about: list[str] | None = None,
-    ) -> ToolResult:
-        try:
-            issue_id = await self._ledger_service.open_issue(
-                title=title,
-                body=body,
-                kind=kind,  # type: ignore
-                severity=severity,  # type: ignore
-                discovered_from=discovered_from,
-                about=about,
-                actor="agent:mcp",
-            )
-            return ToolResult(result={"issue_id": issue_id})
-        except Exception as exc:
-            return ToolResult(success=False, status="error", result=None, error=str(exc))
-
-
-class LedgerReadyTool(AbstractTool):
-    """Get ready (unclaimed) work from the SDD ledger."""
-
-    name = "ledger_ready"
-    description = "Get ready (unclaimed) work from the SDD ledger."
-    args_schema = LedgerReadyInput
-
-    def __init__(self, ledger_service: "LedgerService"):
-        super().__init__(name=self.name, description=self.description)
-        self._ledger_service = ledger_service
-
-    async def _execute(self, kind: str | None = None) -> ToolResult:
-        try:
-            # Convert string kind to IssueKind enum if provided
-            from parrot.knowledge.wiki.ledger.events import IssueKind
-
-            kind_enum = IssueKind(kind) if kind else None  # type: ignore
-            issues = await self._ledger_service.ready_work(kind_enum)
-            return ToolResult(result={"issues": issues})
-        except Exception as exc:
-            return ToolResult(success=False, status="error", result=None, error=str(exc))
-
-
-class LedgerClaimTool(AbstractTool):
-    """Claim an issue from the SDD ledger."""
-
-    name = "ledger_claim"
-    description = "Claim an issue from the SDD ledger."
-    args_schema = LedgerClaimInput
-
-    def __init__(self, ledger_service: "LedgerService"):
-        super().__init__(name=self.name, description=self.description)
-        self._ledger_service = ledger_service
-
-    async def _execute(self, issue_id: str) -> ToolResult:
-        try:
-            success = await self._ledger_service.claim(issue_id, "agent:mcp")
-            return ToolResult(result={"success": success})
-        except Exception as exc:
-            return ToolResult(success=False, status="error", result=None, error=str(exc))
-
-
-class LedgerCloseTool(AbstractTool):
-    """Close an issue in the SDD ledger."""
-
-    name = "ledger_close"
-    description = "Close an issue in the SDD ledger."
-    args_schema = LedgerCloseInput
-
-    def __init__(self, ledger_service: "LedgerService"):
-        super().__init__(name=self.name, description=self.description)
-        self._ledger_service = ledger_service
-
-    async def _execute(self, issue_id: str, reason: str) -> ToolResult:
-        try:
-            success = await self._ledger_service.close_issue(issue_id, reason, "agent:mcp")
-            return ToolResult(result={"success": success})
-        except Exception as exc:
-            return ToolResult(success=False, status="error", result=None, error=str(exc))
-
-
-class LedgerContextTool(AbstractTool):
-    """Get context from the SDD ledger for specific files."""
-
-    name = "ledger_context"
-    description = "Get context from the SDD ledger for specific files."
-    args_schema = LedgerContextInput
-
-    def __init__(self, ledger_service: "LedgerService"):
-        super().__init__(name=self.name, description=self.description)
-        self._ledger_service = ledger_service
-
-    async def _execute(self, file_paths: list[str], max_tokens: int = 3000) -> ToolResult:
-        try:
-            context = await self._ledger_service.get_context(file_paths, max_tokens)
-            return ToolResult(result={"context": context})
-        except Exception as exc:
-            return ToolResult(success=False, status="error", result=None, error=str(exc))
-
-
-def create_wiki_tools(
-    store: BaseWikiStore,
-    root: Path | None = None,
-    config: WikiProjectConfig | None = None,
-    ledger_service: Union["LedgerService", None] = None,
-) -> list[AbstractTool]:
-    """Create the wiki tools bound to ``store``, plus ledger tools when ``ledger_service`` is provided.
-
-    Args:
-        store: Wiki retrieval-plane backend the tools call directly.
-        root: Wiki project root. When given together with ``config``,
-            ``wiki_remember``/``wiki_note`` also append an entry to the
-            wiki's ``log.md`` audit trail (via `WikiBookkeeper`), matching
-            the equivalent CLI commands (`cli.py:remember`/`note`).
-        config: Wiki project config — see ``root``.
-        ledger_service: Optional ledger service for ledger tools.
-
-    Returns:
-        The six `AbstractTool` instances: wiki_query, wiki_page,
-        wiki_related, wiki_remember, wiki_note, wiki_status, plus
-        ledger tools when ledger_service is provided.
-    """
-    storage_dir = config.storage_path(root) if root is not None and config is not None else None
-    tools = [
-        WikiQueryTool(store),
-        WikiPageTool(store),
-        WikiRelatedTool(store),
-        WikiRememberTool(store, storage_dir=storage_dir),
-        WikiNoteTool(store, storage_dir=storage_dir),
-        WikiStatusTool(store),
-    ]
-
-    # Add ledger tools when ledger_service is provided
-    if ledger_service is not None:
-        tools.extend(
-            [
-                LedgerOpenTool(ledger_service),
-                LedgerReadyTool(ledger_service),
-                LedgerClaimTool(ledger_service),
-                LedgerCloseTool(ledger_service),
-                LedgerContextTool(ledger_service),
-            ]
-        )
-
-    return tools
+_EXPORTS: dict[str, str] = {
+    "WikiQueryTool": "parrot_tools.wiki.tools",
+    "WikiPageTool": "parrot_tools.wiki.tools",
+    "WikiRelatedTool": "parrot_tools.wiki.tools",
+    "WikiRememberTool": "parrot_tools.wiki.tools",
+    "WikiNoteTool": "parrot_tools.wiki.tools",
+    "WikiStatusTool": "parrot_tools.wiki.tools",
+    "WikiLintTool": "parrot_tools.wiki.tools",
+    "WikiStandupTool": "parrot_tools.wiki.tools",
+    "VaultIngestTool": "parrot_tools.wiki.tools",
+    "LedgerOpenTool": "parrot_tools.wiki.ledger",
+    "LedgerReadyTool": "parrot_tools.wiki.ledger",
+    "LedgerClaimTool": "parrot_tools.wiki.ledger",
+    "LedgerCloseTool": "parrot_tools.wiki.ledger",
+    "LedgerContextTool": "parrot_tools.wiki.ledger",
+    "LedgerListTool": "parrot_tools.wiki.ledger",
+    "LedgerShowTool": "parrot_tools.wiki.ledger",
+    "WikiPageHashesTool": "parrot_tools.wiki.bulk",
+    "WikiIngestBatchTool": "parrot_tools.wiki.bulk",
+    "WikiSyncPushTool": "parrot_tools.wiki.bulk",
+    "WikiSyncPullTool": "parrot_tools.wiki.bulk",
+    "create_wiki_tools": "parrot_tools.wiki.tools",
+    "create_bulk_tools": "parrot_tools.wiki.bulk",
+}
+
+__all__ = [*list(_EXPORTS), *[name for name in globals() if not name.startswith("_")]]
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve moved framework wrappers only when requested."""
+    module_path = _EXPORTS.get(name)
+    if module_path is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module_path), name)
+    globals()[name] = value
+    return value

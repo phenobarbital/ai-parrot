@@ -10,6 +10,14 @@ vi.mock("$lib/components/agents/AgentChat.svelte", async () => ({
   default: (await import("./__mocks__/AgentChatStub.svelte")).default,
 }));
 
+vi.mock("$lib/stores/connections.svelte", () => ({
+  connectionsStore: {
+    items: [], loading: false, live: false, error: null,
+    start: vi.fn(), stop: vi.fn(), refresh: vi.fn(async () => {}),
+    onEvent: vi.fn(() => () => {}),
+  },
+}));
+
 import AgentChatPage from "./AgentChatPage.svelte";
 
 const dbAgentResponse = {
@@ -75,7 +83,7 @@ describe("AgentChatPage", () => {
     expect(queryByTestId("agentchat-stub")).toBeNull();
   });
 
-  it("Back to Agents navigates to /admin/agents from the not-found state", async () => {
+  it("Back to Agents navigates to /agents from the not-found state", async () => {
     router.params = { name: "does-not-exist" };
     vi.spyOn(apiClient, "get").mockRejectedValue(
       new ApiError("Not found", "server", 404),
@@ -89,7 +97,7 @@ describe("AgentChatPage", () => {
     const button = (await findByTestId("agent-chat-not-found")).querySelector("button")!;
     await fireEvent.click(button);
 
-    expect(navigateSpy).toHaveBeenCalledWith("/admin/agents");
+    expect(navigateSpy).toHaveBeenCalledWith("/agents");
   });
 
   it("shows a retry card on a non-404 error", async () => {
@@ -106,4 +114,21 @@ describe("AgentChatPage", () => {
 
     await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
   });
+});
+
+
+it("does not replace the current agent with an obsolete permission response", async () => {
+  let finishOld!: (value: unknown) => void;
+  router.params = { name: "old-agent" };
+  vi.spyOn(apiClient, "get")
+    .mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }))
+    .mockResolvedValueOnce({ data: { name: "current-agent", source: "database", can_override_llm: false } });
+  const { findByTestId, getByTestId } = render(AgentChatPage);
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+  router.params = { name: "current-agent" };
+  await findByTestId("agentchat-stub");
+  finishOld({ data: { name: "old-agent", source: "database", chatbot_id: "wrong", can_override_llm: true } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(getByTestId("agentchat-stub")).toHaveAttribute("data-agent-id", "current-agent");
+  expect(getByTestId("agentchat-stub")).not.toHaveAttribute("data-chatbot-id");
 });

@@ -31,6 +31,12 @@ from typing import Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field
 
+from parrot.flows.dev_loop.procs import git_env, run_bounded
+from parrot.flows.dev_loop.native_artifacts import main_checkout_root, sync_native_artifacts
+
+#: Wall-clock cap for one manager-owned ``git`` child (see `parrot.flows.dev_loop.procs`).
+GIT_TIMEOUT_S: float = 300.0
+
 logger = logging.getLogger(__name__)
 
 _CONFLICT_STATUS_CODES = {"UU", "AA", "AU", "UA", "DD", "DU", "UD"}
@@ -95,8 +101,7 @@ class SubWorktreeManager:
         self.worktree_base_path = str(Path(worktree_base_path).resolve())
         if not self._is_under_base(self.base_worktree):
             raise ValueError(
-                f"base_worktree {base_worktree!r} must live under "
-                f"worktree_base_path {worktree_base_path!r}"
+                f"base_worktree {base_worktree!r} must live under " f"worktree_base_path {worktree_base_path!r}"
             )
         self.logger = logging.getLogger(__name__)
         self._created: Dict[str, Tuple[str, str]] = {}  # worker_id -> (path, branch)
@@ -120,15 +125,7 @@ class SubWorktreeManager:
         Returns:
             ``(returncode, stdout, stderr)``, all text-decoded.
         """
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            *args,
-            cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await proc.communicate()
-        return proc.returncode, out.decode(), err.decode()
+        return await run_bounded(["git", *args], cwd=cwd, timeout_s=GIT_TIMEOUT_S, env=git_env())
 
     @staticmethod
     def _branch_suffix(worker_id: str) -> str:
@@ -136,6 +133,9 @@ class SubWorktreeManager:
 
         Args:
             worker_id: e.g. ``"development.w1"``.
+            base: Start point of the new branch; defaults to the feature
+                branch (FEAT-709 repair attempts fork from the failed
+                attempt's branch).
 
         Returns:
             The suffix with ``.`` replaced by ``-`` (git refs reject
@@ -143,7 +143,7 @@ class SubWorktreeManager:
         """
         return worker_id.replace(".", "-")
 
-    async def create(self, worker_id: str) -> str:
+    async def create(self, worker_id: str, *, base: Optional[str] = None) -> str:
         """Create a sub-worktree + branch for one pool worker.
 
         Args:
@@ -157,15 +157,11 @@ class SubWorktreeManager:
             SubWorktreeMergeError: If ``git worktree add`` fails.
         """
         branch = f"{self.feature_branch}--{self._branch_suffix(worker_id)}"
-        path = str(
-            Path(self.worktree_base_path)
-            / f"{self.feature_branch}--pool"
-            / self._branch_suffix(worker_id)
-        )
+        path = str(Path(self.worktree_base_path) / f"{self.feature_branch}--pool" / self._branch_suffix(worker_id))
         Path(path).parent.mkdir(parents=True, exist_ok=True)
 
         rc, _out, err = await self._git(
-            "worktree", "add", "-b", branch, path, self.feature_branch, cwd=self.base_worktree
+            "worktree", "add", "-b", branch, path, base or self.feature_branch, cwd=self.base_worktree
         )
         if rc != 0:
             raise SubWorktreeMergeError(
@@ -176,7 +172,35 @@ class SubWorktreeManager:
             )
 
         self._created[worker_id] = (path, branch)
+        await self._sync_native_artifacts(path)
         return path
+
+    async def _sync_native_artifacts(self, path: str) -> None:
+        """Copy declared native build artifacts into a fresh sub-worktree.
+
+        A ``git worktree add`` tree carries no compiled extension (they are all
+        gitignored), so a coder seat in it cannot even ``import parrot.utils``
+        (FEAT-722). Blocking I/O, so it runs in a thread. Never raises: a
+        native-sync problem must not fail a coder attempt.
+        """
+        main_root = await asyncio.to_thread(main_checkout_root, Path(self.base_worktree))
+        if main_root is None:
+            self.logger.debug("native sync skipped: no main checkout for %s", self.base_worktree)
+            return
+        try:
+            report = await asyncio.to_thread(sync_native_artifacts, main_root=main_root, target=Path(path))
+        except Exception:  # noqa: BLE001 — a sync problem must never fail the attempt
+            self.logger.warning("native artifact sync failed for %s", path, exc_info=True)
+            return
+        for warning in report.warnings:
+            self.logger.warning("native artifacts: %s", warning)
+        self.logger.debug(
+            "native artifacts for %s: %d copied, %d skipped, built=%s",
+            path,
+            len(report.copied),
+            len(report.skipped),
+            report.built,
+        )
 
     async def merge_sequential(self, *, resolver: Optional[Resolver] = None) -> MergeReport:
         """Merge every worker branch into the feature branch, in order.
@@ -216,20 +240,24 @@ class SubWorktreeManager:
             if rc != 0 or out.strip() in ("", "0"):
                 continue  # nothing new to merge for this worker
 
-            rc, _out, err = await self._git(
-                "merge", "--no-ff", branch, "-m", f"merge {branch}", cwd=self.base_worktree
-            )
+            try:
+                rc, _out, err = await self._git(
+                    "merge", "--no-ff", branch, "-m", f"merge {branch}", cwd=self.base_worktree
+                )
+            except asyncio.CancelledError:
+                # The MCP host cancelled the call mid-merge: `_git` already killed the
+                # git child, but the feature worktree may hold MERGE_HEAD / a partial
+                # index. Abort so the next consolidation finds it clean, then let the
+                # cancellation propagate.
+                await self._git("merge", "--abort", cwd=self.base_worktree)
+                raise
             if rc == 0:
                 merged.append(branch)
                 continue
 
-            status_rc, status_out, _status_err = await self._git(
-                "status", "--porcelain", cwd=self.base_worktree
-            )
+            status_rc, status_out, _status_err = await self._git("status", "--porcelain", cwd=self.base_worktree)
             conflict_files = [
-                line[3:]
-                for line in status_out.splitlines()
-                if status_rc == 0 and line[:2] in _CONFLICT_STATUS_CODES
+                line[3:] for line in status_out.splitlines() if status_rc == 0 and line[:2] in _CONFLICT_STATUS_CODES
             ]
             conflict_desc = (
                 f"Merge conflict merging {branch!r} into {self.feature_branch!r}. "
@@ -283,9 +311,7 @@ class SubWorktreeManager:
             if worker_id in self._conflicted_worker_ids:
                 continue
             path, _branch = self._created[worker_id]
-            rc, _out, err = await self._git(
-                "merge", "--ff-only", self.feature_branch, cwd=path
-            )
+            rc, _out, err = await self._git("merge", "--ff-only", self.feature_branch, cwd=path)
             if rc != 0:
                 self.logger.warning(
                     "Failed to fast-forward sub-worktree %s to %s: %s",
@@ -309,9 +335,7 @@ class SubWorktreeManager:
             if keep_on_conflict and worker_id in self._conflicted_worker_ids:
                 continue
             path, _branch = self._created[worker_id]
-            rc, _out, err = await self._git(
-                "worktree", "remove", path, "--force", cwd=self.base_worktree
-            )
+            rc, _out, err = await self._git("worktree", "remove", path, "--force", cwd=self.base_worktree)
             if rc != 0:
                 self.logger.warning("Failed to remove sub-worktree %s: %s", path, err)
                 continue

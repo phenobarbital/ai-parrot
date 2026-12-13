@@ -20,11 +20,15 @@ from .models import ScrapingResult
 from .page_snapshot import PageSnapshot, snapshot_from_driver
 from .plan import ScrapingPlan
 from .plan_generator import PlanGenerator
-from .plan_io import load_plan_from_disk, save_plan_to_disk
+from .confine import PathConfinementError, confine_to_files_root
+from .plan_io import is_within, load_plan_from_disk, save_plan_to_disk
 from .registry import PlanRegistry
 from .toolkit_models import DriverConfig, PlanSaveResult, PlanSummary
 
 logger = logging.getLogger(__name__)
+
+
+_confined = confine_to_files_root  # PA-14: scrape/crawl run with the file root set when ``confine_paths``
 
 
 # ── Refinement scoring ────────────────────────────────────────────────
@@ -280,6 +284,10 @@ class WebScrapingToolkit(AbstractToolkit):
         overlay_housekeeping: Dismiss overlays between actions.
         disable_images: Block image loading.
         custom_user_agent: Override user agent.
+        browser_binary: Browser executable to launch (Playwright
+            ``executable_path`` / Selenium ``binary_location``). For
+            Chrome-family browsers it defaults to the
+            ``DEFAULT_CHROME_EXECUTABLE_PATH`` setting.
         plans_dir: Root directory for plan storage.
         llm_client: LLM client with ``async complete(prompt) -> str``.
         cdp_endpoint_url: Explicit Obscura CDP endpoint (FEAT-530). Only
@@ -290,6 +298,7 @@ class WebScrapingToolkit(AbstractToolkit):
         obscura_stealth: Obscura stealth-mode flag.
         obscura_allow_private_network: Obscura
             ``--allow-private-network`` flag.
+        record_video: Record Playwright sessions under ``files_root/recordings``.
         **kwargs: Passed through to ``AbstractToolkit``.
     """
 
@@ -297,7 +306,7 @@ class WebScrapingToolkit(AbstractToolkit):
 
     def __init__(
         self,
-        driver_type: Literal["selenium", "playwright", "obscura"] = "selenium",
+        driver_type: Literal["selenium", "playwright", "obscura"] = "playwright",
         browser: Literal["chrome", "firefox", "edge", "safari", "undetected", "webkit"] = "chrome",
         headless: bool = True,
         session_based: bool = False,
@@ -310,6 +319,7 @@ class WebScrapingToolkit(AbstractToolkit):
         overlay_housekeeping: bool = True,
         disable_images: bool = False,
         custom_user_agent: str | None = None,
+        browser_binary: str | None = None,
         plans_dir: str | Path | None = None,
         llm_client: Any | None = None,
         cdp_endpoint_url: str | None = None,
@@ -317,6 +327,8 @@ class WebScrapingToolkit(AbstractToolkit):
         obscura_port: int = 9222,
         obscura_stealth: bool = False,
         obscura_allow_private_network: bool = False,
+        confine_paths: bool = False,
+        record_video: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -334,6 +346,7 @@ class WebScrapingToolkit(AbstractToolkit):
             overlay_housekeeping=overlay_housekeeping,
             disable_images=disable_images,
             custom_user_agent=custom_user_agent,
+            browser_binary=browser_binary,
             cdp_endpoint_url=cdp_endpoint_url,
             obscura_binary=obscura_binary,
             obscura_port=obscura_port,
@@ -345,7 +358,31 @@ class WebScrapingToolkit(AbstractToolkit):
         self._registry: PlanRegistry | None = None
         self._llm_client = llm_client
         self._plans_dir = Path(plans_dir) if plans_dir else Path("scraping_plans")
+        if record_video:
+            self._config = self._config.merge({"record_video_dir": str(self.files_root / "recordings")})
+        self.confine_paths = bool(confine_paths)
         self.logger = logging.getLogger(__name__)
+
+    def _plan_file(self, relative: str | Path) -> Path:
+        """A registry entry's plan file; refuses an entry that points outside the plans directory (PA-14)."""
+        path = self._plans_dir / relative
+        if not is_within(path, self._plans_dir):
+            raise ValueError("plan path escapes the plans directory")
+        return path
+
+    @property
+    def files_root(self) -> Path:
+        """Where the actions of a confined toolkit may read and write files: ``<plans_dir>/files``."""
+        return self._plans_dir / "files"
+
+    def _recording_config(self, config: DriverConfig) -> DriverConfig:
+        """Confine recording writes, including per-call overrides and symlinks."""
+        if config.driver_type != "playwright" or not config.record_video_dir:
+            return config
+        path = Path(config.record_video_dir)
+        if not is_within(path, self.files_root):
+            raise PathConfinementError("recording path outside the permitted directory")
+        return config.merge({"record_video_dir": str(path.resolve())})
 
     # ── Lifecycle ─────────────────────────────────────────────────────
 
@@ -361,7 +398,7 @@ class WebScrapingToolkit(AbstractToolkit):
         """
         if self._session_based and self._session_driver is None:
             factory = DriverRegistry.get(self._config.driver_type)
-            setup = factory(self._config)
+            setup = factory(self._recording_config(self._config))
             self._session_driver = await setup.get_driver()
             self.logger.info("Session driver started (%s)", self._config.driver_type)
 
@@ -418,7 +455,7 @@ class WebScrapingToolkit(AbstractToolkit):
         if entry is None:
             return None
 
-        plan_path = self._plans_dir / entry.path
+        plan_path = self._plan_file(entry.path)
         try:
             cached = await load_plan_from_disk(plan_path)
             await registry.touch(entry.fingerprint)
@@ -465,7 +502,7 @@ class WebScrapingToolkit(AbstractToolkit):
         registry = await self._ensure_registry()
         entry = registry.lookup(url, allow_domain_fallback=objective is None)
         if entry is not None:
-            plan_path = self._plans_dir / entry.path
+            plan_path = self._plan_file(entry.path)
             try:
                 cached = await load_plan_from_disk(plan_path)
                 await registry.touch(entry.fingerprint)
@@ -530,7 +567,7 @@ class WebScrapingToolkit(AbstractToolkit):
             # it would return a plan generated for an unrelated path.
             entry = registry.lookup(url, allow_domain_fallback=False)
             if entry is not None:
-                plan_path = self._plans_dir / entry.path
+                plan_path = self._plan_file(entry.path)
                 try:
                     cached = await load_plan_from_disk(plan_path)
                     await registry.touch(entry.fingerprint)
@@ -629,7 +666,7 @@ class WebScrapingToolkit(AbstractToolkit):
         if entry is None:
             return None
 
-        plan_path = self._plans_dir / entry.path
+        plan_path = self._plan_file(entry.path)
         try:
             plan = await load_plan_from_disk(plan_path)
             await registry.touch(entry.fingerprint)
@@ -693,7 +730,7 @@ class WebScrapingToolkit(AbstractToolkit):
 
         # Remove file if requested
         if delete_file:
-            plan_path = self._plans_dir / entry.path
+            plan_path = self._plan_file(entry.path)
             try:
                 plan_path.unlink(missing_ok=True)
                 self.logger.info("Deleted plan file: %s", plan_path)
@@ -703,6 +740,7 @@ class WebScrapingToolkit(AbstractToolkit):
         # Remove from registry
         return await registry.remove(name)
 
+    @_confined
     async def scrape(
         self,
         url: str,
@@ -751,7 +789,7 @@ class WebScrapingToolkit(AbstractToolkit):
             refinement ran, returns the result of the FINAL pass (not
             the initial one), regardless of whether it scored higher.
         """
-        config = self._config.merge(browser_config_override)
+        config = self._recording_config(self._config.merge(browser_config_override))
 
         # Raw steps mode — bypass plan resolution
         if steps is not None:
@@ -867,6 +905,7 @@ class WebScrapingToolkit(AbstractToolkit):
 
         return result
 
+    @_confined
     async def crawl(
         self,
         start_url: str,
@@ -904,7 +943,7 @@ class WebScrapingToolkit(AbstractToolkit):
         try:
             from .crawl_engine import CrawlEngine
         except ImportError:
-            raise NotImplementedError("CrawlEngine is not available. Install FEAT-013 to enable crawling.")
+            raise NotImplementedError("CrawlEngine is not available. Install FEAT-013 to enable crawling.") from None
 
         # Resolve the per-page plan
         resolved = await self._resolve_plan(start_url, plan, objective)
@@ -917,7 +956,7 @@ class WebScrapingToolkit(AbstractToolkit):
             follow_selector=follow_selector,
             follow_pattern=follow_pattern,
             concurrency=concurrency,
-            driver_config=self._config,
+            driver_config=self._recording_config(self._config),
         )
 
         result = await engine.run()

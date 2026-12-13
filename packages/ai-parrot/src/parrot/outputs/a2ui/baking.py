@@ -80,7 +80,7 @@ def _load_jsonpointer():
 
 def _is_path_expr(value: Any) -> bool:
     """Whether ``value`` is a v1.0 ``DataBinding``-shaped dict: ``{"path": ...}``."""
-    return isinstance(value, dict) and set(value) == {"path"}
+    return isinstance(value, dict) and set(value) == {"path"} and isinstance(value["path"], str)
 
 
 def _is_call_expr(value: Any) -> bool:
@@ -213,6 +213,7 @@ def _bake_component(
         The baked component dict (v1.0 shape — top-level props).
     """
     dumped = component.model_dump(by_alias=True, mode="json", exclude_none=True)
+    dumped.pop("interactions", None)  # static lanes are inert; /$event and /$overlay scopes never resolve
     resolved = _resolve_value(
         dumped,
         data_model=data_model,

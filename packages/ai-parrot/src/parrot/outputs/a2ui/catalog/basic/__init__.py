@@ -258,3 +258,13 @@ def basic_functions() -> list[FunctionDefinition]:
 # `basic_components()`/`basic_functions()` first.
 _register_primitives()
 basic_functions()
+
+
+def _log_registration() -> None:
+    """Report the import-time registration once (the parent package is fully loaded by now)."""
+    from parrot.outputs.a2ui.catalog import log_catalog_summary
+
+    log_catalog_summary(BASIC_CATALOG_ID)
+
+
+_log_registration()

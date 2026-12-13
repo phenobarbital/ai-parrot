@@ -75,6 +75,7 @@ from parrot.flows.dev_loop.models.gemini import (
 from parrot.flows.dev_loop.models.google_coding import (
     GoogleCodingDispatchProfile,
 )
+from parrot.flows.dev_loop.models.google_antigravity import GoogleAntigravityDispatchProfile
 from parrot.flows.dev_loop.models.google_compat import GoogleCompatCodeDispatchProfile
 from parrot.flows.dev_loop.models.grok import GrokCodeDispatchProfile
 from parrot.flows.dev_loop.models.llm import LLMCodeDispatchProfile
@@ -111,6 +112,7 @@ __all__ = [
     "FeedbackDecision",
     "FlowtaskCriterion",
     "GeminiCodeDispatchProfile",
+    "GoogleAntigravityDispatchProfile",
     "GoogleCodingDispatchProfile",
     "GoogleCompatCodeDispatchProfile",
     "GrokCodeDispatchProfile",

@@ -887,7 +887,7 @@ class TestFullResultSharedToolContextIsolation:
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(tool_instance.entered.wait(), timeout=0.2)
         assert tool_instance.observed == [ctx_a]  # only task_a has entered so far
-        assert tool_instance._current_pctx is ctx_a  # not clobbered by task_b
+        assert tool_instance._current_pctx is None  # per task: no other task sees a call's context
 
         tool_instance.gate.set()
         result_a = await task_a

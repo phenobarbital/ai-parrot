@@ -8,7 +8,7 @@
 [project]
 name = "ai-parrot-workspace"
 version = "0.0.0"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 description = "AI-Parrot monorepo workspace"
 dependencies = [
     "ai-parrot",
@@ -20,7 +20,9 @@ dependencies = [
     "ai-parrot-integrations",
     "ai-parrot-server",
     "ai-parrot-advisors",
+    "ai-parrot-squawk",
     "navrules",
+    "google-genai==3.6.1",
 ]
 
 [project.optional-dependencies]
@@ -60,18 +62,19 @@ members = ["packages/*"]
 [dependency-groups]
 dev = [
     "pytest>=7.2.2",
-    "pytest-asyncio==1.4.0",
+    "pytest-asyncio==1.5.0",
     "pytest-xdist==3.3.1",
     "pytest-assume==2.4.3",
-    "pytest-mock==3.15.1",
+    "pytest-mock==3.17.0",
     "black",
     "pylint",
     "mypy",
     "coverage",
-    "maturin==1.14.1",
+    "maturin==1.16.0",
     "pyrefly",
     "pytest-aiohttp>=1.1.0",
     "openai>=3.3.1",
+    "pytest-timeout>=2.3",
 ]
 
 [tool.uv]
@@ -106,15 +109,36 @@ conflicts = [
     # OOM on the 15+ otel-instrumentation sub-packages.
 ]
 override-dependencies = [
+    # asyncdb (<=2.16.4) pins pgvector==0.4.1, but flowtask>=5.13.10 pins
+    # pgvector==0.5.1. flowtask>=5.13.10 is needed for pytomlpp>=1.1.0 (1.0.13
+    # has no cp312+ wheels). Remove once asyncdb relaxes its pgvector pin.
+    "pgvector>=0.5.1",
     # asyncdb[uvloop] 2.16.2 pins uvloop==0.21.0, but navconfig[uvloop] 2.5.2
     # requires uvloop>=0.22.1 (flowtask pulls both extras). Remove once
     # asyncdb relaxes its exact pin.
     "uvloop>=0.22.1",
+    # asyncdb[boto3] (<=2.16.4) pins aioboto3==13.2.0 / aiobotocore==2.15.2, i.e.
+    # botocore 1.35.36, whose Bedrock Converse model predates `cachePoint`
+    # (prompt caching fails client-side with ParamValidationError). Remove
+    # once asyncdb relaxes its exact pins.
+    # aiobotocore is held at the exact version aioboto3 15.5.0 itself pins: an
+    # override replaces every requirement on the name, aioboto3's included. Keep
+    # the [boto3] extra for the same reason: aioboto3 imports boto3 but only gets
+    # it through aiobotocore[boto3], so dropping it breaks `import aioboto3`.
+    "aioboto3==15.5.0",
+    "aiobotocore[boto3]==2.25.1",
     "moviepy==2.2.1",
     "av>=13.0.0,<14.0.0",
     "watchdog>=6.0.0",
     "selenium==4.36.0",
-    "ortools==9.14.6206",
+    # 9.15 accepts the patched Protobuf 6.33 runtime (9.14 caps it below 6.32).
+    "ortools==9.15.6755",
+    # WhisperX 3.8.7rc1 pins vulnerable torch 2.8 and its binary companions.
+    # Keep one compatible 2.10 family until upstream relaxes those pins.
+    "torch>=2.10.0,<2.11",
+    "torchaudio>=2.10.0,<2.11",
+    "torchvision>=0.25.0,<0.26",
+    "torchcodec>=0.10.0,<0.11",
     "blinker==1.7.0",
     "folium==0.20.0",
     "emoji==1.7.0",
@@ -165,6 +189,29 @@ override-dependencies = [
     # `version.parse(protobuf.__version__).major`), an API unchanged in 26.
     # Override the ceiling open so xai-sdk and sdmx1 share one packaging.
     "packaging>=26.2",
+    # moviepy 2.2.1 caps pillow<12.0, but Pillow 13.0.0 is the first release
+    # that fixes CVE-2026-112900 / GHSA-w889-685w-c8fh (Dependabot #216,
+    # critical: Ghostscript argument injection via an unsanitized EPS filename,
+    # chainable to RCE), on top of the 7 high-severity CVEs that 12.3.0 fixed
+    # (Dependabot #116-#120, #126-#127). moviepy's pillow usage (basic
+    # Image.open/save/fromarray) is unaffected by the 11→13 changes, and
+    # nothing here touches the APIs Pillow 13 removed (Image._show,
+    # get_child_images, ImageCms product_name/product_info, IFD.Makernote).
+    "pillow>=13.0.0",
+    # --- Dependabot security overrides over sibling-package exact pins ---
+    # flowtask 5.12.14 pins asyncssh[...]==2.23.0; 2.23.1/2.24.0 fix 3
+    # advisories, 1 high + 2 medium (Dependabot #129 high, #128/#133 medium).
+    # Patch-level bump, no API change.
+    "asyncssh[bcrypt,fido2,pkcs11,pyopenssl]>=2.24.0",
+    # querysource 5.2.0 pins geopy==2.4.1; 2.5.0 fixes a ReDoS in geopy.Point
+    # (Dependabot #166). Minor bump, Point/geocoder APIs unchanged.
+    "geopy>=2.5.0",
+    # asyncdb 2.16.2 [mongodb] pins pymongo==4.12.0; 4.18.2 fixes 4 advisories,
+    # 2 high + 2 medium (Dependabot #175-#178). Same 4.x line; asyncdb's
+    # usage (AsyncIOMotorClient via motor 3.7) is unaffected.
+    "pymongo>=4.18.2",
+    # querysource pins reportlab 4.1.0; patched svglib requires >=4.4.3.
+    "reportlab>=4.4.3,<5",
 ]
 constraint-dependencies = [
     # Navigator stack floors for every resolution path (incl. transitive pulls
@@ -172,13 +219,18 @@ constraint-dependencies = [
     # build on Python 3.13+, older navconfig/asyncdb have a stalled-asyncio bug.
     "navconfig>=2.5.2",
     "asyncdb>=2.16.2",
-    "navigator-auth>=0.28.0",
+    "navigator-auth>=0.28.8",
     "navigator-session>=1.0.1",
-    # Keep the shared runtime on the Protobuf 6.31 line. This is required by
-    # the pinned ortools/flowtask path and is supported by the Google SDKs.
-    # LiveKit 1.1.18 still ships stubs generated with Protobuf 5.29.3; remove
-    # this constraint only when LiveKit publishes regenerated compatible stubs.
-    "protobuf>=6.31.1,<6.32",
+    # Security floors: prevent future resolutions from restoring vulnerable
+    # transitive versions. OR-Tools 9.15 supports patched Protobuf 6.33.
+    "protobuf>=6.33.5,<6.34",
+    "filelock>=4.3.0",
+    "lxml-html-clean>=0.4.7",
+    "soupsieve>=4.0.0",
+    "semver>=3.1.3",
+    "svglib>=2.3.1",
+    # xformers 0.0.34 is compiled against torch 2.10.0.
+    "xformers>=0.0.34,<0.0.35",
     # Narrow the otel instrumentation search space. openlit pulls 15+ otel
     # instrumentation sub-packages, each with 59 versions and an exact
     # semantic-conventions pin. Without this, the resolver backtracks hundreds
@@ -218,8 +270,10 @@ ai-parrot-visualizations = { workspace = true }
 ai-parrot-pipelines = { workspace = true }
 ai-parrot-integrations = { workspace = true }
 ai-parrot-advisors = { workspace = true }
+ai-parrot-squawk = { workspace = true }
 ai-parrot-server = { workspace = true }
 ai-parrot-openlit-bridge = { workspace = true }
+ai-parrot-semantic = { workspace = true }
 navrules = { workspace = true }
 # asyncdb = { path = "../asyncdb", editable = true }
 # querysource = { path = "../../parallel/querysource", editable = true }
@@ -227,27 +281,9 @@ navrules = { workspace = true }
 # ---------------------------------------------------------------------------
 # Shared tool configs
 # ---------------------------------------------------------------------------
-[tool.pytest.ini_options]
-addopts = [
-    "--strict-config",
-    "--strict-markers",
-]
-testpaths = ["tests"]
-python_files = "test_*.py"
-python_functions = "test_*"
-log_cli = true
-log_cli_level = "DEBUG"
-log_cli_format = "%(asctime)s [%(levelname)8s] %(message)s (%(filename)s:%(lineno)s)"
-log_cli_date_format = "%Y-%m-%d %H:%M:%S"
-filterwarnings = [
-    "error",
-    'ignore:The loop argument is deprecated since Python 3\.8, and scheduled for removal in Python 3\.10:DeprecationWarning:asyncio',
-]
-markers = [
-    "asyncio: mark a test as a coroutine that should be run by pytest-asyncio",
-    "real_llm: mark a test as requiring a live LLM provider",
-    "live_google: Opt-in paid Google GenAI (Veo/Omni/Lyria) reel smoke tests. Require real credentials and PARROT_TEST_LIVE_GOOGLE=1; skipped by default, never run at collection time (FEAT-564 TASK-3335).",
-]
+# pytest is configured in the tracked root `pytest.ini`, NOT here: pytest gives pytest.ini precedence, so a
+# [tool.pytest.ini_options] table in this file would be silently ignored (FEAT-720). Per-package tables under
+# packages/*/pyproject.toml are still honoured when a run is rooted inside that package.
 
 [tool.black]
 line-length = 120
@@ -286,3 +322,47 @@ disable = ["C0330", "C0326", "W1203"]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
+
+[tool.parrot.sdd]
+sandbox = "required"
+# sdd-worker native sandbox: GitHub only through `gh` (api.github.com), never git/SSH to github.com.
+# Read from the PRIMARY checkout only. See wiki/sdd-tooling/dev_loop/claude-native-sandbox.md.
+sandbox_allowed_domains = ["api.github.com"]
+# Only the protected, read-only Codex review wrapper runs outside the worker sandbox.
+sandbox_codex_review = true
+gh_token = true
+# Extra writable directories for the sandbox (native allowWrite + legacy bind). navconfig's rotating file
+# handler logs to /tmp/navigator/log (etc/navigator.ini); without this the `parrot` CLI fails in a worker.
+# Never a top-level directory such as /tmp, and nothing under the checkout, a shared venv or $HOME.
+sandbox_extra_write_paths = ["/tmp/navigator"]
+
+[tool.parrot.worktree]
+# Native build artifacts a fresh `git worktree add` cannot carry, because every
+# one of them is gitignored. `ensure_worktree` and the sdd-coder pool copy these
+# from the main checkout into a new worktree before any agent runs in it, and
+# build them there when they are missing (FEAT-722).
+enabled = true
+
+[[tool.parrot.worktree.native_group]]
+name = "cython-core"
+copy_globs = ["packages/ai-parrot/src/parrot/**/*.so"]
+pair_sources = ["packages/ai-parrot/src/parrot/**/*.pyx"]
+abi_scoped = true
+autobuild = true
+build = ["{python}", "setup.py", "build_ext", "--inplace"]
+build_cwd = "packages/ai-parrot"
+build_timeout_s = 900
+manual_hint = "cd packages/ai-parrot && python setup.py build_ext --inplace"
+
+[[tool.parrot.worktree.native_group]]
+name = "navrules-pyo3"
+copy_globs = ["packages/navrules/src/navrules/_native/*.so"]
+required = true
+# abi3-py311: one .so covers CPython 3.11-3.13, so presence is NOT ABI-scoped.
+abi_scoped = false
+autobuild = true
+# `build-rust-wheel`, never the Makefile's `build-rust` (= `maturin develop`,
+# which reinstalls navrules into the SHARED venv — banned in automated paths).
+build = ["make", "-C", "packages/navrules", "build-rust-wheel"]
+build_timeout_s = 900
+manual_hint = "make -C packages/navrules build-rust-wheel"

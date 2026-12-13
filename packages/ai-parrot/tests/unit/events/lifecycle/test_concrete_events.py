@@ -5,6 +5,7 @@ import pytest
 from dataclasses import FrozenInstanceError
 
 from navigator_eventbus.lifecycle.trace import TraceContext
+from parrot.core.events.lifecycle.events.invoke import INVOKE_CONTENT_EVENTS, INVOKE_CONTENT_FIELDS
 from parrot.core.events.lifecycle.events import (
     AgentInitializedEvent,
     AgentConfiguredEvent,
@@ -158,3 +159,28 @@ def test_agent_status_changed_name_strings(trace_root):
     )
     assert evt.old_status == "IDLE"
     assert evt.new_status == "WORKING"
+
+
+def test_invoke_content_fields_default_none(trace_root):
+    """FEAT-971 AC1: the new fields default to None; old constructions are unchanged."""
+    after = AfterInvokeEvent(trace_context=trace_root, agent_name="a")
+    failed = InvokeFailedEvent(trace_context=trace_root, agent_name="a")
+    assert (after.question, after.response, after.turn_id) == (None, None, None)
+    assert (failed.question, failed.turn_id) == (None, None)
+
+
+def test_after_invoke_event_serializes(trace_root):
+    """FEAT-971: to_dict() of an event carrying the new fields passes strict JSON."""
+    after = AfterInvokeEvent(trace_context=trace_root, question="q" * 2000, response="r", turn_id="t")
+    d = json.loads(json.dumps(after.to_dict()))
+    assert d["question"] == "q" * 2000 and d["response"] == "r" and d["turn_id"] == "t"
+    failed = InvokeFailedEvent(trace_context=trace_root, question="q", turn_id="t")
+    d = json.loads(json.dumps(failed.to_dict()))
+    assert d["question"] == "q" and d["turn_id"] == "t"
+    assert "response" not in d
+
+
+def test_invoke_content_constants():
+    """FEAT-971: exporters key redaction on these exact values."""
+    assert INVOKE_CONTENT_FIELDS == frozenset({"question", "response"})
+    assert INVOKE_CONTENT_EVENTS == (AfterInvokeEvent, InvokeFailedEvent)

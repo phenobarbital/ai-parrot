@@ -1,0 +1,167 @@
+{
+  "feature": "a2ui-catalog-micro-charts",
+  "feature_id": "FEAT-984",
+  "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-06T06:34:42+00:00",
+  "completed_at": "2026-12-06T16:46:20+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_micro_charts.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_ratio_measure.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_grouped_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_props.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5af8ff86919b891537f4f405b7f2c8b4eee6a177b17847d3132a498cfef940c9"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6165",
+      "slug": "micro-charts-gate-and-chart-variants",
+      "title": "`micro-charts` gate + Chart variants minibars/dots/thermometer (M1 + M3 Chart branch)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: edits packages/ai-parrot/tests/outputs/a2ui/conftest.py (the every-gate-open fixture set every a2ui test module loads). Creates MICRO_CHARTS / MICRO_CHART_VARIANTS in _interactions.py and test_micro_charts.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:45:34+00:00",
+      "completed_at": "2026-12-06T06:58:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6165-micro-charts-gate-and-chart-variants.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6166",
+      "slug": "pivot-sort-and-muted-rows",
+      "title": "Pivot sort / mutedRows behind micro-charts (M2 + M3 DataTable branch)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6165"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs MICRO_CHARTS from TASK-6165 (_interactions.py) and appends to test_micro_charts.py that TASK-6165 creates; both also modify _interactions.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:45:34+00:00",
+      "completed_at": "2026-12-06T06:58:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6166-pivot-sort-and-muted-rows.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6167",
+      "slug": "open-ratio-subtotals",
+      "title": "Open the ratio-subtotals gate (M4a)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6166"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies _interactions.py (ENABLED_FEATURES) like TASK-6166 — serialised after it; external: navigator-svelte FEAT-1094 merge.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6167-open-ratio-subtotals.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6168",
+      "slug": "open-grouped-interactions",
+      "title": "Open the grouped-interactions gate (M4b)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6167"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies the same ENABLED_FEATURES literal as TASK-6167 (_interactions.py:39) — serialised; external: navigator-svelte FEAT-1094 merge.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6168-open-grouped-interactions.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1094 to merge",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6169",
+      "slug": "open-micro-charts",
+      "title": "Open the micro-charts gate (M4c)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6168"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies the ENABLED_FEATURES literal after TASK-6168 and the production-state test in test_micro_charts.py created by TASK-6165; external: navigator-svelte FEAT-1093 merge.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6169-open-micro-charts.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; also waits for navigator-svelte FEAT-1093 to merge",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6170",
+      "slug": "catalog-version-bump-and-export",
+      "title": "Catalog minor bump + export --write with the open gates (M5)",
+      "feature_id": "FEAT-984",
+      "feature": "a2ui-catalog-micro-charts",
+      "spec": "sdd/specs/a2ui-catalog-micro-charts.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6169"
+      ],
+      "parallel": false,
+      "parallelism_notes": "EXCLUSIVE: regenerates the shared generated artifact parrot/spec/parrot_catalog.json + version.lock that every a2ui test reads; follows TASK-6169 so the export carries the gates opened before it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6170-catalog-version-bump-and-export.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build",
+      "verification": "verified"
+    }
+  ]
+}

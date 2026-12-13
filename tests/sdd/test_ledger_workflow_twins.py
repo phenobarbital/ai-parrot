@@ -9,6 +9,7 @@ another's.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,15 @@ import pytest
 # then silently resolve against the main checkout instead of this worktree,
 # reading stale content without ever failing loudly.
 _WORKTREE_ROOT = Path(__file__).resolve().parents[2]
+
+# FEAT-991: agy cannot enforce a network allowlist, so on that refusal it falls back to a Claude worker.
+_AGY_FIX_FALLBACK = (
+    "   **Network refusal (agy)**: If the launcher refuses with `network domain restrictions are not supported with "
+    "--host google`, no agy worker was started:\n"
+    "   run the same command once without `--host google`. That starts a Claude worker, whose sandbox enforces the "
+    "configured\n   domains; report that a Claude worker is building, and treat a failure of that launch like any other "
+    "launch failure.\n   Never remove or override the configured domains to get an agy worker.\n"
+)
 
 
 def read_workflow_file(path: str) -> str:
@@ -115,12 +125,40 @@ class TestDoneTwins:
             content = read_workflow_file(path)
             assert "ledger blockers" in content, path
 
-    def test_snapshot_uses_throwaway_worktree_and_excludes_hotfix(self):
-        """Snapshot runs from a throwaway base-branch worktree; hotfixes skip it."""
+    def test_delivery_uses_outbox_for_every_flow(self):
+        """Every twin delivers through the outbox, to the configured ledger branch, without rotation or a hotfix skip.
+
+        FEAT-758; FEAT-633 makes the destination ``ledger_branch`` / ``base_branch`` from ``sdd/config.json``.
+        """
         for path in (self.CLAUDE, self.ANTIGRAVITY, self.CODEX):
             content = read_workflow_file(path)
-            assert "ledger export" in content, path
-            assert "hotfix" in content.lower(), path
+            assert "ledger outbox prepare" in content, path
+            assert "ledger outbox integrate" in content, path
+            assert "`ledger_branch` in `sdd/config.json`" in content, path
+            assert "rotate-log" not in content, path
+            assert "export-log" not in content, path
+            assert "Skip the snapshot entirely for hotfixes" not in content, path
+
+    def test_pending_delivery_blocks_cleanup(self):
+        """Every twin retains the worktree and reports an exact retry when delivery remains pending."""
+        for path in (self.CLAUDE, self.ANTIGRAVITY, self.CODEX):
+            content = read_workflow_file(path)
+            assert "ledger outbox integrate --repo-root" in content, path
+            assert "ledger delivery pending" in content.lower(), path
+
+    def test_contamination_is_reported_not_dropped(self):
+        """Every twin reports legacy contamination and delegates reviewed recovery to the outbox guide."""
+        for path in (self.CLAUDE, self.ANTIGRAVITY, self.CODEX):
+            content = read_workflow_file(path)
+            assert "ledger outbox status" in content, path
+            assert "wiki/sdd-tooling/sdd/ledger-outbox.md" in content, path
+
+    def test_closes_issues_resolved_by_verified_tasks(self):
+        """The /sdd-fix SDD lane hands issue closure to /sdd-done; every twin must run it."""
+        for path in (self.CLAUDE, self.ANTIGRAVITY, self.CODEX):
+            content = read_workflow_file(path)
+            assert "parrot sdd closeout resolve-issues" in content, path
+            assert "shared ledger is read-only" in content, path
 
 
 # --------------------------------------------------------------------------
@@ -169,8 +207,157 @@ class TestStartNextTwins:
         for platform, path in self.TASK.items():
             content = read_workflow_file(path)
             assert "--from-issue" in content, (platform, path)
-            assert "reserve_ids" in content, (platform, path)
-            assert "discovered_from" in content, (platform, path)
+            assert "sdd ids reserve" in content, (platform, path)
+            assert "**Discovered-from**: `issue:<id>`" in content, (platform, path)
+
+
+# --------------------------------------------------------------------------
+# FEAT-572 — /sdd-fix twins and /sdd-next retargeting
+# --------------------------------------------------------------------------
+
+
+class TestFixTwins:
+    """Mirrors TestCodereviewTwins; asserts the TASK-3394 twin token contract."""
+
+    CLAUDE = ".claude/commands/sdd-fix.md"
+    ANTIGRAVITY = ".agent/workflows/sdd-fix.md"
+    CODEX = ".agents/skills/sdd-fix/SKILL.md"
+    ALL = (CLAUDE, ANTIGRAVITY, CODEX)
+
+    def test_complete_procedure_is_identical_across_hosts(self) -> None:
+        """Prevent loss of execution rules when adapting the fix skill for a host."""
+        bodies = []
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            if content.startswith("---\n"):
+                content = content.split("---\n", 2)[2].lstrip()
+            # Host adaptations are limited to the title, the skill invocation prefix, the shared-skill
+            # "Full procedure and host adaptations" header (FEAT-847) that links the host contracts, and the
+            # agy worker host (`--host google` on `parrot sdd launch worker`) and its network-refusal rule (FEAT-991).
+            body = (
+                content.split("\n", 1)[1]
+                .replace(_AGY_FIX_FALLBACK, "")
+                .replace("$sdd-", "/sdd-")
+                .replace(" --host google --tmux --detach", " --tmux --detach")
+                .strip()
+            )
+            body = re.sub(r"## Full procedure and host adaptations\n.*?(?=\n## )", "", body, flags=re.DOTALL)
+            body = re.sub(r"\n{3,}", "\n\n", body)
+            bodies.append(body)
+        assert bodies[0] == bodies[1] == bodies[2]
+
+    def test_all_twins_delegate_to_a_detached_worker(self):
+        """FEAT-965: delegated groups launch a detached worker and hand the claim off (agy: --host google, FEAT-991)."""
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            host = " --host google" if path == self.ANTIGRAVITY else ""
+            for token in (
+                f"parrot sdd launch worker <issue-short-id>{host} --tmux --detach",
+                f"parrot sdd launch worker FEAT-<NNN>{host} --tmux --detach",
+                f"parrot sdd launch worker …{host} --tmux --detach",
+                "parrot sdd launch workers --json",
+                "not started (worker cap)",
+                "--inline",
+                'group.execution == "inline"',
+                "handed off to",
+                "launch pending",
+                "claim_actor",
+                'planner_version == "2"',
+            ):
+                assert token in content, f"{path}: {token}"
+            assert 'planner_version == "1"' not in content, path
+            if host:
+                assert "launch worker <issue-short-id> --tmux" not in content, path
+                assert "launch worker FEAT-<NNN> --tmux" not in content, path
+                assert "launch worker … --tmux" not in content, path
+                assert content.count(_AGY_FIX_FALLBACK) == 1, path
+
+    def test_other_agy_launch_sites_target_google(self):
+        """agy /sdd-task and sdd-autopilot start agy workers too, and name the same fallback."""
+        for path in (".agent/workflows/sdd-task.md", ".agent/agents/sdd-autopilot/agent.md"):
+            content = read_workflow_file(path)
+            commands = re.findall(r"parrot sdd launch worker (?:FEAT-)?<[^>]+>[^\n`]*", content)
+            assert commands and all("--host google" in command for command in commands), (path, commands)
+            assert "network domain restrictions" in content, path
+
+    def test_workflow_files_exist(self):
+        for file_path in self.ALL:
+            assert (_WORKTREE_ROOT / file_path).exists(), f"Missing workflow file: {file_path}"
+
+    def test_basic_content_verification(self):
+        assert len(read_workflow_file(self.CLAUDE)) > 1000 and "# /sdd-fix" in read_workflow_file(self.CLAUDE)
+        assert len(read_workflow_file(self.ANTIGRAVITY)) > 1000 and "# /sdd-fix" in read_workflow_file(self.ANTIGRAVITY)
+        assert len(read_workflow_file(self.CODEX)) > 100 and "# SDD Fix" in read_workflow_file(self.CODEX)
+
+    def test_all_twins_call_plan_fix_json(self):
+        """Twins INVOKE the plan; they never parse `ledger ready` text (S9)."""
+        for path in self.ALL:
+            assert "wikitoolkit ledger plan-fix --json" in read_workflow_file(path), path
+
+    def test_all_twins_document_both_lanes(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "Fast lane" in content, path
+            assert "SDD lane" in content, path
+            assert "--lane" in content, path
+
+    def test_all_twins_require_resolved_by_on_close(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "ledger close" in content, path
+            assert "--resolved-by" in content, path
+            assert "two keys" in content, path
+
+    def test_all_twins_release_unfixed_issues(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "ledger unclaim" in content, path
+            assert "ledger claim" in content, path
+
+    def test_all_twins_require_a_pr_on_the_fast_lane(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "gh pr create --base <base_branch>" in content, path
+            assert "git push origin dev" not in content, path
+            assert "--no-pr" not in content, path
+
+    def test_no_twin_calls_acknowledge(self):
+        for path in self.ALL:
+            assert "ledger acknowledge" not in read_workflow_file(path), path
+
+    def test_all_twins_reuse_open_parent_or_mint(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "parents" in content, path
+            assert "sdd ids reserve" in content, path
+            assert "sdd worktree ensure" in content, path
+
+    def test_read_only_ledger_exits_without_claiming(self):
+        for path in self.ALL:
+            content = read_workflow_file(path)
+            assert "shared ledger is read-only" in content, path
+            assert "ledger context" in content, path
+            assert "--max-tokens 3000" in content, path
+
+
+class TestSddNextRetarget:
+    """S9: /sdd-fix replaces --from-issue as the ledger entry point (TASK-3395)."""
+
+    NEXT = TestStartNextTwins.NEXT
+    TASK = TestStartNextTwins.TASK
+
+    def test_all_sdd_next_twins_point_at_sdd_fix(self):
+        for platform, path in self.NEXT.items():
+            content = read_workflow_file(path)
+            assert "sdd-fix" in content, (platform, path)
+            assert "sdd-task --from-issue" not in content, (platform, path)
+
+    def test_all_sdd_task_twins_carry_from_issue_deprecation(self):
+        for platform, path in self.TASK.items():
+            content = read_workflow_file(path)
+            assert "Deprecated" in content, (platform, path)
+            assert "sdd-fix" in content, (platform, path)
+            assert "--from-issue" in content, (platform, path)
 
 
 if __name__ == "__main__":

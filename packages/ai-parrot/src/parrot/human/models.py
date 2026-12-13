@@ -1,20 +1,23 @@
 """Core data models for the Human-in-the-Loop system."""
 from __future__ import annotations
 
+import inspect
 import re
 from datetime import datetime, time, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
 from uuid import uuid4
 
 import pytz
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 __all__ = [
     "WaitStrategy",
     "InteractionType",
     "InteractionStatus",
+    "PromptState",
     "TimeoutAction",
     "ConsensusMode",
     "ChoiceOption",
@@ -23,6 +26,7 @@ __all__ = [
     "BusinessHours",
     "EscalationTier",
     "EscalationPolicy",
+    "DEFAULT_INTERACT_TIMEOUT",
     "HumanInteraction",
     "HumanResponse",
     "InteractionResult",
@@ -80,6 +84,27 @@ class InteractionStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class PromptState(str, Enum):
+    """What a prompt already sent to a human should now show.
+
+    APPROVED / REJECTED / COMPLETED / EXPIRED / CANCELLED are terminal;
+    RECORDED and ESCALATED may later be replaced by a terminal state.
+    """
+
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    COMPLETED = "completed"
+    RECORDED = "recorded"
+    ESCALATED = "escalated"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+    @property
+    def is_terminal(self) -> bool:
+        """Return whether this state ends the prompt lifecycle."""
+        return self not in (PromptState.RECORDED, PromptState.ESCALATED)
+
+
 class TimeoutAction(str, Enum):
     """Action to take when an interaction times out."""
 
@@ -98,6 +123,19 @@ class ConsensusMode(str, Enum):
     QUORUM = "quorum"
 
 
+CommentMode = Literal["none", "optional", "required_on_reject", "required"]
+"""How an APPROVAL interaction asks for a comment with the decision (FEAT-996)."""
+
+OptionCommentMode = Literal["none", "optional", "required"]
+"""Comment requirement of one decision, or of one SINGLE_CHOICE option (FEAT-996)."""
+
+CommentEnforcement = Literal["soft", "strict"]
+"""soft: accept a decision whose required comment is missing and mark it; strict: refuse it (FEAT-996)."""
+
+COMMENT_MAX_LENGTH: int = 1000
+"""Longest comment the manager keeps; longer text is cut and flagged ``comment_truncated``."""
+
+
 class ChoiceOption(BaseModel):
     """A selectable option presented to the human."""
 
@@ -105,6 +143,8 @@ class ChoiceOption(BaseModel):
     label: str
     description: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    comment: OptionCommentMode = "none"
+    """Whether choosing this option allows ('optional') or demands ('required') a comment (SINGLE_CHOICE)."""
 
 
 class Severity(str, Enum):
@@ -166,7 +206,7 @@ def _parse_days(days_str: str) -> List[int]:
         if start <= end:
             return list(range(start, end + 1))
         # Wrap-around (e.g., "fri-mon")
-        return list(range(start, 7)) + list(range(0, end + 1))
+        return list(range(start, 7)) + list(range(end + 1))
     else:
         result: List[int] = []
         for day in days_str.split(","):
@@ -226,8 +266,8 @@ class BusinessHours(BaseModel):
     def _validate_tz(cls, v: str) -> str:
         try:
             pytz.timezone(v)
-        except pytz.UnknownTimeZoneError:
-            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.")
+        except pytz.UnknownTimeZoneError as err:
+            raise ValueError(f"Unknown timezone {v!r}. Use an IANA timezone name.") from err
         return v
 
     @field_validator("days")
@@ -275,6 +315,17 @@ class EscalationActionType(str, Enum):
     TICKET = "ticket"  # Open a ticket in an external system
 
 
+DEFAULT_INTERACT_TIMEOUT: float = 300.0
+"""Seconds an interactive tier built by ``EscalationTier.interact`` waits before escalating."""
+
+
+def _ensure_async_callback(value: Any) -> Any:
+    """Return ``value`` for an async callback or ``None``; raise otherwise."""
+    if value is None or inspect.iscoroutinefunction(value):
+        return value
+    raise ValueError("on_event must be an async callable (async def); sync callables are not supported")
+
+
 class EscalationTier(BaseModel):
     """Definition of a single level in an escalation policy."""
 
@@ -308,6 +359,22 @@ class EscalationTier(BaseModel):
             "When set, the tier is only entered if 'now' falls within the window."
         ),
     )
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+    )
+    """Async callback for this tier's transitions.
+
+    The callback is never serialized. A tier loaded from Redis has
+    ``on_event=None`` and the manager resolves callbacks from its registry.
+    """
+
+    @field_validator("on_event")
+    @classmethod
+    def _check_on_event_is_async(cls, v: Any) -> Any:
+        """Require ``on_event`` to be ``None`` or an ``async def`` callable."""
+        return _ensure_async_callback(v)
 
     @model_validator(mode="after")
     def _check_interact_has_targets(self) -> "EscalationTier":
@@ -321,6 +388,79 @@ class EscalationTier(BaseModel):
             )
         return self
 
+    @classmethod
+    def interact(
+        cls,
+        name: str,
+        targets: List[str],
+        *,
+        channel: str = "teams",
+        timeout: float = DEFAULT_INTERACT_TIMEOUT,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationTier":
+        """Build an interactive tier with a placeholder level for policy assembly.
+
+        ``EscalationPolicy.build`` renumbers the tier. Empty ``targets`` are
+        rejected by the existing ``_check_interact_has_targets`` validator.
+        """
+        return cls(
+            level=1,
+            name=name,
+            channel_type=channel,
+            target_humans=list(targets),
+            timeout=timeout,
+            action_type=EscalationActionType.INTERACT,
+            on_event=on_event,
+        )
+
+    @classmethod
+    def notify(
+        cls,
+        name: str,
+        to: List[str],
+        *,
+        provider: str = "email",
+        cc_originator: bool = False,
+        subject_template: Optional[str] = None,
+        user_message: Optional[str] = None,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationTier":
+        """Build a one-way notification tier with provider metadata.
+
+        The placeholder level is renumbered by ``EscalationPolicy.build`` and
+        the timeout retains the model field's default.
+
+        Args:
+            name: Tier name.
+            to: Recipients of the notification.
+            provider: Async-notify provider that delivers it.
+            cc_originator: Whether the requester is copied.
+            subject_template: Optional subject, formatted with the interaction fields.
+            user_message: Optional text shown to the requester when the chain lands on this tier; it
+                replaces the manager's built-in "responsibles were notified" notice.
+            on_event: Optional tier lifecycle callback.
+
+        Returns:
+            The notification tier.
+        """
+        metadata: Dict[str, Any] = {
+            "kind": "notify",
+            "provider": provider,
+            "to": list(to),
+            "cc_originator": cc_originator,
+        }
+        if subject_template is not None:
+            metadata["subject_template"] = subject_template
+        if user_message is not None:
+            metadata["user_message"] = user_message
+        return cls(
+            level=1,
+            name=name,
+            action_type=EscalationActionType.NOTIFY,
+            action_metadata=metadata,
+            on_event=on_event,
+        )
+
 
 class EscalationPolicy(BaseModel):
     """A series of tiered levels for escalating human-in-the-loop requests."""
@@ -328,6 +468,18 @@ class EscalationPolicy(BaseModel):
     policy_id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     tiers: List[EscalationTier] = Field(default_factory=list)
+    on_event: SkipJsonSchema[Optional[Callable[[Any], Awaitable[None]]]] = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+    )
+    """Default async callback for tiers that do not declare one."""
+
+    @field_validator("on_event")
+    @classmethod
+    def _check_on_event_is_async(cls, v: Any) -> Any:
+        """Require ``on_event`` to be ``None`` or an ``async def`` callable."""
+        return _ensure_async_callback(v)
 
     @model_validator(mode="after")
     def _check_tier_levels(self) -> "EscalationPolicy":
@@ -340,6 +492,32 @@ class EscalationPolicy(BaseModel):
                 f"Tier levels must be contiguous starting at 1, got {levels}"
             )
         return self
+
+    @classmethod
+    def build(
+        cls,
+        name: str,
+        tiers: List[EscalationTier],
+        *,
+        on_event: Optional[Callable[[Any], Awaitable[None]]] = None,
+    ) -> "EscalationPolicy":
+        """Build a stable policy with tiers renumbered in their supplied order.
+
+        The policy id is the lower-cased name with runs of non-alphanumeric
+        characters replaced by dashes. Empty tiers or an empty id are invalid.
+        """
+        if not tiers:
+            raise ValueError("EscalationPolicy.build requires at least one tier")
+        policy_id = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not policy_id:
+            raise ValueError(f"Cannot derive a policy_id from name {name!r}")
+        renumbered = [tier.model_copy(update={"level": index}) for index, tier in enumerate(tiers, start=1)]
+        return cls(
+            policy_id=policy_id,
+            name=name,
+            tiers=renumbered,
+            on_event=on_event,
+        )
 
     def select_starting_tier(
         self,
@@ -382,11 +560,25 @@ class HumanInteraction(BaseModel):
 
     interaction_id: str = Field(default_factory=lambda: str(uuid4()))
 
+    # Audit correlation (optional for legacy callers)
+    correlation_id: str | None = None
+    source_message_id: str | None = None
+    source_message_received_at: datetime | None = None
+    session_id: str | None = None
+    delivery_id: str | None = None
+    revision: int = 0
+
     # Content
     question: str
     context: Optional[str] = None
     interaction_type: InteractionType = InteractionType.FREE_TEXT
     options: Optional[List[ChoiceOption]] = None
+    comment_mode: CommentMode = "none"
+    """Ask for a comment with the decision. APPROVAL only; ignored for every other interaction type."""
+    comment_enforcement: CommentEnforcement = "soft"
+    """soft: accept a missing required comment and mark it; strict: refuse it (HitlCommentRequired)."""
+    notify_comment: bool = True
+    """Include the deciding comment in the originator notice."""
     form_schema: Optional[Dict[str, Any]] = None
     default_response: Any = None
 
@@ -501,6 +693,8 @@ class HumanResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     interaction_id: str
+    response_id: str | None = None
+    delivery_id: str | None = None
     respondent: str
     response_type: InteractionType
 
@@ -512,6 +706,8 @@ class HumanResponse(BaseModel):
     #   form          -> dict
     #   poll          -> str (key)
     value: Any
+    comment: Optional[str] = None
+    """Rationale captured with the decision. Channels pass the raw text; the manager normalizes it."""
 
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
@@ -536,6 +732,55 @@ class HumanResponse(BaseModel):
         if rt == InteractionType.FORM and not isinstance(v, dict):
             raise ValueError("form responses must be a dict")
         return self
+
+
+class HitlCommentRequired(ValueError):
+    """A decision that requires a comment arrived without one, under ``comment_enforcement="strict"``.
+
+    Raised by ``HumanInteractionManager.receive_response`` before anything is journaled, so the prompt
+    stays live: Teams replies asking for the reason, the web endpoint answers 422, the CLI re-prompts.
+    """
+
+    def __init__(self, interaction_id: str, decision: Any) -> None:
+        """Record which interaction and which decision were refused.
+
+        Args:
+            interaction_id: Interaction whose decision was refused.
+            decision: The refused decision value (bool for APPROVAL, option key for SINGLE_CHOICE).
+        """
+        super().__init__(f"interaction {interaction_id}: a comment is required for decision {decision!r}")
+        self.interaction_id = interaction_id
+        self.decision = decision
+
+
+def comment_requirement(interaction: HumanInteraction, value: Any) -> OptionCommentMode:
+    """Return the comment requirement of one decision.
+
+    APPROVAL (the value must be a bool, so the escalate sentinel string yields ``"none"``):
+    ``none`` → ``"none"``; ``optional`` → ``"optional"``; ``required`` → ``"required"``;
+    ``required_on_reject`` → ``"required"`` when ``value is False``, else ``"optional"``.
+    SINGLE_CHOICE: the ``comment`` of the option whose ``key == value``; ``"none"`` when no option matches.
+    Every other interaction type: ``"none"``.
+
+    Args:
+        interaction: The interaction the decision belongs to.
+        value: The decision value as delivered in ``HumanResponse.value``.
+
+    Returns:
+        ``"none"``, ``"optional"`` or ``"required"``.
+    """
+    if interaction.interaction_type == InteractionType.APPROVAL:
+        if not isinstance(value, bool):
+            return "none"
+        if interaction.comment_mode == "required_on_reject":
+            return "required" if value is False else "optional"
+        return interaction.comment_mode
+    if interaction.interaction_type == InteractionType.SINGLE_CHOICE:
+        for option in interaction.options or []:
+            if option.key == value:
+                return option.comment
+        return "none"
+    return "none"
 
 
 class InteractionResult(BaseModel):

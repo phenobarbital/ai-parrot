@@ -28,9 +28,16 @@ from parrot.knowledge.wiki.structural.service import StructuralService
 # ``polyglot_repo``/``force_no_astgrep`` come from
 # tests/knowledge/wiki/languages/conftest.py — pytest auto-discovers
 # fixtures from any conftest.py in a parent directory of the test file,
-# and languages/ is a sibling directory, not an ancestor, so it is
-# imported explicitly here as a plugin rather than relying on discovery.
-pytest_plugins = ["tests.knowledge.wiki.languages.conftest"]
+# and languages/ is a sibling directory, not an ancestor, so they are
+# imported into this module's namespace instead. A ``pytest_plugins``
+# entry would not work: whenever languages/ is collected in the same
+# run, pytest has already registered that conftest under its own path
+# and re-registering it by module name raises "Plugin already
+# registered under a different name".
+from tests.knowledge.wiki.languages.conftest import (  # noqa: E402
+    force_no_astgrep,  # noqa: F401
+    polyglot_repo,  # noqa: F401
+)
 
 
 def _open(root: Path, name: str) -> tuple[BaseWikiStore, SourceCollectionManager]:
@@ -192,8 +199,8 @@ class TestNoExtraIsNoop:
         assert non_symbol_edges_on == non_symbol_edges_off
 
 
-class TestMCPServerNineTools:
-    def test_mcp_server_registers_nine_tools_and_round_trips(self, tmp_path: Path):
+class TestMCPServerTools:
+    def test_mcp_server_registers_tools_and_round_trips(self, tmp_path: Path):
         # NOT an async def: `build`/`_run` calls `asyncio.run()` internally
         # (cli.py), which raises "cannot be called from a running event
         # loop" if this test itself already runs inside pytest-asyncio's
@@ -207,8 +214,23 @@ class TestMCPServerNineTools:
 
         server = create_wiki_mcp_server(root)
         names = set(server.tools.keys())
-        assert len(names) == 9
-        assert {"wiki_symbol_lookup", "wiki_code_outline", "wiki_blast_radius"} <= names
+        assert names == {
+            "wiki_query",
+            "wiki_page",
+            "wiki_related",
+            "wiki_remember",
+            "wiki_note",
+            "wiki_status",
+            "wiki_lint",
+            "wiki_standup",
+            "usage_report",
+            "wiki_symbol_lookup",
+            "wiki_code_outline",
+            "wiki_blast_radius",
+            "wiki_decision_why",
+            "wiki_decisions_for_symbol",
+            "wiki_spec_consequences",
+        }
 
         adapter = server.tools["wiki_symbol_lookup"]
         response = asyncio.run(adapter.execute({"query": "helper"}))

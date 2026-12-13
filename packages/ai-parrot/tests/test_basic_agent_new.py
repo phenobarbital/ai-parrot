@@ -68,7 +68,7 @@ def mock_agent_deps_module():
         if "parrot.bots.agent" in sys.modules:
             del sys.modules["parrot.bots.agent"]
 
-    for k, v in targets.items():
+    for k, _v in targets.items():
         if k in original_modules:
             sys.modules[k] = original_modules[k]
         else:
@@ -150,17 +150,9 @@ async def test_handle_files(mock_agent_deps):
         file_obj.read.return_value = b"col1,col2\n1,2"
         attachments = {"data.csv": file_obj}
 
-        added = await agent.handle_files(attachments)
+        result = await agent.handle_files(attachments)
 
-        if not added:
-            if agent.logger.error.called:
-                print(f"DEBUG: Logger Error: {agent.logger.error.call_args}")
-            else:
-                print("DEBUG: No error logged, but added is empty.")
-                # Check if add_dataframe called?
-                print(f"DEBUG: add_dataframe called: {agent.add_dataframe.called}")
-
-        assert "data" in added
+        assert "data" in result["dataframes"]
         agent.add_dataframe.assert_called_with(mock_df, name="data")
 
 
@@ -293,6 +285,241 @@ async def test_speech_report_omits_model_kwargs_by_default(mock_agent_deps):
     assert "model" not in mock_agent_deps.generate_speech.call_args.kwargs
 
 
+def _podcast_client(mock_agent_deps):
+    """Wire the mocked Google client for a speech_report() call."""
+    mock_agent_deps.__aenter__.return_value = mock_agent_deps
+    mock_script_response = MagicMock()
+    mock_script_response.output.prompt = "Script Content"
+    mock_agent_deps.create_conversation_script.return_value = mock_script_response
+    mock_speech_result = MagicMock()
+    mock_speech_result.files = ["/tmp/podcast.wav"]
+    mock_agent_deps.generate_speech.return_value = mock_speech_result
+    mock_ctx_manager = MagicMock()
+    mock_ctx_manager.__aenter__.return_value = AsyncMock()
+    mock_ctx_manager.__aexit__.return_value = None
+    return mock_ctx_manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("num_speakers", [1, 2])
+async def test_speech_report_uses_exactly_num_speakers(mock_agent_deps, num_speakers):
+    """Regression: the limit was checked after appending, so num_speakers=1 produced two speakers."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    agent.open_prompt = AsyncMock(return_value="Podcast Instructions")
+    ctx = _podcast_client(mock_agent_deps)
+
+    with patch("parrot.bots.agent.aiofiles.open", return_value=ctx):
+        await agent.speech_report(report="Analysis Text", num_speakers=num_speakers)
+
+    config = mock_agent_deps.create_conversation_script.call_args.kwargs["report_data"]
+    assert [s.name for s in config.speakers] == ["Lydia", "Brian"][:num_speakers]
+
+
+@pytest.mark.asyncio
+async def test_speech_report_does_not_mutate_class_speakers(mock_agent_deps):
+    """speech_report() must not write into the class-level `speakers` dict shared by all instances."""
+    from parrot.bots.agent import BasicAgent
+
+    class Shouty(BasicAgent):
+        speakers = {"host": {"name": "Ana", "role": "interviewer", "characteristic": "Bright", "gender": "FEMALE"}}
+
+    agent = Shouty(name="Podcaster")
+    agent.open_prompt = AsyncMock(return_value="Podcast Instructions")
+    ctx = _podcast_client(mock_agent_deps)
+
+    with patch("parrot.bots.agent.aiofiles.open", return_value=ctx):
+        await agent.speech_report(report="Analysis Text", num_speakers=1)
+
+    config = mock_agent_deps.create_conversation_script.call_args.kwargs["report_data"]
+    assert config.speakers[0].gender == "female"
+    assert Shouty.speakers["host"]["gender"] == "FEMALE"
+
+
+@pytest.mark.asyncio
+async def test_speech_report_rejects_zero_speakers(mock_agent_deps):
+    """num_speakers < 1 is a caller error, not a silent empty podcast."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    with pytest.raises(ValueError, match="num_speakers"):
+        await agent.speech_report(report="Analysis Text", num_speakers=0)
+
+
+@pytest.mark.asyncio
+async def test_speech_report_verbatim_supertonic_zero_llm_calls(mock_agent_deps, tmp_path):
+    """Non-Gemini verbatim synthesis bypasses all LLM calls."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    result = MagicMock(audio=b"wav", mime_format="audio/wav")
+    synthesizer = MagicMock()
+    synthesizer.synthesize = AsyncMock(return_value=result)
+
+    with patch(
+        "parrot.voice.tts.synthesizer.get_shared_synthesizer",
+        AsyncMock(return_value=synthesizer),
+    ):
+        response = await agent.speech_report(
+            report="# Heading\n\n**Plain** report",
+            tts_backend="supertonic",
+            speech_mode="verbatim",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+    mock_agent_deps.create_conversation_script.assert_not_awaited()
+    mock_agent_deps.generate_speech.assert_not_awaited()
+    synthesizer.synthesize.assert_awaited_once_with("Heading\n\nPlain report", language=None)
+    assert response["script_path"].read_text() == "Heading\n\nPlain report"
+    assert response["podcast_path"].suffix == ".wav"
+
+
+@pytest.mark.asyncio
+async def test_speech_report_script_mode_single_narrator(mock_agent_deps, tmp_path):
+    """Non-Gemini script mode requests one speaker and removes labels."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    mock_agent_deps.__aenter__.return_value = mock_agent_deps
+    script_response = MagicMock()
+    script_response.output.prompt = "Lydia: **First line**\nBrian: Second line"
+    mock_agent_deps.create_conversation_script.return_value = script_response
+    agent._synthesize_with_backend = AsyncMock(return_value=tmp_path / "podcast.wav")
+
+    response = await agent.speech_report(
+        report="Analysis",
+        tts_backend="supertonic",
+        directory=tmp_path,
+        output_directory=tmp_path,
+    )
+
+    script_config = mock_agent_deps.create_conversation_script.call_args.kwargs["report_data"]
+    assert len(script_config.speakers) == 1
+    assert agent._synthesize_with_backend.await_args.args[:2] == ("First line\nSecond line", "supertonic")
+    assert response["script_path"].read_text() == "First line\nSecond line"
+
+
+@pytest.mark.asyncio
+async def test_speech_report_gemini_verbatim_single_voice(mock_agent_deps, tmp_path):
+    """Gemini verbatim mode builds a single narrator prompt without a script call."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    mock_agent_deps.__aenter__.return_value = mock_agent_deps
+    speech_result = MagicMock(files=[tmp_path / "podcast.wav"])
+    mock_agent_deps.generate_speech.return_value = speech_result
+
+    await agent.speech_report(
+        report="**Verbatim** report",
+        speech_mode="verbatim",
+        directory=tmp_path,
+        output_directory=tmp_path,
+    )
+
+    mock_agent_deps.create_conversation_script.assert_not_awaited()
+    prompt = mock_agent_deps.generate_speech.call_args.kwargs["prompt_data"]
+    assert prompt.prompt == "Verbatim report"
+    assert len(prompt.speakers) == 1
+    assert prompt.speakers[0].voice == "Charon"
+
+
+@pytest.mark.asyncio
+async def test_speech_report_kwarg_overrides_attribute(mock_agent_deps, tmp_path):
+    """Per-call backend selection wins over the agent attribute."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    agent.speech_backend = "aws_polly"
+    agent._synthesize_with_backend = AsyncMock(return_value=tmp_path / "podcast.wav")
+
+    await agent.speech_report(
+        report="Report",
+        tts_backend="supertonic",
+        speech_mode="verbatim",
+        directory=tmp_path,
+        output_directory=tmp_path,
+    )
+
+    assert agent._synthesize_with_backend.await_args.args[1] == "supertonic"
+
+
+@pytest.mark.asyncio
+async def test_speech_report_invalid_backend_raises(mock_agent_deps):
+    """Unsupported speech backends explain the accepted selectors."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    with pytest.raises(ValueError, match="gemini, google_tts, supertonic, aws_polly"):
+        await agent.speech_report(report="Report", tts_backend="unknown")
+
+
+@pytest.mark.asyncio
+async def test_speech_report_backend_failure_no_fallback(mock_agent_deps, tmp_path):
+    """Backend errors propagate instead of falling back to Gemini."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    agent._synthesize_with_backend = AsyncMock(side_effect=RuntimeError("backend failed"))
+
+    with pytest.raises(RuntimeError, match="backend failed"):
+        await agent.speech_report(
+            report="Report",
+            tts_backend="supertonic",
+            speech_mode="verbatim",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+    mock_agent_deps.generate_speech.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_speech_report_missing_integrations_importerror(mock_agent_deps, tmp_path):
+    """Missing optional backend imports name the installable extra."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    with patch.dict(
+        sys.modules,
+        {"parrot.voice.tts.models": None, "parrot.voice.tts.synthesizer": None},
+    ):
+        with pytest.raises(ImportError, match="ai-parrot-integrations\\[voice-supertonic\\]"):
+            await agent.speech_report(
+                report="Report",
+                tts_backend="supertonic",
+                speech_mode="verbatim",
+                directory=tmp_path,
+                output_directory=tmp_path,
+            )
+
+
+@pytest.mark.asyncio
+async def test_speech_report_extension_follows_mime(mock_agent_deps, tmp_path):
+    """The persisted backend-native extension follows the returned MIME type."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    result = MagicMock(audio=b"mp3", mime_format="audio/mpeg")
+    synthesizer = MagicMock()
+    synthesizer.synthesize = AsyncMock(return_value=result)
+
+    with patch(
+        "parrot.voice.tts.synthesizer.get_shared_synthesizer",
+        AsyncMock(return_value=synthesizer),
+    ):
+        response = await agent.speech_report(
+            report="Report",
+            tts_backend="aws_polly",
+            speech_mode="verbatim",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+    assert response["podcast_path"].suffix == ".mp3"
+
+
 @pytest.mark.asyncio
 async def test_report_workflow(mock_agent_deps):
     """Test high-level report() method which orchestrates everything."""
@@ -360,25 +587,163 @@ async def test_setup_mcp_servers(mock_agent_deps):
     agent.add_mcp_server.assert_any_call(config2)
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
-async def test_agent_real_integration():
-    """
-    Test REAL BasicAgent against Google/OpenAI/Groq if keys exist.
-    Skipped if no API key found.
-    """
-    import os
-
-    # We strictly respect the rule: NO MOCKS in integration tests.
-    if not os.getenv("GOOGLE_API_KEY"):
-        pytest.skip("GOOGLE_API_KEY not found")
-
+async def test_setup_mcp_servers_isolates_failures(mock_agent_deps):
+    """A server that fails to register does not stop the remaining ones."""
     from parrot.bots.agent import BasicAgent
 
-    # We use a real agent
-    agent = BasicAgent(name="RealTestAgent", use_llm="google", model="gemini-3.1-flash-lite-preview")
+    agent = BasicAgent(name="MCPAgent")
+    agent.add_mcp_server = AsyncMock(side_effect=[RuntimeError("boom"), ["tool2"]])
 
-    response = await agent.conversation("Hello, who are you?")
-    assert response is not None
-    assert len(response.output) > 0
-    print(f"Integration Response: {response.output}")
+    config1 = MagicMock()
+    config1.name = "broken"
+    config2 = MagicMock()
+    config2.name = "server2"
+
+    await agent.setup_mcp_servers([config1, config2])
+
+    assert agent.add_mcp_server.call_count == 2
+    agent.add_mcp_server.assert_any_call(config2)
+
+
+@pytest.mark.asyncio
+async def test_setup_mcp_servers_none_is_noop(mock_agent_deps):
+    """No configurations means no MCP server is added."""
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="MCPAgent")
+    agent.add_mcp_server = AsyncMock()
+
+    await agent.setup_mcp_servers(None)
+    await agent.setup_mcp_servers([])
+
+    agent.add_mcp_server.assert_not_called()
+
+
+# --- FEAT-726 / issue:b032fa211abd -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_speech_report_empty_speakers_raises_value_error_gemini_script(mock_agent_deps):
+    """Empty speakers in gemini script mode raises a ValueError naming `speakers`.
+
+    Regression for issue:b032fa211abd. The multi-speaker path used to build an
+    EMPTY speaker list from an empty dict and fail later, far from the cause.
+    """
+    from parrot.bots.agent import BasicAgent
+
+    class Speechless(BasicAgent):
+        """Subclass with no speakers; never mutate BasicAgent.speakers (class-level)."""
+
+        speakers = {}
+
+    agent = Speechless(name="Podcaster")
+    with pytest.raises(ValueError, match="speakers"):
+        await agent.speech_report(report="Analysis Text", num_speakers=1)
+
+
+@pytest.mark.asyncio
+async def test_speech_report_empty_speakers_raises_value_error_non_gemini_script(mock_agent_deps, tmp_path):
+    """Empty speakers in non-gemini script mode raises ValueError, not StopIteration.
+
+    This is the exact line issue:b032fa211abd names: the narrator pick used
+    `next(iter(self.speakers.values()))`, whose bare StopIteration a coroutine
+    surfaces as `RuntimeError: coroutine raised StopIteration` — naming nothing
+    about speakers.
+    """
+    from parrot.bots.agent import BasicAgent
+
+    class Speechless(BasicAgent):
+        """Subclass with no speakers."""
+
+        speakers = {}
+
+    agent = Speechless(name="Podcaster")
+    with pytest.raises(ValueError, match="speakers"):
+        await agent.speech_report(
+            report="Analysis Text",
+            tts_backend="supertonic",
+            speech_mode="script",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+
+@pytest.mark.asyncio
+async def test_speech_report_verbatim_works_with_empty_speakers(mock_agent_deps, tmp_path):
+    """Verbatim mode never reads self.speakers, so it still works when empty.
+
+    Pins that the guards were NOT hoisted above the `if mode == "verbatim"`
+    test — verbatim is the one working configuration for a speakerless agent.
+    """
+    from parrot.bots.agent import BasicAgent
+
+    class Speechless(BasicAgent):
+        """Subclass with no speakers."""
+
+        speakers = {}
+
+    agent = Speechless(name="Podcaster")
+    result = MagicMock(audio=b"wav", mime_format="audio/wav")
+    synthesizer = MagicMock()
+    synthesizer.synthesize = AsyncMock(return_value=result)
+
+    with patch(
+        "parrot.voice.tts.synthesizer.get_shared_synthesizer",
+        AsyncMock(return_value=synthesizer),
+    ):
+        response = await agent.speech_report(
+            report="# Heading\n\n**Plain** report",
+            tts_backend="supertonic",
+            speech_mode="verbatim",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+    mock_agent_deps.create_conversation_script.assert_not_awaited()
+    assert response["podcast_path"].suffix == ".wav"
+
+
+# --- FEAT-726 / issue:b858ae4ad636 -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_speech_report_verbatim_google_tts_zero_llm_calls(mock_agent_deps, tmp_path):
+    """google_tts verbatim synthesis bypasses all LLM calls.
+
+    Closes issue:b858ae4ad636 — google_tts was covered only at the backend unit
+    level (test_google_backend.py), never through speech_report() itself, while
+    supertonic and aws_polly both had an agent-level zero-LLM-calls test.
+
+    The extra assertion over its supertonic twin is the resolved TTS backend:
+    "google_tts" is the speech_report selector, "google" the TTS backend name it
+    maps to via _SPEECH_TO_TTS_BACKEND. Supertonic cannot exercise that mapping
+    because its selector and backend name are identical.
+    """
+    from parrot.bots.agent import BasicAgent
+
+    agent = BasicAgent(name="Podcaster")
+    result = MagicMock(audio=b"wav", mime_format="audio/wav")
+    synthesizer = MagicMock()
+    synthesizer.synthesize = AsyncMock(return_value=result)
+    get_synth = AsyncMock(return_value=synthesizer)
+
+    with patch("parrot.voice.tts.synthesizer.get_shared_synthesizer", get_synth):
+        response = await agent.speech_report(
+            report="# Heading\n\n**Plain** report",
+            tts_backend="google_tts",
+            speech_mode="verbatim",
+            directory=tmp_path,
+            output_directory=tmp_path,
+        )
+
+    mock_agent_deps.create_conversation_script.assert_not_awaited()
+    mock_agent_deps.generate_speech.assert_not_awaited()
+    synthesizer.synthesize.assert_awaited_once_with("Heading\n\nPlain report", language=None)
+
+    tts_config = get_synth.await_args.args[0]
+    assert tts_config.backend == "google"
+    assert tts_config.mime_format == "audio/wav"
+
+    assert response["script_path"].read_text() == "Heading\n\nPlain report"
+    assert response["podcast_path"].suffix == ".wav"

@@ -1,10 +1,11 @@
 from __future__ import annotations
 import contextlib
-from typing import Optional, Dict, Any, List, TYPE_CHECKING
+from contextvars import ContextVar
+from typing import Optional, Dict, Any, Iterator, List, Mapping, TYPE_CHECKING
 import pandas as pd
 from parrot._imports import lazy_import
 from .abstract import AbstractTool
-from .pythonrepl import PythonREPLTool, PythonREPLArgs, brace_escape
+from .pythonrepl import PythonREPLTool, PythonREPLArgs
 from .repl_worker import NamespaceTimeoutError, WorkerBootstrapError
 
 if TYPE_CHECKING:
@@ -17,6 +18,26 @@ def _get_talib_or_none():
         return lazy_import("talib", package_name="TA-Lib", extra="finance")
     except ImportError:
         return None
+
+
+#: Session clones standing in for a shared tool in the current context, keyed by ``id(shared tool)``.
+_REPL_REDIRECTS: ContextVar[Optional[Mapping[int, "PythonPandasTool"]]] = ContextVar(
+    "_parrot_pandas_repl_redirects", default=None
+)
+
+
+class _RoutedDescription:
+    """``description`` of a pandas REPL: that of the instance serving the current context."""
+
+    DEFAULT = "Execute Python code with pre-loaded DataFrames and enhanced pandas capabilities"
+
+    def __get__(self, instance: Optional["PythonPandasTool"], owner: type) -> str:
+        if instance is None:
+            return self.DEFAULT
+        return instance.active_instance().__dict__.get("_description", self.DEFAULT)
+
+    def __set__(self, instance: "PythonPandasTool", value: str) -> None:
+        instance.__dict__["_description"] = value
 
 
 class PythonPandasTool(PythonREPLTool):
@@ -35,7 +56,7 @@ class PythonPandasTool(PythonREPLTool):
     """
 
     name = "python_repl_pandas"
-    description = "Execute Python code with pre-loaded DataFrames and enhanced pandas capabilities"
+    description = _RoutedDescription()
     args_schema = PythonREPLArgs
 
     # Available plotting libraries configuration
@@ -111,7 +132,7 @@ class PythonPandasTool(PythonREPLTool):
         self.df_locals = {}
 
         # Process DataFrames before initializing parent
-        self._process_dataframes()
+        self._process_dataframes(alias_map=dataset_manager._get_alias_map() if dataset_manager is not None else None)
 
         # Set up locals with DataFrames
         df_locals = kwargs.get("locals_dict", {})
@@ -201,6 +222,31 @@ class PythonPandasTool(PythonREPLTool):
     # Session Isolation
     # ─────────────────────────────────────────────────────────────
 
+    def active_instance(self) -> "PythonPandasTool":
+        """Return the instance serving this tool in the current context: a bound session clone, or ``self``."""
+        redirects = _REPL_REDIRECTS.get()
+        return redirects.get(id(self), self) if redirects else self
+
+    @contextlib.contextmanager
+    def redirect_to(self, session_tool: "PythonPandasTool") -> Iterator["PythonPandasTool"]:
+        """Serve this shared tool from ``session_tool`` in the current context only.
+
+        Executions, the LLM-facing description and DataFrames pushed with :meth:`add_dataframe` go to
+        ``session_tool`` until the block exits. Other contexts (other requests, schedulers, programmatic
+        callers) keep using this instance, and nothing is written to any tool registry.
+
+        Args:
+            session_tool: A clone from :meth:`create_session_clone`.
+
+        Yields:
+            ``session_tool``.
+        """
+        token = _REPL_REDIRECTS.set({**(_REPL_REDIRECTS.get() or {}), id(self): session_tool})
+        try:
+            yield session_tool
+        finally:
+            _REPL_REDIRECTS.reset(token)
+
     def create_session_clone(
         self,
         dataset_manager: Optional["DatasetManager"] = None,
@@ -244,6 +290,9 @@ class PythonPandasTool(PythonREPLTool):
             webhook_callback_url=getattr(self, "webhook_callback_url", None),
             remote_timeout_seconds=getattr(self, "remote_timeout_seconds", 300),
         )
+        # FEAT-933: an execution-policy route lives in the private registration fallback, not in
+        # ``executor``; the clone is swapped into a ToolManager without being registered, so carry it.
+        clone._policy_route = getattr(self, "_policy_route", None)
 
         # ── Copy PythonPandasTool-specific config ──
         clone.args_schema = self.args_schema
@@ -331,6 +380,13 @@ class PythonPandasTool(PythonREPLTool):
         # docstring).
         clone.df_locals = dict(self.df_locals)
         if dm:
+            # FEAT-949: the session catalog replaces the source's. Drop the copied source frames (and their
+            # aliases/summaries) so code run in-process cannot read datasets outside this catalog.
+            for namespace in (clone.locals, clone.globals):
+                stale = set(self.df_locals)
+                stale.update(key for key, value in namespace.items() if isinstance(value, (pd.DataFrame, pd.Series)))
+                for key in stale:
+                    namespace.pop(key, None)
             active_dfs = dm.get_active_dataframes()
             clone.dataframes = active_dfs
             alias_map = dm._get_alias_map()
@@ -555,6 +611,10 @@ class PythonPandasTool(PythonREPLTool):
         Returns:
             Success message with DataFrame key
         """
+        session_tool = self.active_instance()
+        if session_tool is not self:
+            return session_tool.add_dataframe(name, df)
+
         if not isinstance(df, pd.DataFrame):
             raise ValueError("Object must be a pandas DataFrame")
 
@@ -787,14 +847,14 @@ class PythonPandasTool(PythonREPLTool):
                     print(f"=== Quick EDA for {df_key} ===")
                     print(f"Shape: {summary.get('shape')}")
                     print(f"Columns: {summary.get('columns')}")
-                    print(f"\nData Types:")
+                    print("\nData Types:")
                     for col, dtype in summary.get("dtypes", {}).items():
                         print(f"  {col}: {dtype}")
                     if "column_types" in summary:
-                        print(f"\nColumn Categories:")
+                        print("\nColumn Categories:")
                         for col, cat in summary["column_types"].items():
                             print(f"  {col}: {cat}")
-                    print(f"\nNull Counts:")
+                    print("\nNull Counts:")
                     for col, count in summary.get("null_counts", {}).items():
                         if count > 0:
                             print(f"  {col}: {count}")
@@ -811,11 +871,11 @@ class PythonPandasTool(PythonREPLTool):
             print(f"=== Quick EDA for {df_key} ===")
             print(f"Shape: {df.shape}")
             print(f"Columns: {df.columns.tolist()}")
-            print(f"\nData Types:")
+            print("\nData Types:")
             print(df.dtypes)
-            print(f"\nMissing Values:")
+            print("\nMissing Values:")
             print(df.isnull().sum())
-            print(f"\nSample Data:")
+            print("\nSample Data:")
             print(df.head())
 
             return f"EDA completed for {df_key}"
@@ -935,6 +995,11 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
         Also appends a preview of any new/modified DataFrames to the output,
         and includes the executed code for audit purposes.
         """
+        session_tool = self.active_instance()
+        if session_tool is not self:
+            # The caller's guards, approval and hooks already ran on this registered instance.
+            return await session_tool._execute(code, debug=debug, **kwargs)
+
         # Self-heal the REPL namespace before running user code: a dataset
         # fetched/materialized earlier in this turn must be visible here even
         # if the DatasetManager on_change sync raced with session-scoped tool/

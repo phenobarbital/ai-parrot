@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-parrot-pipelines"
 dynamic = ["version"]
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 description = "Pipelines for AI-Parrot planogram and vision workflows"
 readme = "README.md"
 authors = [
@@ -26,9 +26,19 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "ai-parrot>=1.0.4",
+    "ai-parrot>=3.0.0",
     "opencv-python-headless>=4.8",
-    "pytesseract>=0.3.13",
+    "numpy",
+    "pillow>=13.0.0",
+    "rapidfuzz>=3.0",
+]
+
+[project.optional-dependencies]
+# FEAT-574: local OCR for the planogram compliance cycle. Without it the pipeline still runs
+# and text is read by the LLM only.
+planogram = [
+    "rapidocr>=3.9",
+    "onnxruntime>=1.20",
 ]
 
 [project.urls]

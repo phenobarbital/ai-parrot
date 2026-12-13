@@ -23,6 +23,56 @@ from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.roster import RosterProbe
 from parrot.knowledge.wiki.ledger.coder_suspensions import CoderSuspensionStore
 
+
+@pytest.fixture(autouse=True)
+def _hermetic_durable_root(monkeypatch, tmp_path_factory) -> Path:
+    """Keep every engine's durable evidence root inside pytest's temp tree.
+
+    `SddCoderEngine` now ALWAYS binds its `ExecutionEvidenceStore` (not gated on
+    the telemetry opt-in), deriving the root from the main checkout via git when
+    nothing is configured. Left alone, a default-constructed engine in a test
+    would write real `executions/` dirs and usage rows under the developer's
+    `<main checkout>/artifacts/logs/sdd-coder-usage`. Point the configured root
+    at a per-test sibling of `tmp_path` instead (a sibling, never a child, so a
+    test passing `worktree_base_path=str(tmp_path)` cannot trip the R7 guard),
+    and pin the usage-row sink off so the suite ignores the operator's env.
+    Tests that need a specific root still pass `telemetry_dir=` explicitly.
+    """
+    from parrot import conf
+
+    root = tmp_path_factory.mktemp("sdd-coder-durable-root")
+    monkeypatch.setattr(conf, "SDD_CODER_TELEMETRY_DIR", str(root))
+    monkeypatch.setattr(conf, "DEV_LOOP_CODER_TELEMETRY", False)
+    return root
+
+
+@pytest.fixture(autouse=True)
+def _task_tier_gate_green(request, monkeypatch):
+    """Stub the task-tier gate green for every test that is not *about* the gate.
+
+    The gate fails closed (spec S13, TASK-4540): an attempt with no `execution_id` -- the legacy
+    in-process `run_chunk`/`merge`/`prepare_native` shape these older tests use -- no longer merges.
+    Production cannot reach that shape (`coder_run_chunk` and friends all require `execution_id: str`),
+    so it is a harness artefact, not a behaviour worth preserving.
+
+    Before the gate existed these tests merged because the gate was skipped; they bind a REAL
+    `ValidationSupervisor` through `_hermetic_durable_root`, so letting the gate run would spawn real
+    validation subprocesses and make the whole suite slow and flaky. Stubbing it green restores exactly
+    their pre-gate behaviour. Modules that ARE about the gate opt out with
+    `pytestmark = pytest.mark.task_tier_gate`, and the gate keeps its own dedicated coverage there.
+    """
+    if request.node.get_closest_marker("task_tier_gate"):
+        return
+
+    from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
+    from parrot.flows.dev_loop.test_scope.datatypes import ValidationVerdict
+
+    async def _green(self, ctx, task, **kwargs):
+        return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=(), notes=())
+
+    monkeypatch.setattr(SddCoderEngine, "_task_tier_gate", _green)
+
+
 FEATURE_BRANCH = "feat-FEAT-549-demo"
 FEATURE_ID = "FEAT-549"
 FEATURE_SLUG = "demo"

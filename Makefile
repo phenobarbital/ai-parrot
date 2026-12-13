@@ -1,12 +1,13 @@
 # AI-Parrot Makefile
 # This Makefile provides a set of commands to manage the AI-Parrot project.
 
-.PHONY: venv install install-core install-tools install-loaders install-codex-sdk-editable \
+.PHONY: venv install install-os-deps install-rust install-core install-tools install-loaders install-codex-sdk-editable \
 		develop develop-fast develop-ml setup dev release format lint test clean distclean lock sync \
 		generate-registry check-registry build-codec-rs build-navrules-rs build-rust build-server-ui \
+		run-server serve-gunicorn \
 		install-go install-whatsapp-bridge build-whatsapp-bridge \
 		run-whatsapp-bridge docker-whatsapp-bridge install-tesseract install-gvisor \
-		install-supertonic injection-model docker-tool-worker docker-integrations docker-dev \
+		install-supertonic install-obscura injection-model docker-tool-worker docker-integrations docker-dev \
 		apply-commcenter-ddl build-clients publish-clients \
 		bump-all bump-patch-clients bump-minor-clients bump-major-clients
 
@@ -33,6 +34,15 @@ SUPERTONIC_DIR ?= models/supertonic-3
 # calls `warmup_injection_model()` - the only download site in the framework.
 INJECTION_MODEL_REPO ?= patronus-studio/wolf-defender-prompt-injection-small
 INJECTION_FORCE := $(if $(FORCE),True,False)
+
+# Obscura headless browser (FEAT-530). Prebuilt Linux x86_64 release; the
+# tarball ships `obscura` + `obscura-worker`, installed side by side. Pinned to
+# the version ObscuraProcessManager targets; OBSCURA_VERSION=latest follows HEAD.
+#   make install-obscura OBSCURA_INSTALL_DIR=/usr/local/bin   # needs write access
+OBSCURA_VERSION ?= v0.2.2
+OBSCURA_INSTALL_DIR ?= $(HOME)/.local/bin
+OBSCURA_TARBALL := obscura-x86_64-linux.tar.gz
+OBSCURA_URL := https://github.com/h4ckf0r0day/obscura/releases/$(if $(filter latest,$(OBSCURA_VERSION)),latest/download,download/$(OBSCURA_VERSION))/$(OBSCURA_TARBALL)
 
 # Experimental OpenAI Codex SDK source install.
 CODEX_SDK_VERSION ?= 0.1.11
@@ -123,6 +133,54 @@ endif
 else
 	@echo "Unsupported OS. Please install FFmpeg and CUDA/cuDNN manually."
 endif
+
+# Install the OS-level build dependencies needed by `uv sync` / `make develop`
+# on a fresh machine (Debian/Ubuntu/Mint via apt, macOS via brew): compiler
+# toolchain, Python headers (Python.h — required by sdists such as pytomlpp
+# and by `build-inplace` Cython extensions) and the C libraries that common
+# native wheels link against. Rust (for `build-rust`) is a separate opt-in
+# target: `make install-rust`.
+install-os-deps:
+ifeq ($(OS_TYPE),Linux)
+	@command -v apt-get >/dev/null 2>&1 || { echo "❌ apt-get not found — install the equivalent packages with your distro's package manager."; exit 1; }
+	@echo "Installing OS build dependencies (apt)..."
+	sudo apt-get update
+	sudo apt-get install -y \
+		build-essential \
+		pkg-config \
+		cmake \
+		git \
+		curl \
+		python$(PYTHON_VERSION)-dev \
+		python$(PYTHON_VERSION)-venv \
+		libpq-dev \
+		libssl-dev \
+		libffi-dev \
+		libxml2-dev \
+		libxslt1-dev \
+		zlib1g-dev \
+		libjpeg-dev \
+		libmagic1
+	@echo "✅ OS build dependencies installed. Optional: 'make install-rust' for the Rust extensions."
+else ifeq ($(OS_TYPE),MacOS)
+	@echo "Installing OS build dependencies (brew)..."
+	xcode-select --install 2>/dev/null || true
+	brew install pkg-config cmake libpq openssl libffi libxml2 libxslt libmagic
+	@echo "✅ OS build dependencies installed. Optional: 'make install-rust' for the Rust extensions."
+else
+	@echo "Unsupported OS. Install a C/C++ toolchain, Python $(PYTHON_VERSION) headers, libpq, OpenSSL and libffi manually."
+endif
+
+# Rust toolchain + maturin for `build-rust` (parrot_codec, navrules).
+install-rust:
+	@if command -v cargo >/dev/null 2>&1; then \
+		echo "Rust already installed: $$(rustc --version)"; \
+	else \
+		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; \
+		echo "Rust installed — run 'source $$HOME/.cargo/env' or restart your shell."; \
+	fi
+	uv tool install maturin
+	@echo "✅ Rust + maturin ready."
 
 # Install WhisperX with all dependencies
 install-whisperx: install-system-deps
@@ -301,6 +359,26 @@ install-supertonic:
 	@echo "   vocoder) is wired in SupertonicONNXBackend, so TTSConfig(backend='supertonic')"
 	@echo "   works out of the box. Voices: M1-M5, F1-F5 (TTSConfig(voice='F1'), default M1)."
 
+# Install the Obscura binaries into $(OBSCURA_INSTALL_DIR) (default ~/.local/bin,
+# no sudo). The browsing/scraping toolkits drive it with driver_type="obscura";
+# point OBSCURA_BINARY at the installed binary if that dir is not on PATH.
+install-obscura:
+	@if [ "$$(uname -s)-$$(uname -m)" != "Linux-x86_64" ]; then \
+		echo "❌ Obscura prebuilt binaries are Linux x86_64 only (got $$(uname -s)-$$(uname -m))."; \
+		echo "   Use Docker instead: docker run -d -p 127.0.0.1:9222:9222 h4ckf0r0day/obscura"; \
+		exit 1; \
+	fi
+	@echo "Downloading Obscura $(OBSCURA_VERSION) from $(OBSCURA_URL) ..."
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
+		curl -fL --retry 3 -o "$$tmp/$(OBSCURA_TARBALL)" "$(OBSCURA_URL)" && \
+		tar xzf "$$tmp/$(OBSCURA_TARBALL)" -C "$$tmp" && \
+		mkdir -p "$(OBSCURA_INSTALL_DIR)" && \
+		install -m 0755 "$$tmp/obscura" "$$tmp/obscura-worker" "$(OBSCURA_INSTALL_DIR)/"
+	@echo "✅ Obscura installed in $(OBSCURA_INSTALL_DIR) (obscura, obscura-worker)"
+	@case ":$$PATH:" in *":$(OBSCURA_INSTALL_DIR):"*) ;; \
+		*) echo "   ⚠️  $(OBSCURA_INSTALL_DIR) is not on PATH — add it, or set OBSCURA_BINARY=$(OBSCURA_INSTALL_DIR)/obscura";; \
+	esac
+
 # ============================================================
 # Guardrail model assets
 # ============================================================
@@ -323,7 +401,7 @@ install-supertonic:
 #
 # Air-gapped hosts do NOT use this target: export a graph directory once on a
 # networked machine and point PARROT_INJECTION_ONNX_DIR at it — that path wins
-# over everything. See docs/security/onnx-injection-guardrail.md.
+# over everything. See wiki/security/onnx-injection-guardrail.md.
 injection-model:
 	@echo "Warming injection classifier '$(INJECTION_MODEL_REPO)'$(if $(FORCE), (FORCE=1: re-fetching),) ..."
 	@python -c "\
@@ -465,7 +543,7 @@ build-rust: build-codec-rs build-navrules-rs
 # FEAT-468: build the embedded Admin UI (Node 24 LTS + pnpm 9) BEFORE
 # `uv build --package ai-parrot-server`. `packages/ai-parrot-server/src/
 # parrot/server/ui/dist/` is gitignored — the pyproject.toml package-data
-# glob ("parrot.server.ui" = ["dist/*", "dist/assets/*"], TASK-2523) only
+# glob ("parrot.server.ui" = ["dist/*", "dist/ui/assets/*"], TASK-2523) only
 # picks up files that already exist there at build time, so skipping this
 # step silently ships a wheel with NO Admin UI. Fails loudly (via `test -f`)
 # rather than falling through to a UI-less wheel.
@@ -481,6 +559,19 @@ build-server-ui:
 	@test -f packages/ai-parrot-server/src/parrot/server/ui/dist/index.html || \
 		{ echo "❌ Admin UI build did not produce dist/index.html — aborting."; exit 1; }
 	@echo "✅ Admin UI built: packages/ai-parrot-server/src/parrot/server/ui/dist/"
+
+# Start the server (API + web UI at http://localhost:5000/) with Navigator's
+# runner. Builds the web UI first when dist/ is missing.
+SERVER_UI_INDEX := packages/ai-parrot-server/src/parrot/server/ui/dist/index.html
+run-server:
+	@test -f $(SERVER_UI_INDEX) || $(MAKE) build-server-ui
+	. .venv/bin/activate && python run.py
+
+# Same app under gunicorn (aiohttp worker); see deploy/gunicorn.conf.py for
+# the APP_PORT / WEB_CONCURRENCY / PARROT_BIND overrides.
+serve-gunicorn:
+	@test -f $(SERVER_UI_INDEX) || $(MAKE) build-server-ui
+	. .venv/bin/activate && gunicorn --config deploy/gunicorn.conf.py "run:create_app()"
 
 # Full build using uv (builds all workspace packages)
 build: clean
@@ -869,7 +960,7 @@ run-whatsapp-bridge: build-whatsapp-bridge
 	@./bin/whatsapp-bridge
 
 # Build the parrot-tools worker image used by the remote tool executors
-# (DockerToolExecutor / K8sToolExecutor — see docs/executors/docker-executor.md).
+# (DockerToolExecutor / K8sToolExecutor — see wiki/flows/executors/docker-executor.md).
 # Customize with e.g.:
 #   make docker-tool-worker TOOL_WORKER_BUILD_ARGS='--build-arg PARROT_EXTRAS=llms --build-arg TOOLS_EXTRAS=pdf,jira'
 docker-tool-worker:
@@ -1052,6 +1143,7 @@ help:
 	@echo "    install-codex-sdk-editable - Install experimental Codex SDK from source"
 	@echo "    install-whisperx    - Install WhisperX with system deps"
 	@echo "    install-supertonic  - Install voice-supertonic extra + download TTS weights"
+	@echo "    install-obscura     - Install the Obscura headless browser binaries (Linux x86_64)"
 	@echo "    check-deps          - Check system dependencies (GPU, FFmpeg)"
 	@echo "    cuda-info           - Show GPU/CUDA information"
 	@echo "    install-go          - Install Go toolchain"

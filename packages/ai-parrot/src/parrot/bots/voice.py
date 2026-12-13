@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import aclosing
 from dataclasses import fields
 from datetime import datetime
 from typing import (
@@ -25,12 +26,15 @@ from typing import (
 # Mixin imports for A2A and MCP support
 from ..a2a.server import A2AEnabledMixin
 from ..clients.base import AbstractClient
+from ..human.ingress import _AUDIO_INGRESS_QUESTION, _stream_in_hitl_scope, current_hitl_message
+from ..human.journal import HitlAuditUnavailable
+from ..models.responses import AIMessage
 from ..models.voice import LiveCompletionUsage, LiveVoiceResponse
 
 # FEAT-416 (TASK-2151): VoiceCapable Protocol for runtime type-checking
 # _create_llm_client()'s return value (spec §3 Module 7).
 from ..clients.protocols import VoiceCapable
-from ..mcp import MCPEnabledMixin, MCPServerConfig
+from ..mcp import MCPServerConfig
 from ..memory import ConversationTurn
 from ..observability.context import (
     current_memory_key_id,
@@ -39,7 +43,7 @@ from ..observability.context import (
 )
 
 # Voice configuration from models (unified VoiceConfig/VoiceProvider, FEAT-416)
-from ..models.voice import AudioFormat, VoiceConfig, VoiceStreamOptions
+from ..models.voice import VoiceConfig, VoiceStreamOptions
 from ..tools import AbstractTool
 from ..tools.manager import ToolDefinition
 from .base import BaseBot
@@ -87,6 +91,12 @@ Remember: Respond in a way that sounds natural when spoken aloud."""
 # inherits it via AbstractBot, so its capabilities (and cooperative __init__)
 # remain in the MRO. Listing it again before BaseBot makes the C3 linearization
 # impossible (an ancestor cannot precede its descendant) → TypeError on import.
+async def _run_gated(tool: Any, arguments: Dict[str, Any]) -> Any:
+    """Run ``tool`` through its gated public entry (``run``: scope gate + approval, fail closed), never ``_execute``."""
+    runner = getattr(tool, "run", None)
+    return await (runner(**arguments) if callable(runner) else tool._execute(**arguments))
+
+
 class VoiceBot(A2AEnabledMixin, BaseBot):
     """
     Bot with native voice interaction capabilities.
@@ -386,8 +396,14 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         """
         Configure the bot.
         """
+        # FEAT-726: pre-super work — a repeat entry would call setup_a2a() again
+        # and re-register this bot's A2A routes on the same app. Still enter
+        # super() so the counter and the INFO log stay truthful.
+        if self.configure_is_noop(app):
+            await super().configure(app)
+            return
         # Default to Redis memory for VoiceBot if not specified
-        if not self.memory_type or self.memory_type == "memory":
+        if not self.memory_type or self.memory_type in ("memory", "auto"):
             self.memory_type = "redis"
         url = getattr(self, "url", None)
         if url and app:
@@ -423,7 +439,7 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
 
         # Create text-based LLM client
         text_llm = GoogleGenAIClient(
-            model=kwargs.get("model", "gemini-2.5-flash"),
+            model=kwargs.get("model", "gemini-3.8-flash"),
             temperature=kwargs.get("temperature", 0.3),
         )
 
@@ -476,14 +492,14 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         for tool in self._voice_tools:
             if getattr(tool, "name", None) == tool_name:
                 if hasattr(tool, "_execute"):
-                    return await tool._execute(**arguments)
+                    return await _run_gated(tool, arguments)
                 elif callable(tool):
                     return await tool(**arguments)
 
         # Search in tool_manager
         if self.tool_manager:
             if tool := self.tool_manager.get_tool(tool_name):
-                return await tool._execute(**arguments)
+                return await _run_gated(tool, arguments)
 
         raise ValueError(f"Tool '{tool_name}' not found")
 
@@ -546,6 +562,25 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         Yields:
             LiveVoiceResponse with text, audio and usage metadata
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            scoped = _stream_in_hitl_scope(
+                journal,
+                lambda: VoiceBot.ask_stream(
+                    self, audio_input, session_id=session_id, user_id=user_id, stt_only=stt_only, **kwargs
+                ),
+                # The words are not known when audio arrives; never record the audio itself.
+                question=_AUDIO_INGRESS_QUESTION,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+                channel="voice",
+            )
+            async with aclosing(scoped):
+                async for response in scoped:
+                    yield response
+            return
+
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 
@@ -554,6 +589,7 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         _user_token = current_user_id.set(user_id)
         _session_token = current_session_id.set(session_id)
         _memkey_token = current_memory_key_id.set(self.memory_key_id)
+        _identity = self._bind_call_identity(kwargs.get("tenant"))
 
         try:
             # Handle different input types
@@ -670,6 +706,7 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                                     metadata={"timestamp": str(datetime.now())},
                                     chatbot_id=self.memory_key_id,
                                 )
+                                await self._guard_session(user_id, session_id)  # a deleted session is not revived
                                 await self.save_conversation_turn(user_id, session_id, turn)
                                 self.logger.debug(f"Saved turn {current_turn_id} to memory")
 
@@ -709,15 +746,19 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                         metadata={"timestamp": str(datetime.now())},
                         chatbot_id=self.memory_key_id,
                     )
+                    await self._guard_session(user_id, session_id)  # a deleted session is not revived
                     await self.save_conversation_turn(user_id, session_id, turn)
                     self.logger.debug(f"Saved final turn {current_turn_id} to memory")
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Error in voice stream: {e}")
             yield LiveVoiceResponse(
                 text=f"I'm sorry, I encountered an error: {str(e)}", is_complete=True, metadata={"error": str(e)}
             )
         finally:
+            self._reset_call_identity(_identity)
             current_memory_key_id.reset(_memkey_token)
             current_session_id.reset(_session_token)
             current_user_id.reset(_user_token)
@@ -768,6 +809,18 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
             metadata=metadata,
         )
 
+    async def _invoke_turn(self, question: str, **kwargs: Any) -> AIMessage:
+        """Run ``invoke()`` as a text turn: this class's ``ask()`` is a voice stream.
+
+        Args:
+            question: The user's question.
+            **kwargs: Arguments for :meth:`BaseBot.ask`.
+
+        Returns:
+            AIMessage: The text response.
+        """
+        return await BaseBot.ask(self, question, **kwargs)
+
     async def ask(
         self, question: str, session_id: Optional[str] = None, user_id: Optional[str] = None, **kwargs
     ) -> AsyncIterator[LiveVoiceResponse]:
@@ -785,6 +838,21 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         Yields:
             LiveVoiceResponse with generated audio
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            scoped = _stream_in_hitl_scope(
+                journal,
+                lambda: VoiceBot.ask(self, question, session_id=session_id, user_id=user_id, **kwargs),
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            async with aclosing(scoped):
+                async for response in scoped:
+                    yield response
+            return
+
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 
@@ -793,6 +861,7 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         _user_token = current_user_id.set(user_id)
         _session_token = current_session_id.set(session_id)
         _memkey_token = current_memory_key_id.set(self.memory_key_id)
+        _identity = self._bind_call_identity(kwargs.get("tenant"))
 
         try:
             # Build context for system prompt
@@ -855,6 +924,7 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                 ):
                     yield response
         finally:
+            self._reset_call_identity(_identity)
             current_memory_key_id.reset(_memkey_token)
             current_session_id.reset(_session_token)
             current_user_id.reset(_user_token)
@@ -917,7 +987,6 @@ def create_voice_bot(
 # =============================================================================
 
 if __name__ == "__main__":
-    import os
 
     async def example():
         """Example usage of the refactored VoiceBot."""

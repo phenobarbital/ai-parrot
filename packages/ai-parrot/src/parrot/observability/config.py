@@ -14,7 +14,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-UsageBackend = Literal["none", "logging", "prometheus", "otel", "traceloop"]
+UsageBackend = Literal["none", "logging", "prometheus", "otel", "traceloop", "spec_usage"]
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +98,14 @@ class ObservabilityConfig(BaseModel):
         pricing_override_path: Path to a directory whose ``<provider>.json``
             files are deep-merged over bundled pricing. When ``None``,
             ``setup_telemetry`` reads the ``PARROT_PRICING_PATH`` env var.
+        spec_usage_root: Explicit absolute durable root for the ``spec_usage``
+            backend, or ``None`` to derive it from the main checkout.
         usage_backend: Selects the pluggable usage/token/cost recording path.
             ``"none"`` (default) records nothing. ``"logging"`` emits one
             structured log line per LLM call (zero infra). ``"prometheus"``
             exposes counters/histograms on an HTTP endpoint. ``"otel"`` delegates
-            to ``setup_telemetry`` (full OTLP traces + metrics). The auto-boot
+            to ``setup_telemetry`` (full OTLP traces + metrics). ``"spec_usage"``
+            appends attributed rows to a durable per-feature JSONL file. The auto-boot
             (``ensure_observability_bootstrapped``) resolves ``"none"`` to
             ``"logging"`` when ``enabled`` is ``True``.
         usage_log_level: Logging level for the ``logging`` backend's per-call
@@ -208,11 +211,12 @@ class ObservabilityConfig(BaseModel):
     capture_completions: bool = False  # PII: default off
 
     # Metric export tuning
-    metric_export_interval_ms: int = 60_000
+    metric_export_interval_ms: int = Field(default=60_000, gt=0)
     histogram_buckets: Optional[list[float]] = None  # None → LLM-tuned defaults
 
     # Cost pricing override (mirrors PARROT_PRICING_PATH env var)
     pricing_override_path: Optional[str] = None
+    spec_usage_root: Optional[str] = None  # FEAT-783: absolute durable root for SpecUsageRecorder
 
     # Pluggable usage/token/cost recording layer
     usage_backend: UsageBackend = "none"
@@ -274,6 +278,11 @@ class ObservabilityConfig(BaseModel):
         ``OTEL_EXPORTER_OTLP_ENDPOINT``  ``otlp_endpoint``
         ``OBSERVABILITY_PROM_PORT``  ``prometheus_port``
         ``OBSERVABILITY_PROM_ADDR``  ``prometheus_addr``
+        ``OBSERVABILITY_TRACES``     ``enable_traces`` (FEAT-705)
+        ``OBSERVABILITY_METRICS``    ``enable_metrics`` (FEAT-705)
+        ``OBSERVABILITY_METRIC_EXPORT_INTERVAL_MS``  ``metric_export_interval_ms``
+                                      (FEAT-705; positive int, else the
+                                      default plus one warning)
         ``PARROT_PRICING_PATH``      ``pricing_override_path``
         ``OTLP_TARGETS``             ``otlp_targets`` (FEAT-462, JSON list)
         ``OBSERVABILITY_OPENLIT_RECORDER``  ``openlit_recorder_endpoint``
@@ -307,6 +316,13 @@ class ObservabilityConfig(BaseModel):
             "usage_log_level": _as_log_level(get("OBSERVABILITY_LOG_LEVEL"), defaults.usage_log_level),
             "prometheus_port": _as_int(get("OBSERVABILITY_PROM_PORT"), defaults.prometheus_port),
             "prometheus_addr": get("OBSERVABILITY_PROM_ADDR") or defaults.prometheus_addr,
+            "enable_traces": _as_bool(get("OBSERVABILITY_TRACES"), defaults.enable_traces),
+            "enable_metrics": _as_bool(get("OBSERVABILITY_METRICS"), defaults.enable_metrics),
+            "metric_export_interval_ms": _as_positive_int(
+                get("OBSERVABILITY_METRIC_EXPORT_INTERVAL_MS"),
+                defaults.metric_export_interval_ms,
+                key="OBSERVABILITY_METRIC_EXPORT_INTERVAL_MS",
+            ),
         }
 
         backend = get("OBSERVABILITY_BACKEND")
@@ -402,6 +418,34 @@ def _as_int(raw: Optional[str], default: int) -> int:
         return int(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _as_positive_int(raw: Optional[str], default: int, *, key: str) -> int:
+    """Parse a strictly positive int (FEAT-705).
+
+    Absent or blank input returns *default* silently. Non-numeric or
+    non-positive input logs one warning naming *key* and returns *default*.
+    Never raises, so a typo cannot disable the env auto-boot.
+
+    Args:
+        raw: Raw env value, or ``None`` when unset.
+        default: Value to use when *raw* is unusable.
+        key: Env var name, used only in the warning.
+
+    Returns:
+        The parsed positive int, or *default*.
+    """
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning("%s=%r is not a positive integer; using %d", key, raw, default)
+        return default
+    if value <= 0:
+        logger.warning("%s=%r is not a positive integer; using %d", key, raw, default)
+        return default
+    return value
 
 
 def _as_log_level(raw: Optional[str], default: int) -> int:

@@ -7,9 +7,15 @@ import logging
 import uuid
 import wave
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 
-from parrot.models.google import MusicGenre, MusicMood
+from parrot.models.google import (
+    LyriaModel,
+    LyriaMusicMode,
+    LyriaScale,
+    MusicGenre,
+    MusicMood,
+)
 from parrot.tools.toolkit import AbstractToolkit
 
 from .audio_utils import (
@@ -36,8 +42,10 @@ class LyriaToolkit(AbstractToolkit):
     """Toolkit for converting natural language descriptions into Google Lyria music generation.
 
     Exposes tools for:
-    - generate_music: Generate audio from a prompt and musical parameters.
-    - list_genres_and_moods: Discover supported genres and moods.
+    - generate_music: Generate audio from a prompt and musical parameters (RealTime, Interactions, or Batch).
+    - generate_song: Generate a full-length song with vocals/lyrics via Lyria 3.5 or Lyria 3 Pro.
+    - generate_clip: Generate a fast 30-second audio clip via Lyria 3 Clip.
+    - list_genres_and_moods: Discover supported models, genres, moods, scales, and modes.
     - parse_music_prompt: Parse raw natural language into structured parameters.
     """
 
@@ -53,7 +61,7 @@ class LyriaToolkit(AbstractToolkit):
         client: Optional[Any] = None,
         output_dir: Optional[Union[str, Path]] = None,
         default_duration: int = 10,
-        mode: Literal["stream", "batch"] = "stream",
+        mode: Literal["stream", "interactions", "batch"] = "stream",
         model: str = "models/lyria-realtime-exp",
         **kwargs: Any,
     ) -> None:
@@ -64,12 +72,13 @@ class LyriaToolkit(AbstractToolkit):
                 compatible mock). When omitted, a client is lazily
                 instantiated on first use and owned (and closed) by the
                 toolkit.
-            output_dir: Directory where generated WAV files are written.
+            output_dir: Directory where generated audio files are written.
                 Defaults to `tmp/music` relative to the current working
                 directory.
             default_duration: Default audio duration in seconds when the
                 caller does not supply one (default: 10).
-            mode: Generation mode — `"stream"` (Lyria RealTime, default)
+            mode: Generation mode — `"stream"` (Lyria RealTime, default),
+                `"interactions"` (Lyria 3.5 / 3 Pro / 3 Clip via Gemini Interactions API),
                 or `"batch"` (Vertex AI `lyria-002`).
             model: Model identifier used when lazily constructing the
                 client (default: `"models/lyria-realtime-exp"`).
@@ -139,8 +148,24 @@ class LyriaToolkit(AbstractToolkit):
         brightness: float = 0.5,
         negative_prompt: Optional[str] = None,
         seed: Optional[int] = None,
+        model: Optional[str] = None,
+        lyrics: Optional[str] = None,
+        instrumental: bool = False,
+        language: Optional[str] = None,
+        guidance: Optional[float] = None,
+        scale: Optional[str] = None,
+        mute_bass: Optional[bool] = None,
+        mute_drums: Optional[bool] = None,
+        only_bass_and_drums: Optional[bool] = None,
+        music_generation_mode: Optional[str] = None,
+        reference_images: Optional[List[str]] = None,
+        previous_interaction_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generate music using Google Lyria from a prompt and structured musical parameters.
+
+        Dispatches to Lyria 3.5 / 3 Pro / 3 Clip (Interactions API) when ``mode="interactions"``
+        or a Lyria 3 / 3.5 ``model`` is specified, Lyria RealTime when ``mode="stream"``,
+        or Vertex AI ``lyria-002`` when ``mode="batch"``.
 
         Args:
             prompt: Text description of the desired music (instruments, style, feel).
@@ -153,6 +178,18 @@ class LyriaToolkit(AbstractToolkit):
             brightness: Tonal brightness (0.0 to 1.0). Use 0.2-0.4 for warm/mellow, 0.7-0.9 for bright.
             negative_prompt: Musical elements or sounds to exclude (e.g. 'drums, vocals').
             seed: Deterministic integer seed for reproducible generation.
+            model: Optional Lyria model ID (e.g. 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview').
+            lyrics: Optional custom lyrics or section markers (Lyria 3 / 3.5).
+            instrumental: When True, generates instrumental-only audio without vocals (Lyria 3 / 3.5).
+            language: Optional vocal/lyric language (Lyria 3 / 3.5).
+            guidance: Prompt adherence guidance 0.0-6.0 (Lyria RealTime).
+            scale: Musical key/scale e.g. 'C_MAJOR_A_MINOR' (Lyria RealTime).
+            mute_bass: Mute bass stem (Lyria RealTime).
+            mute_drums: Mute drums stem (Lyria RealTime).
+            only_bass_and_drums: Isolate bass and drums stems only (Lyria RealTime).
+            music_generation_mode: RealTime mode ('QUALITY', 'DIVERSITY', 'VOCALIZATION').
+            reference_images: Up to 10 reference image paths/URIs (Lyria 3 / 3.5).
+            previous_interaction_id: Previous interaction ID for multi-turn refinement (Lyria 3 / 3.5).
 
         Returns:
             Dict containing status, file_path, duration_seconds, sample_rate, channels, and parameters.
@@ -169,6 +206,18 @@ class LyriaToolkit(AbstractToolkit):
             brightness=brightness,
             negative_prompt=negative_prompt,
             seed=seed,
+            model=model,
+            lyrics=lyrics,
+            instrumental=instrumental,
+            language=language,
+            guidance=guidance,
+            scale=scale,
+            mute_bass=mute_bass,
+            mute_drums=mute_drums,
+            only_bass_and_drums=only_bass_and_drums,
+            music_generation_mode=music_generation_mode,
+            reference_images=reference_images,
+            previous_interaction_id=previous_interaction_id,
         )
 
         try:
@@ -181,9 +230,188 @@ class LyriaToolkit(AbstractToolkit):
         file_id = uuid.uuid4().hex[:10]
         out_path = self.output_dir / f"lyria_{file_id}.wav"
 
+        effective_model = model or self.model
+        if self.mode == "interactions" or (model and LyriaModel.is_interactions_model(model)):
+            return await self._generate_interactions(client, params, model_id=effective_model)
         if self.mode == "stream":
             return await self._generate_stream(client, params, out_path)
         return await self._generate_batch(client, params, out_path)
+
+    async def generate_song(
+        self,
+        prompt: str,
+        model: str = LyriaModel.LYRIA_3_5.value,
+        genre: Optional[str] = None,
+        mood: Optional[str] = None,
+        bpm: Optional[int] = None,
+        lyrics: Optional[str] = None,
+        instrumental: bool = False,
+        duration_hint: Optional[str] = None,
+        language: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        reference_images: Optional[List[str]] = None,
+        audio_mime_type: Optional[str] = None,
+        previous_interaction_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Generate a full-length song using Lyria 3.5 or Lyria 3 Pro via the Gemini Interactions API.
+
+        Args:
+            prompt: Natural language description of the song, instrumentation, and vocal style.
+            model: Target model ID ('lyria-3.5' default, or 'lyria-3-pro-preview').
+            genre: Optional music genre hint.
+            mood: Optional mood hint.
+            bpm: Optional tempo in beats per minute (60-200).
+            lyrics: Optional custom lyrics or section markers ('[Verse]', '[Chorus]', '[Bridge]').
+            instrumental: When True, produces an instrumental track with no vocals.
+            duration_hint: Optional duration or timeline cues (e.g. '2 minutes', '[0:00-0:30] Intro').
+            language: Optional vocal/lyric language (e.g. 'English', 'Spanish', 'Japanese').
+            negative_prompt: Elements or instruments to avoid.
+            reference_images: Up to 10 reference image paths or URIs for visual mood conditioning.
+            audio_mime_type: Optional output MIME type ('audio/mp3', 'audio/wav', 'audio/ogg_opus').
+            previous_interaction_id: Previous interaction ID to refine an existing track.
+
+        Returns:
+            Dict with status, file_path, mime_type, lyrics, interaction_id, model, and size_bytes.
+        """
+        params = LyriaMusicParameters(
+            prompt=prompt,
+            genre=genre,
+            mood=mood,
+            bpm=bpm or 90,
+            negative_prompt=negative_prompt,
+            model=model,
+            lyrics=lyrics,
+            instrumental=instrumental,
+            language=language,
+            reference_images=reference_images,
+            previous_interaction_id=previous_interaction_id,
+        )
+        try:
+            client = await self._get_client()
+        except RuntimeError as exc:
+            self.logger.error(f"Lyria client unavailable: {exc}")
+            return {"status": "error", "error": str(exc), "parameters": params.model_dump()}
+
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        return await self._generate_interactions(
+            client,
+            params,
+            model_id=model,
+            duration_hint=duration_hint,
+            audio_mime_type=audio_mime_type,
+        )
+
+    async def generate_clip(
+        self,
+        prompt: str,
+        genre: Optional[str] = None,
+        mood: Optional[str] = None,
+        bpm: Optional[int] = None,
+        lyrics: Optional[str] = None,
+        instrumental: bool = False,
+        language: Optional[str] = None,
+        negative_prompt: Optional[str] = None,
+        reference_images: Optional[List[str]] = None,
+        audio_mime_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Generate a fast fixed 30-second music clip using Lyria 3 Clip (``lyria-3-clip-preview``).
+
+        Args:
+            prompt: Text description of the 30-second audio clip or loop.
+            genre: Optional music genre hint.
+            mood: Optional mood hint.
+            bpm: Optional tempo in beats per minute (60-200).
+            lyrics: Optional custom lyrics for the clip.
+            instrumental: When True, produces an instrumental-only 30s clip.
+            language: Optional vocal/lyric language.
+            negative_prompt: Elements or instruments to avoid.
+            reference_images: Up to 10 reference image paths or URIs for visual mood inspiration.
+            audio_mime_type: Optional output MIME type ('audio/mp3', 'audio/wav', 'audio/ogg_opus').
+
+        Returns:
+            Dict with status, file_path, duration_seconds (30.0), mime_type, lyrics, and interaction_id.
+        """
+        return await self.generate_song(
+            prompt=prompt,
+            model=LyriaModel.LYRIA_3_CLIP.value,
+            genre=genre,
+            mood=mood,
+            bpm=bpm,
+            lyrics=lyrics,
+            instrumental=instrumental,
+            language=language,
+            negative_prompt=negative_prompt,
+            reference_images=reference_images,
+            audio_mime_type=audio_mime_type,
+        )
+
+    async def _generate_interactions(
+        self,
+        client: Any,
+        params: LyriaMusicParameters,
+        *,
+        model_id: Optional[str] = None,
+        duration_hint: Optional[str] = None,
+        audio_mime_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Generate a full song or 30-second clip via ``client.generate_music`` (Interactions API)."""
+        resolved_model = model_id if (model_id and LyriaModel.is_interactions_model(model_id)) else LyriaModel.LYRIA_3_5.value
+        try:
+            call_kwargs: Dict[str, Any] = {
+                "prompt": params.prompt,
+                "model": resolved_model,
+                "genre": params.genre,
+                "mood": params.mood,
+                "bpm": params.bpm,
+                "lyrics": params.lyrics,
+                "instrumental": params.instrumental,
+                "duration_hint": duration_hint,
+                "language": params.language,
+                "negative_prompt": params.negative_prompt,
+                "reference_images": params.reference_images,
+                "previous_interaction_id": params.previous_interaction_id,
+                "seed": params.seed,
+                "output_directory": self.output_dir,
+            }
+            if audio_mime_type:
+                call_kwargs["audio_format"] = audio_mime_type
+
+            msg = await client.generate_music(**call_kwargs)
+            meta = (getattr(msg, "metadata", None) or {}).get("lyria", {})
+            files = getattr(msg, "files", None) or []
+            file_path = meta.get("file_path") or (str(files[0]) if files else "")
+            if not file_path:
+                return {"status": "error", "error": "Lyria Interactions API returned no saved audio file."}
+
+            mime_type = meta.get("mime_type") or "audio/mp3"
+            ext = Path(file_path).suffix.lstrip(".") or ("mp3" if "mp3" in mime_type else "wav")
+            size_bytes = meta.get("size_bytes")
+            if not size_bytes:
+                size_bytes = await asyncio.to_thread(lambda p: p.stat().st_size if p.exists() else 0, Path(file_path))
+
+            res = LyriaMusicResult(
+                status="success",
+                file_path=str(file_path),
+                duration_seconds=meta.get("duration_seconds"),
+                sample_rate=meta.get("sample_rate"),
+                channels=meta.get("channels"),
+                format=ext,
+                mime_type=mime_type,
+                size_bytes=size_bytes,
+                model=meta.get("model") or resolved_model,
+                interaction_id=meta.get("interaction_id"),
+                lyrics=meta.get("lyrics"),
+                audio_uri=meta.get("audio_uri"),
+                parameters=params,
+            )
+            return res.model_dump()
+        except Exception as exc:
+            self.logger.error(f"Lyria interactions generation failed: {exc}", exc_info=True)
+            return {
+                "status": "error",
+                "error": str(exc),
+                "parameters": params.model_dump(),
+            }
 
     async def _generate_stream(
         self,
@@ -207,16 +435,22 @@ class LyriaToolkit(AbstractToolkit):
         collected = 0
 
         try:
-            stream = client.generate_music_stream(
-                prompt=params.prompt,
-                genre=params.genre,
-                mood=params.mood,
-                bpm=params.bpm,
-                temperature=params.temperature,
-                density=params.density,
-                brightness=params.brightness,
-                timeout=max(30, params.duration_seconds * 3),
-            )
+            stream_kwargs: Dict[str, Any] = {
+                "prompt": params.prompt,
+                "genre": params.genre,
+                "mood": params.mood,
+                "bpm": params.bpm,
+                "temperature": params.temperature,
+                "density": params.density,
+                "brightness": params.brightness,
+                "timeout": max(30, params.duration_seconds * 3),
+            }
+            for opt_key in ("guidance", "seed", "scale", "mute_bass", "mute_drums", "only_bass_and_drums", "music_generation_mode"):
+                opt_val = getattr(params, opt_key, None)
+                if opt_val is not None:
+                    stream_kwargs[opt_key] = opt_val
+
+            stream = client.generate_music_stream(**stream_kwargs)
             async for chunk in stream:
                 if chunk:
                     pcm_chunks.append(chunk)
@@ -243,7 +477,9 @@ class LyriaToolkit(AbstractToolkit):
                 sample_rate=DEFAULT_SAMPLE_RATE,
                 channels=DEFAULT_CHANNELS,
                 format="wav",
+                mime_type="audio/wav",
                 size_bytes=saved_file.stat().st_size,
+                model=self.model,
                 parameters=params,
             )
             return res.model_dump()
@@ -332,14 +568,17 @@ class LyriaToolkit(AbstractToolkit):
         return rate, channels, duration
 
     async def list_genres_and_moods(self) -> Dict[str, Any]:
-        """Return the catalog of genres and moods supported by Google Lyria.
+        """Return the catalog of models, genres, moods, scales, and modes supported by Google Lyria.
 
         Returns:
-            Dict with `genres`, `moods`, and default parameter values.
+            Dict with `models`, `genres`, `moods`, `scales`, `music_generation_modes`, and `defaults`.
         """
         return {
+            "models": [m.value for m in LyriaModel],
             "genres": [g.value for g in MusicGenre],
             "moods": [m.value for m in MusicMood],
+            "scales": [s.value for s in LyriaScale],
+            "music_generation_modes": [m.value for m in LyriaMusicMode],
             "defaults": {
                 "duration_seconds": self.default_duration,
                 "bpm": 90,

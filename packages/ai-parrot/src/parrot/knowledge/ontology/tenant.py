@@ -45,6 +45,11 @@ class TenantOntologyManager:
         pgvector_schema_template: PgVector schema name template.
     """
 
+    @property
+    def db_template(self) -> str:
+        """Database name template with a ``{tenant}`` placeholder."""
+        return self._db_template
+
     def __init__(
         self,
         ontology_dir: Path | str | None = None,

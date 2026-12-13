@@ -4,16 +4,23 @@ Implements the per-cycle pipeline described in
 ``sdd/specs/dream-cycle-brain-consolidation.spec.md`` §2 Overview:
 collect -> cluster -> distill -> archive -> mark -> promote.
 """
+
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from parrot.security.redaction import redact_text
+
 from ..episodic.models import EpisodicMemory, MemoryNamespace
 from ..episodic.store import EpisodicMemoryStore
+from ..gate import GateReceipt, connected_components
 from .brain import BrainStore
+from .eligibility import is_eligible
 from .models import DistilledKnowledge, DreamConfig, DreamCycleReport, DreamState
 
 logger = logging.getLogger(__name__)
@@ -30,6 +37,12 @@ Respond with a JSON object with exactly these fields:
 - "body": the distilled knowledge in markdown (what to remember and why)
 - "category": one of "lesson", "decision", "concept", "note"
 - "confidence": 0.0-1.0 — how well-supported this knowledge is by the episodes
+- "personal_data": true when the knowledge cannot be written without personal data, otherwise false
+
+## Privacy rules
+Never include names of people, user or account identifiers, email addresses, phone numbers,
+postal addresses, or anything about a specific person. Write operational knowledge that holds for
+any user of this agent. If that is impossible, set "personal_data" to true.
 
 Respond ONLY with the JSON object, no markdown or extra text."""
 
@@ -60,7 +73,7 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     Returns:
         Cosine similarity in [-1, 1], or 0.0 when either vector has zero norm.
     """
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     norm_a = sum(x * x for x in a) ** 0.5
     norm_b = sum(x * x for x in b) ** 0.5
     if not norm_a or not norm_b:
@@ -80,7 +93,8 @@ class DreamCycleRunner:
         namespace: Scoping dimensions for episode collection.
         llm_client: Optional ``AbstractClient`` for the distill LLM call;
             when ``None``, distillation falls back to a deterministic
-            heuristic (concatenated lessons).
+            heuristic (concatenated lessons), or the cycle consolidates
+            nothing when ``config.heuristic_distill`` is False.
         org_brain: Optional org-level brain wiki for page promotion.
         config: Tunables; defaults to ``DreamConfig()``.
     """
@@ -115,12 +129,36 @@ class DreamCycleRunner:
             A structured report of what happened this cycle.
         """
         report = DreamCycleReport(started_at=datetime.now(UTC))
+        report.tenant_id = self._namespace.tenant_id
+        if self._llm_client is None and not self._config.heuristic_distill:
+            # Fail closed: nothing checks a lesson for personal data, so consume nothing and keep the watermark.
+            self.logger.info(
+                "Dream cycle skipped for tenant %s: no LLM client and heuristic distillation is disabled",
+                self._namespace.tenant_id,
+            )
+            report.finished_at = datetime.now(UTC)
+            return report
         try:
             episodes = await self._collect(state)
             report.episodes_collected = len(episodes)
 
             groups = await self._cluster(episodes)
+            if self._config.deterministic_clustering:
+                report.gate_receipts.append(
+                    GateReceipt(
+                        stage="cluster", reason="clustered", counts={"items": len(episodes), "clusters": len(groups)}
+                    )
+                )
             report.groups_formed = len(groups)
+            lessonless: list[list[EpisodicMemory]] = []
+            if self._llm_client is None:
+                # The heuristic can never distill these; they must not occupy the per-cycle slots.
+                lessonless = [g for g in groups if not any(ep.lesson_learned for ep in g)]
+                groups = [g for g in groups if any(ep.lesson_learned for ep in g)]
+                report.groups_skipped += len(lessonless)
+            # Fresh work precedes retries; then least-recently attempted groups get the next slots.
+            # Stable sorting preserves creation order for ties without excluding pending episodes.
+            groups.sort(key=self._attempt_order)
             groups_to_process = groups[: self._config.max_groups_per_cycle]
             deferred_groups = groups[self._config.max_groups_per_cycle :]
 
@@ -141,10 +179,17 @@ class DreamCycleRunner:
                 if pending_min_created_at is None or group_min < pending_min_created_at:
                     pending_min_created_at = group_min
 
-            for deferred_group in deferred_groups:
+            for deferred_group in [*deferred_groups, *lessonless]:
                 _note_pending(deferred_group)
 
             for group in groups_to_process:
+                # Persist before the LLM/archive can fail or the process can exit. A failing group
+                # yields its slot next cycle while remaining collectable under the held watermark.
+                updated = await self._episodic_store._backend.update_metadata(
+                    [ep.episode_id for ep in group], {"dream_attempted_at": datetime.now(UTC).isoformat()}
+                )
+                if updated != len(group):
+                    raise RuntimeError("Could not persist every source episode's dream attempt")
                 try:
                     distilled = await self._distill(group)
                 except Exception as e:  # noqa: BLE001 - memory must never raise
@@ -157,36 +202,66 @@ class DreamCycleRunner:
                     _note_pending(group)
                     continue
 
+                if distilled is None:
+                    report.groups_skipped += 1
+                    self.logger.debug(
+                        "Distill skipped for a group of %d episode(s): no lesson available",
+                        len(group),
+                    )
+                    _note_pending(group)
+                    continue
+                if distilled.personal_data:
+                    report.groups_rejected_privacy += 1
+                    self.logger.info(
+                        "Distill rejected for a group of %d episode(s) in tenant %s due to personal data",
+                        len(group),
+                        self._namespace.tenant_id,
+                    )
+                    _note_pending(group)
+                    continue
+
                 category = distilled.category
                 if distilled.confidence < _LOW_CONFIDENCE_THRESHOLD:
                     category = "note"
-                body = distilled.body[:_MAX_BODY_CHARS]
+                body = redact_text(distilled.body)[:_MAX_BODY_CHARS]
+                title = redact_text(distilled.title)
+
+                # Persist every possible publication before writing it. A retry may distill a different
+                # title after an interrupted publication, so retain earlier intents for the forget drain.
+                page_id = self._brain.page_id_for(body, title=title, category=category)
+                episode_ids = [ep.episode_id for ep in group]
+                for episode in group:
+                    pending = episode.metadata.get("consolidation_pending", [])
+                    if not isinstance(pending, list):
+                        raise ValueError("Invalid pending consolidation metadata")
+                    pending = list(dict.fromkeys([*pending, page_id]))
+                    updated = await self._episodic_store._backend.update_metadata(
+                        [episode.episode_id],
+                        {"consolidation_pending": pending, "forgotten_page_removed": False},
+                    )
+                    if updated != 1:
+                        raise RuntimeError("Could not persist every source episode's publication intent")
 
                 try:
-                    result = await self._brain.remember(
-                        body, title=distilled.title, category=category
-                    )
+                    result = await self._brain.remember(body, title=title, category=category)
                 except Exception as e:  # noqa: BLE001 - abort clean, don't raise
                     report.aborted = True
                     report.abort_reason = f"archive failed: {e}"
                     report.finished_at = datetime.now(UTC)
-                    self.logger.warning(
-                        "Dream cycle aborted (archive failed): %s", e
-                    )
+                    self.logger.warning("Dream cycle aborted (archive failed): %s", e)
                     return report
 
                 page_id = result["page_id"]
+                updated = await self._episodic_store.mark_consolidated(episode_ids, page_id)
+                if updated != len(episode_ids):
+                    raise RuntimeError("Could not mark every source episode as consolidated")
                 report.groups_distilled += 1
                 report.pages_written.append(page_id)
 
                 if page_id not in reinforced_this_cycle:
-                    state.reinforcement_counts[page_id] = (
-                        state.reinforcement_counts.get(page_id, 0) + 1
-                    )
+                    state.reinforcement_counts[page_id] = state.reinforcement_counts.get(page_id, 0) + 1
                     reinforced_this_cycle.add(page_id)
 
-                episode_ids = [ep.episode_id for ep in group]
-                await self._episodic_store.mark_consolidated(episode_ids, page_id)
                 state.episodes_consolidated += len(episode_ids)
 
                 group_newest = max(ep.created_at for ep in group)
@@ -195,8 +270,7 @@ class DreamCycleRunner:
 
                 if (
                     self._org_brain is not None
-                    and state.reinforcement_counts.get(page_id, 0)
-                    >= self._config.org_promotion_cycles
+                    and state.reinforcement_counts.get(page_id, 0) >= self._config.org_promotion_cycles
                     and page_id not in state.promoted_pages
                 ):
                     try:
@@ -204,22 +278,15 @@ class DreamCycleRunner:
                         state.promoted_pages.append(page_id)
                         report.pages_promoted.append(page_id)
                     except Exception as e:  # noqa: BLE001 - degrade, don't raise
-                        self.logger.warning(
-                            "Promotion of page %s failed: %s", page_id, e
-                        )
+                        self.logger.warning("Promotion of page %s failed: %s", page_id, e)
 
             if newest_consolidated is not None:
-                if (
-                    pending_min_created_at is not None
-                    and newest_consolidated >= pending_min_created_at
-                ):
+                if pending_min_created_at is not None and newest_consolidated >= pending_min_created_at:
                     # A skipped/deferred episode is older than (or equal to)
                     # our would-be watermark — cap it strictly before that
                     # episode so it remains eligible (`since` is exclusive)
                     # on the next cycle instead of being silently dropped.
-                    newest_consolidated = pending_min_created_at - timedelta(
-                        microseconds=1
-                    )
+                    newest_consolidated = pending_min_created_at - timedelta(microseconds=1)
                 state.last_run = newest_consolidated
             state.cycles_completed += 1
             report.finished_at = datetime.now(UTC)
@@ -232,13 +299,34 @@ class DreamCycleRunner:
             self.logger.warning("Dream cycle aborted: %s", e)
             return report
 
+    @staticmethod
+    def _attempt_order(group: list[EpisodicMemory]) -> datetime:
+        """Rank fresh groups first, then the least recent persisted attempt.
+
+        A fresh member makes a mixed group fresh. Invalid metadata is treated as unattempted,
+        so a malformed or timezone-naive timestamp cannot make an episode permanently ineligible.
+        """
+        unattempted = datetime.min.replace(tzinfo=UTC)
+        attempts: list[datetime] = []
+        for episode in group:
+            value = episode.metadata.get("dream_attempted_at")
+            if not isinstance(value, str):
+                return unattempted
+            try:
+                attempted_at = datetime.fromisoformat(value)
+            except ValueError:
+                return unattempted
+            if attempted_at.tzinfo is None:
+                return unattempted
+            attempts.append(attempted_at)
+        return min(attempts)
+
     async def _collect(self, state: DreamState) -> list[EpisodicMemory]:
         """Collect eligible, not-yet-consolidated episodes since the watermark.
 
-        Sorted ascending by ``created_at`` so that group-cap deferral and
-        the watermark-advance rule interact correctly: episodes deferred
-        past the cap are always newer than the advanced watermark, so
-        they are picked up again next cycle.
+        Sorted ascending by ``created_at`` for deterministic clustering and attempt-order ties.
+        The cycle holds its watermark before every deferred or failed episode, including older
+        retries deferred in favor of fresh groups, so they remain collectable next cycle.
 
         Args:
             state: Current dream state (``last_run`` is the watermark).
@@ -255,21 +343,11 @@ class DreamCycleRunner:
             limit=_COLLECT_LIMIT,
             since=state.last_run,
         )
-        eligible = [
-            ep
-            for ep in episodes
-            if (
-                ep.importance >= self._config.importance_threshold
-                or bool(ep.lesson_learned)
-            )
-            and "consolidated_into" not in ep.metadata
-        ]
+        eligible = [ep for ep in episodes if is_eligible(ep, self._config)]
         eligible.sort(key=lambda ep: ep.created_at)
         return eligible
 
-    async def _cluster(
-        self, episodes: list[EpisodicMemory]
-    ) -> list[list[EpisodicMemory]]:
+    async def _cluster(self, episodes: list[EpisodicMemory]) -> list[list[EpisodicMemory]]:
         """Group episodes by embedding similarity, or by category+tools.
 
         Args:
@@ -283,17 +361,15 @@ class DreamCycleRunner:
 
         embedding_provider = getattr(self._episodic_store, "_embedding", None)
         if embedding_provider is not None:
-            texts = [
-                f"{ep.situation} {ep.lesson_learned or ''}".strip()
-                for ep in episodes
-            ]
+            texts = [f"{ep.situation} {ep.lesson_learned or ''}".strip() for ep in episodes]
             try:
                 vectors = await embedding_provider.embed_batch(texts)
             except Exception as e:  # noqa: BLE001 - degrade to fallback grouping
-                self.logger.warning(
-                    "Embedding failed; falling back to category grouping: %s", e
-                )
+                self.logger.warning("Embedding failed; falling back to category grouping: %s", e)
                 return self._cluster_by_category(episodes)
+            if self._config.deterministic_clustering:
+                # Pairwise comparison is O(n^2) pure Python; keep it off the event loop.
+                return await asyncio.to_thread(self._cluster_by_embedding, episodes, vectors)
             return self._cluster_by_embedding(episodes, vectors)
 
         return self._cluster_by_category(episodes)
@@ -314,15 +390,15 @@ class DreamCycleRunner:
         Returns:
             List of episode groups.
         """
+        if self._config.deterministic_clustering:
+            components = connected_components(vectors, self._config.similarity_threshold)
+            return [[episodes[index] for index in component] for component in components]
         groups: list[list[EpisodicMemory]] = []
         centroids: list[list[float]] = []
-        for episode, vector in zip(episodes, vectors):
+        for episode, vector in zip(episodes, vectors, strict=False):
             placed = False
             for i, centroid in enumerate(centroids):
-                if (
-                    _cosine_similarity(vector, centroid)
-                    >= self._config.similarity_threshold
-                ):
+                if _cosine_similarity(vector, centroid) >= self._config.similarity_threshold:
                     groups[i].append(episode)
                     placed = True
                     break
@@ -331,9 +407,7 @@ class DreamCycleRunner:
                 centroids.append(vector)
         return groups
 
-    def _cluster_by_category(
-        self, episodes: list[EpisodicMemory]
-    ) -> list[list[EpisodicMemory]]:
+    def _cluster_by_category(self, episodes: list[EpisodicMemory]) -> list[list[EpisodicMemory]]:
         """Fallback grouping by ``(category, sorted related_tools)``.
 
         Args:
@@ -345,11 +419,7 @@ class DreamCycleRunner:
         buckets: dict[tuple[str, tuple[str, ...]], list[EpisodicMemory]] = {}
         order: list[tuple[str, tuple[str, ...]]] = []
         for episode in episodes:
-            category = (
-                episode.category.value
-                if hasattr(episode.category, "value")
-                else str(episode.category)
-            )
+            category = episode.category.value if hasattr(episode.category, "value") else str(episode.category)
             key = (category, tuple(sorted(episode.related_tools)))
             if key not in buckets:
                 buckets[key] = []
@@ -357,29 +427,26 @@ class DreamCycleRunner:
             buckets[key].append(episode)
         return [buckets[key] for key in order]
 
-    async def _distill(
-        self, group: list[EpisodicMemory]
-    ) -> DistilledKnowledge:
+    async def _distill(self, group: list[EpisodicMemory]) -> DistilledKnowledge | None:
         """Distill one group of episodes into a single piece of knowledge.
 
         Uses the configured LLM client when available (one call per
         group); falls back to a deterministic heuristic when no client
         is configured. LLM errors/malformed JSON propagate to the caller,
-        which counts the group as skipped and retries it next cycle.
+        which counts the group as skipped and retries it after less-recently attempted groups.
 
         Args:
             group: Episodes belonging to the same cluster.
 
         Returns:
-            The distilled knowledge for this group.
+            The distilled knowledge for this group, or ``None`` when the
+            heuristic path finds no lesson in the group.
         """
         if self._llm_client is None:
             return self._heuristic_distill(group)
         return await self._llm_distill(group)
 
-    async def _llm_distill(
-        self, group: list[EpisodicMemory]
-    ) -> DistilledKnowledge:
+    async def _llm_distill(self, group: list[EpisodicMemory]) -> DistilledKnowledge:
         """One LLM call per group, following reflection.py's JSON-contract style.
 
         Args:
@@ -471,37 +538,33 @@ class DreamCycleRunner:
         return ""
 
     @staticmethod
-    def _heuristic_distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
-        """Deterministic distillation without an LLM: concatenate lessons.
+    def _heuristic_distill(group: list[EpisodicMemory]) -> DistilledKnowledge | None:
+        """Deterministic distillation without an LLM using lessons only.
 
-        Title is derived from the dominant category among the group.
+        Title is derived from the dominant category among the group. Returns
+        ``None`` when the group carries no lesson; never copies situation or
+        action_taken text.
 
         Args:
             group: Episodes belonging to the same cluster.
 
         Returns:
-            A ``DistilledKnowledge`` built heuristically.
+            A ``DistilledKnowledge`` built heuristically, or ``None``.
         """
         lessons = [ep.lesson_learned for ep in group if ep.lesson_learned]
-        if lessons:
-            body = "\n".join(f"- {lesson}" for lesson in lessons)
-            category = "lesson"
-        else:
-            body = "\n".join(
-                f"- {ep.situation}: {ep.action_taken}" for ep in group
-            )
-            category = "note"
+        if not lessons:
+            return None
+        body = "\n".join(f"- {lesson}" for lesson in lessons)
+        category = "lesson"
 
         counts: dict[str, int] = {}
         for ep in group:
-            cat = (
-                ep.category.value
-                if hasattr(ep.category, "value")
-                else str(ep.category)
-            )
+            cat = ep.category.value if hasattr(ep.category, "value") else str(ep.category)
             counts[cat] = counts.get(cat, 0) + 1
         dominant = max(counts, key=counts.get) if counts else "note"
-        title = f"{dominant.replace('_', ' ').title()} pattern"[:80]
+        # The page id derives from title + category: without a per-content suffix, groups overwrite each other.
+        digest = hashlib.sha1(body.encode()).hexdigest()[:8]
+        title = f"{dominant.replace('_', ' ').title()} pattern"[:70] + f" {digest}"
 
         return DistilledKnowledge(
             title=title,

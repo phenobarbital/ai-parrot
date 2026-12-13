@@ -35,6 +35,7 @@ from tenacity import (
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
+    wait_random,
 )
 
 from ..exceptions import InvokeError
@@ -54,7 +55,7 @@ from ..memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
-from .base import AbstractClient
+from .base import request_scoped_tools, AbstractClient
 from .budget_scope import current_budget_scope, TOKEN_BUDGET_STATE_KEY
 
 # The OpenAI SDK speaks httpx2/httpcore2, which trace every request phase at
@@ -64,7 +65,10 @@ from .budget_scope import current_budget_scope, TOKEN_BUDGET_STATE_KEY
 quiet_http_loggers()
 
 # FEAT-550: per-call attempt context set by the public loops (TASK-3143) and read by _chat_completion.
-_BUDGET_CALL_CTX: ContextVar[dict[str, Any]] = ContextVar("parrot_openai_budget_call", default={})
+_BUDGET_CALL_CTX: ContextVar[dict[str, Any] | None] = ContextVar("parrot_openai_budget_call", default=None)
+
+#: Instruction appended for the tools-disabled round-limit synthesis turn.
+ROUND_LIMIT_INSTRUCTION: str = "Answer from the information already available. Do not request tools."
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -80,6 +84,13 @@ class OpenAIBaseClient(AbstractClient):
     directly, so they never inherit OpenAI-the-provider defaults (OpenAI-only
     model ids, Responses-API routing, Sora, etc.).
     """
+
+    # Per-call ``tools=`` are bound by @request_scoped_tools, never registered.
+    supports_enforced_request_tools: bool = True
+
+    #: Per-client default number of tool rounds. ``None`` preserves the
+    #: unbounded behavior of OpenAI-compatible clients that do not opt in.
+    max_iterations: int | None = None
 
     tool_format: ToolFormat = ToolFormat.OPENAI
     # Intentionally NO _default_model / _fallback_model / _lightweight_model
@@ -97,6 +108,16 @@ class OpenAIBaseClient(AbstractClient):
     # FEAT-550: providers that honour question budgets supply an adapter factory; None keeps
     # the shared hooks inert (OpenAI-compatible siblings stay uncovered — spec §1 non-goals).
     budget_adapter_factory: Callable[[], Any] | None = None
+
+    # FEAT-770: wire-parameter quirks, applied by ``_adapt_completion_params``
+    # inside the ``_chat_completion`` funnel. Both are inert by default, so
+    # endpoints whose acceptance of the newer key is unverified keep sending
+    # exactly what they send today; ``OpenAIClient`` opts in.
+    #: Send ``max_completion_tokens`` instead of ``max_tokens``.
+    _uses_max_completion_tokens: bool = False
+    #: Lower-cased model-id prefixes whose provider rejects a non-default
+    #: ``temperature``; for these, ``temperature`` is dropped from the request.
+    _fixed_temperature_prefixes: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -116,7 +137,8 @@ class OpenAIBaseClient(AbstractClient):
                 May include ``model`` (normalized via :meth:`_normalize_model`
                 before being forwarded) and ``timeout`` (SDK request timeout,
                 defaulting to this class's :attr:`_default_timeout`, which
-                subclasses raise for slower endpoints).
+                subclasses raise for slower endpoints). ``max_iterations``
+                overrides the subclass default when it is not ``None``.
         """
         self.api_key = api_key
         self.base_url = base_url
@@ -125,9 +147,49 @@ class OpenAIBaseClient(AbstractClient):
             "Authorization": f"Bearer {self.api_key}",
         }
         self._timeout = kwargs.pop("timeout", self._default_timeout)
+        max_iterations = kwargs.pop("max_iterations", None)
+        if max_iterations is not None:
+            self.max_iterations = self._resolve_max_iterations(max_iterations)
         if "model" in kwargs:
             kwargs["model"] = self._normalize_model(kwargs["model"])
         super().__init__(**kwargs)
+
+    def _resolve_max_iterations(self, max_iterations: int | None) -> int | None:
+        """Resolve and validate the tool-round limit for one call.
+
+        Args:
+            max_iterations: Per-call override, or ``None`` to use the client
+                instance/class default.
+
+        Returns:
+            A positive tool-round limit, or ``None`` for an unbounded loop.
+
+        Raises:
+            ValueError: If the resolved value is not ``None`` or a positive,
+                non-boolean integer.
+        """
+        resolved = self.max_iterations if max_iterations is None else max_iterations
+        if resolved is not None and (isinstance(resolved, bool) or not isinstance(resolved, int) or resolved < 1):
+            raise ValueError("max_iterations must be None or a positive integer")
+        return resolved
+
+    @staticmethod
+    def _round_limit_request(messages: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
+        """Append the final-answer instruction and disable configured tools.
+
+        Args:
+            messages: Mutable, protocol-valid OpenAI conversation history.
+            args: Completion arguments to copy.
+
+        Returns:
+            A shallow copy of ``args`` with ``tool_choice='none'`` when tools
+            are configured. The input mapping is never mutated.
+        """
+        messages.append({"role": "user", "content": ROUND_LIMIT_INSTRUCTION})
+        selected_args = args.copy()
+        if "tools" in selected_args:
+            selected_args["tool_choice"] = "none"
+        return selected_args
 
     async def get_client(self) -> Any:
         """Build the default OpenAI-SDK-shaped async client.
@@ -225,6 +287,55 @@ class OpenAIBaseClient(AbstractClient):
             merged["extra_body"] = existing
         return merged
 
+    def _adapt_completion_params(self, model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Return a copy of ``kwargs`` rewritten for the quirks of ``model``.
+
+        OpenAI reasoning models (the GPT-5 family, o-series) reject ``max_tokens``
+        and any non-default ``temperature`` with a 400. Driven by the class
+        attributes ``_uses_max_completion_tokens`` and
+        ``_fixed_temperature_prefixes``, both inert by default (FEAT-770).
+        The input dict is never mutated: callers reuse it for fallback
+        retries and tool rounds.
+
+        Args:
+            model: The resolved model id being called.
+            kwargs: The chat-completions request kwargs assembled by the caller.
+
+        Returns:
+            A new kwargs dict, adapted for ``model``.
+        """
+        adapted = dict(kwargs)
+        if self._uses_max_completion_tokens and "max_tokens" in adapted:
+            cap = adapted.pop("max_tokens")
+            if cap is not None:
+                adapted.setdefault("max_completion_tokens", cap)
+        if self._fixed_temperature_prefixes and "temperature" in adapted:
+            model_id = (model or "").lower()
+            if model_id.startswith(self._fixed_temperature_prefixes):
+                dropped = adapted.pop("temperature")
+                self.logger.debug(
+                    "Model %s only supports its default temperature; dropping temperature=%s",
+                    model,
+                    dropped,
+                )
+        return adapted
+
+    def _retry_strategy(self) -> tuple[Any, Any]:
+        """Return tenacity ``(stop, wait)``.
+
+        No policy: ``(stop_after_attempt(3), wait_exponential(multiplier=1, min=2, max=10))`` — today's values.
+        With a policy: ``stop_after_attempt(max_attempts)`` and
+        ``wait_exponential(multiplier=base_delay, exp_base=backoff_factor, max=max_delay)``,
+        plus ``wait_random(0, base_delay)`` when ``jitter``.
+        """
+        policy = self.retry_policy
+        if policy is None:
+            return stop_after_attempt(3), wait_exponential(multiplier=1, min=2, max=10)
+        wait = wait_exponential(multiplier=policy.base_delay, exp_base=policy.backoff_factor, max=policy.max_delay)
+        if policy.jitter:
+            wait = wait + wait_random(0, policy.base_delay)
+        return stop_after_attempt(policy.max_attempts), wait
+
     async def _chat_completion(
         self, model: str, messages: Any, use_tools: bool = False, stream: bool = False, **kwargs
     ) -> Any:
@@ -259,6 +370,7 @@ class OpenAIBaseClient(AbstractClient):
             The raw SDK response object (or, when ``stream=True``, the SDK's
             async stream object).
         """
+        kwargs = self._adapt_completion_params(model, kwargs)
         _scope = current_budget_scope()
         if _scope is not None and self.budget_adapter_factory is not None:
             return await self._chat_completion_budgeted(
@@ -267,16 +379,18 @@ class OpenAIBaseClient(AbstractClient):
 
         from openai import APIConnectionError, APIError, RateLimitError
 
+        stop, wait = self._retry_strategy()
         retry_policy = AsyncRetrying(
             retry=retry_if_exception_type((APIConnectionError, RateLimitError, APIError)),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
-            stop=stop_after_attempt(3),
+            wait=wait,
+            stop=stop,
             reraise=True,
         )
+        sdk = self.client if self.retry_policy is None else self.client.with_options(max_retries=0)
         if use_tools:
-            method = self.client.chat.completions.create
+            method = sdk.chat.completions.create
         else:
-            method = getattr(self.client.chat.completions, "parse", self.client.chat.completions.create)
+            method = getattr(sdk.chat.completions, "parse", sdk.chat.completions.create)
         if stream:
             kwargs["stream"] = True
         async for attempt in retry_policy:
@@ -298,7 +412,7 @@ class OpenAIBaseClient(AbstractClient):
         scope = current_budget_scope()
         if scope is None or not scope.is_root:
             raise BudgetExhausted("child scope exhausted", report={"partial_text": partial_text})
-        ctx = _BUDGET_CALL_CTX.get()
+        ctx = (_BUDGET_CALL_CTX.get() or {})
         if not scope.owner_designated:
             scope.designate_owner(ctx.get("call_id") or str(uuid.uuid4()))
         if not await scope.ledger.claim_finalization(scope.owner_call_id):
@@ -338,7 +452,7 @@ class OpenAIBaseClient(AbstractClient):
         from openai import APIConnectionError, APIError, RateLimitError
 
         adapter = self.budget_adapter_factory()
-        ctx = _BUDGET_CALL_CTX.get()
+        ctx = (_BUDGET_CALL_CTX.get() or {})
         call_id, round_no, phase = (
             ctx.get("call_id") or str(uuid.uuid4()),
             ctx.get("round_number", 1),
@@ -377,10 +491,11 @@ class OpenAIBaseClient(AbstractClient):
         if stream:
             kwargs["stream"] = True
             kwargs.setdefault("stream_options", {"include_usage": True})
-        stop_strategy = stop_after_attempt(1) if ctx.get("single_attempt") else stop_after_attempt(3)
+        stop, wait = self._retry_strategy()
+        stop_strategy = stop_after_attempt(1) if ctx.get("single_attempt") else stop
         retry_policy = AsyncRetrying(
             retry=retry_if_exception_type((APIConnectionError, RateLimitError, APIError)),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
+            wait=wait,
             stop=stop_strategy,
             reraise=True,
         )
@@ -484,8 +599,9 @@ class OpenAIBaseClient(AbstractClient):
         on_round: Callable | None = None,
         record_malformed_tool_calls: bool = True,
         default_tool_name: str | None = None,
+        max_iterations: int | None = None,
     ) -> tuple:
-        """Shared tool-calling loop for ``ask()``/``resume()`` (FEAT-438 Module 2).
+        """Run the shared, optionally bounded tool loop for ``ask()``/``resume()``.
 
         Replaces the two inline, duplicated while-loops that previously
         lived in :class:`~parrot.clients.openai.OpenAIClient`'s ``ask()``
@@ -543,16 +659,19 @@ class OpenAIBaseClient(AbstractClient):
                 ``getattr(tool_call.function, "name", default_tool_name)``
                 (``resume()`` semantics: ``"unknown"``); if ``None``, use
                 ``tool_call.function.name`` directly (``ask()`` semantics).
+            max_iterations: Per-call tool-round limit, or ``None`` to use the
+                client default. A resolved ``None`` leaves the loop unbounded.
 
         Returns:
             A 5-tuple ``(result, response, all_tool_calls, accumulated_usage,
-            round_number)``: the final assistant message (with no further
-            ``tool_calls``), the final full SDK response, the list of
+            round_number)``: the terminal assistant message, the final full
+            SDK response, the list of
             executed :class:`ToolCall` objects across all rounds, the
             accumulated :class:`CompletionUsage` (``None`` when
             ``track_usage`` is ``False`` or no usage was ever reported), and
             the 1-indexed number of completion rounds observed.
         """
+        resolved_max_iterations = self._resolve_max_iterations(max_iterations)
         if call_completion is None:
             call_completion = self._chat_completion
         if active_tool_names is None:
@@ -564,6 +683,7 @@ class OpenAIBaseClient(AbstractClient):
         accumulated_usage: CompletionUsage | None = None
         round_usage: CompletionUsage | None = None
         round_raw_usage: dict | None = None
+        executed_tool_rounds = 0
 
         if track_usage:
             round_usage, round_raw_usage = self._extract_completion_usage(response)
@@ -571,31 +691,41 @@ class OpenAIBaseClient(AbstractClient):
                 accumulated_usage = round_usage
 
         while getattr(result, "tool_calls", None):
+            terminal_request = resolved_max_iterations is not None and executed_tool_rounds == resolved_max_iterations
+            selected_args = args
+            if terminal_request:
+                self.logger.warning(
+                    "Tool round limit %s reached; requesting a final answer without tools",
+                    resolved_max_iterations,
+                )
+                selected_args = self._round_limit_request(messages, args)
+
             round_tool_names: list[str] = []
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": result.content,
-                    "tool_calls": [
-                        (
-                            tc.model_dump()
-                            if hasattr(tc, "model_dump")
-                            else {
-                                "id": tc.id,
-                                "function": {
-                                    "name": getattr(tc.function, "name", None),
-                                    "arguments": getattr(tc.function, "arguments", "{}"),
-                                },
-                            }
-                        )
-                        for tc in result.tool_calls
-                    ],
-                }
-            )
+            if not terminal_request:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": result.content,
+                        "tool_calls": [
+                            (
+                                tc.model_dump()
+                                if hasattr(tc, "model_dump")
+                                else {
+                                    "id": tc.id,
+                                    "function": {
+                                        "name": getattr(tc.function, "name", None),
+                                        "arguments": getattr(tc.function, "arguments", "{}"),
+                                    },
+                                }
+                            )
+                            for tc in result.tool_calls
+                        ],
+                    }
+                )
 
             found_new_tools = False
 
-            for tool_call in result.tool_calls:
+            for tool_call in () if terminal_request else result.tool_calls:
                 if default_tool_name is not None:
                     tool_name = getattr(tool_call.function, "name", default_tool_name)
                 else:
@@ -634,6 +764,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = session_id
@@ -689,13 +823,21 @@ class OpenAIBaseClient(AbstractClient):
             if lazy_loading and found_new_tools:
                 args["tools"] = self._prepare_tools(filter_names=list(active_tool_names))
 
-            if on_round is not None:
+            if on_round is not None and not terminal_request:
                 on_round(round_number, round_usage, round_raw_usage, round_tool_names, round_duration_ms)
 
+            if not terminal_request:
+                executed_tool_rounds += 1
+
             round_t0 = time.perf_counter()
-            _BUDGET_CALL_CTX.set({**_BUDGET_CALL_CTX.get(), "round_number": round_number + 1, "phase": "work"})
+            _BUDGET_CALL_CTX.set({**(_BUDGET_CALL_CTX.get() or {}), "round_number": round_number + 1, "phase": "work"})
             try:
-                response = await call_completion(model=model_str, messages=messages, use_tools=use_tools, **args)
+                response = await call_completion(
+                    model=model_str,
+                    messages=messages,
+                    use_tools=use_tools,
+                    **selected_args,
+                )
             except BudgetExhausted:
                 # Collect partial text from messages
                 partial_text = ""
@@ -705,13 +847,13 @@ class OpenAIBaseClient(AbstractClient):
                 response = await self._finalize_budgeted_chat(
                     messages,
                     model_str=model_str,
-                    args=args,
+                    args=selected_args,
                     all_tool_calls=all_tool_calls,
                     pending_tool_calls=[],
                     partial_text=partial_text,
                     stream=False,
                 )
-                _BUDGET_CALL_CTX.set({**_BUDGET_CALL_CTX.get(), "forced": True})
+                _BUDGET_CALL_CTX.set({**(_BUDGET_CALL_CTX.get() or {}), "forced": True})
                 result = response.choices[0].message
                 round_number += 1
                 round_duration_ms = (time.perf_counter() - round_t0) * 1000
@@ -732,8 +874,15 @@ class OpenAIBaseClient(AbstractClient):
 
             result = response.choices[0].message
 
+            if terminal_request:
+                _bq_scope = current_budget_scope()
+                if _bq_scope is not None and getattr(result, "tool_calls", None):
+                    await _bq_scope.ledger.set_answer_complete(False)
+                break
+
         return result, response, all_tool_calls, accumulated_usage, round_number
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -747,6 +896,7 @@ class OpenAIBaseClient(AbstractClient):
         tools: list[dict[str, Any]] | None = None,
         use_tools: bool | None = None,
         lazy_loading: bool = False,
+        max_iterations: int | None = None,
     ) -> AIMessage:
         """Ask the OpenAI-compatible endpoint a question with optional conversation memory.
 
@@ -772,15 +922,19 @@ class OpenAIBaseClient(AbstractClient):
             tools: Tools to register for this call.
             use_tools: Whether to use tools; defaults to ``self.enable_tools``.
             lazy_loading: If ``True``, enable dynamic tool searching.
+            max_iterations: Per-call tool-round limit, or ``None`` to use the
+                client default.
 
         Returns:
             The response from the model.
 
         Raises:
+            ValueError: If the resolved tool-round limit is invalid.
             NotImplementedError: If the resolved model requires Responses-API
                 routing (:meth:`_is_responses_model`) and this class does not
                 override ``ask()`` to handle it.
         """
+        _resolved_max_iterations = self._resolve_max_iterations(max_iterations)
         turn_id = str(uuid.uuid4())
         original_prompt = prompt
         _use_tools = use_tools if use_tools is not None else self.enable_tools
@@ -832,9 +986,6 @@ class OpenAIBaseClient(AbstractClient):
 
         output_config = self._get_structured_config(structured_output)
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         active_tool_names = set()
         prepared_tools = None
@@ -885,7 +1036,7 @@ class OpenAIBaseClient(AbstractClient):
                 stream=False,
             )
             _budget_forced = True
-            _BUDGET_CALL_CTX.set({**_BUDGET_CALL_CTX.get(), "forced": True})
+            _BUDGET_CALL_CTX.set({**(_BUDGET_CALL_CTX.get() or {}), "forced": True})
         except Exception as e:
             if self._should_use_fallback(model_str, e):
                 self.logger.warning(
@@ -961,11 +1112,12 @@ class OpenAIBaseClient(AbstractClient):
                 track_usage=True,
                 initial_duration_ms=_round_duration_ms,
                 on_round=_on_round,
+                max_iterations=_resolved_max_iterations,
             )
         # Either the pre-loop call or a round inside the loop may have forced
         # finalization (spec §2.3) — the loop signals it via _BUDGET_CALL_CTX
         # rather than the shared 5-tuple return (other callers depend on it).
-        _budget_forced = _budget_forced or bool(_BUDGET_CALL_CTX.get().get("forced"))
+        _budget_forced = _budget_forced or bool((_BUDGET_CALL_CTX.get() or {}).get("forced"))
 
         messages.append({"role": "assistant", "content": result.content})
 
@@ -1018,6 +1170,8 @@ class OpenAIBaseClient(AbstractClient):
             ai_message.usage = accumulated_usage
 
         ai_message.tool_calls = all_tool_calls
+        if _resolved_max_iterations is not None and round_number == _resolved_max_iterations + 2 and not _budget_forced:
+            ai_message.metadata["max_iterations_reached"] = True
         if _used_fallback:
             ai_message.metadata["used_fallback_model"] = True
             ai_message.metadata["original_model"] = _original_model
@@ -1032,19 +1186,27 @@ class OpenAIBaseClient(AbstractClient):
             ai_message.metadata["token_budget"] = (await _bq_ask_scope.ledger.report()).model_dump()
 
         _lc_usage = getattr(ai_message, "usage", None)
+        _lc_duration_ms = (time.perf_counter() - _lc_t0) * 1000
+        if ai_message.response_time is None:
+            ai_message.response_time = _lc_duration_ms / 1000
         await self._emit_after_call(
             _lc_tc,
             client_name=self.client_name,
             model=model_str,
-            duration_ms=(time.perf_counter() - _lc_t0) * 1000,
+            duration_ms=_lc_duration_ms,
             input_tokens=getattr(_lc_usage, "prompt_tokens", None) if _lc_usage else None,
             output_tokens=getattr(_lc_usage, "completion_tokens", None) if _lc_usage else None,
             finish_reason=getattr(ai_message, "stop_reason", None),
+            usage=_lc_usage,
         )
         return ai_message
 
-    async def resume(self, session_id: str, user_input: str, state: dict[str, Any]) -> AIMessage:
-        """Resume a suspended model execution.
+    @request_scoped_tools
+    async def resume(self, session_id: str, user_input: str, state: dict[str, Any], tools: list | None = None) -> AIMessage:
+        """Resume a suspended model execution using the client tool-round limit.
+
+        ``tools`` re-supplies the per-call tools of the suspended ``ask()``; they are not kept across the pause.
+
 
         Args:
             session_id: The session ID.
@@ -1053,7 +1215,11 @@ class OpenAIBaseClient(AbstractClient):
 
         Returns:
             The response from the model.
+
+        Raises:
+            ValueError: If the client tool-round limit is invalid.
         """
+        _resolved_max_iterations = self._resolve_max_iterations(None)
         await self._ensure_client()
 
         # FEAT-550 §2.6: deep-copy (never mutate the caller's stored suspended
@@ -1072,6 +1238,8 @@ class OpenAIBaseClient(AbstractClient):
 
         turn_id = str(uuid.uuid4())
 
+        _BUDGET_CALL_CTX.set({"call_id": str(uuid.uuid4()), "round_number": 1, "phase": "work"})
+
         response = await self._chat_completion(model=model_str, messages=messages, use_tools=True)
         result = response.choices[0].message
 
@@ -1087,7 +1255,9 @@ class OpenAIBaseClient(AbstractClient):
             record_malformed_tool_calls=False,
             default_tool_name="unknown",
             track_usage=_track_usage,
+            max_iterations=_resolved_max_iterations,
         )
+        _budget_forced = bool((_BUDGET_CALL_CTX.get() or {}).get("forced"))
 
         ai_message = AIMessageFactory.from_openai(
             response=response,
@@ -1098,10 +1268,19 @@ class OpenAIBaseClient(AbstractClient):
             turn_id=turn_id,
         )
         ai_message.tool_calls = all_tool_calls
+        if (
+            _resolved_max_iterations is not None
+            and _round_number == _resolved_max_iterations + 2
+            and not _budget_forced
+        ):
+            ai_message.metadata["max_iterations_reached"] = True
 
         # FEAT-550: Attach accumulated usage and budget report
         if accumulated_usage is not None and _scope is not None:
             ai_message.usage = accumulated_usage
+        if _scope is not None:
+            if _budget_forced:
+                ai_message.stop_reason = "budget_exhausted"
             ai_message.metadata["token_budget"] = (await _scope.ledger.report()).model_dump()
 
         return ai_message
@@ -1181,6 +1360,7 @@ class OpenAIBaseClient(AbstractClient):
             "image_url": {"url": f"data:{mime_type};base64,{encoded_data}", "detail": "low" if low_quality else "auto"},
         }
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1238,7 +1418,7 @@ class OpenAIBaseClient(AbstractClient):
             model=model_str,
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=system_prompt,
-            has_tools=bool(self.tools) and use_tools,
+            has_tools=bool(self.tools or self._current_request_tools()) and use_tools,
             parent_trace=None,
         )
         _lc_t0 = time.perf_counter()
@@ -1264,12 +1444,9 @@ class OpenAIBaseClient(AbstractClient):
                 system_prompt = "\n\n".join(s.text for s in system_prompt)
             messages.insert(0, {"role": "system", "content": system_prompt})
 
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         tools_payload = None
-        if use_tools and self.tools:
+        if use_tools and (self.tools or self._current_request_tools()):
             if lazy_loading:
                 tools_payload = self._prepare_lazy_tools()
             else:
@@ -1447,6 +1624,10 @@ class OpenAIBaseClient(AbstractClient):
                         )
                     except Exception as e:
                         from parrot.core.exceptions import HumanInteractionInterrupt
+                        from parrot.human.journal import HitlAuditUnavailable
+
+                        if isinstance(e, HitlAuditUnavailable):
+                            raise
 
                         if isinstance(e, HumanInteractionInterrupt):
                             e.session_id = current_session_id.get()
@@ -1517,12 +1698,14 @@ class OpenAIBaseClient(AbstractClient):
             input_tokens=getattr(usage, "prompt_tokens", None),
             output_tokens=getattr(usage, "completion_tokens", None),
             finish_reason=_finish_reason,
+            usage=usage,
         )
         yield ai_message
 
         # FEAT-524: no memory write — AbstractBot.save_conversation_turn is
         # the single writer; the `if assistant_content:` guard went with it.
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,
@@ -1605,37 +1788,76 @@ class OpenAIBaseClient(AbstractClient):
             # rejects the finalize dispatch as a foreign owner.
             _budget_call_id = str(uuid.uuid4())
             _BUDGET_CALL_CTX.set({"call_id": _budget_call_id, "round_number": 1, "phase": "work"})
+            _lc_tc = self._emit_before_call(
+                client_name=self.client_name,
+                model=resolved_model,
+                temperature=temperature,
+                system_prompt=resolved_prompt,
+                has_tools="tools" in kwargs,
+                parent_trace=None,
+            )
+            _lc_t0 = time.perf_counter()
+            _lc_terminal = False
             try:
-                response = await self._chat_completion(
-                    model=resolved_model, messages=messages, use_tools=True, **kwargs
-                )
-            except BudgetExhausted:
-                # invoke() is a single-shot call: the frame is the payload
-                # without tools; owner finalization still applies (spec §2.3).
                 try:
-                    response = await self._finalize_budgeted_chat(
-                        messages,
-                        model_str=resolved_model,
-                        args=kwargs,
-                        all_tool_calls=[],
-                        pending_tool_calls=[],
-                        partial_text="",
-                        stream=False,
+                    response = await self._chat_completion(
+                        model=resolved_model, messages=messages, use_tools=True, **kwargs
                     )
-                    _budget_forced = True
-                except BudgetExhausted as bx2:
-                    _scope = current_budget_scope()
-                    partial = (bx2.report or {}).pop("partial_text", "") or ""
-                    invoke_result = InvokeResult(
-                        output=partial,
-                        output_type=None,
-                        model=resolved_model,
-                        usage=CompletionUsage(),
-                        raw_response=None,
-                    )
-                    if _scope is not None:
-                        invoke_result.budget_report = (await _scope.ledger.report()).model_dump()
-                    return invoke_result
+                except BudgetExhausted:
+                    # invoke() is a single-shot call: the frame is the payload
+                    # without tools; owner finalization still applies (spec §2.3).
+                    try:
+                        response = await self._finalize_budgeted_chat(
+                            messages,
+                            model_str=resolved_model,
+                            args=kwargs,
+                            all_tool_calls=[],
+                            pending_tool_calls=[],
+                            partial_text="",
+                            stream=False,
+                        )
+                        _budget_forced = True
+                    except BudgetExhausted as bx2:
+                        _scope = current_budget_scope()
+                        partial = (bx2.report or {}).pop("partial_text", "") or ""
+                        invoke_result = InvokeResult(
+                            output=partial,
+                            output_type=None,
+                            model=resolved_model,
+                            usage=CompletionUsage(),
+                            raw_response=None,
+                        )
+                        if _scope is not None:
+                            invoke_result.budget_report = (await _scope.ledger.report()).model_dump()
+                        _lc_terminal = True
+                        await self._emit_after_call(
+                            _lc_tc,
+                            client_name=self.client_name,
+                            model=resolved_model,
+                            duration_ms=(time.perf_counter() - _lc_t0) * 1000,
+                            input_tokens=None,
+                            output_tokens=None,
+                            finish_reason="budget_exhausted",
+                        )
+                        return invoke_result
+            except Exception as exc:  # noqa: BLE001 — re-raised untouched below
+                if not _lc_terminal:
+                    _lc_terminal = True
+                    await self._emit_failed_call_safe(_lc_tc, self.client_name, resolved_model, _lc_t0, exc)
+                raise
+
+            _lc_usage = CompletionUsage.from_openai(response.usage)
+            _lc_terminal = True
+            await self._emit_after_call(
+                _lc_tc,
+                client_name=self.client_name,
+                model=resolved_model,
+                duration_ms=(time.perf_counter() - _lc_t0) * 1000,
+                input_tokens=_lc_usage.prompt_tokens,
+                output_tokens=_lc_usage.completion_tokens,
+                finish_reason="budget_exhausted" if _budget_forced else self._extract_finish_reason(response),
+                usage=_lc_usage,
+            )
 
             raw_text = response.choices[0].message.content or ""
 
@@ -1657,7 +1879,7 @@ class OpenAIBaseClient(AbstractClient):
                 if _scope is not None:
                     await _scope.ledger.set_answer_complete(False)
 
-            usage = CompletionUsage.from_openai(response.usage)
+            usage = _lc_usage
             invoke_result = self._build_invoke_result(
                 output if not _budget_forced else raw_text,
                 None if _budget_forced else output_type,
@@ -1674,4 +1896,4 @@ class OpenAIBaseClient(AbstractClient):
         except InvokeError:
             raise
         except Exception as exc:  # noqa: BLE001 — funnel errors are wrapped into InvokeError
-            raise self._handle_invoke_error(exc)
+            raise self._handle_invoke_error(exc) from exc

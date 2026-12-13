@@ -4,11 +4,13 @@ Tests cover:
 - setup(app) stores app and extracts evaluator
 - register() collects and registers policies from factory.policy_rules
 - register() collects and registers policies from bot_config.policies
-- Invalid rules are logged and skipped
+- An invalid rule leaves the agent restricted: none of its rules are loaded
 - Works correctly when evaluator is None (setup not called)
 """
 import pytest
 from unittest.mock import MagicMock, patch
+
+from navigator_auth.abac.policies.resources import ResourceType
 
 from parrot.registry.registry import AgentRegistry, BotConfig
 from parrot.bots.abstract import AbstractBot
@@ -110,8 +112,11 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["actions"] == ["agent:chat"]
-        assert loaded[0]["resources"] == ["agent:test_bot"]
+        # register() hands the evaluator ResourcePolicy objects (via PolicyLoader), not dicts.
+        assert loaded[0].covers_action("agent:chat")
+        assert not loaded[0].covers_action("agent:list")
+        assert loaded[0].covers_resource(ResourceType.AGENT, "test_bot")
+        assert not loaded[0].covers_resource(ResourceType.AGENT, "other_bot")
 
     def test_register_collects_botconfig_policies(self):
         """register() reads bot_config.policies and loads into evaluator."""
@@ -131,7 +136,8 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 1
-        assert loaded[0]["actions"] == ["agent:configure"]
+        assert loaded[0].covers_action("agent:configure")
+        assert loaded[0].covers_resource(ResourceType.AGENT, "config_bot")
 
     def test_register_no_evaluator_skips(self):
         """register() skips policy loading when evaluator is None."""
@@ -148,8 +154,8 @@ class TestRegistryPolicyCollection:
         registry.register("no_eval_bot", BotClass)
         assert registry._evaluator is None
 
-    def test_register_invalid_rule_skipped(self):
-        """Invalid policy_rules entries are logged as warnings and skipped."""
+    def test_register_invalid_rule_keeps_agent_restricted(self):
+        """One invalid entry fails the whole declaration closed, without raising."""
         registry, evaluator = self._make_registry_with_evaluator()
 
         BotClass = _make_concrete_bot_class(policy_rules=[
@@ -157,13 +163,11 @@ class TestRegistryPolicyCollection:
             {"effect": "allow"},           # invalid: missing action
         ])
 
-        # Should not raise — invalid rule is skipped
         registry.register("partial_bot", BotClass)
 
-        # load_policies should be called with only the valid rule
-        evaluator.load_policies.assert_called_once()
-        loaded = evaluator.load_policies.call_args[0][0]
-        assert len(loaded) == 1
+        # Loading only the valid rules could be more permissive than declared (e.g. a dropped deny).
+        evaluator.load_policies.assert_not_called()
+        assert registry.agent_policy_ready("partial_bot") is False
 
     def test_register_no_policies_no_load_call(self):
         """register() does not call load_policies when no policy rules."""
@@ -194,6 +198,5 @@ class TestRegistryPolicyCollection:
         evaluator.load_policies.assert_called_once()
         loaded = evaluator.load_policies.call_args[0][0]
         assert len(loaded) == 2
-        actions = {p["actions"][0] for p in loaded}
-        assert "agent:chat" in actions
-        assert "agent:configure" in actions
+        assert any(p.covers_action("agent:chat") for p in loaded)
+        assert any(p.covers_action("agent:configure") for p in loaded)

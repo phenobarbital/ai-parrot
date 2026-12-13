@@ -3,26 +3,71 @@ import time
 import shutil
 from pathlib import Path
 import shlex
+from parrot.security.command_sanitizer import (
+    CommandSecurityError,
+    CommandVerdict,
+    ValidationResult,
+    command_programs,
+)
 from .models import BaseAction, ActionResult
 
 # ---------- Concrete actions ----------
 
+
 class RunCommand(BaseAction):
-    """Run a shell command via /bin/sh -lc 'command'."""
+    """Run a shell command via ``/bin/sh -lc 'command'``.
+
+    Under a ``sandbox_dir`` the shell is ``/bin/sh -c``: a login shell sources
+    ``/etc/profile`` and ``$HOME/.profile``, code the sanitizer never sees.
+    There, while ``run()`` holds the sandbox's lock, the command is checked again,
+    and a command that runs git first gets the repository check
+    (``_git_preflight_problem``).
+
+    Raises:
+        CommandSecurityError: Under a ``sandbox_dir``, when either check refuses
+            the command; it does not run.
+    """
+
     async def _run_impl(self) -> ActionResult:
-        # Allow complex commands (with pipes, redirects) by invoking through /bin/sh -lc
-        argv = ["/bin/sh", "-lc", self.cmd]
+        if self.sandboxed:
+            await self._assert_sandbox_checks()
+        # Allow complex commands (with pipes, redirects) by invoking through /bin/sh
+        argv = ["/bin/sh", "-c" if self.sandboxed else "-lc", self.cmd]
         return await self._run_subprocess(argv)
+
+    async def _assert_sandbox_checks(self) -> None:
+        """Check the command again and, when it runs git, the repository, right before it runs."""
+        result = self._sanitizer.validate(self.cmd, cwd=self.work_dir)
+        if result.is_denied or result.verdict == CommandVerdict.NEEDS_REVIEW:
+            raise CommandSecurityError(f"Command denied: {self.cmd!r}", result=result)
+        try:
+            runs_git = "git" in command_programs(self.cmd)
+        except ValueError:
+            runs_git = True  # the line cannot be split: assume it does
+        if not runs_git:
+            return
+        problem = await self._git_preflight_problem()
+        if problem:
+            raise CommandSecurityError(
+                f"Command denied: {self.cmd!r}",
+                result=ValidationResult(
+                    verdict=CommandVerdict.DENIED, command=self.cmd, reasons=(problem,), risk_score=0.8
+                ),
+            )
+
 
 class ExecFile(BaseAction):
     """Execute a file/script via /bin/sh {file_or_cmd}."""
+
     async def _run_impl(self) -> ActionResult:
         # Execute a file/script via /bin/sh {file_or_cmd}
         argv = ["/bin/sh", self.cmd]
         return await self._run_subprocess(argv)
 
+
 class ListFiles(BaseAction):
     """List files in a directory, optionally with flags/args."""
+
     async def _run_impl(self) -> ActionResult:
         # Simple 'ls' wrapper that accepts the rest of the command flags/args
         parts = shlex.split(self.cmd) if self.cmd else []
@@ -33,19 +78,21 @@ class ListFiles(BaseAction):
         argv = parts
         return await self._run_subprocess(argv)
 
+
 class CheckExists(BaseAction):
     """Check if a file/directory exists."""
+
     async def _run_impl(self) -> ActionResult:
         started = time.time()
         target = self.cmd.strip() or "."
         p = Path(self.work_dir) / target
-        
+
         try:
             self._check_path(p)
             exists = p.exists()
         except PermissionError:
             exists = False  # Or raise it, but for CheckExists, False might be safer or raise Exception to explicitly fail. Let's let it raise so it's a visible failure.
-            
+
         ended = time.time()
         msg = f"EXISTS: {exists}  PATH: {str(p)}"
         return ActionResult(
@@ -55,15 +102,17 @@ class CheckExists(BaseAction):
             stderr="",
             started_at=started,
             ended_at=ended,
-            duration=ended-started,
+            duration=ended - started,
             cmd=f"check_exists {target}",
             work_dir=self.work_dir,
             metadata={"exists": exists, "path": str(p)},
-            type="check_exists"
+            type="check_exists",
         )
+
 
 class ReadFile(BaseAction):
     """Read a file's content, with optional max bytes and encoding."""
+
     async def _run_impl(self) -> ActionResult:
         started = time.time()
         parts = shlex.split(self.cmd) if self.cmd else []
@@ -88,7 +137,7 @@ class ReadFile(BaseAction):
                 max_b = getattr(self, "_max_bytes", None)
                 enc = getattr(self, "_encoding", "utf-8")
                 if max_b is not None:
-                    data = data[:int(max_b)]
+                    data = data[: int(max_b)]
                     meta["truncated_to"] = int(max_b)
                 try:
                     stdout = data.decode(enc, errors="replace")
@@ -111,12 +160,13 @@ class ReadFile(BaseAction):
             stderr=stderr,
             started_at=started,
             ended_at=ended,
-            duration=ended-started,
+            duration=ended - started,
             cmd=f"read_file {target}",
             work_dir=self.work_dir,
             metadata=meta,
-            type="read_file"
+            type="read_file",
         )
+
 
 # Note: other actions can be added here, e.g., WriteFile, MoveFile, etc.
 class WriteFile(BaseAction):
@@ -127,6 +177,7 @@ class WriteFile(BaseAction):
       - make_dirs: create parent dirs
       - encoding: text encoding
     """
+
     def __init__(
         self,
         *,
@@ -184,7 +235,7 @@ class WriteFile(BaseAction):
             cmd=f"write_file {self._path}",
             work_dir=self.work_dir,
             metadata=meta,
-            type="write_file"
+            type="write_file",
         )
 
 
@@ -195,6 +246,7 @@ class DeleteFile(BaseAction):
       - recursive: remove directories recursively
       - missing_ok: do not error if path does not exist
     """
+
     def __init__(
         self,
         *,
@@ -250,8 +302,9 @@ class DeleteFile(BaseAction):
             cmd=f"delete_file {self._path}",
             work_dir=self.work_dir,
             metadata=meta,
-            type="delete_file"
+            type="delete_file",
         )
+
 
 class CopyFile(BaseAction):
     """
@@ -260,6 +313,7 @@ class CopyFile(BaseAction):
     - overwrite=True will replace an existing destination.
     - make_dirs=True will create the destination parent directory.
     """
+
     def __init__(
         self,
         *,
@@ -294,7 +348,7 @@ class CopyFile(BaseAction):
         try:
             self._check_path(src_p)
             self._check_path(dest_p)
-            
+
             if not src_p.exists():
                 raise FileNotFoundError(f"Source not found: {src_p}")
 
@@ -335,7 +389,7 @@ class CopyFile(BaseAction):
             cmd=f"copy_file {self._src} -> {self._dest}",
             work_dir=self.work_dir,
             metadata=meta,
-            type="copy_file"
+            type="copy_file",
         )
 
 
@@ -346,6 +400,7 @@ class MoveFile(BaseAction):
     - overwrite=True will replace an existing destination.
     - make_dirs=True will create the destination parent directory.
     """
+
     def __init__(
         self,
         *,
@@ -414,5 +469,5 @@ class MoveFile(BaseAction):
             cmd=f"move_file {self._src} -> {self._dest}",
             work_dir=self.work_dir,
             metadata=meta,
-            type="move_file"
+            type="move_file",
         )

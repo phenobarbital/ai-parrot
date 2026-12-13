@@ -31,11 +31,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 from navconfig.logging import logging
 
 from .base import HumanChannel, ESCALATE_OPTION_KEY
+from ..journal import HitlAuditUnavailable
 from ..models import (
     HumanInteraction,
     HumanResponse,
     InteractionType,
     ChoiceOption,
+    PromptState,
 )
 
 try:
@@ -47,11 +49,15 @@ try:
         InlineKeyboardMarkup,
         InlineKeyboardButton,
         Message,
+        PollAnswer,
     )
 
     HAS_AIOGRAM = True
 except ImportError:
     HAS_AIOGRAM = False
+
+
+_CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
 
 
 class TelegramHumanChannel(HumanChannel):
@@ -111,6 +117,8 @@ class TelegramHumanChannel(HumanChannel):
 
         # Track free-text interactions waiting for a reply: {chat_id: interaction_id}
         self._awaiting_text: Dict[int, str] = {}
+        self._awaiting_delivery: Dict[int, Optional[str]] = {}
+        self._delivery_ids: Dict[tuple[str, str], Optional[str]] = {}
 
         # Track every pending interaction per chat (all types) so /cancel can
         # abort them. Callback interactions live in Redis tokens; this is the
@@ -178,6 +186,8 @@ class TelegramHumanChannel(HumanChannel):
             self._awaiting_text_filter,
         )
 
+        self.router.poll_answer.register(self._handle_poll_answer)
+
     def _awaiting_text_filter(self, message: "Message") -> bool:
         """Filter: only handle the message when we're awaiting a reply here."""
         return message.chat.id in self._awaiting_text
@@ -232,10 +242,10 @@ class TelegramHumanChannel(HumanChannel):
                 )
                 return False
 
-            await handler(interaction, chat_id)
-
-            # Store interaction metadata in Redis for response handling
+            # Store provenance before sending so a delivered prompt always has
+            # a server-side delivery snapshot to pair with its response.
             await self._store_interaction_meta(interaction, recipient)
+            await handler(interaction, chat_id)
 
             self.logger.info(
                 "Sent %s interaction %s... to chat %s",
@@ -251,8 +261,8 @@ class TelegramHumanChannel(HumanChannel):
             )
             return False
 
-    async def send_notification(self, recipient: str, message: str) -> None:
-        """Send a simple text notification."""
+    async def send_notification(self, recipient: str, message: str) -> bool:
+        """Send a simple text notification; ``False`` if Telegram did not accept it."""
         try:
             await self.bot.send_message(
                 chat_id=int(recipient),
@@ -263,6 +273,8 @@ class TelegramHumanChannel(HumanChannel):
             self.logger.exception(
                 "Failed to send notification to %s", recipient
             )
+            return False
+        return True
 
     async def cancel_interaction(
         self, interaction_id: str, recipient: str
@@ -303,6 +315,11 @@ class TelegramHumanChannel(HumanChannel):
         chat_id = int(recipient)
         if self._awaiting_text.get(chat_id) == interaction_id:
             del self._awaiting_text[chat_id]
+            self._awaiting_delivery.pop(chat_id, None)
+
+        # Prune the in-memory delivery mapping for this recipient; durable
+        # provenance in Redis is left untouched.
+        self._delivery_ids.pop((interaction_id, recipient), None)
 
         return had_state
 
@@ -313,10 +330,14 @@ class TelegramHumanChannel(HumanChannel):
     ) -> None:
         """Send approval interaction with Yes/No buttons."""
         token_yes = await self._create_token(
-            interaction.interaction_id, str(chat_id), action="yes"
+            interaction.interaction_id,
+            str(chat_id),
+            action="yes",
         )
         token_no = await self._create_token(
-            interaction.interaction_id, str(chat_id), action="no"
+            interaction.interaction_id,
+            str(chat_id),
+            action="no",
         )
         cancel_row = await self._build_cancel_row(
             interaction.interaction_id, chat_id
@@ -338,9 +359,7 @@ class TelegramHumanChannel(HumanChannel):
 
         # Append escalate button for policy-bound interactions
         if interaction.policy is not None and self.render_reject_button:
-            rows.append(
-                await self._build_escalate_row(interaction.interaction_id, chat_id)
-            )
+            rows.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -352,7 +371,10 @@ class TelegramHumanChannel(HumanChannel):
             parse_mode=self.parse_mode,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
         self._track_pending(chat_id, interaction.interaction_id)
 
@@ -361,7 +383,9 @@ class TelegramHumanChannel(HumanChannel):
     ) -> List["InlineKeyboardButton"]:
         """Build a one-button row with ✕ Cancel for any interactive prompt."""
         token = await self._create_token(
-            interaction_id, str(chat_id), action="user_cancel"
+            interaction_id,
+            str(chat_id),
+            action="user_cancel",
         )
         return [
             InlineKeyboardButton(
@@ -381,7 +405,9 @@ class TelegramHumanChannel(HumanChannel):
         ``receive_response`` can intercept it and call ``advance_chain``.
         """
         token = await self._create_token(
-            interaction_id, str(chat_id), action=f"pick:{ESCALATE_OPTION_KEY}"
+            interaction_id,
+            str(chat_id),
+            action=f"pick:{ESCALATE_OPTION_KEY}",
         )
         return [
             InlineKeyboardButton(
@@ -412,15 +438,11 @@ class TelegramHumanChannel(HumanChannel):
                 ]
             )
 
-        buttons.append(
-            await self._build_cancel_row(interaction.interaction_id, chat_id)
-        )
+        buttons.append(await self._build_cancel_row(interaction.interaction_id, chat_id))
 
         # Append escalate button for policy-bound interactions
         if interaction.policy is not None and self.render_reject_button:
-            buttons.append(
-                await self._build_escalate_row(interaction.interaction_id, chat_id)
-            )
+            buttons.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
         text = self._format_message(interaction)
@@ -431,7 +453,10 @@ class TelegramHumanChannel(HumanChannel):
             parse_mode=self.parse_mode,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
         self._track_pending(chat_id, interaction.interaction_id)
 
@@ -471,7 +496,10 @@ class TelegramHumanChannel(HumanChannel):
             parse_mode=self.parse_mode,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
         self._track_pending(chat_id, interaction.interaction_id)
 
@@ -531,13 +559,9 @@ class TelegramHumanChannel(HumanChannel):
         text += "\n\n_Reply with your answer, or send /cancel to abort._"
 
         # Attach a small inline keyboard with Cancel (and optionally Escalar)
-        rows = [
-            await self._build_cancel_row(interaction.interaction_id, chat_id)
-        ]
+        rows = [await self._build_cancel_row(interaction.interaction_id, chat_id)]
         if interaction.policy is not None and self.render_reject_button:
-            rows.append(
-                await self._build_escalate_row(interaction.interaction_id, chat_id)
-            )
+            rows.append(await self._build_escalate_row(interaction.interaction_id, chat_id))
         keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
 
         msg = await self.bot.send_message(
@@ -547,11 +571,15 @@ class TelegramHumanChannel(HumanChannel):
             reply_markup=keyboard,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
 
         # Register that we're waiting for a text reply from this chat
         self._awaiting_text[chat_id] = interaction.interaction_id
+        self._awaiting_delivery[chat_id] = interaction.delivery_id
         self._track_pending(chat_id, interaction.interaction_id)
 
     async def _send_poll(
@@ -576,7 +604,10 @@ class TelegramHumanChannel(HumanChannel):
             is_anonymous=False,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
         self._track_pending(chat_id, interaction.interaction_id)
 
@@ -586,9 +617,10 @@ class TelegramHumanChannel(HumanChannel):
             json.dumps(
                 {
                     "interaction_id": interaction.interaction_id,
-                    "options": {
-                        str(i): opt.key for i, opt in enumerate(options)
-                    },
+                    "human_id": str(chat_id),
+                    "delivery_id": interaction.delivery_id,
+                    "message_id": msg.message_id,
+                    "options": {str(i): opt.key for i, opt in enumerate(options)},
                 }
             ),
             ex=self.token_ttl,
@@ -636,9 +668,13 @@ class TelegramHumanChannel(HumanChannel):
             reply_markup=keyboard,
         )
         await self._store_message_id(
-            interaction.interaction_id, chat_id, msg.message_id
+            interaction.interaction_id,
+            chat_id,
+            msg.message_id,
+            interaction.delivery_id,
         )
         self._awaiting_text[chat_id] = interaction.interaction_id
+        self._awaiting_delivery[chat_id] = interaction.delivery_id
         self._track_pending(chat_id, interaction.interaction_id)
 
     # ─── Response Handling ────────────────────────────────────────────────
@@ -704,6 +740,8 @@ class TelegramHumanChannel(HumanChannel):
 
         response = HumanResponse(
             interaction_id=interaction_id,
+            response_id=str(callback_query.id),
+            delivery_id=token_data.get("delivery_id"),
             respondent=telegram_user_id,
             response_type=response_type,
             value=value,
@@ -715,32 +753,33 @@ class TelegramHumanChannel(HumanChannel):
             },
         )
 
-        # Acknowledge the button press
-        if value is True:
-            label = "✅ Approved"
-        elif value is False:
-            label = "❌ Rejected"
-        else:
-            label = f"Selected: {value}"
-        await callback_query.answer(label)
+        if not await self._receive_response(response):
+            return
 
-        # Update message to show it's been answered
+        if token_data.get("consumed"):
+            await callback_query.answer("Response already recorded.")
+            return
+
+        # The manager has durably received the individual response.  This is
+        # deliberately a receipt acknowledgement, not a consensus decision.
+        await callback_query.answer("✅ Response recorded.")
+
+        # Update the prompt only after durable receipt succeeds.
         try:
             await callback_query.message.edit_reply_markup(reply_markup=None)
             await callback_query.message.edit_text(
-                callback_query.message.text + f"\n\n✅ _Answered: {label}_",
+                callback_query.message.text + "\n\n✅ _Response recorded._",
                 parse_mode=self.parse_mode,
             )
         except Exception:
             pass  # Message edit can fail if too old
 
-        # Invalidate the token (single-use)
-        await self._invalidate_token(token)
-        self._untrack_pending(callback_query.message.chat.id, interaction_id)
-
-        # Dispatch to manager
-        if self._response_callback:
-            await self._response_callback(response)
+        # Preserve authenticated provenance for late submissions while marking
+        # this token consumed so it cannot reopen the interaction.
+        await self._tombstone_response_token(token, token_data)
+        chat_id = callback_query.message.chat.id
+        if not self._superseded(chat_id, interaction_id, token_data.get("delivery_id")):
+            self._untrack_pending(chat_id, interaction_id)
 
     async def _handle_multi_toggle(
         self,
@@ -796,11 +835,6 @@ class TelegramHumanChannel(HumanChannel):
         master_token: str,
     ) -> None:
         """Submit multi-choice selection."""
-        if master_token not in self._multi_selections:
-            await callback_query.answer("Session expired", show_alert=True)
-            return
-
-        selected = list(self._multi_selections.pop(master_token))
         telegram_user_id = str(callback_query.from_user.id)
 
         token_data = await self._get_token_data(master_token)
@@ -814,9 +848,18 @@ class TelegramHumanChannel(HumanChannel):
             return
 
         interaction_id = token_data["interaction_id"]
+        if token_data.get("consumed"):
+            selected = token_data.get("selected", [])
+        elif master_token in self._multi_selections:
+            selected = list(self._multi_selections[master_token])
+        else:
+            await callback_query.answer("Session expired", show_alert=True)
+            return
 
         response = HumanResponse(
             interaction_id=interaction_id,
+            response_id=str(callback_query.id),
+            delivery_id=token_data.get("delivery_id"),
             respondent=telegram_user_id,
             response_type=InteractionType.MULTI_CHOICE,
             value=selected,
@@ -827,8 +870,15 @@ class TelegramHumanChannel(HumanChannel):
             },
         )
 
+        if not await self._receive_response(response):
+            return
+
+        if token_data.get("consumed"):
+            await callback_query.answer("Response already recorded.")
+            return
+
         count = len(selected)
-        await callback_query.answer(f"✅ Submitted {count} selection(s)")
+        await callback_query.answer(f"✅ Recorded {count} selection(s)")
 
         try:
             sel_text = ", ".join(selected) if selected else "none"
@@ -841,11 +891,12 @@ class TelegramHumanChannel(HumanChannel):
         except Exception:
             pass
 
-        await self._invalidate_token(master_token)
-        self._untrack_pending(callback_query.message.chat.id, interaction_id)
-
-        if self._response_callback:
-            await self._response_callback(response)
+        token_data["selected"] = selected
+        await self._tombstone_response_token(master_token, token_data)
+        self._multi_selections.pop(master_token, None)
+        chat_id = callback_query.message.chat.id
+        if not self._superseded(chat_id, interaction_id, token_data.get("delivery_id")):
+            self._untrack_pending(chat_id, interaction_id)
 
     async def _handle_text_reply(self, message: Message) -> None:
         """Handle free-text replies from humans.
@@ -869,7 +920,8 @@ class TelegramHumanChannel(HumanChannel):
         if chat_id not in self._awaiting_text:
             return
 
-        interaction_id = self._awaiting_text.pop(chat_id)
+        interaction_id = self._awaiting_text[chat_id]
+        delivery_id = self._awaiting_delivery.get(chat_id)
         telegram_user_id = str(message.from_user.id)
 
         interaction_meta = await self._get_interaction_meta(interaction_id)
@@ -885,6 +937,8 @@ class TelegramHumanChannel(HumanChannel):
 
         response = HumanResponse(
             interaction_id=interaction_id,
+            response_id=str(message.message_id),
+            delivery_id=delivery_id,
             respondent=telegram_user_id,
             response_type=response_type,
             value=value,
@@ -896,12 +950,70 @@ class TelegramHumanChannel(HumanChannel):
             },
         )
 
-        # Confirm receipt
-        await message.reply("✅ Got it, processing your response...")
-        self._untrack_pending(chat_id, interaction_id)
+        if not await self._receive_response(response):
+            return
 
-        if self._response_callback:
-            await self._response_callback(response)
+        # Confirm durable receipt only after the manager accepts it.
+        await message.reply("✅ Got it, response recorded.")
+        # Processing the answer may already have prompted this chat again.
+        if not self._superseded(chat_id, interaction_id, delivery_id):
+            if self._awaiting_text.get(chat_id) == interaction_id:
+                self._awaiting_text.pop(chat_id, None)
+                self._awaiting_delivery.pop(chat_id, None)
+            self._untrack_pending(chat_id, interaction_id)
+
+    async def _handle_poll_answer(self, poll_answer: PollAnswer) -> None:
+        """Forward an authenticated native-poll answer with delivery provenance."""
+        raw = await self.redis.get(f"hitl:poll:{poll_answer.poll_id}")
+        if not raw:
+            return
+
+        poll_data = json.loads(raw)
+        telegram_user_id = str(poll_answer.user.id)
+        if poll_data.get("human_id") != telegram_user_id:
+            self.logger.warning(
+                "Unauthorized poll answer for %s from %s",
+                poll_answer.poll_id,
+                telegram_user_id,
+            )
+            return
+
+        option_ids = poll_answer.option_ids
+        if not option_ids:
+            return
+        option_key = poll_data.get("options", {}).get(str(option_ids[0]))
+        if option_key is None:
+            return
+
+        response = HumanResponse(
+            interaction_id=poll_data["interaction_id"],
+            response_id=f"{poll_answer.poll_id}:{telegram_user_id}:{option_ids[0]}",
+            delivery_id=poll_data.get("delivery_id"),
+            respondent=telegram_user_id,
+            response_type=InteractionType.POLL,
+            value=option_key,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            metadata={
+                "channel": "telegram",
+                "chat_id": int(poll_data["human_id"]),
+                "message_id": poll_data.get("message_id"),
+                "poll_id": poll_answer.poll_id,
+            },
+        )
+
+        if not await self._receive_response(response):
+            return
+
+        if not poll_data.get("consumed"):
+            poll_data["consumed"] = True
+            await self.redis.set(
+                f"hitl:poll:{poll_answer.poll_id}",
+                json.dumps(poll_data),
+                ex=self.token_ttl,
+            )
+            chat_id = int(poll_data["human_id"])
+            if not self._superseded(chat_id, response.interaction_id, poll_data.get("delivery_id")):
+                self._untrack_pending(chat_id, response.interaction_id)
 
     def _get_transcriber(self) -> Any:
         """Lazily create the VoiceTranscriber from the configured voice_config."""
@@ -910,6 +1022,78 @@ class TelegramHumanChannel(HumanChannel):
 
             self._transcriber = VoiceTranscriber(self.voice_config)
         return self._transcriber
+
+    def _superseded(self, chat_id: int, interaction_id: str, delivery_id: Optional[str]) -> bool:
+        """Whether a newer delivery of the interaction replaced the answered prompt."""
+        current = self._delivery_ids.get((interaction_id, str(chat_id)))
+        return current is not None and current != delivery_id
+
+    async def _receive_response(self, response: HumanResponse) -> bool:
+        """Report retryable audit failure without consuming input or masking the failure."""
+        if self._response_callback is None:
+            self.logger.error(
+                "No response handler registered for interaction %s",
+                response.interaction_id,
+            )
+            return False
+        try:
+            await self._response_callback(response)
+        except HitlAuditUnavailable:
+            # The journal could not durably record the receipt: send best-effort
+            # retry feedback through the channel's existing messaging path using
+            # the authenticated response metadata, then propagate the original
+            # failure. A feedback failure must never mask the journal failure.
+            chat_id = (response.metadata or {}).get("chat_id")
+            if chat_id is not None:
+                try:
+                    await self.bot.send_message(
+                        chat_id=int(chat_id),
+                        text="⚠️ Response not recorded. Please try again.",
+                        parse_mode=self.parse_mode,
+                    )
+                except Exception:  # noqa: BLE001
+                    self.logger.exception(
+                        "Failed to send retry feedback for %s",
+                        response.interaction_id,
+                    )
+            raise
+        return True
+
+    async def update_interaction(
+        self,
+        interaction_id: str,
+        recipient: str,
+        *,
+        delivery_id: Optional[str],
+        state: PromptState,
+        respondent: Optional[str] = None,
+        decided_at: Optional[datetime] = None,
+    ) -> bool:
+        """Prune matching terminal delivery memory without replacing Telegram cards.
+
+        Telegram card replacement is unchanged, so this always returns False.
+        Only terminal states prune the in-memory delivery mapping, and only
+        when the stored mapping still points at the same delivery attempt — a
+        superseded (newer) delivery mapping is never removed by a stale pass.
+        Durable provenance in Redis is left untouched.
+
+        Args:
+            interaction_id: Interaction the prompt belongs to.
+            recipient: Address the prompt was dispatched to.
+            delivery_id: The delivery attempt that produced the prompt, when known.
+            state: What the prompt must now show.
+            respondent: Display name (or id) of who decided, for terminal states.
+            decided_at: When the state was reached (UTC).
+
+        Returns:
+            ``False`` always: no Telegram card is edited here.
+        """
+        if state.is_terminal:
+            key = (interaction_id, recipient)
+            current = self._delivery_ids.get(key)
+            if current is not None and current == delivery_id:
+                self._delivery_ids.pop(key, None)
+        return False
 
     async def _handle_voice_reply(self, message: Message) -> None:
         """Handle voice/audio messages during HITL free-text interactions.
@@ -997,6 +1181,9 @@ class TelegramHumanChannel(HumanChannel):
 
             await self._finalize_text_response(message, result.text.strip())
 
+        except HitlAuditUnavailable:
+            # Retry feedback already went out: not a transcription error.
+            raise
         except Exception as exc:
             self.logger.error(
                 "Error transcribing HITL voice reply (chat %d): %s",
@@ -1021,34 +1208,41 @@ class TelegramHumanChannel(HumanChannel):
         if self._transcriber is not None:
             await self._transcriber.close()
             self._transcriber = None
+        # Drop in-memory delivery mappings; durable provenance in Redis is
+        # left untouched.
+        self._delivery_ids.clear()
 
     # ─── User-initiated cancellation ──────────────────────────────────────
 
     async def _handle_cancel_command(self, message: "Message") -> None:
         """Cancel every pending interaction for this chat on /cancel."""
         chat_id = message.chat.id
-        pending = self._pending_by_chat.pop(chat_id, set())
-        # Also clear any awaiting-text marker so a post-cancel message
-        # falls through to the wrapper as a regular query.
-        self._awaiting_text.pop(chat_id, None)
+        pending = set(self._pending_by_chat.get(chat_id, set()))
 
         if not pending:
+            self._awaiting_text.pop(chat_id, None)
             return  # Filter should prevent this, but be defensive.
 
         cancelled = 0
         for interaction_id in pending:
-            await self.cancel_interaction(interaction_id, str(chat_id))
+            resolved = True
             if self._cancel_callback:
                 try:
-                    if await self._cancel_callback(
-                        interaction_id, "slash_cancel"
-                    ):
-                        cancelled += 1
+                    resolved = await self._cancel_callback(interaction_id, "slash_cancel")
+                except HitlAuditUnavailable:
+                    # Nothing was recorded: keep the prompt so /cancel can be retried.
+                    try:
+                        await message.reply(_CANCEL_RETRY_TEXT)
+                    except Exception:  # noqa: BLE001
+                        self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                    raise
                 except Exception:
-                    self.logger.exception(
-                        "cancel callback failed for %s", interaction_id
-                    )
-            else:
+                    self.logger.exception("cancel callback failed for %s", interaction_id)
+                    resolved = False
+            # Clears this interaction's card, awaiting-text marker and delivery.
+            await self.cancel_interaction(interaction_id, str(chat_id))
+            self._untrack_pending(chat_id, interaction_id)
+            if resolved:
                 cancelled += 1
 
         await message.reply(
@@ -1084,6 +1278,20 @@ class TelegramHumanChannel(HumanChannel):
     ) -> None:
         """Shared cancellation path used by per-interaction cancel tokens."""
         chat_id = callback_query.message.chat.id
+
+        # Resolve with the manager first: report "cancelled" only once it is recorded.
+        if self._cancel_callback:
+            try:
+                await self._cancel_callback(interaction_id, "button_cancel")
+            except HitlAuditUnavailable:
+                try:
+                    await callback_query.answer(_CANCEL_RETRY_TEXT, show_alert=True)
+                except Exception:  # noqa: BLE001
+                    self.logger.exception("Failed to send retry feedback for %s", interaction_id)
+                raise
+            except Exception:
+                self.logger.exception("cancel callback failed for %s", interaction_id)
+
         # Edit the original message to reflect the cancel
         try:
             await callback_query.message.edit_reply_markup(reply_markup=None)
@@ -1105,17 +1313,9 @@ class TelegramHumanChannel(HumanChannel):
         # Clean up awaiting-text for this chat if it was the target
         if self._awaiting_text.get(chat_id) == interaction_id:
             self._awaiting_text.pop(chat_id, None)
+            self._awaiting_delivery.pop(chat_id, None)
 
         self._untrack_pending(chat_id, interaction_id)
-
-        # Dispatch to manager to resolve the pending future as CANCELLED
-        if self._cancel_callback:
-            try:
-                await self._cancel_callback(interaction_id, "button_cancel")
-            except Exception:
-                self.logger.exception(
-                    "cancel callback failed for %s", interaction_id
-                )
 
     @staticmethod
     def _parse_form_response(text: str) -> Optional[Dict[str, str]]:
@@ -1160,6 +1360,9 @@ class TelegramHumanChannel(HumanChannel):
         }
         if extra:
             data["extra"] = extra
+        delivery_id = self._delivery_ids.get((interaction_id, human_id))
+        if delivery_id is not None:
+            data["delivery_id"] = delivery_id
 
         await self.redis.set(
             f"hitl:token:{token}", json.dumps(data), ex=self.token_ttl
@@ -1197,16 +1400,24 @@ class TelegramHumanChannel(HumanChannel):
         """Delete a used token."""
         await self.redis.delete(f"hitl:token:{token}")
 
+    async def _tombstone_response_token(self, token: str, data: dict) -> None:
+        """Retain authorized provenance while preventing a second decision."""
+        data["consumed"] = True
+        await self.redis.set(f"hitl:token:{token}", json.dumps(data), ex=self.token_ttl)
+
     # ─── Interaction Metadata (Redis) ─────────────────────────────────────
 
     async def _store_interaction_meta(
         self, interaction: HumanInteraction, recipient: str
     ) -> None:
         """Store interaction metadata for response handling."""
+        self._delivery_ids[(interaction.interaction_id, recipient)] = interaction.delivery_id
         meta: Dict[str, Any] = {
             "type": interaction.interaction_type.value,
             "source_agent": interaction.source_agent,
             "target_humans": interaction.target_humans,
+            "recipient": recipient,
+            "delivery_id": interaction.delivery_id,
         }
         if interaction.options:
             meta["options"] = [o.model_dump() for o in interaction.options]
@@ -1229,12 +1440,26 @@ class TelegramHumanChannel(HumanChannel):
         return json.loads(raw)
 
     async def _store_message_id(
-        self, interaction_id: str, chat_id: int, message_id: int
+        self,
+        interaction_id: str,
+        chat_id: int,
+        message_id: int,
+        delivery_id: Optional[str] = None,
     ) -> None:
         """Store the Telegram message ID for later editing/cancellation."""
         await self.redis.set(
             f"hitl:msg:{interaction_id}:{chat_id}",
             str(message_id),
+            ex=self.token_ttl,
+        )
+        await self.redis.set(
+            f"hitl:msgmeta:{interaction_id}:{chat_id}",
+            json.dumps(
+                {
+                    "message_id": message_id,
+                    "delivery_id": delivery_id,
+                }
+            ),
             ex=self.token_ttl,
         )
 

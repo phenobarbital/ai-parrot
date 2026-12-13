@@ -5,8 +5,13 @@ This module provides BaseBot, a concrete implementation of the AbstractBot
 abstract base class. It implements all required abstract methods.
 """
 
-from typing import Optional, Union, Type, AsyncIterator, Any, List
+from typing import Optional, Union, Type, AsyncIterator, Any, Dict, List, NamedTuple, Sequence, Tuple
 from collections.abc import Callable
+from contextlib import aclosing
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import functools
 import inspect
 import logging
 import uuid
@@ -17,12 +22,54 @@ from pydantic import BaseModel
 from ..memory import ConversationTurn
 from ..models import AIMessage, CompletionUsage, StructuredOutputConfig
 from ..core.exceptions import BudgetExhausted
+from ..exceptions import find_public_error
 from ..models.outputs import OutputMode
-from ..outputs.a2ui.emission import finalize_a2ui_response  # FEAT-273 (TASK-1738)
+from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response  # FEAT-273 (TASK-1738), FEAT-611 M5
 from ..utils.helpers import RequestContext, _current_ctx
 from .prompts import OUTPUT_SYSTEM_PROMPT
+from .prompts.segments import CacheableSegment
 from .abstract import AbstractBot
 from ..models.status import AgentStatus
+from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
+from parrot.memory.agent_memory.attribution import (
+    bind_tool_event_capture,
+    flush_tool_events,
+    note_memory_exposure,
+    reset_tool_event_capture,
+)
+from parrot.memory.agent_memory.runtime import (
+    bind_memory_exposure,
+    bind_memory_scope,
+    reset_memory_exposure,
+    reset_memory_scope,
+)
+from parrot.human.ingress import _stream_in_hitl_scope, current_hitl_message, hitl_message_scope
+from parrot.human.journal import HitlEventJournal
+
+# FEAT-176: Lifecycle Events
+# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
+# via the parrot.core.events.lifecycle re-export facade.
+from parrot.core.events.lifecycle import TraceContext
+from parrot.core.events.lifecycle.events import (
+    BeforeInvokeEvent,
+    AfterInvokeEvent,
+    InvokeFailedEvent,
+)
+
+# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
+# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
+# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
+from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
+from parrot.observability.cost import last_call_cost as _last_call_cost
+from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
+from .internal_call import in_internal_llm_call
+from parrot.observability.context import (
+    current_agent_name,
+    current_memory_key_id,
+    current_session_id,
+    current_tenant,
+    current_user_id,
+)
 
 
 def _get_interactive_result_class() -> Optional[type]:
@@ -45,30 +92,157 @@ def _get_infographic_result_class() -> Optional[type]:
         return None
 
 
-# FEAT-176: Lifecycle Events
-# FEAT-317: TraceContext moved to navigator_eventbus.lifecycle; imported here
-# via the parrot.core.events.lifecycle re-export facade.
-from parrot.core.events.lifecycle import TraceContext
-from parrot.core.events.lifecycle.events import (
-    BeforeInvokeEvent,
-    AfterInvokeEvent,
-    InvokeFailedEvent,
-)
+def _resolve_call_tenant(tenant: Optional[str], ctx: Any) -> Optional[str]:
+    """Resolve the tenant bound for a bot invocation.
 
-# FEAT-228: Per-agent cost & usage metrics — bind agent identity around each invocation
-# user_id/session_id ContextVars: per-user usage attribution in OTEL span attributes
-# current_memory_key_id (FEAT-525): scopes read_omitted_content's omission-store lookup
-from parrot.observability.context import (
-    current_agent_name,
-    current_memory_key_id,
-    current_session_id,
-    current_user_id,
-)
+    Explicit call input takes precedence over the request context. Returning
+    ``None`` tells callers to preserve an enclosing tenant binding.
+    """
+    if tenant is not None:
+        return tenant
+    ctx_kwargs = getattr(ctx, "kwargs", None) if ctx is not None else None
+    if isinstance(ctx_kwargs, dict):
+        return ctx_kwargs.get("tenant")
+    return None
+
+
+class CallIdentityTokens(NamedTuple):
+    """Context tokens created while binding one bot call's identity."""
+
+    agent: Token
+    tenant: Optional[Token]
+
+
+@dataclass
+class RequestToolPreparation:
+    """Request-local tool/output options a bot decides before a streamed LLM call is built (FEAT-931).
+
+    Attributes:
+        use_tools: Effective tool switch for this call (drives ``tools_enabled`` and the client kwarg).
+        structured_output: Structured-output request to forward; the caller's value when unchanged.
+        request_tools: Request-only tools sent as the client ``tools=`` overlay. ``None`` = send no overlay key.
+        prompt_addition: Extra system-prompt text for this call (e.g. a dataset catalog line), or ``None``.
+        route: Label of the decision (a ``str``, or a ``str`` Enum such as PandasAgent's ``DataToolRoute``), or
+            ``None`` when no routing ran. The base ``ask_stream()`` does not read it; subclasses may branch on it.
+    """
+
+    use_tools: bool
+    structured_output: Any = None
+    request_tools: Optional[List[Any]] = None
+    prompt_addition: Optional[str] = None
+    route: Optional[str] = None
+
+
+def with_call_identity(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Bind agent and tenant identity around a coroutine entry point."""
+    signature = inspect.signature(method)
+    var_keyword_name = next(
+        (
+            parameter.name
+            for parameter in signature.parameters.values()
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD
+        ),
+        None,
+    )
+
+    @functools.wraps(method)
+    async def wrapper(self: "BaseBot", *args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind_partial(self, *args, **kwargs)
+        call_kwargs = bound.arguments.get(var_keyword_name, {}) if var_keyword_name is not None else {}
+        tenant = bound.arguments.get("tenant") if "tenant" in signature.parameters else call_kwargs.get("tenant")
+        ctx = bound.arguments.get("ctx") if "ctx" in signature.parameters else call_kwargs.get("ctx")
+        tokens = self._bind_call_identity(tenant, ctx)
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            self._reset_call_identity(tokens)
+
+    return wrapper
+
 
 # FEAT-252 (TASK-1612): the module-level egress scrubber singleton that used
 # to live here was removed in FEAT-396 (TASK-2029) — the unified OUTPUT
 # GuardrailPipeline (SecretsGuardrail) now covers channel egress for ALL
 # output modes, superseding the 4-chat-mode-only scrub this singleton served.
+
+#: FEAT-611 linked-surface results and FEAT-753 ``render_mermaid_diagram`` results share the dict-lift shape.
+_LIFTABLE_SURFACE_ARTIFACT_TYPES = frozenset({"a2ui_linked_surface", "a2ui_surface"})
+
+
+_skill_direct_response: ContextVar[Optional[str]] = ContextVar("_skill_direct_response", default=None)
+
+
+#: FEAT-971 — terminal invoke-event dispatches still running; holds a strong ref until each finishes.
+_TERMINAL_DISPATCHES: set["asyncio.Task[None]"] = set()
+
+
+async def _emit_terminal(events: Any, event: Any) -> None:
+    """Dispatch a terminal invoke event to every subscriber even if the caller is cancelled (FEAT-971).
+
+    Runs ``events.emit(event)`` as a task kept in ``_TERMINAL_DISPATCHES`` until done and awaits
+    it through ``asyncio.shield``: a cancellation of the caller propagates at once, the dispatch
+    completes. Never raises anything but the caller's own cancellation.
+    """
+    task = asyncio.ensure_future(events.emit(event))
+    _TERMINAL_DISPATCHES.add(task)
+    task.add_done_callback(_TERMINAL_DISPATCHES.discard)
+    await asyncio.shield(task)
+
+
+def _invoke_content(
+    question: Any, message: Any, text: Optional[str] = None, *, has_text: bool = True
+) -> dict[str, Optional[str]]:
+    """Return the ``question``, ``response`` and ``turn_id`` fields for ``AfterInvokeEvent`` (FEAT-971).
+
+    ``question`` is ``str(question)`` when ``question`` is not None, else None — it never depends
+    on ``message``. ``response`` is None when ``has_text`` is False (the client returned no text
+    answer before formatting), or when ``message.output`` is not a ``str`` and ``message.response``
+    is not a non-empty ``str`` (structured output — never stringified). Otherwise it is ``text``
+    whenever ``text`` is a ``str`` — the persisted answer, authoritative even when ``""`` — else
+    ``message.response`` when a non-empty string, else ``message.output`` when a non-empty string,
+    else None. ``message.to_text`` is never read. ``turn_id`` is ``str(message.turn_id)`` when set.
+    Any attribute that is missing or raises yields None for that field; ``message=None`` yields
+    ``response=text`` (when ``has_text`` and ``text`` is a ``str``, else None) and ``turn_id=None``
+    and keeps ``question``. Never raises.
+    """
+
+    def _attr(name: str) -> Any:
+        try:
+            return getattr(message, name, None)
+        except Exception:  # a property may raise — the event field then stays None
+            return None
+
+    try:
+        question_text: Optional[str] = None if question is None else str(question)
+    except Exception:
+        question_text = None
+
+    response: Optional[str] = None
+    if has_text:
+        if message is None:
+            response = text if isinstance(text, str) else None
+        else:
+            output = _attr("output")
+            answer = _attr("response")
+            has_answer = isinstance(answer, str) and bool(answer)
+            if not isinstance(output, str) and not has_answer:
+                response = None
+            elif isinstance(text, str):
+                response = text
+            elif has_answer:
+                response = answer
+            elif isinstance(output, str) and output:
+                response = output
+
+    turn_id: Optional[str] = None
+    if message is not None:
+        raw_turn_id = _attr("turn_id")
+        if raw_turn_id:
+            try:
+                turn_id = str(raw_turn_id)
+            except Exception:
+                turn_id = None
+    return {"question": question_text, "response": response, "turn_id": turn_id}
 
 
 class BaseBot(AbstractBot):
@@ -89,6 +263,140 @@ class BaseBot(AbstractBot):
     Subclasses can override these methods to customize behavior or use them
     as-is for standard bot functionality.
     """
+
+    def bind_hitl_journal(self, journal: HitlEventJournal) -> None:
+        """Bind the shared journal service without storing request-scoped identity.
+
+        Public method overrides that do not call ``super()`` must open
+        :func:`hitl_message_scope` at their trusted adapter boundary.
+        """
+
+        self._hitl_journal = journal
+
+    def _bind_call_tenant(self, tenant: Optional[str], ctx: Any) -> Optional[Token]:
+        """Bind the tenant resolved for a call, preserving an enclosing value."""
+        call_tenant = _resolve_call_tenant(tenant, ctx)
+        if call_tenant is None:
+            return None
+        return current_tenant.set(call_tenant)
+
+    def _memory_request_scope(
+        self,
+        *,
+        user_id: Optional[str],
+        session_id: Optional[str],
+        turn_id: str,
+    ) -> MemoryRequestScope:
+        """Build one immutable memory scope without assigning an anonymous profile."""
+        tenant_id = current_tenant.get() or getattr(self, "tenant_id", None) or "default"
+        scoped_user_id = user_id.strip() if isinstance(user_id, str) and user_id.strip() else None
+        return MemoryRequestScope(
+            tenant_id=str(tenant_id),
+            agent_id=self.name,
+            user_id=scoped_user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            identity_provenance="server_resolved" if current_tenant.get() is not None else "runtime_derived",
+        )
+
+    async def _prepare_agent_memory(self, question: str, scope: MemoryRequestScope) -> tuple[str, Optional[str]]:
+        """Prepare one optional memory context for a public invocation boundary."""
+        prepare_memory = getattr(self, "prepare_memory", None)
+        if not callable(prepare_memory):
+            return "", None
+        try:
+            context = await prepare_memory(question, scope=scope)
+        except Exception as exc:  # noqa: BLE001 - optional memory cannot fail the primary response path
+            self.logger.warning("memory preparation failed: %s", type(exc).__name__)
+            return "", None
+        manager = getattr(self, "_memory_manager", None)
+        commit_exposure = getattr(manager, "commit_memory_exposure", None)
+        if callable(commit_exposure):
+            try:
+                context = commit_exposure(context, scope=scope)
+            except Exception as exc:  # noqa: BLE001 - context remains useful without review admission
+                self.logger.warning("memory exposure commit failed: %s", type(exc).__name__)
+        note_memory_exposure(context.exposure_id)
+        return context.to_prompt_string(), context.exposure_id
+
+    async def _complete_agent_memory(
+        self,
+        *,
+        scope: MemoryRequestScope,
+        question: str,
+        response_text: Optional[str],
+    ) -> None:
+        """Record the one completed response event owned by an invocation boundary.
+
+        Runs as a unit shielded from cancellation (issue:f36630fccd91 finding i): callers await it right after the
+        shielded turn save, so a cancel there must not leave a persisted turn without its episode. A failure inside
+        the detached unit is logged (type name only) and re-raised to a still-awaiting caller.
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
+        unit = asyncio.ensure_future(
+            self._complete_agent_memory_unit(scope=scope, question=question, response_text=response_text)
+        )
+
+        def _log_failure(task: "asyncio.Future[Any]") -> None:
+            if task.cancelled():
+                return
+            exc = task.exception()  # retrieving it also silences "exception was never retrieved"
+            if exc is not None:
+                self.logger.error("agent-memory completion failed: %s", type(exc).__name__)
+
+        unit.add_done_callback(_log_failure)
+        await asyncio.shield(unit)
+
+    async def _complete_agent_memory_unit(
+        self,
+        *,
+        scope: MemoryRequestScope,
+        question: str,
+        response_text: Optional[str],
+    ) -> None:
+        """Flush buffered tool events and record the completed response event (see :meth:`_complete_agent_memory`).
+
+        Args:
+            scope: The agent-memory request scope of this invocation.
+            question: The user question of this turn.
+            response_text: The persisted assistant text, or ``None``.
+        """
+        await flush_tool_events()
+        complete_memory = getattr(self, "complete_memory", None)
+        if not callable(complete_memory):
+            return
+        event = MemoryEvent(
+            event_id=scope.response_event_id(),
+            kind="response",
+            scope=scope,
+            observed_at=datetime.now(UTC),
+            payload={"query": question, "response": response_text or ""},
+        )
+        try:
+            await complete_memory(event)
+        except Exception as exc:  # noqa: BLE001 - memory failures must not discard a finalized answer
+            self.logger.warning("memory completion failed: %s", type(exc).__name__)
+
+    def _bind_call_identity(self, tenant: Optional[str] = None, ctx: Any = None) -> CallIdentityTokens:
+        """Bind this bot's agent name and resolved tenant for one call."""
+        if ctx is None:
+            ctx = _current_ctx.get()
+        agent_token = current_agent_name.set(self.name)
+        tenant_token = self._bind_call_tenant(tenant, ctx)
+        return CallIdentityTokens(agent=agent_token, tenant=tenant_token)
+
+    @staticmethod
+    def _reset_call_identity(tokens: Optional[CallIdentityTokens]) -> None:
+        """Reset call identity tokens in reverse binding order."""
+        if tokens is None:
+            return
+        if tokens.tenant is not None:
+            current_tenant.reset(tokens.tenant)
+        current_agent_name.reset(tokens.agent)
 
     def _resolve_metric_type(self, metric_type: Optional[str]) -> str:
         """Resolve which vector-search metric to use.
@@ -129,14 +437,6 @@ class BaseBot(AbstractBot):
         if not self.logger.isEnabledFor(logging.DEBUG):
             return
 
-        layer_names: list[str] = []
-        if self._prompt_builder is not None:
-            layer_names = self._prompt_builder.layer_names
-
-        vec_meta = (vector_metadata or {}).get("vector", {}) or {}
-        search_results = vec_meta.get("search_results_count", 0)
-        sources = vec_meta.get("sources", [])
-
         # self.logger.debug(
         #     "[%s] %s() prompt builder layers: %s",
         #     self.name, method, layer_names,
@@ -173,6 +473,7 @@ class BaseBot(AbstractBot):
         output_mode: OutputMode = OutputMode.DEFAULT,
         format_kwargs: dict = None,
         system_prompt: Optional[str] = None,
+        use_tools: Optional[bool] = None,
         trace_context=None,
         **kwargs,
     ) -> AIMessage:
@@ -196,11 +497,48 @@ class BaseBot(AbstractBot):
             score_threshold: Minimum score for context relevance
             use_vector_context: Whether to retrieve context from vector store
             use_conversation_history: Whether to use conversation history
+            use_tools: Explicit tool switch for this call. ``None`` (default)
+                lets ``mode`` decide; ``True``/``False`` overrides it, with
+                the same contract as :meth:`ask` (``False`` sends no function
+                declarations and drops the tool-dependent prompt layers).
             **kwargs: Additional arguments for LLM
 
         Returns:
             AIMessage: The response from the LLM
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await BaseBot.conversation(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    return_context=return_context,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    mode=mode,
+                    ctx=ctx,
+                    output_mode=output_mode,
+                    format_kwargs=format_kwargs,
+                    system_prompt=system_prompt,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    **kwargs,
+                )
+
         # FEAT-525: default the ids HERE, before binding, so
         # current_user_id/current_session_id/current_memory_key_id never
         # observe a call that hasn't been scoped yet (binding-order hazard,
@@ -216,6 +554,7 @@ class BaseBot(AbstractBot):
         _user_token = current_user_id.set(user_id)
         _session_token = current_session_id.set(session_id)
         _memkey_token = current_memory_key_id.set(self.memory_key_id)
+        _tenant_token = self._bind_call_tenant(kwargs.get("tenant"), ctx if ctx is not None else _current_ctx.get())
         try:
             return await self._conversation_body(
                 question=question,
@@ -235,10 +574,13 @@ class BaseBot(AbstractBot):
                 output_mode=output_mode,
                 format_kwargs=format_kwargs,
                 system_prompt=system_prompt,
+                use_tools=use_tools,
                 trace_context=trace_context,
                 **kwargs,
             )
         finally:
+            if _tenant_token is not None:
+                current_tenant.reset(_tenant_token)
             current_memory_key_id.reset(_memkey_token)
             current_session_id.reset(_session_token)
             current_user_id.reset(_user_token)
@@ -263,6 +605,7 @@ class BaseBot(AbstractBot):
         output_mode: OutputMode = OutputMode.DEFAULT,
         format_kwargs: dict = None,
         system_prompt: Optional[str] = None,
+        use_tools: Optional[bool] = None,
         trace_context=None,
         **kwargs,
     ) -> AIMessage:
@@ -292,7 +635,7 @@ class BaseBot(AbstractBot):
         if not session_id:
             session_id = str(uuid.uuid4())
         user_id = user_id or "anonymous"
-        turn_id = str(uuid.uuid4())
+        turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
 
         # FEAT-176: resolve trace context and emit BeforeInvokeEvent.
         _trace_ctx_conv = trace_context or TraceContext.new_root()
@@ -326,6 +669,7 @@ class BaseBot(AbstractBot):
         routing_decision = kwargs.pop("routing_decision", None)
         routing_trace = kwargs.pop("routing_trace", None)
 
+        _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             # FEAT-538: bracket the whole turn. Inert (returns None) when
@@ -340,12 +684,10 @@ class BaseBot(AbstractBot):
 
             memory = memory or self.conversation_memory
 
+            if not (use_conversation_history and memory):
+                await self._guard_session(user_id, session_id)
             if use_conversation_history and memory:
-                conversation_history = await memory.get_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                ) or await memory.create_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                )  # noqa
+                conversation_history = await self._load_or_hydrate_history(memory, user_id, session_id)
                 # FEAT-524: history reaches the provider exactly once, as
                 # alternating user/assistant messages — never as a system-prompt
                 # digest. `rendered_history` also feeds the AIMessage's
@@ -394,6 +736,7 @@ class BaseBot(AbstractBot):
                 vector_metadata["activated_kbs"] = kb_meta["activated_kbs"]
 
             # Determine if tools should be used
+            requested_use_tools = use_tools
             use_tools = self._use_tools(question)
             if mode == "adaptive":
                 effective_mode = "agentic" if use_tools else "conversational"
@@ -403,6 +746,10 @@ class BaseBot(AbstractBot):
             else:  # conversational
                 use_tools = False
                 effective_mode = "conversational"
+            # An explicit use_tools wins over the mode heuristic (same contract as ask()).
+            if requested_use_tools is not None:
+                use_tools = requested_use_tools
+                effective_mode = "agentic" if use_tools else "conversational"
 
             # Log tool usage decision
             self.logger.info(
@@ -432,9 +779,13 @@ class BaseBot(AbstractBot):
                 user_context=user_context,
                 user_id=user_id,
                 session_id=session_id,
+                tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
+            self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
                 method="conversation",
                 system_prompt=system_prompt,
@@ -456,9 +807,9 @@ class BaseBot(AbstractBot):
                     if hasattr(llm, "default_model") and llm.default_model:
                         kwargs["model"] = llm.default_model
                     elif llm.client_type == "google":
-                        kwargs["model"] = "gemini-2.5-flash"
+                        kwargs["model"] = "gemini-3.8-flash"
             except Exception:
-                kwargs["model"] = "gemini-2.5-flash"
+                kwargs["model"] = "gemini-3.8-flash"
             # Make the LLM call — retries and fallback are handled at the client level
             try:
                 async with llm as client:
@@ -478,6 +829,10 @@ class BaseBot(AbstractBot):
                         llm_kwargs["max_tokens"] = max_tokens
 
                     response = await self.execute_llm_call(client, "ask", **llm_kwargs)
+                    # FEAT-971: did the client return a text answer? (before any formatter / get_response wrapper)
+                    _has_text_answer = isinstance(response.output, str) or (
+                        isinstance(response.response, str) and bool(response.response)
+                    )
 
                     # Extract the vector-specific metadata
                     vector_info = vector_metadata.get("vector", {})
@@ -543,78 +898,101 @@ class BaseBot(AbstractBot):
                         if extracted_data and not response.data:
                             response.data = extracted_data
 
-                    # Save conversation turn
-                    if use_conversation_history and memory:
-                        turn = ConversationTurn.from_ai_message(
-                            user_message=question,
-                            response=response,
-                            user_id=user_id,
-                            chatbot_id=self.memory_key_id,
-                            context_used=vector_context if use_vector_context else None,
-                            # FEAT-538: when the turn was observed these
-                            # REPLACE the tool_calls conversion, so a call
-                            # is never listed twice. None keeps the legacy
-                            # derivation for an unobserved turn.
-                            tool_invocations=self.observed_tool_invocations(),
+                    # `get_response` runs the output pipeline: save + publish AFTER it, once, from the response
+                    # the caller receives (single shared step, FEAT-886).
+                    _plain_answer = response.to_text  # before get_response writes its markdown wrapper
+                    final = await self.get_response(response, return_sources, return_context)
+                    _commit = None
+                    if compaction_result is not None:
+                        _commit = self.build_compaction_commit(
+                            compaction_result,
+                            self.estimate_prompt_tokens(rendered_history, system_prompt, question),
                         )
-                        commit = None
-                        if compaction_result is not None:
-                            commit = self.build_compaction_commit(
-                                compaction_result,
-                                self.estimate_prompt_tokens(rendered_history, system_prompt, question),
-                            )
-                        await self.save_conversation_turn(user_id, session_id, turn, compaction=commit)
-
-                    # FEAT-176: emit AfterInvokeEvent on success.
-                    _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-                    await self.events.emit(
-                        AfterInvokeEvent(
-                            trace_context=_trace_ctx_conv,
-                            agent_name=self.name,
-                            method="conversation",
-                            duration_ms=_conv_duration_ms,
-                            source_type="agent",
-                            source_name=self.name,
-                        )
+                    _stored_text = await self._stored_turn_text(final, _plain_answer)
+                    await self._persist_finalized_turn(
+                        final,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        use_history=bool(use_conversation_history and memory),
+                        context_used=vector_context if use_vector_context else None,
+                        compaction=_commit,
+                        output_mode=output_mode,
+                        started=_conv_started_ms,
+                        assistant_text=_stored_text,
                     )
-                    # return the response Object:
-                    return await self.get_response(response, return_sources, return_context)
             finally:
                 await self._llm.close()
+            # FEAT-971: the turn is final (guardrails ran, turn persisted, LLM closed) — emit on success.
+            _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
+            _invoke_terminal = True  # success commit point
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx_conv,
+                    agent_name=self.name,
+                    method="conversation",
+                    duration_ms=_conv_duration_ms,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, final, _stored_text, has_text=_has_text_answer),
+                ),
+            )
+            return final
 
         except asyncio.CancelledError:
             self.logger.info("Conversation task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_conv,
-                    agent_name=self.name,
-                    method="conversation",
-                    duration_ms=_conv_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_conv,
+                        agent_name=self.name,
+                        method="conversation",
+                        duration_ms=_conv_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             raise
         except Exception as e:
             self.logger.error(f"Error in conversation: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _conv_duration_ms = (time.perf_counter() - _conv_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_conv,
-                    agent_name=self.name,
-                    method="conversation",
-                    duration_ms=_conv_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_conv,
+                        agent_name=self.name,
+                        method="conversation",
+                        duration_ms=_conv_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             raise
         finally:
             self._exit_task_turn(_task_turn)
@@ -625,6 +1003,7 @@ class BaseBot(AbstractBot):
         """Alias for conversation method for backward compatibility."""
         return await self.conversation(*args, **kwargs)
 
+    @scoped_permission_context
     async def invoke(
         self,
         question: str,
@@ -634,10 +1013,22 @@ class BaseBot(AbstractBot):
         memory: Optional[Callable] = None,
         ctx: Optional[RequestContext] = None,
         response_model: Optional[Type[BaseModel]] = None,
+        permission_context: Optional[Any] = None,
         **kwargs,
     ) -> AIMessage:
-        """
-        Simplified conversation method with adaptive mode and conversation history.
+        """Delegate to :meth:`ask` with the ``invoke()`` defaults pinned.
+
+        ``invoke()`` is a thin wrapper over ``self.ask`` (subclass and mixin
+        ``ask()`` overrides apply): it pins ``use_vector_context=False`` and
+        ``return_sources=False`` unless the caller passes them, and maps
+        ``response_model`` onto ``ask()``'s ``structured_output`` (an explicit
+        ``structured_output=`` keyword wins). Every other ``ask()`` keyword is
+        accepted and forwarded unchanged. Intent routing runs as it does for
+        ``ask()``.
+
+        A call made inside :func:`parrot.bots.internal_call.internal_llm_call`
+        is framework-internal (a routing decision) and does not reach ``ask()``:
+        it runs :meth:`_internal_completion` instead.
 
         Args:
             question: The user's question
@@ -645,190 +1036,98 @@ class BaseBot(AbstractBot):
             user_id: User identifier
             use_conversation_history: Whether to use conversation history
             memory: Optional memory callable override
-            **kwargs: Additional arguments for LLM
+            ctx: Request context
+            response_model: Pydantic model for structured output; forwarded to
+                ``ask()`` as ``structured_output``.
+            permission_context: Caller identity bound for the call (and
+                restored after it) by ``@scoped_permission_context``.
+            **kwargs: Additional arguments for ``ask()`` / the LLM
 
         Returns:
             AIMessage: The response from the LLM
         """
-        # FEAT-228: bind agent identity for per-agent cost/usage attribution.
-        _agent_token = current_agent_name.set(self.name)
-        # Pre-declared so `finally` below can safely no-op if an exception is
-        # raised before the ContextVars are bound (they are bound AFTER the
-        # id defaults, per the FEAT-525 binding-order fix, spec §7).
-        _user_token = _session_token = _memkey_token = None
-        _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
-        try:
-            if ctx is None:
-                ctx = _current_ctx.get()
-            # Generate session ID if not provided
-            session_id = session_id or str(uuid.uuid4())
-            user_id = user_id or "anonymous"
-            # FEAT-538: bracket the whole turn. Inert (returns None) when
-            # task memory is disabled; the matching reset lives in this
-            # method's existing `finally`, so scope cannot survive an
-            # exception or a cancelled stream.
-            _task_turn = self._enter_task_turn(user_id, session_id)
-            turn_id = str(uuid.uuid4())
-            # FEAT-525: bind AFTER defaulting (binding-order hazard, spec §7) —
-            # user_id/session_id ContextVars: per-user usage attribution in OTEL spans.
-            _user_token = current_user_id.set(user_id)
-            _session_token = current_session_id.set(session_id)
-            _memkey_token = current_memory_key_id.set(self.memory_key_id)
-            _trusted_source = kwargs.pop("_trusted_source", False)
-
-            # SECURITY (FEAT-396): run the unified INPUT guardrail pipeline
-            # (prompt-injection detection + legacy PromptPipeline
-            # transforms). The wrap/transform is for the LLM call ONLY — do
-            # NOT rebind ``question`` here, otherwise the security wrapper
-            # leaks into events, conversation memory and downstream agents.
-            _input_outcome = await self._run_input_pipeline(
-                question=question,
-                user_id=user_id,
+        if in_internal_llm_call():
+            return await self._internal_completion(
+                question,
                 session_id=session_id,
-                method="invoke",
-                _trusted_source=_trusted_source,
+                user_id=user_id,
+                response_model=response_model,
             )
-            if _input_outcome.blocked:
-                # NOTE (FEAT-396 TASK-2028): `AIMessage(content=..., metadata=...)`
-                # is not a valid construction — `content` is a read/write
-                # *property* backed by `output`, not a Pydantic field, and
-                # `input`/`output`/`model`/`provider`/`usage` are all
-                # required with no defaults. This exact call (verbatim from
-                # the pre-migration code) would have raised a
-                # `pydantic.ValidationError` the first time a threat was
-                # ever actually blocked here — apparently never exercised by
-                # an existing test. Fixed using the same minimal-AIMessage
-                # pattern already established at `bots/base.py:1807` (ask_stream's
-                # defensive-fallback AIMessage).
-                return AIMessage(
-                    input=question,
-                    output="Your request could not be processed due to security concerns.",
-                    model="",
-                    provider="",
-                    usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
-                    metadata={"error": "security_block"},
-                )
-            prompt_for_llm = _input_outcome.content
+        kwargs.setdefault("use_vector_context", False)
+        kwargs.setdefault("return_sources", False)
+        if response_model is not None and "structured_output" not in kwargs:
+            kwargs["structured_output"] = response_model
+        return await self._invoke_turn(
+            question,
+            session_id=session_id,
+            user_id=user_id,
+            use_conversation_history=use_conversation_history,
+            memory=memory,
+            ctx=ctx,
+            permission_context=permission_context,
+            **kwargs,
+        )
 
-            # Update status and trigger start event
-            self.status = AgentStatus.WORKING
-            self._trigger_event(self.EVENT_TASK_STARTED, agent_name=self.name, task=question, session_id=session_id)
+    async def _invoke_turn(self, question: str, **kwargs: Any) -> AIMessage:
+        """Run the text turn behind :meth:`invoke`.
 
-            # Get conversation history using unified memory
-            conversation_history = None
-            rendered_history = []
-            compaction_result = None
+        Bots whose ``ask()`` does not return an ``AIMessage`` (``VoiceBot``
+        streams audio) override this.
 
-            memory = memory or self.conversation_memory
+        Args:
+            question: The user's question.
+            **kwargs: Arguments for :meth:`ask`.
 
-            if use_conversation_history and memory:
-                conversation_history = await memory.get_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                ) or await memory.create_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                )  # noqa
-                # FEAT-524: history reaches the provider exactly once, as
-                # alternating user/assistant messages — never as a system-prompt
-                # digest. `rendered_history` also feeds the AIMessage's
-                # conversation-context metadata below.
-                # FEAT-525: budgeted when a context_budget is active; byte
-                # identical to the FEAT-524 plain render otherwise.
-                rendered_history, compaction_result = await self.render_context_history(conversation_history)
+        Returns:
+            AIMessage: The response of the turn.
+        """
+        return await self.ask(question, **kwargs)
 
-            # Create system prompt (no vector context)
-            system_prompt = await self.create_system_prompt(user_id=user_id, session_id=session_id, **kwargs)
+    async def _internal_completion(
+        self,
+        prompt: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        response_model: Optional[Type[BaseModel]] = None,
+    ) -> AIMessage:
+        """Make one bare LLM call for the framework's own use.
 
-            # Configure LLM if needed
-            llm = self.get_client()
-            if new_llm := kwargs.pop("llm", None):
-                llm = self.configure_llm(llm=new_llm, model=kwargs.get("model", None), **kwargs.pop("llm_config", {}))
+        Routing prompts embed user text, so the call sends no tools. It also has
+        no history, memory, knowledge context, ask hooks, invoke events or
+        persistence, and subclass ``ask()`` overrides do not apply. The INPUT
+        guardrails still run.
 
-            # Make the LLM call using the Claude client
-            async with llm as client:
-                llm_kwargs = {
-                    "prompt": prompt_for_llm,
-                    "system_prompt": system_prompt,
-                    "temperature": kwargs.get("temperature", None),
-                    "history": rendered_history,
-                }
+        Args:
+            prompt: The framework-built prompt.
+            session_id: Session identifier, for the guardrail context.
+            user_id: User identifier, for the guardrail context.
+            response_model: Pydantic model for structured output.
 
-                if "tool_type" in kwargs:
-                    llm_kwargs["tool_type"] = kwargs["tool_type"]
-
-                max_tokens = kwargs.get("max_tokens", self._llm_kwargs.get("max_tokens"))
-                if max_tokens is not None:
-                    llm_kwargs["max_tokens"] = max_tokens
-
-                if response_model:
-                    llm_kwargs["structured_output"] = StructuredOutputConfig(output_type=response_model)
-
-                response = await self.execute_llm_call(client, "ask", **llm_kwargs)
-
-                # Set conversation context info
-                response.set_conversation_context_info(
-                    used=bool(rendered_history),
-                    context_length=len(rendered_history),
-                )
-
-                # Set additional metadata
-                response.session_id = session_id
-                response.turn_id = turn_id
-
-                # FEAT-396 code review fix: surface INPUT-stage FLAG reports
-                # (computed above by `_run_input_pipeline`, previously
-                # discarded) the same way `_run_output_pipeline` already
-                # does for OUTPUT-stage ones.
-                self._merge_guardrail_reports(response, _input_outcome.flag_reports)
-
-                if response_model:
-                    return response  # return structured response directly
-
-                # Return the response
-                # Save conversation turn
-                if use_conversation_history and memory:
-                    turn = ConversationTurn.from_ai_message(
-                        user_message=question,
-                        response=response,
-                        user_id=user_id,
-                        chatbot_id=self.memory_key_id,
-                        context_used=None,  # invoke does not use vector context,
-                        # FEAT-538: see the note at the ordinary save site.
-                        tool_invocations=self.observed_tool_invocations(),
-                    )
-                    commit = None
-                    if compaction_result is not None:
-                        commit = self.build_compaction_commit(
-                            compaction_result,
-                            self.estimate_prompt_tokens(rendered_history, system_prompt, question),
-                        )
-                    await self.save_conversation_turn(user_id, session_id, turn, compaction=commit)
-
-                self._trigger_event(
-                    self.EVENT_TASK_COMPLETED, agent_name=self.name, session_id=session_id, result=response.output
-                )
-
-                return await self.get_response(response, return_sources=False, return_context=False)
-
-        except asyncio.CancelledError:
-            self.logger.info("Conversation task was cancelled.")
-            self.status = AgentStatus.FAILED
-            self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error="Cancelled", session_id=session_id)
-            raise
-        except Exception as e:
-            self.logger.error(f"Error in conversation: {e}")
-            self.status = AgentStatus.FAILED
-            self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error=str(e), session_id=session_id)
-            raise
-        finally:
-            self._exit_task_turn(_task_turn)
-            self.status = AgentStatus.IDLE
-            if _memkey_token is not None:
-                current_memory_key_id.reset(_memkey_token)
-            if _session_token is not None:
-                current_session_id.reset(_session_token)
-            if _user_token is not None:
-                current_user_id.reset(_user_token)
-            current_agent_name.reset(_agent_token)  # FEAT-228
+        Returns:
+            AIMessage: The raw response from the LLM client.
+        """
+        outcome = await self._run_input_pipeline(
+            question=prompt,
+            user_id=user_id or "anonymous",
+            session_id=session_id or str(uuid.uuid4()),
+            method="invoke",
+        )
+        if outcome.blocked:
+            return AIMessage(
+                input=prompt,
+                output="Your request could not be processed due to security concerns.",
+                model="",
+                provider="",
+                usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+                metadata={"error": "security_block"},
+            )
+        llm_kwargs: Dict[str, Any] = {"prompt": outcome.content, "history": [], "use_tools": False}
+        if (max_tokens := self._llm_kwargs.get("max_tokens")) is not None:
+            llm_kwargs["max_tokens"] = max_tokens
+        if response_model is not None:
+            llm_kwargs["structured_output"] = StructuredOutputConfig(output_type=response_model)
+        async with self.get_client() as client:
+            return await self.execute_llm_call(client, "ask", **llm_kwargs)
 
     # ── ask() lifecycle hooks (overridden by mixins) ──
 
@@ -841,7 +1140,7 @@ class BaseBot(AbstractBot):
     ) -> str:
         """Hook called before the LLM call in ask().
 
-        Override in mixins (e.g. EpisodicMemoryMixin) to inject additional
+        Override in mixins (e.g. AgentMemoryMixin) to inject additional
         context into the system prompt.
 
         Returns:
@@ -849,6 +1148,85 @@ class BaseBot(AbstractBot):
             or empty string.
         """
         return ""
+
+    @staticmethod
+    def _with_prompt_addition(system_prompt: Any, addition: Optional[str]) -> Any:
+        """Append caller text to a string prompt or to a list of cache segments."""
+        if not addition:
+            return system_prompt
+        if isinstance(system_prompt, list):
+            return [*system_prompt, CacheableSegment(text=addition, cacheable=False)]
+        return system_prompt + addition
+
+    _TOOL_ACTIVITY_HISTORY_GUARD = (
+        "\n\nHISTORY FORMAT NOTE:\n"
+        "- Earlier assistant turns in conversation history may include `<tool-activity>...</tool-activity>`, "
+        "`<tool-output-omitted .../>`, or `Omitted content can be recovered...` notes.\n"
+        "- Those tags are system-generated read-only logs of past tool executions. "
+        "NEVER write `<tool-activity>`, `<tool-output-omitted>`, or recovery-note text in your reply.\n"
+        "- When you need data or calculations, invoke the declared tools via real function calls and answer in normal prose."
+    )
+
+    @classmethod
+    def _with_tool_activity_guard(
+        cls,
+        system_prompt: Any,
+        rendered_history: Optional[Sequence[Any]],
+    ) -> Any:
+        """Append an anti-mimicry rule when history contains ``<tool-activity>`` logs."""
+        if not rendered_history:
+            return system_prompt
+        if any("<tool-activity>" in (getattr(msg, "content", "") or "") for msg in rendered_history):
+            return cls._with_prompt_addition(system_prompt, cls._TOOL_ACTIVITY_HISTORY_GUARD)
+        return system_prompt
+
+    async def _skill_turn_for(self, question: str) -> Tuple[str, str]:
+        """Return model-facing text and routing tail, failing open without a resolver."""
+        _skill_direct_response.set(None)
+        resolver = getattr(self, "_resolve_skill_turn", None)
+        if resolver is None:
+            return question, ""
+        try:
+            turn = await resolver(question)
+            _skill_direct_response.set(getattr(turn, "direct_response", None))
+            return turn.question, turn.routed_context
+        except Exception as exc:
+            _skill_direct_response.set(None)
+            self.logger.debug("Skill resolution failed: %s", exc)
+            return question, ""
+
+    @staticmethod
+    def _consume_direct_skill_response() -> Optional[str]:
+        """Return and clear any direct listing reply produced by ``_skill_turn_for``."""
+        direct = _skill_direct_response.get()
+        if direct is not None:
+            _skill_direct_response.set(None)
+        return direct
+
+    @staticmethod
+    def _build_direct_skill_response(
+        *,
+        question: str,
+        content: str,
+        user_id: str,
+        session_id: str,
+        turn_id: str,
+    ) -> AIMessage:
+        """Build a zero-token AIMessage for deterministic slash commands like ``/skills``."""
+        return AIMessage(
+            input=question,
+            output=content,
+            response=content,
+            model="system",
+            provider="skills",
+            usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            finish_reason="completed",
+            stop_reason="completed",
+            metadata={"skill_command": True},
+        )
 
     async def _on_post_ask(
         self,
@@ -860,7 +1238,7 @@ class BaseBot(AbstractBot):
     ) -> None:
         """Hook called after ask() produces a successful response.
 
-        Override in mixins (e.g. EpisodicMemoryMixin) to record episodes
+        Override in mixins (e.g. AgentMemoryMixin) to record episodes
         or perform other post-response processing. Called fire-and-forget.
         """
 
@@ -981,6 +1359,48 @@ class BaseBot(AbstractBot):
 
         return explanation
 
+    def _extract_last_linked_surface_result(
+        self,
+        tool_calls: Optional[List[Any]],
+    ) -> Optional[dict]:
+        """Return the v1.0-wrapped envelope of the last successful linked-surface tool result, else None.
+
+        Matches dict results shaped ``{"a2ui_envelope": {...}, "artifacts": [{"type": "a2ui_linked_surface", ...}]}``
+        — the shape of ``qs_build_linked_surface`` (toolkit.py:410-413) and the FEAT-611 example TOOL (FEAT-611 M5).
+        Also lifts the FEAT-753 ``render_mermaid_diagram`` tool (``type: "a2ui_surface"``).
+        """
+        if not tool_calls:
+            return None
+        for tc in reversed(tool_calls):
+            if getattr(tc, "error", None) is not None:
+                continue
+            result = getattr(tc, "result", None)
+            if not isinstance(result, dict) or not isinstance(result.get("a2ui_envelope"), dict):
+                continue
+            artifacts = result.get("artifacts")
+            if isinstance(artifacts, list) and any(
+                isinstance(a, dict) and a.get("type") in _LIFTABLE_SURFACE_ARTIFACT_TYPES for a in artifacts
+            ):
+                return _wrap_create_surface(result["a2ui_envelope"])
+        return None
+
+    def _extract_last_published_surface_id(
+        self,
+        tool_calls: Optional[List[Any]],
+    ) -> Optional[str]:
+        """Return ``surface_id`` of the last successful ``publish_surface`` tool call, else None (FEAT-611 M5)."""
+        if not tool_calls:
+            return None
+        for tc in reversed(tool_calls):
+            if getattr(tc, "name", None) != "publish_surface" or getattr(tc, "error", None) is not None:
+                continue
+            result = getattr(tc, "result", None)
+            surface_id = result.get("surface_id") if isinstance(result, dict) else None
+            if isinstance(surface_id, str) and surface_id:
+                return surface_id
+        return None
+
+    @scoped_permission_context
     async def ask(
         self,
         question: str,
@@ -1003,6 +1423,9 @@ class BaseBot(AbstractBot):
         format_kwargs: dict = None,
         use_tools: bool = True,
         trace_context=None,
+        tenant: Optional[str] = None,
+        *,
+        persist_turn: bool = True,
         **kwargs,
     ) -> AIMessage:
         """
@@ -1022,6 +1445,13 @@ class BaseBot(AbstractBot):
             memory: Optional memory handler
             ensemble_config: Configuration for ensemble search
             ctx: Request context
+            tenant: Per-tenant skill scope (FEAT-707); consumed here, never forwarded.
+                Ignored by bots without SkillRegistryMixin.
+            persist_turn: When False the turn is neither saved to conversation memory nor published
+                to the turn bus, and its agent-memory response event is not recorded — whatever
+                ``use_conversation_history`` says. Everything else (LLM input, guardrails, tools,
+                lifecycle events, usage) is unchanged. For internal passes such as a repair
+                prompt; never set it from a client request.
             output_mode: Output formatting mode ('default', 'terminal', 'html', 'json')
             structured_output: Structured output configuration or model
             format_kwargs: Additional kwargs for formatter (show_metadata, show_sources, etc.)
@@ -1036,12 +1466,57 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage or formatted output based on output_mode
         """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+            async with hitl_message_scope(
+                journal,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return await BaseBot.ask(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    ctx=ctx,
+                    permission_context=permission_context,
+                    a2ui_surface_state=a2ui_surface_state,
+                    structured_output=structured_output,
+                    system_prompt=system_prompt,
+                    output_mode=output_mode,
+                    format_kwargs=format_kwargs,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    tenant=tenant,
+                    persist_turn=persist_turn,
+                    **kwargs,
+                )
+
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
         # raised before the ContextVars are bound (they are bound AFTER the
         # id defaults, per the FEAT-525 binding-order fix, spec §7).
         _user_token = _session_token = _memkey_token = None
+        _tenant_token = None
+        _generic_tenant_token = None
+        _memory_scope_token = _memory_exposure_token = _memory_context_exposure_token = None
+        _memory_tool_capture_token = None
+        # FEAT-707: a /trigger skill set during this call never outlives it,
+        # even when the call fails before create_system_prompt() consumes it.
+        from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
+
+        _skill_scope = enter_active_skill_scope()
         # FEAT-176 bookkeeping, bound BEFORE the try because every `except`
         # branch below reads both. Anything that raises earlier than their
         # original in-try assignment — the input guardrail pipeline, for one —
@@ -1049,14 +1524,22 @@ class BaseBot(AbstractBot):
         # replace the real exception with a misleading one.
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
+        _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
+        turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             if ctx is None:
                 ctx = _current_ctx.get()
+            _generic_tenant_token = self._bind_call_tenant(tenant, ctx)
+            _enter = getattr(self, "_enter_skill_tenant", None)
+            if _enter is not None:
+                _tenant_token = _enter(tenant, ctx)
             # FEAT-224: pre-LLM output-mode routing. Runs once, and only when the
             # caller did not specify a mode (precedence: explicit > router > default).
             # No-op unless a routing mixin (IntentRouterMixin) is present.
-            if output_mode == OutputMode.DEFAULT:
+            # An internal LLM call (parrot.bots.internal_call) skips the whole
+            # step: it needs the raw LLM text, not a resolved/applied mode.
+            if output_mode == OutputMode.DEFAULT and not in_internal_llm_call():
                 _resolved_mode = await self._resolve_output_mode(question, ctx)
                 if _resolved_mode is not None:
                     output_mode = _resolved_mode
@@ -1066,15 +1549,39 @@ class BaseBot(AbstractBot):
                     # Agent-level default (constructor output_mode=...) applies
                     # when neither the caller nor the router picked a mode.
                     output_mode = self._apply_default_output_mode(output_mode)
+            # After output-mode routing: its internal LLM call must not take the /trigger skill.
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
+            # Retain transport identity before the history-only anonymous fallback.
+            _memory_user_id = user_id
             # Generate session ID if not provided
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                return self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
             # exception or a cancelled stream.
             _task_turn = self._enter_task_turn(user_id, session_id)
-            turn_id = str(uuid.uuid4())
+            _memory_scope = self._memory_request_scope(
+                user_id=_memory_user_id,
+                session_id=session_id,
+                turn_id=turn_id,
+            )
+            _memory_scope_token = bind_memory_scope(_memory_scope)
+            _memory_exposure_token = bind_memory_exposure(None)
+            _memory_tool_capture_token = bind_tool_event_capture(
+                _memory_scope,
+                getattr(self, "_memory_manager", None),
+            )
             # FEAT-525: bind AFTER defaulting (binding-order hazard, spec §7) —
             # user_id/session_id ContextVars: per-user usage attribution in OTEL spans.
             _user_token = current_user_id.set(user_id)
@@ -1088,7 +1595,7 @@ class BaseBot(AbstractBot):
             # keep ``question`` clean so events, conversation memory, vector
             # retrieval and downstream agents see the canonical input.
             _input_outcome = await self._run_input_pipeline(
-                question=question,
+                question=_skill_question,
                 user_id=user_id,
                 session_id=session_id,
                 method="ask",
@@ -1113,9 +1620,37 @@ class BaseBot(AbstractBot):
                 )
             prompt_for_llm = _input_outcome.content
 
+            # FEAT-1003: pre-LLM intent routing, after the INPUT guardrail (a blocked input never
+            # routes) and with the caller identity bound (restored by @scoped_permission_context).
+            # An internal LLM call never routes: it IS the router's own fallback.
+            bind_ambient_permission_context(permission_context)
+            if in_internal_llm_call():
+                _intent_routed = None
+            else:
+                _intent_routed = await self._resolve_routed_context(_skill_question)
+            if _intent_routed is not None and _intent_routed.direct_reply is not None:
+                # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
+                # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
+                _hitl_reply = self._build_direct_skill_response(
+                    question=question,
+                    content=_intent_routed.direct_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
+                _hitl_reply.provider = "intent-router"
+                _hitl_reply.metadata = {}
+                if _intent_routed.decision is not None:
+                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                if _intent_routed.trace is not None:
+                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                return _hitl_reply
+
             # FEAT-176: publish the trace context resolved above and emit
-            # BeforeInvokeEvent.
-            self._current_trace_context = _trace_ctx
+            # BeforeInvokeEvent. An internal LLM call runs inside an outer
+            # turn and must leave that turn's trace context in place.
+            if not in_internal_llm_call():
+                self._current_trace_context = _trace_ctx
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx,
@@ -1160,12 +1695,10 @@ class BaseBot(AbstractBot):
             memory = memory or self.conversation_memory
 
             phase_started = time.perf_counter()
+            if not (use_conversation_history and memory):
+                await self._guard_session(user_id, session_id)
             if use_conversation_history and memory:
-                conversation_history = await memory.get_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                ) or await memory.create_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                )  # noqa
+                conversation_history = await self._load_or_hydrate_history(memory, user_id, session_id)
                 # FEAT-524: history reaches the provider exactly once, as
                 # alternating user/assistant messages — never as a system-prompt
                 # digest. `rendered_history` also feeds the AIMessage's
@@ -1184,17 +1717,21 @@ class BaseBot(AbstractBot):
 
             # Get vector context (method handles use_vectors check internally)
             phase_started = time.perf_counter()
-            vector_context, vector_meta = await self._build_vector_context(
-                question,
-                use_vectors=use_vector_context,
-                search_type=search_type,
-                search_kwargs=search_kwargs,
-                ensemble_config=ensemble_config,
-                metric_type=metric_type,
-                limit=limit,
-                score_threshold=score_threshold,
-                return_sources=return_sources,
-            )
+            if _intent_routed is not None and _intent_routed.context:
+                # FEAT-1003: routed context replaces retrieval, as conversation() does with injected_context.
+                vector_context, vector_meta = _intent_routed.context, {}
+            else:
+                vector_context, vector_meta = await self._build_vector_context(
+                    question,
+                    use_vectors=use_vector_context,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    ensemble_config=ensemble_config,
+                    metric_type=metric_type,
+                    limit=limit,
+                    score_threshold=score_threshold,
+                    return_sources=return_sources,
+                )
             if vector_meta:
                 vector_metadata["vector"] = vector_meta
             self.logger.debug(
@@ -1234,15 +1771,11 @@ class BaseBot(AbstractBot):
                 len(kb_context or ""),
             )
 
-            # Pre-LLM: retrieve long-term memory context if mixin is active
-            memory_context = ""
+            # Pre-LLM: retrieve the one scoped supplementary memory context.
             phase_started = time.perf_counter()
-            if hasattr(self, "get_memory_context") and hasattr(self, "_memory_manager") and self._memory_manager:
-                try:
-                    memory_context = await self.get_memory_context(question, user_id, session_id)
-                except Exception as _mem_exc:
-                    self.logger.warning("Failed to get long-term memory context: %s", _mem_exc)
-                    memory_context = ""
+            memory_context, memory_exposure_id = await self._prepare_agent_memory(question, _memory_scope)
+            if memory_exposure_id is not None:
+                _memory_context_exposure_token = bind_memory_exposure(memory_exposure_id)
             self.logger.debug(
                 "[%s] ask timing: long_term_memory_ms=%.1f context_chars=%d",
                 self.name,
@@ -1264,6 +1797,10 @@ class BaseBot(AbstractBot):
 
             if episodic_context:
                 memory_context = f"{memory_context}\n\n{episodic_context}" if memory_context else episodic_context
+            if _routed_skill_context:
+                memory_context = (
+                    f"{memory_context}\n\n{_routed_skill_context}" if memory_context else _routed_skill_context
+                )
             self.logger.debug(
                 "[%s] ask timing: pre_ask_hook_ms=%.1f episodic_chars=%d",
                 self.name,
@@ -1294,10 +1831,14 @@ class BaseBot(AbstractBot):
                 metadata=vector_metadata,
                 user_context=user_context,
                 memory_context=memory_context or None,
+                permission_context=permission_context,
                 user_id=user_id,
                 session_id=session_id,
+                tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
             self.logger.debug(
                 "[%s] ask timing: create_system_prompt_ms=%.1f system_prompt_chars=%d",
                 self.name,
@@ -1305,6 +1846,7 @@ class BaseBot(AbstractBot):
                 len(system_prompt or ""),
             )
 
+            self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
                 method="ask",
                 system_prompt=system_prompt,
@@ -1333,8 +1875,7 @@ class BaseBot(AbstractBot):
                 # credential resolvers (e.g. Jira OAuth2 3LO) can look up
                 # the right token. Attached as an instance attribute so it
                 # survives across tool-loop iterations inside the client.
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-469 (spec §3 Module 8): surface the A2UI SurfaceState
                 # to any tool invoked during this call's tool loop. Cannot
@@ -1424,29 +1965,13 @@ class BaseBot(AbstractBot):
                 # does for OUTPUT-stage ones.
                 self._merge_guardrail_reports(response, _input_outcome.flag_reports)
 
-                # Save conversation turn
                 phase_started = time.perf_counter()
-                if use_conversation_history and memory:
-                    turn = ConversationTurn.from_ai_message(
-                        user_message=question,
-                        response=response,
-                        user_id=user_id,
-                        chatbot_id=self.memory_key_id,
-                        context_used=vector_context if use_vector_context else None,
-                        # FEAT-538: see the note at the ordinary save site.
-                        tool_invocations=self.observed_tool_invocations(),
-                    )
-                    commit = None
-                    if compaction_result is not None:
-                        commit = self.build_compaction_commit(
-                            compaction_result,
-                            self.estimate_prompt_tokens(rendered_history, system_prompt, question),
-                        )
-                    await self.save_conversation_turn(user_id, session_id, turn, compaction=commit)
-                self.logger.debug(
-                    "[%s] ask timing: memory_add_turn_ms=%.1f",
-                    self.name,
-                    (time.perf_counter() - phase_started) * 1000,
+                # The answer as the LLM gave it, before a formatter / envelope finalizer writes its
+                # presentation wrapper to `response.response` (what the conversation keeps, FEAT-886).
+                _plain_answer = response.to_text if isinstance(response.output, str) or response.response else None
+                # FEAT-971: did the client return a text answer? (before any formatter / envelope finalizer)
+                _has_text_answer = isinstance(response.output, str) or (
+                    isinstance(response.response, str) and bool(response.response)
                 )
 
                 # Enhance response with metadata
@@ -1472,6 +1997,15 @@ class BaseBot(AbstractBot):
 
                 response.session_id = session_id
                 response.turn_id = turn_id
+
+                # FEAT-1003: expose the routing outcome, as conversation() does.
+                if _intent_routed is not None:
+                    if response.metadata is None:
+                        response.metadata = {}
+                    if _intent_routed.decision is not None:
+                        response.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                    if _intent_routed.trace is not None:
+                        response.metadata["routing_trace"] = _intent_routed.trace.model_dump()
 
                 # Extract data from last tool execution if response.data is None
                 # and tools were executed
@@ -1574,6 +2108,27 @@ class BaseBot(AbstractBot):
                     output_mode = OutputMode.DEFAULT
                     response.output_mode = OutputMode.DEFAULT
 
+                # FEAT-611 M5: linked-surface lift (precedence interactive > infographic > linked).
+                # Dict tool results ({"a2ui_envelope", "artifacts":[{"type":"a2ui_linked_surface"}]}) are only
+                # lifted when neither typed lift ran and nothing else already set an envelope.
+                if (
+                    interactive_envelope is None
+                    and infographic_envelope is None
+                    and getattr(response, "a2ui_envelope", None) is None
+                ):
+                    linked_envelope = self._extract_last_linked_surface_result(getattr(response, "tool_calls", None))
+                    if linked_envelope is not None:
+                        response.a2ui_envelope = linked_envelope
+                        self.logger.info(
+                            "Linked A2UI surface lifted from tool result: surface=%s",
+                            linked_envelope.get("createSurface", {}).get("surfaceId"),
+                        )
+                published_surface_id = self._extract_last_published_surface_id(getattr(response, "tool_calls", None))
+                if published_surface_id is not None:
+                    meta = dict(getattr(response, "metadata", None) or {})
+                    meta["a2ui_surface_id"] = published_surface_id
+                    response.metadata = meta
+
                 # Determine output mode
                 format_kwargs = format_kwargs or {}
                 if interactive_envelope is not None or infographic_envelope is not None:
@@ -1616,6 +2171,42 @@ class BaseBot(AbstractBot):
                 # runs for every output_mode (supersedes the old 4-chat-mode-only
                 # channel-egress scrub branch above).
                 response = await self._run_output_pipeline(response, method="ask")
+                # Save + publish ONCE, from the finalized response (single shared step, FEAT-886).
+                _commit = None
+                if compaction_result is not None:
+                    _commit = self.build_compaction_commit(
+                        compaction_result,
+                        self.estimate_prompt_tokens(rendered_history, system_prompt, question),
+                    )
+                _stored_text = await self._stored_turn_text(response, _plain_answer)
+                if persist_turn:
+                    await self._persist_finalized_turn(
+                        response,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        use_history=bool(use_conversation_history and memory),
+                        context_used=vector_context if use_vector_context else None,
+                        compaction=_commit,
+                        output_mode=output_mode,
+                        started=_ask_started_ms,
+                        assistant_text=_stored_text,
+                    )
+                    await self._complete_agent_memory(
+                        scope=_memory_scope,
+                        question=question,
+                        response_text=_stored_text,
+                    )
+                self.logger.debug(
+                    "[%s] ask timing: memory_add_turn_ms=%.1f",
+                    self.name,
+                    (time.perf_counter() - phase_started) * 1000,
+                )
+                # FEAT-752: follow-up chips, attached once the answer is final.
+                response = await self._attach_suggestions(
+                    question, response, output_mode=output_mode, user_id=user_id, session_id=session_id
+                )
 
                 self._trigger_event(
                     self.EVENT_TASK_COMPLETED, agent_name=self.name, session_id=session_id, result=response.output
@@ -1663,39 +2254,55 @@ class BaseBot(AbstractBot):
                     self.name,
                     (time.perf_counter() - ask_started) * 1000,
                 )
-                # FEAT-176: emit AfterInvokeEvent on success.
-                _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-                _usage = getattr(response, "usage", None)
-                await self.events.emit(
-                    AfterInvokeEvent(
-                        trace_context=_trace_ctx,
-                        agent_name=self.name,
-                        method="ask",
-                        duration_ms=_ask_duration_ms,
-                        input_tokens=getattr(_usage, "prompt_tokens", None) if _usage else None,
-                        output_tokens=getattr(_usage, "completion_tokens", None) if _usage else None,
-                        source_type="agent",
-                        source_name=self.name,
-                    )
-                )
-                return response
+
+            # FEAT-176/FEAT-971: emit AfterInvokeEvent on success, once the LLM context and budget scope
+            # have exited and the turn is final.
+            _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
+            _usage = getattr(response, "usage", None)
+            _invoke_terminal = True  # success commit point
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx,
+                    agent_name=self.name,
+                    method="ask",
+                    duration_ms=_ask_duration_ms,
+                    input_tokens=getattr(_usage, "prompt_tokens", None) if _usage else None,
+                    output_tokens=getattr(_usage, "completion_tokens", None) if _usage else None,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, response, _stored_text, has_text=_has_text_answer),
+                ),
+            )
+            return response
 
         except asyncio.CancelledError:
             self.logger.info("Ask task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx,
-                    agent_name=self.name,
-                    method="ask",
-                    duration_ms=_ask_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx,
+                        agent_name=self.name,
+                        method="ask",
+                        duration_ms=_ask_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             self.status = AgentStatus.FAILED
             self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error="Cancelled", session_id=session_id)
             raise
@@ -1703,25 +2310,50 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx,
-                    agent_name=self.name,
-                    method="ask",
-                    duration_ms=_ask_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx,
+                        agent_name=self.name,
+                        method="ask",
+                        duration_ms=_ask_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=turn_id,
+                    ),
                 )
-            )
             self.status = AgentStatus.FAILED
             self._trigger_event(self.EVENT_TASK_FAILED, agent_name=self.name, error=str(e), session_id=session_id)
             raise
         finally:
+            if _memory_tool_capture_token is not None:
+                reset_tool_event_capture(_memory_tool_capture_token)
+            if _memory_context_exposure_token is not None:
+                reset_memory_exposure(_memory_context_exposure_token)
+            if _memory_exposure_token is not None:
+                reset_memory_exposure(_memory_exposure_token)
+            if _memory_scope_token is not None:
+                reset_memory_scope(_memory_scope_token)
+            # FEAT-707: tenant + active-skill resets run first, so a failing
+            # reset below can never leave them bound.
+            _exit = getattr(self, "_exit_skill_tenant", None)
+            if _exit is not None and _tenant_token is not None:
+                _exit(_tenant_token)
+            if _generic_tenant_token is not None:
+                current_tenant.reset(_generic_tenant_token)
+            exit_active_skill_scope(_skill_scope)
             self._exit_task_turn(_task_turn)
             self.status = AgentStatus.IDLE
-            self._current_trace_context = None
+            if not in_internal_llm_call():
+                self._current_trace_context = None
             if _memkey_token is not None:
                 current_memory_key_id.reset(_memkey_token)
             if _session_token is not None:
@@ -1730,6 +2362,25 @@ class BaseBot(AbstractBot):
                 current_user_id.reset(_user_token)
             current_agent_name.reset(_agent_token)  # FEAT-228
 
+    async def _prepare_stream_request(
+        self,
+        question: str,
+        *,
+        llm: Any,
+        rendered_history: Any,
+        output_mode: Any,
+        use_tools: bool,
+        structured_output: Any,
+        ctx: Optional[RequestContext] = None,
+    ) -> RequestToolPreparation:
+        """Decide request-local tool and output options for one ``ask_stream()`` call.
+
+        Called after the effective client, the rendered history and the output mode are resolved and
+        before the system prompt is built. The default returns the caller's options unchanged.
+        """
+        return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
+
+    @scoped_permission_context
     async def ask_stream(
         self,
         question: str,
@@ -1748,26 +2399,121 @@ class BaseBot(AbstractBot):
         structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
         output_mode: OutputMode = OutputMode.DEFAULT,
         system_prompt: Optional[str] = None,
+        use_tools: bool = True,
         trace_context=None,
+        *,
+        persist_turn: bool = True,
+        tenant: Optional[str] = None,
         **kwargs,
     ) -> AsyncIterator[Union[str, AIMessage]]:
-        """Stream responses using the same preparation logic as :meth:`ask`."""
+        """Stream responses using the same preparation logic as :meth:`ask`.
+
+        ``use_tools`` follows the :meth:`ask` contract: ``False`` sends no
+        function declarations and drops the tool-dependent prompt layers.
+
+        Args:
+            tenant: Per-tenant skill scope (FEAT-707); consumed here, never
+                forwarded. Ignored by bots without SkillRegistryMixin.
+            persist_turn: When False the turn is neither saved to conversation memory nor published
+                to the turn bus, and its agent-memory response event is not recorded — whatever
+                ``use_conversation_history`` says. Everything else (LLM input, guardrails, tools,
+                lifecycle events, usage) is unchanged. For internal passes such as a repair
+                prompt; never set it from a client request.
+        """
+        journal = getattr(self, "_hitl_journal", None)
+        if journal is not None and current_hitl_message() is None:
+
+            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+                return BaseBot.ask_stream(
+                    self,
+                    question,
+                    session_id=session_id,
+                    user_id=user_id,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    metric_type=metric_type,
+                    use_vector_context=use_vector_context,
+                    use_conversation_history=use_conversation_history,
+                    return_sources=return_sources,
+                    memory=memory,
+                    ensemble_config=ensemble_config,
+                    ctx=ctx,
+                    permission_context=permission_context,
+                    structured_output=structured_output,
+                    output_mode=output_mode,
+                    system_prompt=system_prompt,
+                    use_tools=use_tools,
+                    trace_context=trace_context,
+                    persist_turn=persist_turn,
+                    tenant=tenant,
+                    **kwargs,
+                )
+
+            scoped = _stream_in_hitl_scope(
+                journal,
+                build_stream,
+                question=question,
+                source_agent=self.name,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            async with aclosing(scoped):
+                async for item in scoped:
+                    yield item
+            return
+
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
         # raised before the ContextVars are bound (they are bound AFTER the
         # id defaults, per the FEAT-525 binding-order fix, spec §7).
         _user_token = _session_token = _memkey_token = None
+        _tenant_token = None
+        _generic_tenant_token = None
+        _memory_scope_token = _memory_exposure_token = _memory_context_exposure_token = None
+        _memory_tool_capture_token = None
+        # FEAT-707: a /trigger skill set during this call never outlives it,
+        # even when the call fails before create_system_prompt() consumes it.
+        from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
+
+        _skill_scope = enter_active_skill_scope()
+        # FEAT-971: bound BEFORE the try because every failure handler reads them.
+        _invoke_terminal = False  # one terminal invoke event per turn
+        _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _turn_id = None
+        _trace_ctx_stream = trace_context or TraceContext.new_root()
+        _stream_started_ms = time.perf_counter()
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         try:
             if ctx is None:
                 ctx = _current_ctx.get()
+            _generic_tenant_token = self._bind_call_tenant(tenant, ctx)
+            _enter = getattr(self, "_enter_skill_tenant", None)
+            if _enter is not None:
+                _tenant_token = _enter(tenant, ctx)
+            _skill_question, _routed_skill_context = await self._skill_turn_for(question)
+            _direct_skill_reply = self._consume_direct_skill_response()
             # Agent-level default output mode (constructor output_mode=...)
             # applies when the caller did not specify one. ask_stream has no
             # router pass, so the agent default is the only fallback here.
-            output_mode = self._apply_default_output_mode(output_mode)
+            # An internal LLM call skips it: it needs the raw LLM text.
+            if not in_internal_llm_call():
+                output_mode = self._apply_default_output_mode(output_mode)
+            _memory_user_id = user_id
             session_id = session_id or str(uuid.uuid4())
             user_id = user_id or "anonymous"
+            # Maintain turn identifier generation for parity with ask()
+            _turn_id = kwargs.pop("turn_id", None) or str(uuid.uuid4())
+            if _direct_skill_reply is not None:
+                yield _direct_skill_reply
+                yield self._build_direct_skill_response(
+                    question=question,
+                    content=_direct_skill_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=_turn_id,
+                )
+                return
             # FEAT-538: bracket the whole turn. Inert (returns None) when
             # task memory is disabled; the matching reset lives in this
             # method's existing `finally`, so scope cannot survive an
@@ -1778,14 +2524,68 @@ class BaseBot(AbstractBot):
             _user_token = current_user_id.set(user_id)
             _session_token = current_session_id.set(session_id)
             _memkey_token = current_memory_key_id.set(self.memory_key_id)
-            # Maintain turn identifier generation for parity with ask()
-            _turn_id = str(uuid.uuid4())
+            _memory_scope = self._memory_request_scope(
+                user_id=_memory_user_id,
+                session_id=session_id,
+                turn_id=_turn_id,
+            )
+            _memory_scope_token = bind_memory_scope(_memory_scope)
+            _memory_exposure_token = bind_memory_exposure(None)
+            _memory_tool_capture_token = bind_tool_event_capture(
+                _memory_scope,
+                getattr(self, "_memory_manager", None),
+            )
             _trusted_source = kwargs.pop("_trusted_source", False)
+            # FEAT-752 rev 0.3: stream trailer — compute chips after the final envelope (handler opt-in).
+            _defer_suggestions = bool(kwargs.pop("defer_suggestions", False))
 
-            # FEAT-176: resolve trace context and emit BeforeInvokeEvent.
-            _trace_ctx_stream = trace_context or TraceContext.new_root()
             self._current_trace_context = _trace_ctx_stream
-            _stream_started_ms = time.perf_counter()
+
+            # SECURITY (FEAT-396): run the unified INPUT guardrail pipeline
+            # (prompt-injection detection + legacy PromptPipeline
+            # transforms). The wrap/transform is for the LLM call ONLY;
+            # keep ``question`` clean.
+            _input_outcome = await self._run_input_pipeline(
+                question=_skill_question,
+                user_id=user_id,
+                session_id=session_id,
+                method="ask_stream",
+                _trusted_source=_trusted_source,
+            )
+            if _input_outcome.blocked:
+                yield (
+                    "Your request could not be processed due to security concerns. " "Please rephrase your question."
+                )
+                return
+            prompt_for_llm = _input_outcome.content
+
+            # FEAT-1003: same routing step as ask(). An internal LLM call
+            # never routes: it IS the router's own fallback.
+            bind_ambient_permission_context(permission_context)
+            if in_internal_llm_call():
+                _intent_routed = None
+            else:
+                _intent_routed = await self._resolve_routed_context(_skill_question)
+            if _intent_routed is not None and _intent_routed.direct_reply is not None:
+                yield _intent_routed.direct_reply
+                _hitl_reply = self._build_direct_skill_response(
+                    question=question,
+                    content=_intent_routed.direct_reply,
+                    user_id=user_id,
+                    session_id=session_id,
+                    turn_id=_turn_id,
+                )
+                _hitl_reply.provider = "intent-router"
+                _hitl_reply.metadata = {}
+                if _intent_routed.decision is not None:
+                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                if _intent_routed.trace is not None:
+                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                yield _hitl_reply
+                return
+
+            # FEAT-176: emit BeforeInvokeEvent (FEAT-971: after the INPUT guardrail, as `ask` does, so a
+            # blocked request emits no invoke event).
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx_stream,
@@ -1798,24 +2598,7 @@ class BaseBot(AbstractBot):
                     source_name=self.name,
                 )
             )
-
-            # SECURITY (FEAT-396): run the unified INPUT guardrail pipeline
-            # (prompt-injection detection + legacy PromptPipeline
-            # transforms). The wrap/transform is for the LLM call ONLY;
-            # keep ``question`` clean.
-            _input_outcome = await self._run_input_pipeline(
-                question=question,
-                user_id=user_id,
-                session_id=session_id,
-                method="ask_stream",
-                _trusted_source=_trusted_source,
-            )
-            if _input_outcome.blocked:
-                yield (
-                    "Your request could not be processed due to security concerns. " "Please rephrase your question."
-                )
-                return
-            prompt_for_llm = _input_outcome.content
+            _invoke_open = True
 
             default_max_tokens = self._llm_kwargs.get("max_tokens", None)
             max_tokens = kwargs.get("max_tokens", default_max_tokens)
@@ -1835,12 +2618,10 @@ class BaseBot(AbstractBot):
             compaction_result = None
             memory = memory or self.conversation_memory
 
+            if not (use_conversation_history and memory):
+                await self._guard_session(user_id, session_id)
             if use_conversation_history and memory:
-                conversation_history = await memory.get_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                ) or await memory.create_history(
-                    user_id, session_id, chatbot_id=self.memory_key_id
-                )  # noqa
+                conversation_history = await self._load_or_hydrate_history(memory, user_id, session_id)
                 # FEAT-524: history reaches the provider exactly once, as
                 # alternating user/assistant messages — never as a system-prompt
                 # digest. `rendered_history` also feeds the AIMessage's
@@ -1849,21 +2630,29 @@ class BaseBot(AbstractBot):
                 # identical to the FEAT-524 plain render otherwise.
                 rendered_history, compaction_result = await self.render_context_history(conversation_history)
 
+            memory_context, memory_exposure_id = await self._prepare_agent_memory(question, _memory_scope)
+            if memory_exposure_id is not None:
+                _memory_context_exposure_token = bind_memory_exposure(memory_exposure_id)
+
             # Build context from different sources
             vector_metadata = {"activated_kbs": []}
 
             # Get vector context (method handles use_vectors check internally)
-            vector_context, vector_meta = await self._build_vector_context(
-                question,
-                use_vectors=use_vector_context,
-                search_type=search_type,
-                search_kwargs=search_kwargs,
-                ensemble_config=ensemble_config,
-                metric_type=metric_type,
-                limit=limit,
-                score_threshold=score_threshold,
-                return_sources=return_sources,
-            )
+            if _intent_routed is not None and _intent_routed.context:
+                # FEAT-1003: routed context replaces retrieval, as conversation() does with injected_context.
+                vector_context, vector_meta = _intent_routed.context, {}
+            else:
+                vector_context, vector_meta = await self._build_vector_context(
+                    question,
+                    use_vectors=use_vector_context,
+                    search_type=search_type,
+                    search_kwargs=search_kwargs,
+                    ensemble_config=ensemble_config,
+                    metric_type=metric_type,
+                    limit=limit,
+                    score_threshold=score_threshold,
+                    return_sources=return_sources,
+                )
             if vector_meta:
                 vector_metadata["vector"] = vector_meta
 
@@ -1872,6 +2661,8 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             )
+            if memory_context:
+                user_context = f"{user_context}\n\n{memory_context}" if user_context else memory_context
 
             # Get knowledge base context
             kb_context, kb_meta = await self._build_kb_context(
@@ -1891,15 +2682,38 @@ class BaseBot(AbstractBot):
                 else:
                     user_context += OUTPUT_SYSTEM_PROMPT.format(output_mode=_mode)
 
+            llm = self._llm
+            if new_llm := kwargs.pop("llm", None):
+                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
+            _prep = await self._prepare_stream_request(
+                question,
+                llm=llm,
+                rendered_history=rendered_history,
+                output_mode=output_mode,
+                use_tools=use_tools,
+                structured_output=structured_output,
+                ctx=ctx,
+            )
+            use_tools = _prep.use_tools
+            structured_output = _prep.structured_output
+
             system_prompt_addition = system_prompt
             system_prompt = await self.create_system_prompt(
                 kb_context=kb_context,
                 vector_context=vector_context,
                 metadata=vector_metadata,
                 user_context=user_context,
+                memory_context=_routed_skill_context or None,
+                permission_context=permission_context,
+                tools_enabled=use_tools,
                 **kwargs,
-            ) + (system_prompt_addition or "")
+            )
+            system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
+            if _prep.prompt_addition:
+                system_prompt = self._with_prompt_addition(system_prompt, _prep.prompt_addition)
+            system_prompt = self._with_tool_activity_guard(system_prompt, rendered_history)
 
+            self._capture_rendered_prompt(system_prompt)
             self._debug_prompt_dump(
                 method="ask_stream",
                 system_prompt=system_prompt,
@@ -1907,12 +2721,9 @@ class BaseBot(AbstractBot):
                 vector_context=vector_context,
                 kb_context=kb_context,
                 user_context=user_context,
+                memory_context=_routed_skill_context,
                 vector_metadata=vector_metadata,
             )
-
-            llm = self._llm
-            if new_llm := kwargs.pop("llm", None):
-                llm = self.configure_llm(llm=new_llm, **kwargs.pop("llm_config", {}))
 
             async with llm as client:
                 # FEAT-266: forward caller identity to the tool manager so
@@ -1920,8 +2731,7 @@ class BaseBot(AbstractBot):
                 # look up the right token — mirrors the propagation in
                 # ask() (client._permission_context, consumed by
                 # tool_manager.execute_tool's permission_context= kwarg).
-                if permission_context is not None:
-                    client._permission_context = permission_context
+                client._permission_context = bind_ambient_permission_context(permission_context)
 
                 # FEAT-550: bind the whole-question token budget scope before LLM
                 # kwargs are assembled (spec §2.1). Child (inherited) scopes re-raise
@@ -1936,8 +2746,11 @@ class BaseBot(AbstractBot):
                         "model": kwargs.get("model", self._llm_model),
                         "temperature": kwargs.get("temperature", 0),
                         "history": rendered_history,
-                        "use_tools": kwargs.get("use_tools", True),
+                        "use_tools": use_tools,
                     }
+
+                    if _prep.request_tools is not None:
+                        llm_kwargs["tools"] = _prep.request_tools
 
                     if "tool_type" in kwargs:
                         llm_kwargs["tool_type"] = kwargs["tool_type"]
@@ -1951,21 +2764,81 @@ class BaseBot(AbstractBot):
                         elif isinstance(structured_output, StructuredOutputConfig):
                             llm_kwargs["structured_output"] = structured_output
 
+                    # Forward turn_id when the client accepts it so streamed envelopes
+                    # echo the caller's turn/message ID rather than a fresh random UUID.
+                    _stream_sig = inspect.signature(client.ask_stream)
+                    if "turn_id" in _stream_sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in _stream_sig.parameters.values()
+                    ):
+                        llm_kwargs["turn_id"] = _turn_id
+
+                    # Forward max_iterations when the client's ask_stream() names it
+                    # (same rule as ask()). Without it the Google streaming loop
+                    # falls back to its default round cap whatever the caller asked.
+                    if "max_iterations" in kwargs and "max_iterations" in _stream_sig.parameters:
+                        llm_kwargs["max_iterations"] = kwargs["max_iterations"]
+
                     # Owner designation for streaming path
                     from ..clients.budget_scope import current_budget_scope
 
                     _scope = current_budget_scope()
                     if _scope is not None and _scope.is_root and not _scope.owner_designated:
                         _scope.designate_owner(_scope.owner_call_id)
-                        import inspect
-
-                        sig = inspect.signature(client.ask_stream)
-                        if "budget_scope" in sig.parameters:
+                        if "budget_scope" in _stream_sig.parameters:
                             llm_kwargs["budget_scope"] = _scope
 
                     full_response = ""
                     ai_message = None
                     stream_error: Optional[Exception] = None
+                    _stream_saved = False
+
+                    async def _save_stream_turn(error_text: Optional[str], commit: Any = None) -> None:
+                        """Persist the (possibly partial) streamed turn exactly once (FEAT-524 single writer)."""
+                        nonlocal _stream_saved
+                        if (
+                            _stream_saved
+                            or not persist_turn
+                            or not (
+                                (use_conversation_history and memory or self._publishes_turns(user_id, session_id))
+                                and full_response
+                            )
+                        ):
+                            return
+                        _stream_saved = True
+                        # `full_response` — the text actually streamed to the caller — stays
+                        # authoritative, which preserves the partial-save-on-error behaviour: this
+                        # runs even when the stream died before an AIMessage sentinel arrived.
+                        turn = ConversationTurn(
+                            turn_id=_turn_id,
+                            user_id=user_id,
+                            user_message=question,
+                            assistant_response=full_response,
+                            context_used=vector_context if use_vector_context else None,
+                            tools_used=[],
+                            metadata={"model": kwargs.get("model", self._llm_model)},
+                            chatbot_id=self.memory_key_id,
+                            # FEAT-538: this path builds the turn by hand, so without this an observed
+                            # stream would persist no invocations at all.
+                            tool_invocations=self.observed_tool_invocations() or [],
+                            error=error_text,
+                        )
+                        # What is stored is what was STREAMED: a TRANSFORM verdict at stream close cannot
+                        # unsend chunks the caller already has, so `full_response` stays authoritative
+                        # (single shared save+publish unit, FEAT-886).
+                        await self._persist_turn_unit(
+                            user_id,
+                            session_id,
+                            turn,
+                            use_history=bool(use_conversation_history and memory),
+                            compaction=commit,
+                            presentation=self._turn_presentation(
+                                ai_message,
+                                output_mode=output_mode,
+                                started=_stream_started_ms,
+                                fallback_output=full_response,
+                            ),
+                        )
+
                     # FEAT-550: True only when this ask_stream() ended via the
                     # BudgetExhausted->partial-AIMessage translation below —
                     # NOT whenever `ai_message` merely holds a normal terminal
@@ -1983,9 +2856,11 @@ class BaseBot(AbstractBot):
                     try:
                         _stream_blocked = False
                         try:
-                            async for chunk in client.ask_stream(**llm_kwargs):
+                            _last_call_cost.set(None)
+                            async for chunk in self.execute_llm_stream(client, **llm_kwargs):
                                 if isinstance(chunk, AIMessage):
                                     ai_message = chunk
+                                    _backfill_estimated_cost(ai_message)
                                 else:
                                     # FEAT-396 (TASK-2029): wrap chunk yields through
                                     # registered StreamingGuardrail adapters + the
@@ -2022,9 +2897,22 @@ class BaseBot(AbstractBot):
                             if _stream_tail:
                                 full_response += _stream_tail
                                 yield _stream_tail
-                    except asyncio.CancelledError:
+                    except (asyncio.CancelledError, GeneratorExit):
+                        # The caller went away mid-stream: the handler persists nothing, so the bot
+                        # saves the partial turn (error state), shielded so the save and the publish
+                        # complete, then re-raises the cancellation.
+                        if full_response:
+                            await asyncio.shield(_save_stream_turn("stream cancelled by the caller"))
                         raise
                     except Exception as exc:
+                        if find_public_error(exc) is not None:
+                            # FEAT-973 M6: a public error leaves ask_stream (no fallback AIMessage);
+                            # the partial turn is still saved once, exactly as the fallback path would.
+                            if (
+                                use_conversation_history and memory or self._publishes_turns(user_id, session_id)
+                            ) and full_response:
+                                await _save_stream_turn(str(exc))
+                            raise
                         # Capture so the partial text already yielded to the caller
                         # is preserved as a fallback AIMessage instead of being lost.
                         stream_error = exc
@@ -2036,29 +2924,34 @@ class BaseBot(AbstractBot):
 
                     # Save conversation turn — also runs on partial/error so the
                     # accumulated text is not lost from memory.
-                    if use_conversation_history and memory and full_response:
-                        # FEAT-524: single writer here too. `full_response` — the text
-                        # actually streamed to the caller — stays authoritative, which
-                        # is what preserves the partial-save-on-error behaviour: this
-                        # runs even when the stream died before an AIMessage sentinel
-                        # arrived (`ai_message` may still be None).
-                        turn = ConversationTurn(
-                            turn_id=_turn_id,
-                            user_id=user_id,
-                            user_message=question,
-                            assistant_response=full_response,
-                            context_used=vector_context if use_vector_context else None,
-                            tools_used=[],
-                            metadata={"model": kwargs.get("model", self._llm_model)},
-                            chatbot_id=self.memory_key_id,
-                            # FEAT-538: this path builds the turn by hand, so
-                            # without this an observed stream would persist no
-                            # invocations at all. `or []` keeps the unobserved
-                            # shape exactly as it was.
-                            tool_invocations=self.observed_tool_invocations() or [],
+                    if (
+                        use_conversation_history and memory or self._publishes_turns(user_id, session_id)
+                    ) and full_response:
+                        commit = None
+                        if compaction_result is not None and stream_error is None:
+                            commit = self.build_compaction_commit(
+                                compaction_result,
+                                self.estimate_prompt_tokens(rendered_history, system_prompt, question),
+                            )
+                        await _save_stream_turn(str(stream_error) if stream_error else None, commit)
+                    if (
+                        persist_turn
+                        and full_response
+                        and stream_error is None
+                        and not _stream_blocked
+                        and not _budget_exhausted_stream
+                    ):
+                        await self._complete_agent_memory(
+                            scope=_memory_scope,
+                            question=question,
+                            response_text=full_response,
                         )
-                        await self.save_conversation_turn(user_id, session_id, turn)
 
+                    # FEAT-971: did the client return a text answer? (the fallback is built from the streamed str)
+                    _has_text_answer = ai_message is None or (
+                        isinstance(ai_message.output, str)
+                        or (isinstance(ai_message.response, str) and bool(ai_message.response))
+                    )
                     if ai_message is None:
                         # Defensive fallback: client did not yield an AIMessage sentinel
                         # (either because it errored mid-stream, because a
@@ -2096,6 +2989,17 @@ class BaseBot(AbstractBot):
                         ai_message.finish_reason = "error"
                         ai_message.stop_reason = "error"
 
+                    # FEAT-971: the final message carries the bot's turn id, whatever id the client produced.
+                    ai_message.turn_id = _turn_id
+
+                    # FEAT-1003: expose the routing outcome on the final AIMessage.
+                    if _intent_routed is not None:
+                        if ai_message.metadata is None:
+                            ai_message.metadata = {}
+                        if _intent_routed.decision is not None:
+                            ai_message.metadata["routing_decision"] = _intent_routed.decision.model_dump()
+                        if _intent_routed.trace is not None:
+                            ai_message.metadata["routing_trace"] = _intent_routed.trace.model_dump()
                     if _budget_scope is not None and not ai_message.metadata.get("token_budget"):
                         # Same fix as the ask() site above (code-reviewer finding, FEAT-550 wrap-up).
                         ai_message.metadata["token_budget"] = (await _budget_scope.ledger.report()).model_dump()
@@ -2107,60 +3011,155 @@ class BaseBot(AbstractBot):
                     self._merge_guardrail_reports(ai_message, _input_outcome.flag_reports)
                     self._merge_guardrail_reports(ai_message, _stream_flag_reports)
 
+                    # FEAT-970: same tool-result data fill as ask() (base.py:2000), so a streamed
+                    # turn carries data under the same rule as a non-streamed one.
+                    if ai_message.data is None and ai_message.has_tools and return_sources:
+                        for tool_call in reversed(ai_message.tool_calls):
+                            if tool_call.result is not None and tool_call.error is None:
+                                ai_message.data = self._sanitize_tool_data(tool_call.result)
+                                break
+
                     # FEAT-396 (TASK-2029): run the OUTPUT guardrail pipeline on
                     # the final AIMessage at stream close (chunks were already
                     # covered by the StreamingGuardrail adapters above).
                     ai_message = await self._run_output_pipeline(ai_message, method="ask_stream")
 
-                    # FEAT-176: emit AfterInvokeEvent on success.
-                    _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-                    await self.events.emit(
-                        AfterInvokeEvent(
-                            trace_context=_trace_ctx_stream,
-                            agent_name=self.name,
-                            method="ask_stream",
-                            duration_ms=_stream_duration_ms,
-                            source_type="agent",
-                            source_name=self.name,
-                        )
+                    # FEAT-611 (live S4): ask_stream never ran the linked-surface lift ask() does, so a
+                    # streamed turn whose tool built a linked surface reached the UI without an envelope.
+                    if getattr(ai_message, "a2ui_envelope", None) is None:
+                        _linked = self._extract_last_linked_surface_result(getattr(ai_message, "tool_calls", None))
+                        if _linked is not None:
+                            ai_message.a2ui_envelope = _linked
+                    _published = self._extract_last_published_surface_id(getattr(ai_message, "tool_calls", None))
+                    if _published is not None:
+                        ai_message.metadata = {
+                            **(getattr(ai_message, "metadata", None) or {}),
+                            "a2ui_surface_id": _published,
+                        }
+
+                    # FEAT-752: chips travel only in the final AIMessage (final stream envelope), never in text
+                    # chunks. With defer_suggestions the handler sends them later as a trailer frame (rev 0.3).
+                    _attach = self._attach_suggestions(
+                        question, ai_message, output_mode=output_mode, user_id=user_id, session_id=session_id
                     )
-                    yield ai_message
+                    if _defer_suggestions:
+                        # create_task copies the current context: turn skill + tenant ContextVars stay bound.
+                        ai_message._suggestions_task = asyncio.create_task(_attach)
+                    else:
+                        ai_message = await _attach
+
+            # FEAT-176/FEAT-971: emit AfterInvokeEvent on success once the LLM context and budget scope have
+            # exited and the turn is final; the final envelope is yielded after it.
+            _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
+            _invoke_terminal = True  # success commit point
+            await _emit_terminal(
+                self.events,
+                AfterInvokeEvent(
+                    trace_context=_trace_ctx_stream,
+                    agent_name=self.name,
+                    method="ask_stream",
+                    duration_ms=_stream_duration_ms,
+                    source_type="agent",
+                    source_name=self.name,
+                    tenant=current_tenant.get(),
+                    user_id=current_user_id.get(),
+                    session_id=current_session_id.get(),
+                    **_invoke_content(question, ai_message, full_response or None, has_text=_has_text_answer),
+                ),
+            )
+            yield ai_message
 
         except asyncio.CancelledError:
             self.logger.info("Ask stream task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_stream,
-                    agent_name=self.name,
-                    method="ask_stream",
-                    duration_ms=_stream_duration_ms,
-                    error_type="CancelledError",
-                    error_message="Cancelled",
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type="CancelledError",
+                        error_message="Cancelled",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
                 )
-            )
+            raise
+        except GeneratorExit:
+            # FEAT-971: the consumer closed the stream mid-turn. Must not yield; re-raised unchanged.
+            if _invoke_open and not _invoke_terminal:
+                _invoke_terminal = True
+                _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type="GeneratorExit",
+                        error_message="Closed by caller",
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
+                )
             raise
         except Exception as e:
             self.logger.error(f"Error in ask_stream: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            await self.events.emit(
-                InvokeFailedEvent(
-                    trace_context=_trace_ctx_stream,
-                    agent_name=self.name,
-                    method="ask_stream",
-                    duration_ms=_stream_duration_ms,
-                    error_type=type(e).__name__,
-                    error_message=str(e),
-                    source_type="agent",
-                    source_name=self.name,
+            if not _invoke_terminal:
+                _invoke_terminal = True
+                await _emit_terminal(
+                    self.events,
+                    InvokeFailedEvent(
+                        trace_context=_trace_ctx_stream,
+                        agent_name=self.name,
+                        method="ask_stream",
+                        duration_ms=_stream_duration_ms,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                        source_type="agent",
+                        source_name=self.name,
+                        tenant=current_tenant.get(),
+                        user_id=current_user_id.get(),
+                        session_id=current_session_id.get(),
+                        question=_invoke_content(question, None)["question"],
+                        turn_id=_turn_id,
+                    ),
                 )
-            )
             raise
         finally:
+            if _memory_tool_capture_token is not None:
+                reset_tool_event_capture(_memory_tool_capture_token)
+            if _memory_context_exposure_token is not None:
+                reset_memory_exposure(_memory_context_exposure_token)
+            if _memory_exposure_token is not None:
+                reset_memory_exposure(_memory_exposure_token)
+            if _memory_scope_token is not None:
+                reset_memory_scope(_memory_scope_token)
+            # FEAT-707: tenant + active-skill resets run first, so a failing
+            # reset below can never leave them bound.
+            _exit = getattr(self, "_exit_skill_tenant", None)
+            if _exit is not None and _tenant_token is not None:
+                _exit(_tenant_token)
+            if _generic_tenant_token is not None:
+                current_tenant.reset(_generic_tenant_token)
+            exit_active_skill_scope(_skill_scope)
             self._exit_task_turn(_task_turn)
             self._current_trace_context = None
             if _memkey_token is not None:

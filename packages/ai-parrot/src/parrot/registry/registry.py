@@ -7,9 +7,17 @@ and registering agents from the agents/ directory.
 """
 
 from __future__ import annotations
+import fnmatch
 import sys
+import os
+import tempfile
 import asyncio
-from typing import Dict, Iterable, List, Literal, Type, Set, Union, Optional, Any, Protocol
+from enum import Enum
+from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Type, Set, Union, Optional, Any, Protocol
+
+if TYPE_CHECKING:
+    from .capabilities.registry import CapabilityRegistry
+    from parrot.auth.permission import PermissionContext
 from pathlib import Path
 import hashlib
 from types import ModuleType
@@ -26,7 +34,7 @@ except ImportError:
     pass
 from navconfig.logging import logging
 from navconfig import BASE_DIR
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from aiohttp import web
 from ..bots.abstract import AbstractBot
 from ..mcp import MCPServerConfig
@@ -35,12 +43,27 @@ from ..models.basic import ModelConfig, ToolConfig
 from ..conf import AGENTS_DIR
 from ..auth.models import PolicyRuleConfig
 from ..auth.agent_guard import enforce_agent_access, AgentAccessDenied  # noqa: F401
+from ..auth.session_profile import UserdataConfig
+from ..tools.spec import AgentMCPServerSpec, ToolkitSpec, normalize_tooling
+from ..roost.directory import CapabilityMatch, Locality, RoostAgentConfig, locality_of, rank
 
 
 class AgentFactory(Protocol):
     """Protocol for agent factory callable."""
 
     def __call__(self, **kwargs: Any) -> AbstractBot: ...
+
+
+class AgentKind(str, Enum):
+    """Where an agent runs: in-process, behind the A2A client, or behind a Squawk endpoint (FEAT-746 U2)."""
+
+    LOCAL = "local"
+    A2A = "a2a"
+    SQUAWK = "squawk"
+
+
+class RemoteAgentNotInstantiable(ValueError):
+    """get_instance() on a remote-kind registry entry; resolve it through the protocol client instead."""
 
 
 @dataclass(slots=True)
@@ -53,7 +76,7 @@ class BotMetadata:
     """
 
     name: str
-    factory: Union[Type[AbstractBot], AgentFactory]
+    factory: Union[Type[AbstractBot], AgentFactory, None]
     module_path: str
     file_path: Path
     singleton: bool = False
@@ -64,35 +87,46 @@ class BotMetadata:
     startup_config: Dict[str, Any] = field(default_factory=dict)  # Config for startup instantiation
     bot_config: Optional[Any] = None  # Optional[BotConfig] – declarative agent configuration
     events_block: Optional[Dict[str, Any]] = None  # FEAT-176: parsed 'events:' YAML block
+    kind: AgentKind = AgentKind.LOCAL
+    endpoint: Optional[str] = None
+    contract_categories: List[str] = field(default_factory=list)
+    roost: Optional[RoostAgentConfig] = None  # FEAT-747: Roost contract advert + carrier + grant
     _instance: Optional[AbstractBot] = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def __post_init__(self):
         """Validate bot metadata after creation."""
-        # Check if factory is a class (subclass of AbstractBot) or a callable (AgentFactory)
-        is_class = inspect.isclass(self.factory) and issubclass(self.factory, AbstractBot)
-        is_factory = callable(self.factory)
+        if self.kind == AgentKind.LOCAL:
+            # Check if factory is a class (subclass of AbstractBot) or a callable (AgentFactory)
+            is_class = inspect.isclass(self.factory) and issubclass(self.factory, AbstractBot)
+            is_factory = callable(self.factory)
 
-        if not (is_class or is_factory):
-            raise ValueError(f"Bot {self.name} factory must be AbstractBot subclass or callable")
+            if not (is_class or is_factory):
+                raise ValueError(f"Bot {self.name} factory must be AbstractBot subclass or callable")
+        elif not self.endpoint:
+            raise ValueError(f"Remote bot {self.name} (kind={self.kind.value}) requires an endpoint")
         # If at_startup=True, automatically make it singleton
         if self.at_startup:
             self.singleton = True
 
-    async def get_instance(self, *args, **kwargs) -> AbstractBot:
-        """
-        Get or create an instance of the bot.
+    async def get_instance(self, *args, fresh: bool = False, **kwargs) -> AbstractBot:
+        """Get or create an instance of the bot.
 
-        This implements lazy instantiation - instances are only created when needed.
-        For singleton bots, the same instance is returned on subsequent calls.
+        With ``fresh=True`` the singleton shortcut is skipped and the built instance is NOT stored in
+        ``self._instance``: the caller owns it. ``fresh`` is never forwarded to the factory. Every other
+        step (kwargs merge, MCP servers, vector store, ``configure()`` for non-startup agents, lifecycle
+        events) is identical. Raises ``RemoteAgentNotInstantiable`` for a non-LOCAL agent and
+        ``ValueError`` when the factory fails, as today.
         """
+        if self.kind != AgentKind.LOCAL:
+            raise RemoteAgentNotInstantiable(f"{self.name} is a {self.kind.value} agent; use the protocol client")
         # Singleton path
-        if self.singleton and self._instance is not None:
+        if not fresh and self.singleton and self._instance is not None:
             return self._instance
 
         async with self._lock:
             # Double-check pattern for singletons
-            if self.singleton and self._instance is not None:
+            if not fresh and self.singleton and self._instance is not None:
                 return self._instance
 
             # Merge startup config with runtime kwargs
@@ -104,8 +138,8 @@ class BotMetadata:
 
             # --- Logic for handling new BotConfig attributes ---
             # 1. Tools handling
-            # Extract lists
-            tools_list = merged_kwargs.get("tools", [])
+            # Extract lists ('tools' itself is passed through unchanged via **merged_kwargs
+            # below — only 'toolkits' needs separate handling here)
             toolkits_list = merged_kwargs.get("toolkits", [])
             mcp_servers_config = merged_kwargs.pop("mcp_servers", [])
 
@@ -202,7 +236,7 @@ class BotMetadata:
                     )
 
             # Store instance if singleton
-            if self.singleton:
+            if self.singleton and not fresh:
                 self._instance = instance
 
             return instance
@@ -219,14 +253,32 @@ class PromptConfig(BaseModel):
     remove: List[str] = Field(default_factory=list)
     add: List[Union[str, Dict[str, Any]]] = Field(default_factory=list)
     customize: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    # FEAT-999: opt-in session userdata (validated by UserdataConfig.coerce).
+    userdata: Optional[Union[bool, Dict[str, Any]]] = None
+
+
+class MCPLocalExposure(BaseModel):
+    """Opt-in declaration that an agent may be served as a local stdio MCP server (FEAT-877).
+
+    Attributes:
+        enabled: When False the agent is treated as undeclared.
+        allow: Method names to expose. None exposes every own-class method; an entry
+            that is not an own-class public async method is an error at install and at
+            serve time (raised by parrot.mcp.agent_toolkit).
+    """
+
+    enabled: bool = True
+    allow: Optional[List[str]] = None
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class BotConfig(BaseModel):
     """Configuration for the bot in config-based discovery."""
 
     name: str
-    class_name: str
-    module: str
+    class_name: Optional[str] = None
+    module: Optional[str] = None
     enabled: bool = True
     # "repo": curated YAML committed to the repo. "factory": written at runtime
     # by AgentFactory and deletable via DELETE /api/v1/bots/{id}.
@@ -234,11 +286,12 @@ class BotConfig(BaseModel):
     config: Dict[str, Any] = Field(default_factory=dict)
     # New attributes
     tools: Optional[ToolConfig] = Field(default=None)
-    toolkits: List[str] = Field(default_factory=list)
+    toolkits: List[Union[str, ToolkitSpec]] = Field(default_factory=list)  # FEAT-593: str | spec
     mcp_servers: List[Dict[str, Any]] = Field(default_factory=list)
     model: Optional[ModelConfig] = Field(default=None)
     system_prompt: Optional[Union[str, Dict[str, Any]]] = Field(default=None)
     prompt: Optional[PromptConfig] = Field(default=None)
+    mcp_local: Optional[MCPLocalExposure] = Field(default=None)
     vector_store: Optional[StoreConfig] = Field(default=None)
 
     tags: Optional[Set[str]] = Field(default_factory=set)
@@ -250,6 +303,35 @@ class BotConfig(BaseModel):
     # Each entry is a dict matching PolicyRuleConfig schema:
     #   {action: "agent:chat", effect: "allow", groups: ["engineering"]}
     policies: Optional[List["PolicyRuleConfig"]] = Field(default=None)
+    kind: AgentKind = AgentKind.LOCAL
+    endpoint: Optional[str] = None
+    contract_categories: List[str] = Field(default_factory=list)
+
+    @field_validator("mcp_local", mode="before")
+    @classmethod
+    def _coerce_mcp_local(cls, value: Any) -> Any:
+        """Coerce the `mcp_local` declaration (FEAT-877).
+
+        True -> {} (enabled, no allowlist); False/None -> None; anything else unchanged.
+        """
+        if value is True:
+            return {}
+        if value is False or value is None:
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _kind_requirements(self) -> "BotConfig":
+        """Local agents need class_name/module; remote agents need an endpoint."""
+        if self.kind == AgentKind.LOCAL:
+            for fname in ("class_name", "module"):
+                if not getattr(self, fname):
+                    raise ValueError(f"{fname} is required for local agent {self.name!r}")
+        elif not self.endpoint:
+            raise ValueError(f"endpoint is required for {self.kind.value} agent {self.name!r}")
+        return self
+
+    roost: Optional[RoostAgentConfig] = Field(default=None)  # FEAT-747
 
 
 class AgentRegistry:
@@ -305,6 +387,13 @@ class AgentRegistry:
         # PBAC: app and evaluator references (set via setup())
         self._app: Any = None
         self._evaluator: Any = None
+        self._agents_with_policy: set[str] = set()
+        # Per-source declaration failures: source keys are "db" and "class_config".
+        # A non-empty declaration marks its source failed before any parsing or
+        # loading; only a complete successful load of that same source clears it.
+        self._policy_source_failures: Dict[str, set[str]] = {}
+        # Raw DB ``permissions`` of agents whose DB source has not loaded, replayed by ``setup``.
+        self._pending_db_permissions: Dict[str, Any] = {}
 
         # Ensure primary discovery directory exists
         primary_dir = self._prepare_discovery_dir(self.agents_dir)
@@ -370,8 +459,75 @@ class AgentRegistry:
         self._evaluator = getattr(pdp, "_evaluator", None) if pdp is not None else None
         if self._evaluator is not None:
             self.logger.info("AgentRegistry: PDP evaluator available for policy registration")
+            self._replay_unloaded_policies()
         else:
             self.logger.info("AgentRegistry: No PDP evaluator — bot policies will not be auto-registered")
+
+    def _replay_unloaded_policies(self) -> None:
+        """Retry declarations that could not load because the evaluator did not exist yet.
+
+        Only sources still marked failed are retried; a retry that fails again leaves the
+        agent restricted (fail closed).
+        """
+        for name, failures in list(self._policy_source_failures.items()):
+            if "class_config" in failures:
+                meta = self._registered_agents.get(name)
+                if meta is not None:
+                    self._collect_and_register_policies(name, meta.factory, meta.bot_config)
+            if "db" in failures and name in self._pending_db_permissions:
+                try:
+                    self.register_db_bot_policies(name, self._pending_db_permissions[name])
+                except ValueError as exc:
+                    self.logger.warning("AgentRegistry: DB policy replay failed for %s: %s", name, exc)
+
+    def has_agent_policy(self, name: str) -> bool:
+        """Whether policy rules were loaded into the PDP for agent ``name`` by this registry.
+
+        Recorded by ``_collect_and_register_policies`` and ``register_db_bot_policies`` after
+        ``load_policies`` succeeds. Policies loaded from policy files are not recorded (spec §7).
+
+        This is a declaration record only: ``False`` is not evidence that the shared evaluator
+        holds no file-loaded policy covering ``agent:<name>``. Callers gating access on this
+        result (``find_capability``, ``make_serve_guard``) rely on
+        ``parrot.auth.agent_guard.agent_access_allowed`` to perform that additional
+        resource-policy lookup before treating the agent as public.
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when this registry loaded policy rules for ``name`` into the PDP.
+        """
+        return name in self._agents_with_policy
+
+    def agent_policy_ready(self, name: str) -> bool:
+        """Whether every declared policy source for this agent loaded successfully.
+
+        An agent with no declarations is ready. A successful load clears only its own
+        source, so a failed class/config declaration cannot be masked by a DB load.
+
+        Args:
+            name: The agent/bot name.
+
+        Returns:
+            ``True`` when no declared policy source for ``name`` is outstanding.
+        """
+        return not self._policy_source_failures.get(name)
+
+    def _mark_policy_source_failed(self, name: str, source: str) -> None:
+        """Record that the ``source`` policy declaration for ``name`` has not loaded."""
+        self._policy_source_failures.setdefault(name, set()).add(source)
+
+    def _clear_policy_source_failure(self, name: str, source: str) -> None:
+        """Clear the ``source`` failure for ``name`` after its complete successful load."""
+        failures = self._policy_source_failures.get(name)
+        if failures is None:
+            return
+        failures.discard(source)
+        if source == "db":
+            self._pending_db_permissions.pop(name, None)
+        if not failures:
+            del self._policy_source_failures[name]
 
     def _collect_and_register_policies(
         self,
@@ -383,6 +539,7 @@ class AgentRegistry:
 
         Collects rules from two sources (class attribute + BotConfig.policies),
         converts them to policy dicts via ``PolicyRuleConfig.to_resource_policy()``,
+        converts the dicts to ``ResourcePolicy`` objects via ``PolicyLoader``,
         and loads them into the PDP evaluator via ``evaluator.load_policies()``.
 
         Invalid rule entries are logged as warnings and skipped (not fatal).
@@ -392,6 +549,14 @@ class AgentRegistry:
             factory: The bot class (checked for ``policy_rules`` attribute).
             bot_config: Optional BotConfig with ``policies`` list.
         """
+        # Record a non-empty class/config declaration before any evaluator check,
+        # conversion or loading early exit: the agent is restricted until this
+        # source loads completely (fail closed).
+        class_rules = getattr(factory, "policy_rules", []) or []
+        config_policies = getattr(bot_config, "policies", None) or [] if bot_config is not None else []
+        if class_rules or config_policies:
+            self._mark_policy_source_failed(name, "class_config")
+
         if self._evaluator is None:
             return  # No evaluator, skip silently
 
@@ -402,7 +567,6 @@ class AgentRegistry:
         # cannot be called on the class (factory) at registration time.
         # At registration we only have the class, not an instance, so we read
         # the class-level policy_rules attribute directly.
-        class_rules = getattr(factory, "policy_rules", []) or []
         for rule_data in class_rules:
             try:
                 if isinstance(rule_data, dict):
@@ -426,7 +590,6 @@ class AgentRegistry:
 
         # 2. Collect from BotConfig.policies
         if bot_config is not None:
-            config_policies = getattr(bot_config, "policies", None) or []
             for rule in config_policies:
                 try:
                     if isinstance(rule, dict):
@@ -442,9 +605,25 @@ class AgentRegistry:
         if not policy_dicts:
             return
 
+        if len(policy_dicts) != len(class_rules) + len(config_policies if bot_config is not None else []):
+            # Some declared rules were invalid and skipped: loading the remainder could be more
+            # permissive than declared (e.g. a dropped deny rule). Load nothing and stay failed.
+            self.logger.warning(
+                "AgentRegistry: policy declaration for %s only partly converted; agent stays restricted",
+                name,
+            )
+            return
+
         # 3. Register with the PDP evaluator
         try:
-            self._evaluator.load_policies(policy_dicts)
+            from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
+
+            policies = PolicyLoader.load_from_dict({"policies": policy_dicts})
+            if len(policies) != len(policy_dicts):
+                raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
+            self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "class_config")
             self.logger.info(
                 "AgentRegistry: registered %d policy rule(s) for agent '%s'",
                 len(policy_dicts),
@@ -468,6 +647,7 @@ class AgentRegistry:
         Takes the raw value of ``navigator.ai_bots.permissions``, parses it via
         :func:`parrot.auth.agent_guard.parse_bot_permissions`, converts each rule
         to a policy dict via :meth:`parrot.auth.models.PolicyRuleConfig.to_resource_policy`,
+        converts the dicts to ``ResourcePolicy`` objects via ``PolicyLoader``,
         and loads the result into ``self._evaluator`` via ``load_policies()``.
 
         Args:
@@ -477,14 +657,22 @@ class AgentRegistry:
                 are documented in :func:`parrot.auth.agent_guard.parse_bot_permissions`.
 
         Returns:
-            Number of policy dicts loaded into the evaluator.  ``0`` means the bot
-            is public (no rules) or PBAC is disabled.
+            Number of policies loaded into the evaluator. ``0`` means the bot
+            is public (no rules), PBAC is disabled, or registration failed.
 
         Raises:
             ValueError: When ``permissions`` has a malformed shape.  The caller
                 (``BotManager._load_database_bots``) is responsible for catching
                 this, logging a WARNING, and skipping that bot.
         """
+        # Record a non-empty DB declaration before the evaluator check and before
+        # parsing: the agent is restricted until this source loads completely
+        # (fail closed). A malformed declaration keeps the documented ValueError
+        # contract while leaving the source marked failed.
+        if permissions:
+            self._mark_policy_source_failed(name, "db")
+            self._pending_db_permissions[name] = permissions
+
         if self._evaluator is None:
             return 0
 
@@ -492,12 +680,22 @@ class AgentRegistry:
 
         rules = parse_bot_permissions(permissions)  # may raise ValueError
         if not rules:
+            # The raw declaration was truthy but parses to no rules (e.g.
+            # ``{"permissions": []}``): it is an empty declaration, not a failure.
+            self._clear_policy_source_failure(name, "db")
             return 0
 
         policy_dicts = [rule.to_resource_policy(name) for rule in rules]
 
         try:
-            self._evaluator.load_policies(policy_dicts)
+            from navigator_auth.abac.policies.evaluator import PolicyLoader  # noqa: PLC0415
+
+            policies = PolicyLoader.load_from_dict({"policies": policy_dicts})
+            if len(policies) != len(policy_dicts):
+                raise ValueError("Not all agent policy rules could be converted to ResourcePolicy objects")
+            self._evaluator.load_policies(policies)
+            self._agents_with_policy.add(name)
+            self._clear_policy_source_failure(name, "db")
         except Exception as exc:  # pylint: disable=broad-except
             self.logger.warning(
                 "AgentRegistry: failed to register DB policies for %s: %s",
@@ -520,9 +718,6 @@ class AgentRegistry:
             return None
         return metadata._instance
 
-    def get_metadata(self, name: str) -> Optional[BotMetadata]:
-        return self._registered_agents.get(name)
-
     def register(
         self,
         name: str,
@@ -536,6 +731,7 @@ class AgentRegistry:
         at_startup: bool = False,
         startup_config: Optional[Dict[str, Any]] = None,
         bot_config: Optional["BotConfig"] = None,
+        roost: Optional[RoostAgentConfig] = None,
         **kwargs: Any,
     ) -> None:
         """Register a bot class with the registry."""
@@ -576,8 +772,10 @@ class AgentRegistry:
             dependencies=dependencies or [],
             bot_config=bot_config,
         )
+        metadata.roost = roost or getattr(bot_config, "roost", None)
 
         self._registered_agents[name] = metadata
+        self._mirror_roost(name, metadata, replace=replace)
         self.logger.info(f"Registered bot: {name}")
 
         # PBAC: collect and register policy rules for this agent
@@ -686,6 +884,11 @@ class AgentRegistry:
             return None
 
         metadata = self._registered_agents[name]
+        if metadata.kind != AgentKind.LOCAL:
+            # Authorize first: an unauthorized caller must get AgentAccessDenied, not
+            # learn that the entry exists and is remote.
+            await enforce_agent_access(self._evaluator, name, request)
+            raise RemoteAgentNotInstantiable(f"{name} is a {metadata.kind.value} agent; use the protocol client")
         try:
             instance = await metadata.get_instance(**kwargs)
             self.logger.debug(f"Retrieved instance for bot: {name}")
@@ -746,6 +949,11 @@ class AgentRegistry:
             if not config.enabled:
                 continue
 
+            if config.kind != AgentKind.LOCAL:
+                self.register_remote(config)
+                registered_count += 1
+                continue
+
             try:
                 # Import the module
                 module = importlib.import_module(config.module)
@@ -794,6 +1002,10 @@ class AgentRegistry:
         from ..bots.prompts.domain_layers import get_domain_layer
 
         builder = bot._prompt_builder
+        # FEAT-999: userdata is independent of layer mutations — normalize it
+        # before the builder-none early return.
+        if prompt_config.userdata is not None:
+            bot.userdata_config = UserdataConfig.coerce(prompt_config.userdata)
         has_prompt_mutations = bool(prompt_config.remove or prompt_config.add or prompt_config.customize)
         if builder is None and has_prompt_mutations:
             from ..bots.prompts.presets import get_preset
@@ -848,6 +1060,8 @@ class AgentRegistry:
         Create a factory function that instantiates an agent from BotConfig.
         Handles the translation from declarative config to AbstractBot arguments.
         """
+        if config.kind != AgentKind.LOCAL:
+            raise RemoteAgentNotInstantiable(f"{config.name} is a {config.kind.value} agent; use the protocol client")
         # Import module and class dynamically
         try:
             module = importlib.import_module(config.module)
@@ -904,7 +1118,13 @@ class AgentRegistry:
                             tools_list.append(tool_def["name"])
                             # TODO: Handle detailed tool config if needed
 
-            merged_args["tools"] = tools_list
+            tooling = normalize_tooling(
+                tools_list,
+                list(config.toolkits) + list(config.tools.toolkits if config.tools else []),
+                list(config.mcp_servers) + list(config.tools.mcp_servers if config.tools else []),
+            )
+            merged_args["tools"] = tooling.tools + tooling.toolkits
+            merged_args["agent_mcp_servers"] = tooling.mcp_servers
 
             # 4. Handle Vector Store
             if config.vector_store:
@@ -928,27 +1148,6 @@ class AgentRegistry:
             # Post-init: apply prompt layer mutations (remove, add, customize)
             if config.prompt and bot._prompt_builder:
                 self._apply_prompt_config(bot, config.prompt)
-
-            # Handle MCP Servers from ToolConfig
-            if config.tools and config.tools.mcp_servers:
-                for mcp_conf in config.tools.mcp_servers:
-                    try:
-                        # Convert dict to MCPServerConfig
-                        mcp_obj = MCPServerConfig(**mcp_conf)
-                        await bot.add_mcp_server(mcp_obj)
-                    except Exception as e:
-                        self.logger.error(f"Failed to add MCP server to {config.name}: {e}")
-
-            # Handle Toolkits
-            if config.tools and config.tools.toolkits:
-                # If the bot has a tool_manager, we can use it to load toolkits
-                if hasattr(bot, "tool_manager"):
-                    for toolkit_name in config.tools.toolkits:
-                        try:
-                            # This assumes tool_manager has a way to load toolkits or we need to resolve them here
-                            pass
-                        except Exception as e:
-                            self.logger.error(f"Failed to load toolkit {toolkit_name} for {config.name}: {e}")
 
             return bot
 
@@ -1036,11 +1235,21 @@ class AgentRegistry:
         if "prompt" in content:
             bot_config_data["prompt"] = PromptConfig(**content["prompt"])
 
+        # Map 'mcp_local' section (FEAT-877): raw value, coerced by BotConfig._coerce_mcp_local
+        if "mcp_local" in content:
+            bot_config_data["mcp_local"] = content["mcp_local"]
+
         # Create BotConfig
         config = BotConfig(**bot_config_data)
 
         if not config.enabled:
             return False
+
+        if config.kind != AgentKind.LOCAL:
+            remote = self.register_remote(config)
+            remote.file_path = yaml_file
+            self.logger.info(f"Loaded remote agent definition from {yaml_file}: {config.name}")
+            return True
 
         # FEAT-176: parse optional top-level 'events:' block
         events_block = content.get("events") or None
@@ -1083,7 +1292,7 @@ class AgentRegistry:
         Args:
             config: Fully- or partially-populated agent configuration to
                 persist.
-            category: Sub-directory under ``AGENTS_DIR/agents/`` to write
+            category: Sub-directory under this registry's ``agents/`` directory to write
                 into.
 
         Returns:
@@ -1091,14 +1300,14 @@ class AgentRegistry:
 
         Raises:
             ValueError: ``category`` (or the config's name) would resolve
-                the write target outside ``AGENTS_DIR/agents/`` — path
+                the write target outside this registry's ``agents/`` directory — path
                 traversal guard (defense in depth; HTTP callers validate
                 the slug shape upstream too).
         """
         # SECURITY (adversarial-review fix): `category` is a caller-supplied
         # path segment — resolve and containment-check it so "../../.."
-        # can never write the YAML outside AGENTS_DIR/agents/.
-        definitions_root = AGENTS_DIR.joinpath("agents").resolve()
+        # can never write the YAML outside this registry's agents directory.
+        definitions_root = self.agents_dir.joinpath("agents").resolve()
         base_dir = definitions_root.joinpath(category).resolve()
         if base_dir != definitions_root and definitions_root not in base_dir.parents:
             raise ValueError(f"Invalid category {category!r}: resolves outside the agents definitions directory.")
@@ -1122,7 +1331,7 @@ class AgentRegistry:
             "origin": config.origin,
             "version": "1.0.0",
             "config": config.config,
-            "toolkits": list(config.toolkits),
+            "toolkits": [t if isinstance(t, str) else t.model_dump(exclude_defaults=True) for t in config.toolkits],
             "mcp_servers": config.mcp_servers,
             "tags": sorted(config.tags) if config.tags else [],
             "singleton": config.singleton,
@@ -1130,6 +1339,12 @@ class AgentRegistry:
             "startup_config": config.startup_config,
             "priority": config.priority,
         }
+
+        if config.kind != AgentKind.LOCAL:
+            # Remote entries round-trip their protocol identity; class_name/module stay None.
+            agent_section["kind"] = config.kind.value
+            agent_section["endpoint"] = config.endpoint
+            agent_section["contract_categories"] = list(config.contract_categories)
 
         if config.vector_store is not None:
             store = config.vector_store
@@ -1152,10 +1367,81 @@ class AgentRegistry:
         if config.prompt:
             data["prompt"] = config.prompt.model_dump(exclude_none=True)
 
+        if config.mcp_local is not None:
+            data["mcp_local"] = config.mcp_local.model_dump(exclude_none=True)
+
         with open(file_path, "w") as f:
             yaml.dump(data, f)
 
         return file_path
+
+    def update_agent_tooling(
+        self,
+        name: str,
+        *,
+        toolkits: list[ToolkitSpec] | None = None,
+        mcp_servers: list[AgentMCPServerSpec] | None = None,
+    ) -> Path:
+        """Rewrite ``agent.toolkits`` / ``agent.mcp_servers`` of the agent's own YAML in place (FEAT-593).
+
+        Unlike :meth:`create_agent_definition` (which derives the target path from
+        ``category``/``name`` and could fork or move the definition), this method always
+        rewrites the exact file the agent was loaded from (``metadata.file_path``), leaving
+        every other YAML key untouched.
+
+        Args:
+            name: Registered agent name.
+            toolkits: New value for ``agent.toolkits``, or ``None`` to leave it unchanged.
+            mcp_servers: New value for ``agent.mcp_servers``, or ``None`` to leave it unchanged.
+
+        Returns:
+            Path to the rewritten YAML file.
+
+        Raises:
+            KeyError: unknown agent.
+            PermissionError: not an editable YAML definition under ``AGENTS_DIR`` named ``{name}.yaml``.
+        """
+        meta = self.get_metadata(name)
+        if meta is None:
+            raise KeyError(name)
+        bot_config = getattr(meta, "bot_config", None)
+        if bot_config is None:
+            raise PermissionError(f"Agent '{name}' has no declarative bot_config to rewrite.")
+        path = Path(meta.file_path).resolve() if meta.file_path else None
+        if path is None:
+            raise PermissionError(f"Agent '{name}' has no on-disk file_path to rewrite.")
+        if path.suffix not in (".yaml", ".yml"):
+            raise PermissionError(f"Agent '{name}' is not defined by a YAML file ({path.name}); refusing to edit.")
+        if not path.is_relative_to(AGENTS_DIR.resolve()):
+            raise PermissionError(f"Agent '{name}' definition {path} is outside AGENTS_DIR; refusing to edit.")
+        if path.stem != name.lower():
+            raise PermissionError(
+                f"Agent '{name}' definition file {path.name!r} does not match the expected "
+                f"'{name.lower()}.yaml'/'.yml' name; refusing to edit."
+            )
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        agent = data.setdefault("agent", {})
+        if toolkits is not None:
+            agent["toolkits"] = [t.model_dump(exclude_defaults=True) for t in toolkits]
+        if mcp_servers is not None:
+            agent["mcp_servers"] = [m.model_dump(exclude_defaults=True) for m in mcp_servers]
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(data, fh, sort_keys=False, allow_unicode=True)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        update: Dict[str, Any] = {}
+        if toolkits is not None:
+            update["toolkits"] = list(toolkits)
+        if mcp_servers is not None:
+            update["mcp_servers"] = [m.model_dump(exclude_defaults=True) for m in mcp_servers]
+        if update:
+            meta.bot_config = bot_config.model_copy(update=update)
+        self.logger.info("Updated tooling for agent '%s' in %s", name, path)
+        return path
 
     def delete_factory_agent(self, name: str) -> tuple[bool, str]:
         """Delete a factory-created agent: remove its YAML file and unregister.
@@ -1253,11 +1539,13 @@ class AgentRegistry:
                 self.logger.error(f"Failed to import {file_path}: {e}")
         return imported_count
 
-    async def load_modules(self) -> int:
-        """
-        Dynamically import all Python modules from every discovery directory.
+    def load_modules_sync(self) -> int:
+        """Import every ``*.py`` in every discovery directory (sync).
 
-        This triggers any decorators in those modules to register agents.
+        This triggers any ``@register_agent`` decorators in those modules.
+
+        Returns:
+            Number of modules imported.
         """
         total_imported = 0
         for directory in self._discovery_paths:
@@ -1267,6 +1555,14 @@ class AgentRegistry:
             f"Discovered (decorator) agent modules: {total_imported} across {len(self._discovery_paths)} directories"
         )
         return total_imported
+
+    async def load_modules(self) -> int:
+        """
+        Dynamically import all Python modules from every discovery directory.
+
+        This triggers any decorators in those modules to register agents.
+        """
+        return self.load_modules_sync()
 
     def register_bot_decorator(
         self,
@@ -1278,6 +1574,8 @@ class AgentRegistry:
         at_startup: bool = False,
         startup_config: Optional[Dict[str, Any]] = None,
         tags: Optional[Iterable[str]] = None,
+        roost: Optional[RoostAgentConfig] = None,
+        mcp_local: Union[bool, Dict[str, Any], MCPLocalExposure, None] = None,
         **kwargs,
     ):
         """
@@ -1292,6 +1590,8 @@ class AgentRegistry:
             dependencies: List of required dependencies
             singleton: Whether to enforce singleton instance
             tags: Optional tags for categorization
+            mcp_local: FEAT-877 opt-in to local stdio MCP exposure (True, a mapping
+                with ``enabled``/``allow``, or an MCPLocalExposure).
             **kwargs: Additional registration parameters
 
         Usage:
@@ -1342,6 +1642,8 @@ class AgentRegistry:
                 startup_config=startup_config or {},
                 tags=set(tags or []),
                 priority=priority,
+                roost=roost,
+                mcp_local=mcp_local,
             )
 
             # Register immediately using the core register method
@@ -1355,6 +1657,7 @@ class AgentRegistry:
                 priority=priority,
                 dependencies=dependencies,
                 bot_config=_bot_config,
+                roost=roost,
                 **kwargs,
             )
 
@@ -1382,6 +1685,45 @@ class AgentRegistry:
         """
         return sorted(self._registered_agents.values(), key=lambda meta: meta.name)
 
+    def find_by_kind(self, kind: AgentKind) -> List[BotMetadata]:
+        """Registered entries of one kind, sorted by name."""
+        return [m for m in self.list_agents() if m.kind == kind]
+
+    def find_serving(self, category: str) -> List[BotMetadata]:
+        """Remote entries advertising `category` in contract_categories (exact match)."""
+        return [m for m in self.list_agents() if m.kind != AgentKind.LOCAL and category in m.contract_categories]
+
+    def register_remote(self, config: BotConfig) -> BotMetadata:
+        """Register a kind != local entry (no factory); never instantiates anything.
+
+        Args:
+            config: A validated remote ``BotConfig`` (kind ``a2a`` or ``squawk``).
+
+        Returns:
+            The stored :class:`BotMetadata`.
+        """
+        if config.kind == AgentKind.LOCAL:
+            raise ValueError(f"{config.name} is a local agent; use register()")
+        metadata = BotMetadata(
+            name=config.name,
+            factory=None,
+            module_path="",
+            file_path=Path("remote"),
+            tags=config.tags,
+            priority=config.priority,
+            bot_config=config,
+            kind=config.kind,
+            endpoint=config.endpoint,
+            contract_categories=list(config.contract_categories),
+            roost=config.roost,
+        )
+        self._registered_agents[config.name] = metadata
+        # Advertise the remote agent's Roost capabilities (Locality.REMOTE); replace any
+        # previous mirror so re-registering a name never leaves stale capabilities behind.
+        self._mirror_roost(config.name, metadata, replace=True)
+        self.logger.info(f"Registered remote bot: {config.name} ({config.kind.value} @ {config.endpoint})")
+        return metadata
+
     def list_agent_names(self) -> List[str]:
         """Return the names of every registered agent, sorted.
 
@@ -1398,9 +1740,135 @@ class AgentRegistry:
         """Get all bots that have a specific tag."""
         return [metadata for metadata in self._registered_agents.values() if tag in metadata.tags]
 
+    @property
+    def capability_registry(self) -> "CapabilityRegistry":
+        """Lazily created FEAT-070 registry used as the Roost directory index (FEAT-747)."""
+        reg = getattr(self, "_capability_registry", None)
+        if reg is None:
+            from .capabilities.registry import CapabilityRegistry  # noqa: PLC0415 — numpy import stays lazy
+
+            reg = self._capability_registry = CapabilityRegistry()
+        return reg
+
+    def _mirror_roost(self, name: str, metadata: BotMetadata, *, replace: bool) -> None:
+        """Mirror ``metadata.roost.capabilities`` into the capability index (FEAT-747)."""
+        if replace:
+            self.capability_registry.unregister_agent(name)
+
+        roost = metadata.roost
+        if roost is None:
+            return
+
+        kind = getattr(metadata, "kind", "local")
+        locality = locality_of(roost, kind=kind, local_host_id=None)
+        for cap_id in roost.capabilities:
+            category = next(
+                (category for category in roost.categories if cap_id == category or cap_id.startswith(f"{category}.")),
+                None,
+            )
+            self.capability_registry.register_agent_capability(
+                name,
+                cap_id,
+                keywords=roost.keywords,
+                category=category,
+                locality=int(locality),
+                cost=roost.cost,
+                backing=roost.backing,
+                kind=kind,
+                metadata={"category_hash": roost.category_hashes.get(category)},
+            )
+
+    def find_capability(
+        self,
+        query: str,
+        *,
+        caller: Optional[str] = None,
+        limit: int = 5,
+        include_remote: bool = True,
+        viewer: "PermissionContext | None" = None,
+        enforce_agent_policy: bool = False,
+    ) -> List[CapabilityMatch]:
+        """Perform deterministic capability lookup with optional caller grant filtering.
+
+        Never calls an LLM or an embedding function. When ``caller`` is given,
+        a missing or empty grant fails closed.
+
+        Args:
+            query: Exact capability id, glob, category, or keyword.
+            caller: Optional registered caller whose grant scopes constrain matches.
+            limit: Maximum number of ranked matches to return.
+            include_remote: Whether entries with remote locality are eligible.
+            viewer: Identity of the user the lookup acts for, evaluated against each
+                matched agent's PBAC policy when ``enforce_agent_policy`` is true.
+            enforce_agent_policy: When true, drop matches whose agent fails
+                ``agent_access_allowed`` before ranking and the limit, so a denied
+                agent never consumes a result slot. Defaults to false, preserving
+                the previous behaviour exactly.
+
+        Returns:
+            Ranked capability matches permitted for the caller.
+        """
+        from .capabilities.models import ResourceType
+
+        if limit <= 0:
+            return []
+
+        entries = self.capability_registry.find_exact(
+            query,
+            resource_types=[ResourceType.AGENT],
+            limit=sys.maxsize,
+        )
+        matches = [
+            CapabilityMatch(
+                agent_name=entry.metadata["agent_name"],
+                cap_id=entry.metadata["cap_id"],
+                locality=Locality(entry.metadata["locality"]),
+                cost=entry.metadata["cost"],
+                kind=entry.metadata["kind"],
+                backing=entry.metadata["backing"],
+                score=entry.metadata.get("score", 1.0),
+                category_hash=entry.metadata.get("category_hash"),
+            )
+            for entry in entries
+        ]
+
+        if caller is not None:
+            caller_metadata = self.get_metadata(caller)
+            grant = caller_metadata.roost.grant if caller_metadata is not None and caller_metadata.roost else None
+            scopes = grant.scopes if grant is not None else []
+            if not scopes:
+                return []
+            matches = [match for match in matches if any(fnmatch.fnmatchcase(match.cap_id, scope) for scope in scopes)]
+
+        if not include_remote:
+            matches = [match for match in matches if match.locality != Locality.REMOTE]
+
+        if enforce_agent_policy:
+            from parrot.auth.agent_guard import agent_access_allowed  # noqa: PLC0415
+
+            # Evaluate once per distinct agent (an agent may match several capabilities).
+            allowed_by_agent: Dict[str, bool] = {}
+            for match in matches:
+                if match.agent_name not in allowed_by_agent:
+                    # A declared policy source that never loaded fails closed,
+                    # even when the evaluator would allow the viewer.
+                    allowed_by_agent[match.agent_name] = self.agent_policy_ready(
+                        match.agent_name
+                    ) and agent_access_allowed(
+                        self._evaluator,
+                        match.agent_name,
+                        viewer,
+                        has_policy=self.has_agent_policy(match.agent_name),
+                    )
+            matches = [match for match in matches if allowed_by_agent[match.agent_name]]
+        return rank(matches)[:limit]
+
     def clear_registry(self) -> None:
         """Clear all registered bots. Useful for testing."""
         self._registered_agents.clear()
+        self._agents_with_policy.clear()
+        self._policy_source_failures.clear()
+        self._pending_db_permissions.clear()
         self.logger.info("Registry cleared")
 
     def get_registration_info(self) -> Dict[str, Any]:

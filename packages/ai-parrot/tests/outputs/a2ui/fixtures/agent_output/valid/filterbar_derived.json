@@ -1,0 +1,152 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "fb",
+          "terms_table"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "cascade": true,
+        "component": "FilterBar",
+        "filters": [
+          {
+            "column": "region",
+            "control": "select",
+            "label": "Region",
+            "optionsFrom": {
+              "source": "visits"
+            }
+          },
+          {
+            "column": "fiscal_month",
+            "control": "select",
+            "default": [
+              "last"
+            ],
+            "label": "Fiscal month",
+            "multiple": false,
+            "optionsFrom": {
+              "source": "visits"
+            },
+            "sort": "chronological"
+          },
+          {
+            "column": "gtw",
+            "control": "checkboxes",
+            "label": "GTW",
+            "options": [
+              {
+                "label": "Yes",
+                "value": "Yes"
+              },
+              {
+                "label": "No",
+                "value": "No"
+              }
+            ]
+          },
+          {
+            "column": "status",
+            "control": "toggle",
+            "label": "Active only",
+            "value": "Active"
+          },
+          {
+            "boundsFrom": {
+              "source": "visits"
+            },
+            "column": "termination_date",
+            "control": "dateRange",
+            "label": "Termination date"
+          },
+          {
+            "columns": [
+              "employee",
+              "market",
+              "reason",
+              "termination_date"
+            ],
+            "control": "search",
+            "formats": {
+              "termination_date": {
+                "date": "M/D/YYYY"
+              }
+            },
+            "id": "terms",
+            "label": "Search",
+            "targets": [
+              "terms_table"
+            ]
+          }
+        ],
+        "id": "fb"
+      },
+      {
+        "columns": [
+          {
+            "name": "employee"
+          },
+          {
+            "name": "market"
+          },
+          {
+            "name": "reason"
+          },
+          {
+            "dateFormat": "M/D/YYYY",
+            "name": "termination_date",
+            "type": "date"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/data/visits"
+        },
+        "id": "terms_table"
+      }
+    ],
+    "dataModel": {
+      "data": {
+        "visits": [
+          {
+            "employee": "A. Rivera",
+            "fiscal_month": "2026-01",
+            "gtw": "Yes",
+            "market": "Austin",
+            "reason": "Relocation",
+            "region": "North",
+            "status": "Active",
+            "termination_date": "2026-02-14"
+          },
+          {
+            "employee": "B. Chen",
+            "fiscal_month": "2026-02",
+            "gtw": "No",
+            "market": "Miami",
+            "reason": "Role change",
+            "region": "South",
+            "status": "Terminated",
+            "termination_date": "2026-03-03"
+          },
+          {
+            "employee": "C. Okafor",
+            "fiscal_month": "2026-03",
+            "gtw": "Yes",
+            "market": "Fresno",
+            "reason": "Retirement",
+            "region": "West",
+            "status": "Active",
+            "termination_date": "2026-04-21"
+          }
+        ]
+      }
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

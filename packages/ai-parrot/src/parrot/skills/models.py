@@ -16,10 +16,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, field_validator
-
+from pydantic import BaseModel, Field
 
 class SkillStatus(str, Enum):
     """Lifecycle status of a skill."""
@@ -57,6 +56,14 @@ class SkillSource(str, Enum):
     LEARNED = "learned"  # LLM-generated
 
 
+class SkillSuggestion(BaseModel):
+    """A follow-up chip declared under ``suggestions:`` in skill frontmatter (FEAT-752)."""
+
+    label: str = Field(min_length=1, max_length=40)
+    prompt: str = Field(min_length=1, max_length=500)
+    output_mode: str | None = None  # validated against OutputMode by SkillSuggestionProvider, not here
+
+
 class SkillDefinition(BaseModel):
     """Parsed skill from a .md file with YAML frontmatter.
 
@@ -78,16 +85,49 @@ class SkillDefinition(BaseModel):
         default=None,
         description="Filesystem dir for composite skills; None for single-file.",
     )
+    global_only: bool = Field(
+        default=False,
+        description="Tenant skill trees may not shadow this skill by name or trigger (FEAT-707).",
+    )
+    suggestions: list[SkillSuggestion] = Field(
+        default_factory=list,
+        description="Follow-up chips emitted when this skill is the turn's skill (FEAT-752).",
+    )
+    procedure: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional graph fields (FEAT-891); validated into a ProcedureSpec by the producer.",
+    )
 
-    MAX_TOKENS: ClassVar[int] = 1000
+    MAX_TOKENS: ClassVar[int] = 1500
 
-    @field_validator("token_count")
-    @classmethod
-    def validate_token_count(cls, v: int) -> int:
-        """Reject skills whose body exceeds the token limit."""
-        if v > cls.MAX_TOKENS:
-            raise ValueError(f"Skill body exceeds {cls.MAX_TOKENS} token limit ({v} tokens)")
-        return v
+
+class SkillTokenLimitError(ValueError):
+    """A parsed skill body exceeds the effective limit."""
+
+    def __init__(self, name: str, token_count: int, max_tokens: int) -> None:
+        self.name = name
+        self.token_count = token_count
+        self.max_tokens = max_tokens
+        super().__init__(f"Skill body exceeds {max_tokens} token limit ({token_count} tokens)")
+
+
+class SkillLoadReject(BaseModel):
+    """One rejected file with an inspectable reason."""
+
+    path: Path
+    name: str | None = None
+    reason: Literal["token_limit", "invalid"]
+    detail: str
+    token_count: int | None = None
+    max_tokens: int | None = None
+
+
+class SkillLoadReport(BaseModel):
+    """Agent/view discovery result at the effective body limit."""
+
+    max_tokens: int
+    loaded: list[str]
+    rejected: list[SkillLoadReject]
 
 
 @dataclass

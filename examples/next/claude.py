@@ -140,7 +140,7 @@ async def example_usage():
     #         response = await client.ask(
     #             "Summarize this document",
     #             files=[filename],
-    #             model=ClaudeModel.SONNET_4
+    #             model=ClaudeModel.SONNET_5_5
     #         )
     #         print(response)
 
@@ -178,7 +178,7 @@ async def example_usage():
     #     weather_response = await client.ask(
     #         "Give me a weather report for Tokyo using the available tools",
     #         structured_output=WeatherReport,
-    #         model=ClaudeModel.SONNET_4.value
+    #         model=ClaudeModel.SONNET_5_5.value
     #     )
     #     print("Structured weather response:")
     #     print("- Is structured:", weather_response.is_structured)
@@ -191,7 +191,7 @@ async def example_usage():
     #     BatchRequest(
     #         custom_id="req1",
     #         params={
-    #             "model": ClaudeModel.SONNET_4,
+    #             "model": ClaudeModel.SONNET_5_5,
     #             "max_tokens": 1000,
     #             "messages": [{"role": "user", "content": "What is 2+2?"}]
     #         }
@@ -199,7 +199,7 @@ async def example_usage():
     #     BatchRequest(
     #         custom_id="req2",
     #         params={
-    #             "model": ClaudeModel.SONNET_4,
+    #             "model": ClaudeModel.SONNET_5_5,
     #             "max_tokens": 1000,
     #             "messages": [{"role": "user", "content": "What is the meaning of life?"}]
     #         }
@@ -216,7 +216,7 @@ async def example_usage():
         repl_tool = client.register_python_tool()
         # Use the tool through Claude
         response = await client.ask(
-            "Create a simple DataFrame with 3 rows and 2 columns, then show its info", model=ClaudeModel.SONNET_4
+            "Create a simple DataFrame with 3 rows and 2 columns, then show its info", model=ClaudeModel.SONNET_5_5
         )
         print(response)
 
@@ -239,7 +239,7 @@ df.head()
 #         response = await client.ask_to_image(
 #             prompt="What products do you see in this image?",
 #             image=image_path,
-#             model=ClaudeModel.SONNET_4,
+#             model=ClaudeModel.SONNET_5_5,
 #             max_tokens=1000,
 #             temperature=0.7
 #         )
@@ -262,7 +262,7 @@ df.head()
 #             ),
 #             image=pil_image,
 #             reference_images=ref_images,
-#             model=ClaudeModel.SONNET_4
+#             model=ClaudeModel.SONNET_5_5
 #         )
 #         print("Comparison analysis:", response.to_text)
 
@@ -272,7 +272,7 @@ df.head()
 #             prompt="Count and identify all the electronic devices in this image",
 #             image=image_path,
 #             count_objects=True,  # This enables ObjectDetectionResult format
-#             model=ClaudeModel.SONNET_4
+#             model=ClaudeModel.SONNET_5_5
 #         )
 
 #         if response.is_structured:
@@ -324,7 +324,7 @@ df.head()
 # response = await client.ask_to_image(
 #     prompt="Analyze the technical specifications visible in this product image",
 #     image=image_bytes,
-#     model=ClaudeModel.SONNET_4,
+#     model=ClaudeModel.SONNET_5_5,
 #     temperature=0.3  # Lower temperature for more factual analysis
 # )
 # print("Technical analysis:", response.to_text)
@@ -356,7 +356,7 @@ df.head()
 #     Use exactly these field names.""",
 #     image=image_path,
 #     structured_output=ProductAnalysis,
-#     model=ClaudeModel.SONNET_4
+#     model=ClaudeModel.SONNET_5_5
 # )
 
 # if response.is_structured:

@@ -23,13 +23,14 @@ from enum import Enum
 
 from ....conf import (
     AWS_NOVA_API_KEY,
+    AWS_NOVA_REGION,
     AWS_REGION_NAME,
     BEDROCK_AWS_REGION,
     BEDROCK_MANTLE_API_KEY,
     BEDROCK_MANTLE_BASE_URL,
 )
 from ...openai_base import OpenAIBaseClient
-from ..models import AmazonModel
+from ..models import RETIRED_MODELS, AmazonModel
 
 
 class BedrockMantleClient(OpenAIBaseClient):
@@ -45,8 +46,8 @@ class BedrockMantleClient(OpenAIBaseClient):
         2. ``BEDROCK_MANTLE_BASE_URL`` conf var;
         3. constructed as ``https://bedrock-mantle.{region}.api.aws/v1``,
            where ``region`` resolves (first match wins) from the explicit
-           ``region`` kwarg, ``BEDROCK_AWS_REGION``, ``AWS_REGION_NAME``,
-           or ``"us-east-1"``.
+           ``region`` kwarg, ``BEDROCK_AWS_REGION``, ``AWS_NOVA_REGION``,
+           ``AWS_REGION_NAME``, or ``"us-east-1"``.
 
     API-key resolution (first match wins):
         1. explicit ``api_key`` kwarg;
@@ -65,8 +66,8 @@ class BedrockMantleClient(OpenAIBaseClient):
             ``BEDROCK_MANTLE_BASE_URL`` then a region-constructed URL.
         region: AWS region used to construct the default base URL when
             neither ``base_url`` nor ``BEDROCK_MANTLE_BASE_URL`` is set.
-            Falls back to ``BEDROCK_AWS_REGION`` then ``AWS_REGION_NAME``
-            then ``"us-east-1"``.
+            Falls back to ``BEDROCK_AWS_REGION`` then ``AWS_NOVA_REGION``
+            then ``AWS_REGION_NAME`` then ``"us-east-1"``.
         **kwargs: Additional arguments passed to ``OpenAIClient`` /
             ``AbstractClient``.
 
@@ -98,7 +99,10 @@ class BedrockMantleClient(OpenAIBaseClient):
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("bedrock-mantle", "mantle")
     models: type[Enum] = AmazonModel
+    deprecated_models: dict = RETIRED_MODELS
     _default_model: str = "openai.gpt-oss-120b"
+    #: Default tool rounds for ask/resume; streaming remains unchanged.
+    max_iterations: int | None = 15
     # No verified Mantle-servable fallback model exists yet. This used to be
     # "google.gemma-4-26b-a4b", but a live probe (2026-09-05) got back
     # ``400 validation_error: model 'google.gemma-4-26b-a4b' isn't supported
@@ -118,7 +122,7 @@ class BedrockMantleClient(OpenAIBaseClient):
         **kwargs,
     ):
         resolved_key = api_key or BEDROCK_MANTLE_API_KEY or AWS_NOVA_API_KEY
-        resolved_region = region or BEDROCK_AWS_REGION or AWS_REGION_NAME or "us-east-1"
+        resolved_region = region or BEDROCK_AWS_REGION or AWS_NOVA_REGION or AWS_REGION_NAME or "us-east-1"
         resolved_base_url = (
             base_url or BEDROCK_MANTLE_BASE_URL or f"https://bedrock-mantle.{resolved_region}.api.aws/v1"
         )

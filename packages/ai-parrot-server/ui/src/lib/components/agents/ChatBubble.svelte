@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Component } from "svelte";
   import { markdownToHtml } from "$lib/utils/markdown";
   import { slide } from "svelte/transition";
   import { highlightElement } from "$lib/utils/highlight";
@@ -11,6 +12,7 @@
   import DataTable from "./DataTable.svelte";
   import SqlArtifactCard from "./SqlArtifactCard.svelte";
   import type { AppChartConfig } from "$lib/components/charts/chart-contract";
+  import { isInlinePresentation } from "$lib/components/agents/canvas/a2ui/a2ui-presentation";
   import { features } from "$lib/features";
 
   // Heavy visualization components are lazy-loaded only when a message needs
@@ -35,10 +37,21 @@
   let VoiceNotePlayerComp = $state<
     typeof import("./VoiceNotePlayer.svelte").default | null
   >(null);
+  let A2UISurfaceComp = $state<Component | null>(null);
 
   $effect(() => {
     if (isUser) return;
     const mode = message.output_mode;
+    if (
+      features.a2ui &&
+      mode === "a2ui" &&
+      isInlinePresentation(message.a2ui_envelope) &&
+      !A2UISurfaceComp
+    ) {
+      import("$lib/components/agents/canvas/a2ui/A2UISurface.svelte").then(
+        (m) => (A2UISurfaceComp = m.default),
+      );
+    }
     if (features.charts && mode === "echarts" && message.output && !EChartsComp) {
       import("$lib/components/visualizations/ECharts.svelte").then(
         (m) => (EChartsComp = m.default),
@@ -114,6 +127,8 @@
   import QuickRating from "./QuickRating.svelte";
   import type { QuickRatingType } from "./FeedbackTypes";
   import SourcesPanel from "./SourcesPanel.svelte";
+  import SuggestionChips from "./SuggestionChips.svelte";
+  import type { AgentChatSuggestion } from "$lib/types/generated/AgentChatResponse";
 
   import Icon from "@iconify/svelte";
   import { AppTooltip } from "$lib/ui/components";
@@ -125,6 +140,7 @@
     onRepeat,
     onFollowup,
     onExplain,
+    onSuggestion,
     onFeedback,
     onDetailedFeedback,
     onRetry,
@@ -139,6 +155,7 @@
     onCreateInfographic,
     onCancel,
     isLastAssistantMessage = false,
+    allow_custom_llm = false,
     chartBackend = "chartjs",
     sessionId,
     chatbotId,
@@ -152,6 +169,7 @@
     onRepeat?: (text: string) => void;
     onFollowup?: (turnId: string, data: any) => void;
     onExplain?: (turnId: string, data: any) => void;
+    onSuggestion?: (message: AgentMessage, suggestion: AgentChatSuggestion) => void;
     onFeedback?: (messageId: string, isLike: boolean) => void;
     onDetailedFeedback?: (messageId: string) => void;
     onRetry?: (msgId: string) => void;
@@ -178,6 +196,7 @@
     ) => void;
     onCancel?: () => void;
     isLastAssistantMessage?: boolean;
+    allow_custom_llm?: boolean;
     chartBackend?: "chartjs" | "layerchart";
     sessionId?: string;
     chatbotId?: string;
@@ -802,6 +821,7 @@
           class="my-0.5 border-t border-slate-200/60 dark:border-white/[0.06]"
         ></div>
 
+        {#if allow_custom_llm}
         <!-- Section: Model -->
         <button
           class="flex w-full items-center justify-between px-2.5 pt-1 pb-1.5 group cursor-pointer"
@@ -874,6 +894,7 @@
               </button>
             {/each}
           </div>
+        {/if}
         {/if}
       </div>
     {/if}
@@ -1144,6 +1165,10 @@
               </div>
             {/if}
           </div>
+
+          <!-- Inline A2UI surface -->
+        {:else if features.a2ui && message.output_mode === "a2ui" && isInlinePresentation(message.a2ui_envelope) && A2UISurfaceComp}
+          <A2UISurfaceComp envelope={message.a2ui_envelope} />
 
           <!-- Structured Chart (LayerChart / AppChart) — agnostic config from backend -->
         {:else if message.output_mode === "structured_chart" && message.output}
@@ -1755,6 +1780,13 @@
         <!-- Sources Panel — shown whenever the response carries sources (RAG/bot) -->
         {#if !isStreaming && message.sources && message.sources.length > 0}
           <SourcesPanel sources={message.sources} />
+        {/if}
+
+        {#if !isUser && !isStreaming && onSuggestion && message.suggestions?.length}
+          <SuggestionChips
+            suggestions={message.suggestions}
+            onSelect={(s: AgentChatSuggestion) => onSuggestion(message, s)}
+          />
         {/if}
 
         <!-- Data Display + action row. The botMode guard hides the row

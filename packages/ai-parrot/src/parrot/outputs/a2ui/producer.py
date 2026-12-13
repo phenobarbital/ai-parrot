@@ -30,7 +30,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from parrot.models.outputs import StructuredOutputConfig
 from parrot.outputs.a2ui.catalog import (
@@ -65,6 +65,8 @@ class ProducerResult(BaseModel):
         degraded: Whether the producer fell back to text.
         failure_reason: Machine-readable reason when degraded.
         attempts: Number of ``ask()`` attempts made.
+        warnings: Cosmetic findings stripped from the accepted envelope (FEAT-950 D18), each
+            ``{code, component, path, prop, action}``; empty when nothing was stripped.
     """
 
     model_config = {"arbitrary_types_allowed": True}
@@ -74,6 +76,7 @@ class ProducerResult(BaseModel):
     degraded: bool = False
     failure_reason: str | None = None
     attempts: int = 0
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _extract_envelope(output: Any) -> tuple[CreateSurface | None, str | None]:
@@ -220,6 +223,10 @@ async def generate_envelope(
         A :class:`ProducerResult` — either a validated envelope or a plain-text degradation.
     """
     _ensure_catalogs_registered()
+    # Local imports: both modules pull the Parrot catalog in (G8 keeps this module's top level light).
+    from parrot.outputs.a2ui.catalog._conformance import strip_unknown_props
+    from parrot.outputs.a2ui.catalog.parrot import _interactions
+
     instructions = catalog_instructions(catalog_ids=[catalog] if catalog else None)
     system = (
         (system_prompt + "\n\n" if system_prompt else "")
@@ -227,11 +234,17 @@ async def generate_envelope(
         "display UI, using ONLY these catalog components (Basic Catalog + Parrot "
         "catalog):\n" + instructions + "\n\n"
         'Rule: the envelope MUST contain exactly one component with id "root" — '
-        "every other component must be reachable from it via child/children."
+        "every other component must be reachable from it via child/children"
+        + (
+            " (or, for overlay content, through an openOverlay contentId)."
+            if "overlays" in _interactions.ENABLED_FEATURES
+            else "."
+        )
     )
     config = StructuredOutputConfig(output_type=CreateSurface)
 
     current_prompt = prompt
+    warnings: list[dict[str, Any]] = []
     last_text: str | None = None
     last_error = "no attempts made"
 
@@ -251,6 +264,17 @@ async def generate_envelope(
             current_prompt = _repair_prompt(prompt, last_error, getattr(response, "output", None))
             continue
 
+        # FEAT-950 D18: cosmetic findings are stripped (never sent through the repair loop, which
+        # would degrade the whole surface); hard findings stay and are raised below.
+        surface_catalog = catalog or getattr(envelope, "catalog_id", None)
+        stripped, strip_warnings = strip_unknown_props(
+            envelope.components, origin=ProducerOrigin.LLM, surface_catalog_id=surface_catalog
+        )
+        if strip_warnings:
+            envelope = envelope.model_copy(update={"components": stripped})
+            warnings.extend(strip_warnings)
+            logger.warning("A2UI producer stripped %d cosmetic finding(s): %s", len(strip_warnings), strip_warnings)
+
         try:
             validate_envelope(envelope, origin=ProducerOrigin.LLM, surface_catalog_id=catalog)
         except CatalogValidationError as exc:
@@ -264,7 +288,7 @@ async def generate_envelope(
             current_prompt = _repair_prompt(prompt, exc, envelope.model_dump(by_alias=True, mode="json"))
             continue
 
-        return ProducerResult(envelope=envelope, degraded=False, attempts=attempt)
+        return ProducerResult(envelope=envelope, degraded=False, attempts=attempt, warnings=warnings)
 
     # Budget exhausted → plain-text degradation (never the raw invalid payload).
     logger.warning(
@@ -277,6 +301,7 @@ async def generate_envelope(
         degraded=True,
         failure_reason=last_error,
         attempts=max_attempts,
+        warnings=warnings,
     )
 
 

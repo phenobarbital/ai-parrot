@@ -18,6 +18,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 if TYPE_CHECKING:
@@ -26,7 +27,6 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
     from PIL import Image
 from ...models import AIMessage, AIMessageFactory, ToolCall, CompletionUsage, StructuredOutputConfig, OutputFormat
-from ...models.responses import InvokeResult
 from ...exceptions import InvokeError
 from .models import (
     OpenAIModel,
@@ -47,15 +47,6 @@ getLogger("openai").setLevel("INFO")
 # set.add is atomic under the GIL; no async lock needed.
 _warned: set[str] = set()
 
-# Reasoning models available via the Responses API only.
-# NOTE: spec §8 Q1 open — search-preview / deep-research IDs are
-# DEPRECATED (shutoff 2026-07-23) and NOT listed here; their code
-# paths are preserved with DeprecationWarnings until Q1 is resolved.
-RESPONSES_ONLY_MODELS = {
-    "o3",
-    "o3-pro",
-}
-
 STRUCTURED_OUTPUT_COMPATIBLE_MODELS = {
     OpenAIModel.GPT5_6.value,
     OpenAIModel.GPT5_6_SOL.value,
@@ -71,17 +62,13 @@ STRUCTURED_OUTPUT_COMPATIBLE_MODELS = {
     OpenAIModel.GPT5_2.value,
     OpenAIModel.GPT5_2_PRO.value,
     OpenAIModel.GPT5_1.value,
-    OpenAIModel.GPT5.value,
-    OpenAIModel.GPT5_PRO.value,
-    OpenAIModel.GPT5_MINI.value,
-    OpenAIModel.GPT5_NANO.value,
     OpenAIModel.CHAT_LATEST.value,
     OpenAIModel.GPT4_1.value,
     OpenAIModel.GPT4_1_MINI.value,
     OpenAIModel.GPT4O_MINI.value,
 }
 
-DEFAULT_STRUCTURED_OUTPUT_MODEL = OpenAIModel.GPT5_MINI.value
+DEFAULT_STRUCTURED_OUTPUT_MODEL = OpenAIModel.GPT5_4_MINI.value
 
 
 class OpenAIClient(OpenAIBaseClient):
@@ -90,19 +77,26 @@ class OpenAIClient(OpenAIBaseClient):
     client_type: str = "openai"
     # tool_format = ToolFormat.OPENAI is inherited from OpenAIBaseClient
     # (FEAT-438) — no need to redeclare it here.
-    model: str = OpenAIModel.GPT5_MINI.value
+    model: str = OpenAIModel.GPT5_4_MINI.value
     client_name: str = "openai"
+    # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
+    credential_env = ('OPENAI_API_KEY',)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("openai",)
     models: type[Enum] = OpenAIModel
     deprecated_models: dict = DEPRECATIONS
 
-    _default_model: str = "gpt-5-mini"
-    _fallback_model: str = "gpt-5-nano"
+    _default_model: str = OpenAIModel.GPT5_4_MINI.value
+    _fallback_model: str = OpenAIModel.GPT5_4_NANO.value
     _lightweight_model: str = "gpt-4.1"
     # FEAT-181: OpenAI caches prefixes ≥1024 tokens automatically
     _min_cache_tokens: int = 1024
+    # FEAT-770: OpenAI accepts ``max_completion_tokens`` on every chat model and
+    # reasoning models (gpt-5*, o-series) reject ``max_tokens``; the same models
+    # only accept their default temperature.
+    _uses_max_completion_tokens: bool = True
+    _fixed_temperature_prefixes: tuple[str, ...] = ("gpt-5", "o1", "o3", "o4")
 
     def __init__(self, api_key: str = None, base_url: str = "https://api.openai.com/v1", **kwargs):
         # FEAT-438: resolve the OpenAI-specific API-key env default here,
@@ -336,12 +330,6 @@ class OpenAIClient(OpenAIBaseClient):
     # tenacity-wrapped retry/dispatch logic is generic and now inherited
     # unchanged.
 
-    def _is_responses_model(self, model_str: str) -> bool:
-        """Return True if the selected model must go through Responses API."""
-        # allow aliases/enums already normalized to str
-        ms = (model_str or "").strip()
-        return ms in RESPONSES_ONLY_MODELS
-
     @staticmethod
     def _resolve_deep_research_model(model_str: str) -> str:
         """Resolve the deep research model. NOTE: spec §8 Q1 open — these IDs
@@ -526,7 +514,7 @@ class OpenAIClient(OpenAIBaseClient):
             except BadRequestError as exc:
                 # 2.6.0 returns 400 unknown_parameter for fields like "response", "modalities", etc.
                 msg = getattr(exc, "message", "") or ""
-                body = getattr(getattr(exc, "response", None), "json", lambda: {})()
+                body = getattr(getattr(exc, "response", None), "json", dict)()
                 code = (body.get("error") or {}).get("code", "")
                 param = (body.get("error") or {}).get("param", "")
                 if (
@@ -556,7 +544,7 @@ class OpenAIClient(OpenAIBaseClient):
                 last_exc = exc
             except BadRequestError as exc:
                 msg = getattr(exc, "message", "") or ""
-                body = getattr(getattr(exc, "response", None), "json", lambda: {})()
+                body = getattr(getattr(exc, "response", None), "json", dict)()
                 code = (body.get("error") or {}).get("code", "")
                 param = (body.get("error") or {}).get("param", "")
                 if (
@@ -692,6 +680,7 @@ class OpenAIClient(OpenAIBaseClient):
             stop_reason=stop_reason,
         )
 
+    @request_scoped_tools
     async def ask(
         self,
         prompt: str,
@@ -715,7 +704,7 @@ class OpenAIClient(OpenAIBaseClient):
 
         Args:
             prompt (str): The prompt to send to the model.
-            model (Union[str, OpenAIModel], optional): The model to use. Defaults to GPT5_MINI.
+            model (Union[str, OpenAIModel], optional): The model to use. Defaults to GPT5_4_MINI.
             max_tokens (Optional[int], optional): Maximum tokens for the response. Defaults to None.
             temperature (Optional[float], optional): Sampling temperature. Defaults to None.
             files (Optional[List[Union[str, Path]]], optional): Files to upload. Defaults to None.
@@ -814,9 +803,6 @@ class OpenAIClient(OpenAIBaseClient):
             self.logger.info(f"Deep research tools configured: {len(research_tools)} tools")
 
         # tools prep
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         # LAZY LOADING LOGIC
         active_tool_names = set()
@@ -870,8 +856,7 @@ class OpenAIClient(OpenAIBaseClient):
             )
             model_str = DEFAULT_STRUCTURED_OUTPUT_MODEL
 
-        if model_str != "gpt-5-nano":
-            args["max_tokens"] = self._resolve_max_tokens(max_tokens)
+        args["max_tokens"] = self._resolve_max_tokens(max_tokens)
         if temperature:
             args["temperature"] = temperature
         if deep_research and background:
@@ -1012,14 +997,18 @@ class OpenAIClient(OpenAIBaseClient):
             ai_message.metadata["fallback_model"] = self._fallback_model
         # FEAT-176: lifecycle event — AfterClientCallEvent
         _lc_gpt_usage = getattr(ai_message, "usage", None)
+        _lc_gpt_duration_ms = (_lc_time_gpt.perf_counter() - _lc_t0_gpt) * 1000
+        if ai_message.response_time is None:
+            ai_message.response_time = _lc_gpt_duration_ms / 1000
         await self._emit_after_call(
             _lc_tc_gpt,
             client_name="openai",
             model=model_str,
-            duration_ms=(_lc_time_gpt.perf_counter() - _lc_t0_gpt) * 1000,
+            duration_ms=_lc_gpt_duration_ms,
             input_tokens=getattr(_lc_gpt_usage, "prompt_tokens", None) if _lc_gpt_usage else None,
             output_tokens=getattr(_lc_gpt_usage, "completion_tokens", None) if _lc_gpt_usage else None,
             finish_reason=getattr(ai_message, "stop_reason", None),
+            usage=_lc_gpt_usage,
         )
         return ai_message
 
@@ -1027,6 +1016,7 @@ class OpenAIClient(OpenAIBaseClient):
     # OpenAI-only logic; it is now inherited unchanged (reusing the same
     # _run_tool_call_loop that ask() above uses).
 
+    @request_scoped_tools
     async def ask_stream(
         self,
         prompt: str,
@@ -1084,7 +1074,7 @@ class OpenAIClient(OpenAIBaseClient):
             model=model_str,
             temperature=temperature if temperature is not None else self.temperature,
             system_prompt=system_prompt,
-            has_tools=bool(self.tools) and use_tools,
+            has_tools=bool(self.tools or self._current_request_tools()) and use_tools,
             parent_trace=None,
         )
         _lc_t0_gpts = _lc_time_gpts.perf_counter()
@@ -1126,15 +1116,12 @@ class OpenAIClient(OpenAIBaseClient):
             self.logger.info(f"Deep research streaming tools: {len(research_tools)} tools")
 
         # Prepare tools (Note: streaming with tools is more complex)
-        if tools and isinstance(tools, list):
-            for tool in tools:
-                self.register_tool(tool)
 
         # LAZY LOADING LOGIC
         active_tool_names = set()
         tools_payload = None
 
-        if self.tools:
+        if self.tools or self._current_request_tools():
             if lazy_loading:
                 tools_payload = self._prepare_lazy_tools()
                 if tools_payload:
@@ -1286,6 +1273,7 @@ class OpenAIClient(OpenAIBaseClient):
                 input_tokens=getattr(_lc_resp_usage, "prompt_tokens", None) if _lc_resp_usage else None,
                 output_tokens=getattr(_lc_resp_usage, "completion_tokens", None) if _lc_resp_usage else None,
                 finish_reason=None,
+                usage=_lc_resp_usage,
             )
             yield resp_ai_message
         else:
@@ -1397,6 +1385,11 @@ class OpenAIClient(OpenAIBaseClient):
                         except Exception as e:
                             from parrot.core.exceptions import HumanInteractionInterrupt
 
+                            from parrot.human.journal import HitlAuditUnavailable
+
+                            if isinstance(e, HitlAuditUnavailable):
+                                raise
+
                             if isinstance(e, HumanInteractionInterrupt):
                                 e.session_id = current_session_id.get()
                                 e.messages = list(messages)
@@ -1448,6 +1441,7 @@ class OpenAIClient(OpenAIBaseClient):
                 input_tokens=getattr(_lc_chat_usage, "prompt_tokens", None) if _lc_chat_usage else None,
                 output_tokens=getattr(_lc_chat_usage, "completion_tokens", None) if _lc_chat_usage else None,
                 finish_reason=_finish_reason,
+                usage=_lc_chat_usage,
             )
             yield chat_ai_message
 
@@ -1470,7 +1464,7 @@ class OpenAIClient(OpenAIBaseClient):
         prompt: str,
         image: Union[Path, bytes, Image.Image],
         reference_images: Optional[List[Union[Path, bytes, Image.Image]]] = None,
-        model: str = OpenAIModel.GPT5_MINI.value,
+        model: str = OpenAIModel.GPT5_4_MINI.value,
         max_tokens: int = None,
         temperature: float = None,
         structured_output: Optional[type] = None,
@@ -1526,9 +1520,11 @@ class OpenAIClient(OpenAIBaseClient):
         else:
             response_format = {"type": "json_object"}
 
-        response = await self.client.chat.completions.create(
+        # FEAT-770: through the funnel so reasoning-model params are adapted.
+        response = await self._chat_completion(
             model=model,
             messages=messages,
+            use_tools=True,
             max_tokens=self._resolve_max_tokens(max_tokens),
             temperature=temperature or self.temperature,
             response_format=response_format,
@@ -1588,7 +1584,7 @@ class OpenAIClient(OpenAIBaseClient):
         text: str,
         max_length: int = 500,
         min_length: int = 100,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: Optional[float] = None,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1638,7 +1634,7 @@ class OpenAIClient(OpenAIBaseClient):
         text: str,
         target_lang: str,
         source_lang: Optional[str] = None,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.2,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1696,7 +1692,7 @@ class OpenAIClient(OpenAIBaseClient):
         self,
         text: str,
         num_points: int = 5,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.3,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1740,7 +1736,7 @@ class OpenAIClient(OpenAIBaseClient):
     async def analyze_sentiment(
         self,
         text: str,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -1788,7 +1784,7 @@ class OpenAIClient(OpenAIBaseClient):
         review_text: str,
         product_id: str,
         product_name: str,
-        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_MINI,
+        model: Union[OpenAIModel, str] = OpenAIModel.GPT5_4_MINI,
         temperature: float = 0.1,
         user_id: Optional[str] = None,
         session_id: Optional[str] = None,
@@ -2043,9 +2039,11 @@ class OpenAIClient(OpenAIBaseClient):
 
         # --- call OpenAI ---
         messages = [{"role": "user", "content": content_blocks}]
-        response = await self.client.chat.completions.create(
+        # FEAT-770: through the funnel so reasoning-model params are adapted.
+        response = await self._chat_completion(
             model=model.value if isinstance(model, Enum) else model,
             messages=messages,
+            use_tools=True,
             max_tokens=self._resolve_max_tokens(max_tokens),
             temperature=temperature or self.temperature,
             response_format=resp_format,

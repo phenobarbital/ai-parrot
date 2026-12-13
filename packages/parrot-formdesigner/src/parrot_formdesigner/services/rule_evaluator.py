@@ -93,6 +93,45 @@ def _to_comparable(value: Any) -> Any:
     return str(value)
 
 
+_TRUE_WORDS = frozenset({"true", "yes", "y", "1"})
+_FALSE_WORDS = frozenset({"false", "no", "n", "0"})
+
+
+def _to_bool(value: Any) -> bool | None:
+    """A yes/no reading of ``value``, or None when it is not clearly yes or no.
+
+    Mirrors navigator-svelte's ``condition-engine.ts`` ``toBoolean`` (NAV-9365) so the
+    server evaluates a condition the way the form screen does.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return True if value == 1 else False if value == 0 else None
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+    return None
+
+
+def _loose_equals(actual: Any, expected: Any) -> bool:
+    """Equality for eq/neq/in/not_in: plain ``==``, plus a yes/no reading when a boolean is involved.
+
+    Adopted legacy forms store a yes/no follow-up rule as ``value: "0"`` / ``"1"`` while a spoken
+    or tapped answer is a real ``bool`` (NAV-10726). String/string and number/number comparisons
+    are unchanged.
+    """
+    if actual == expected:
+        return True
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        a, b = _to_bool(actual), _to_bool(expected)
+        if a is not None and b is not None:
+            return a == b
+    return False
+
+
 def _ref_to_field_id(ref: str, form: FormSchema) -> str:
     """Translate a rule reference (authored ``field_id`` or resolved
     ``field_uid`` string, FEAT-393) to the referenced field's CURRENT
@@ -159,8 +198,8 @@ def _holds(raw: Any, expected: Any) -> bool:
     if raw is None:
         return False
     if isinstance(raw, (list, tuple, set)):
-        return expected in [_to_comparable(v) for v in raw]
-    return _to_comparable(raw) == expected
+        return any(_loose_equals(_to_comparable(v), expected) for v in raw)
+    return _loose_equals(_to_comparable(raw), expected)
 
 
 def _eval_condition(
@@ -217,17 +256,17 @@ def _eval_condition(
 
     match op:
         case ConditionOperator.EQ:
-            return actual == exp
+            return _loose_equals(actual, exp)
         case ConditionOperator.NEQ:
-            return actual != exp
+            return not _loose_equals(actual, exp)
         case ConditionOperator.IN:
             if isinstance(expected, list):
-                return actual in [_to_comparable(v) for v in expected]
-            return actual == exp
+                return any(_loose_equals(actual, _to_comparable(v)) for v in expected)
+            return _loose_equals(actual, exp)
         case ConditionOperator.NOT_IN:
             if isinstance(expected, list):
-                return actual not in [_to_comparable(v) for v in expected]
-            return actual != exp
+                return not any(_loose_equals(actual, _to_comparable(v)) for v in expected)
+            return not _loose_equals(actual, exp)
         case ConditionOperator.CONTAINS:
             return _holds(raw, exp)
         case ConditionOperator.NOT_CONTAINS:

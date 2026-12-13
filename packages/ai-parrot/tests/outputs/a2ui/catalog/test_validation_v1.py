@@ -273,7 +273,9 @@ class TestCatalogInstructionsScoped:
 
     def test_catalog_header_instructions(self):
         assert catalog_header_instructions(VIZ_CORE_CATALOG_ID) == VIZ_CORE_INSTRUCTIONS
-        assert catalog_header_instructions(DEFAULT_CATALOG_ID) is None
+        from parrot.outputs.a2ui.catalog.parrot.guide import build_guide
+
+        assert catalog_header_instructions(DEFAULT_CATALOG_ID) == build_guide()
         assert catalog_header_instructions(BASIC_CATALOG_ID) is None
 
 

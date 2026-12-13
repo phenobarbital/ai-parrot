@@ -1,0 +1,794 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1009",
+  "mode": "enrichment",
+  "summary_oneline": "Governed peer consultation from OntologyAgent over Roost: agent-owned endpoint, read-only query toolkit, caller identity on the receiver and a two-key check (ontology policy + target agent PBAC by role).",
+  "localization": [
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+      "symbol": "RoostToolkit.send",
+      "lines": "21-45",
+      "role": "LLM-facing send; always addresses CarrierKind.IN_PROCESS, exposes request/inform/subscribe, no timeout/trace/hops",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+      "symbol": "RoostToolkit.find_agents",
+      "lines": "70-75",
+      "role": "capability lookup through registry.find_capability(query, caller=agent_name)",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint.__init__",
+      "lines": "74-92",
+      "role": "endpoint constructor: agent_name, config, engine, dispatcher, carriers, tool_manager (+ wake, registry, working_memory, ledger, blackboard, grant)",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint._caller_authority",
+      "lines": "121-135",
+      "role": "stamps the request-scoped PermissionContext (_pctx_var) on outbound messages",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint.query",
+      "lines": "619-653",
+      "role": "outbound query; static grant check by receiver NAME (grant.allows(config, receiver.name))",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint._serve_wake",
+      "lines": "293-306",
+      "role": "LLM-backed serving path: hands the message to the wake callback, binds no caller authority",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint._run_tool",
+      "lines": "349-381",
+      "role": "deterministic serving path: resolve_authority, fail closed, execute_tool(permission_context=authority)",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+      "symbol": "RoostEndpoint._deliver_outbound",
+      "lines": "463-483",
+      "role": "groups receivers by carrier; raises Undeliverable when the carrier is not configured",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/gating.py",
+      "symbol": "GatingDispatcher.dispatch",
+      "lines": "123-128",
+      "role": "routes REQUEST/QUERY to RUN_TOOL (deterministic) or WAKE_LLM (llm_backed)",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+      "symbol": "resolve_authority",
+      "lines": "155-166",
+      "role": "verified token authority, falling back to the serialized permission context",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py",
+      "symbol": "mount_capabilities",
+      "lines": "130-152",
+      "role": "mounts remote capabilities as tools through the satellite; degrades to [] today",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/directory.py",
+      "symbol": "RoostAgentConfig",
+      "lines": "28-40",
+      "role": "advert: capabilities, categories, carrier, backing, grant",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/directory.py",
+      "symbol": "locality_of",
+      "lines": "56-75",
+      "role": "classifies a2a/squawk registry kinds as Locality.REMOTE",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/roost/grant.py",
+      "symbol": "GrantPolicy.attenuate",
+      "lines": "39-56",
+      "role": "scope intersection; only caller is the Contract Net ACCEPT path",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+      "symbol": "AgentRegistry.find_capability",
+      "lines": "1676-1732",
+      "role": "deterministic lookup filtered by the caller's registry-advert grant (by capability id); includes REMOTE by default",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+      "symbol": "AgentRegistry.register_remote",
+      "lines": "1591-1620",
+      "role": "registers a2a/squawk entries and mirrors their Roost capabilities",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/agent.py",
+      "symbol": "AgentTool._execute_roost",
+      "lines": "305-331",
+      "role": "existing caller pattern: bind the call's PermissionContext on _pctx_var only for the query; map RoostFailure / GrantDenied",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/swarm_toolkit.py",
+      "symbol": "_ask_via_roost",
+      "lines": "119-181",
+      "role": "fuller caller pattern: conversation_id, hops, timeout, expected_schema",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/crew_wrapper.py",
+      "symbol": "handle_roost_wake",
+      "lines": "236-299",
+      "role": "only production wake callback; calls agent.ask(prompt) with no caller identity",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-integrations/src/parrot/integrations/matrix/crew/transport.py",
+      "symbol": "RoostEndpointFactory",
+      "lines": "28-31",
+      "role": "only production seam for endpoints: a caller-supplied factory",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "sdd/specs/declarative-ontology-agent.spec.md",
+      "symbol": "ToolGrant",
+      "lines": "224-236",
+      "role": "FEAT-1007 grant: toolkit, method, allowed_from, principal_argument, max_rows_argument, guards",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "sdd/specs/declarative-ontology-agent.spec.md",
+      "symbol": "ToolkitFactory",
+      "lines": "508-526",
+      "role": "FEAT-1007 extension points: ToolBuildRequest, ToolkitFactory, GuardFactory",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "sdd/specs/declarative-ontology-agent.spec.md",
+      "symbol": "PolicyGuardedTool",
+      "lines": "528-546",
+      "role": "wraps a local read-only tool; rejects write access and remote execution routes",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "sdd/specs/declarative-ontology-agent.spec.md",
+      "symbol": "OntologyAgent.__init__",
+      "lines": "743-750",
+      "role": "toolkit_factories / guard_factories injection point",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/auth/agent_guard.py",
+      "symbol": "enforce_agent_access",
+      "lines": "172-215",
+      "role": "agent-level PBAC; skips the check when request is None",
+      "evidence": [
+        "F015"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/auth/permission.py",
+      "symbol": "to_eval_context",
+      "lines": "240-246",
+      "role": "bridge PermissionContext -> EvalContext",
+      "evidence": [
+        "F015"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/bots.py",
+      "symbol": null,
+      "lines": "693-712",
+      "role": "HTTP agent listing filtered with filter_resources(AGENT, 'agent:list'), fail-open on error",
+      "evidence": [
+        "F015"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "FEAT-1007 is an approved spec with 15 pending tasks and no code on dev or on its remote branch; OntologyAgent, OntologyToolBuilder and ToolGrant do not exist yet.",
+      "evidence": [
+        "F006",
+        "F010",
+        "F009"
+      ],
+      "implication": "FEAT-1009 depends on FEAT-1007 landing; its tasks cannot start before the FEAT-1007 builder and schema tasks are done."
+    },
+    {
+      "statement": "Every FEAT-1007 guarded tool is read-only, and RoostToolkit carries no access metadata, so the registered factory is the reviewed read-only allowlist.",
+      "evidence": [
+        "F006",
+        "F011",
+        "F001"
+      ],
+      "implication": "Only find_agents and a query-only send may be granted; request, inform, subscribe, report, call_for_proposals and watch stay unreachable."
+    },
+    {
+      "statement": "FEAT-1007 lists remote executors for guarded tools as a Non-Goal and PolicyGuardedTool rejects any remote execution route.",
+      "evidence": [
+        "F006",
+        "F011"
+      ],
+      "implication": "The spec must state that a delegation tool runs locally (guard and toolkit in-process) and that the peer's work is governed by the peer, not by the local guard."
+    },
+    {
+      "statement": "A ToolkitFactory returns a request-owned toolkit, while a RoostEndpoint is long-lived, started and carrier-subscribed.",
+      "evidence": [
+        "F006",
+        "F002"
+      ],
+      "implication": "The endpoint is owned by the agent (built once at configure time); the factory wraps it in a per-turn toolkit."
+    },
+    {
+      "statement": "FEAT-1007 schema models use extra=forbid; recipient restrictions fit the existing allowed_from guard against GraphPolicy.scope.",
+      "evidence": [
+        "F006"
+      ],
+      "implication": "Per-turn attenuation is expressed as policy scope plus allowed_from; no new YAML key in the first cut."
+    },
+    {
+      "statement": "RoostEndpoint.query is granted by receiver name, whereas request and find_capability are granted by capability id.",
+      "evidence": [
+        "F002",
+        "F003"
+      ],
+      "implication": "A grant like legal.* finds an agent that a query then denies; the feature must pick one namespace for delegation or check both."
+    },
+    {
+      "statement": "find_capability reads the caller's grant from its registry advert; query/request read it from the endpoint's own config.",
+      "evidence": [
+        "F003",
+        "F002"
+      ],
+      "implication": "The agent-owned endpoint must be built from the same RoostAgentConfig that is registered, under the same agent name."
+    },
+    {
+      "statement": "An LLM-backed receiver is woken without the caller's PermissionContext; only the deterministic tool path resolves authority and fails closed.",
+      "evidence": [
+        "F004",
+        "F007",
+        "F012"
+      ],
+      "implication": "A receiving governed agent would have no principal (or the host's); a core wake callback that binds the caller identity and fails closed is required."
+    },
+    {
+      "statement": "A toolkit query only works against an llm_backed receiver with a wake callback; a deterministic receiver refuses a string query as 'capability not advertised'.",
+      "evidence": [
+        "F004"
+      ],
+      "implication": "The delegation tool must either target llm_backed peers only or map a capability to a structured request for deterministic peers."
+    },
+    {
+      "statement": "RoostToolkit.send never resolves the receiver's carrier, and no carrier exists for Locality.REMOTE; find_agents still lists same-host, network and REMOTE matches.",
+      "evidence": [
+        "F001",
+        "F004",
+        "F003",
+        "F013"
+      ],
+      "implication": "The delegation tool must resolve the address from the directory and filter out matches it cannot reach."
+    },
+    {
+      "statement": "The ai-parrot-squawk satellite lacks the client toolkit, schema, transport and security modules the bridge imports; mounting and token verification always degrade, and resolve_authority trusts the serialized context.",
+      "evidence": [
+        "F004"
+      ],
+      "implication": "Cross-trust-domain delegation cannot be delivered by this feature; identity propagation is sound only inside one trust domain."
+    },
+    {
+      "statement": "FEAT-747 scopes Roost to one trust domain and reserves the word 'delegate' for FEAT-590.",
+      "evidence": [
+        "F013",
+        "F014"
+      ],
+      "implication": "Use a different group/section name (for example 'peers' / 'consult') and do not present Roost as the cross-domain protocol."
+    },
+    {
+      "statement": "Agent-level PBAC (roles -> agent:<name>) is HTTP-scoped: enforce_agent_access allows when there is no request, and find_capability never calls the evaluator.",
+      "evidence": [
+        "F015",
+        "F003",
+        "F004"
+      ],
+      "implication": "Without its own check, peer consultation bypasses a target agent's role policy (the Workday case); the feature must evaluate the target's policy with the user's PermissionContext at discovery and at serving."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Agent-owned Roost endpoint assembler in core (engine + dispatcher + carriers + tool manager + registry advert → started RoostEndpoint, stopped with the agent)",
+        "if_not_built": "No bot can find or message a peer: zero production code constructs a RoostEndpoint, so the request cannot be met at all."
+      },
+      {
+        "item": "Query-only delegation toolkit (find peers + ask a peer) that resolves the peer's address/carrier from the directory, filters unreachable matches, sets timeout / hops / trace_id / conversation_id and returns typed failures",
+        "if_not_built": "Granting RoostToolkit.send as-is reaches only in-process peers, exposes request/inform/subscribe to a read-only agent and has no timeout or trace."
+      },
+      {
+        "item": "'Roost' ToolkitFactory and guard registration for OntologyAgent (per-turn toolkit over the shared endpoint; SourceUnavailable when there is no endpoint or registry)",
+        "if_not_built": "The delegation tools never enter the governed turn, so they would bypass FEAT-1007's per-policy tool resolution."
+      },
+      {
+        "item": "Core wake callback for a plain bot that binds the caller's PermissionContext for the receiving turn and fails closed without authority",
+        "if_not_built": "The peer answers with no principal or with the host's authority instead of the user's — the request's 'with the knowledge the user needs' is not enforced on the receiving side."
+      },
+      {
+        "item": "Tests: woken receiver sees the caller's principal; query denied outside the policy scope; unreachable directory matches are not offered",
+        "if_not_built": "Gaps 4 and 5 have no test that would fail today, so regressions land silently."
+      },
+      {
+        "item": "Two-key authorization: caller's ontology policy (allowed_from over GraphPolicy.scope, agent names and capability patterns) AND the target agent's PBAC policy evaluated with the user's identity, at discovery (denied agents are not listed) and at serving (receiver refuses)",
+        "if_not_built": "A role-restricted agent such as the Workday one is visible to, and answers for, users without the role, because today's role policy only applies with an HTTP request."
+      }
+    ],
+    "deferred": [
+      {
+        "item": "First-class `delegates:` / peers section in the ontology YAML",
+        "justification": "A second agent repeating the operation pattern, as FEAT-1007 already rules for a general guard language."
+      },
+      {
+        "item": "`request` performative (running a capability on the peer) from a governed agent",
+        "justification": "A write-capable governed tool model in FEAT-1007; today every guarded tool is read-only."
+      },
+      {
+        "item": "Contract Net (call_for_proposals), report, watch and subscribe from the governed turn",
+        "justification": "A use case that needs negotiation or streams; the request only asks to locate an agent and get information."
+      },
+      {
+        "item": "Consultation of Locality.REMOTE agents across trust domains",
+        "justification": "The squawk client (or an A2A carrier) with token verification."
+      },
+      {
+        "item": "Target-side policy per individual capability",
+        "justification": "An agent exposing capabilities with different audiences."
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+        "symbol": "RoostEndpoint._serve_wake",
+        "change": "resolve and require caller authority before waking (parity with _run_tool)",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/roost/endpoint.py",
+        "symbol": "RoostEndpoint.query",
+        "change": "accept a per-call attenuated scope and settle name-vs-capability granting",
+        "evidence": [
+          "F002",
+          "F003"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/roost/toolkit.py",
+        "symbol": "RoostToolkit.send",
+        "change": "left as is, or carrier resolution moved into a shared helper used by the new toolkit",
+        "evidence": [
+          "F001"
+        ]
+      },
+      {
+        "path": "sdd/specs/declarative-ontology-agent.spec.md",
+        "symbol": "PolicyGuardedTool",
+        "change": "no schema change; one clarification that a local messaging tool is not a remote executor",
+        "evidence": [
+          "F006",
+          "F011"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/registry/registry.py",
+        "symbol": "AgentRegistry.find_capability",
+        "change": "optional filter by the target agent's policy for the turn's user",
+        "evidence": [
+          "F003",
+          "F015"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/auth/agent_guard.py",
+        "symbol": "enforce_agent_access",
+        "change": "variant that evaluates from a PermissionContext instead of an HTTP request",
+        "evidence": [
+          "F015"
+        ]
+      }
+    ],
+    "untouched": [
+      "A2A surface and AgentTool ('B as a tool of A') — unchanged",
+      "FEAT-1007 schema (ToolGrant / OperationDef / GovernanceDef) — no new keys",
+      "Matrix crew transport and its RoostEndpointFactory seam",
+      "ai-parrot-squawk satellite contents"
+    ],
+    "patterns": [
+      {
+        "pattern": "Bind the call's PermissionContext on _pctx_var only for the duration of the query; mint conversation_id; pass hops, timeout, expected_schema; map RoostFailure and GrantDenied to a typed result",
+        "evidence": [
+          "F005"
+        ]
+      },
+      {
+        "pattern": "Test endpoints through an InProcessCarrier make_endpoint helper",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "pattern": "allowed_from: {<argument>: <scope key>} declarative guard; named guards via guard_factories",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "pattern": "Serving-side fail-closed on missing authority, as in _run_tool",
+        "evidence": [
+          "F004",
+          "F012"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "FEAT-1007 changes while it is implemented (it was rewritten and approved on 2026-12-10)",
+        "impact": "factory/guard signatures drift; write the FEAT-1009 spec against the FEAT-1007 spec and re-verify the contract when its tasks close",
+        "evidence": [
+          "F009",
+          "F010"
+        ]
+      },
+      {
+        "risk": "Identity is trusted as serialized (no token verification)",
+        "impact": "safe only inside one trust domain; a remote carrier must not ship before verification exists",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "risk": "Prompt injection through the peer's answer",
+        "impact": "the answer is model input for agent A; treat it as untrusted tool output and keep it out of policy decisions",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "risk": "endpoint.py is touched by every recent Roost fix",
+        "impact": "merge conflicts with parallel Roost work; keep serving-side changes small",
+        "evidence": [
+          "F008"
+        ]
+      },
+      {
+        "risk": "PBAC defaults (no evaluator / no policy / evaluator error all allow on HTTP paths)",
+        "impact": "an advertised agent without a policy is exposed; the spec must fix the default",
+        "evidence": [
+          "F015"
+        ]
+      },
+      {
+        "risk": "Existence leak",
+        "impact": "a denied agent must be absent from search results and refusals must not confirm it exists",
+        "evidence": [
+          "F015",
+          "F003"
+        ]
+      }
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "No production code constructs a RoostEndpoint; bots have no Roost hook.",
+      "evidence": [
+        "F005",
+        "F013"
+      ],
+      "confidence": "high",
+      "reasoning": "Grep with zero hits outside tests, confirmed by the wiki lane."
+    },
+    {
+      "id": "C2",
+      "statement": "Outbound messages carry the request's PermissionContext (hotfix 59d1cb0c9814, merged to dev and main).",
+      "evidence": [
+        "F002",
+        "F008",
+        "F012"
+      ],
+      "confidence": "high",
+      "reasoning": "Code read, test cited, merge commits found."
+    },
+    {
+      "id": "C3",
+      "statement": "The grant is static per agent; attenuation exists only for Contract Net awards.",
+      "evidence": [
+        "F002",
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Single caller of attenuate; query reads only config.grant."
+    },
+    {
+      "id": "C4",
+      "statement": "An LLM-backed receiver runs without the caller's PermissionContext.",
+      "evidence": [
+        "F004",
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "_serve_wake and the only wake callback read; no test covers it."
+    },
+    {
+      "id": "C5",
+      "statement": "No send/query path reaches a Locality.REMOTE agent, and the squawk satellite cannot mount capabilities today.",
+      "evidence": [
+        "F004",
+        "F001",
+        "F013"
+      ],
+      "confidence": "high",
+      "reasoning": "No remote carrier; bridge imports modules absent from the satellite."
+    },
+    {
+      "id": "C6",
+      "statement": "RoostToolkit.send reaches only in-process peers.",
+      "evidence": [
+        "F001",
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "AgentAddress defaults to IN_PROCESS and send never looks up the carrier."
+    },
+    {
+      "id": "C7",
+      "statement": "FEAT-1007's factories and guards can host a Roost toolkit without schema changes.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "medium",
+      "reasoning": "Read from an approved spec that has no implementation yet."
+    },
+    {
+      "id": "C8",
+      "statement": "allowed_from against GraphPolicy.scope is enough to restrict recipients per turn.",
+      "evidence": [
+        "F006",
+        "F002"
+      ],
+      "confidence": "medium",
+      "reasoning": "Inferred from the spec's guard table; depends on whether recipients are named by agent or by capability."
+    },
+    {
+      "id": "C9",
+      "statement": "A messaging tool that runs locally does not violate FEAT-1007's 'no remote executors' non-goal.",
+      "evidence": [
+        "F006",
+        "F011"
+      ],
+      "confidence": "medium",
+      "reasoning": "Interpretation of the non-goal's wording; the spec does not address delegation at all."
+    },
+    {
+      "id": "C10",
+      "statement": "Same-host and network peers are reachable once the tool resolves the carrier and the endpoint is built with those carriers.",
+      "evidence": [
+        "F004",
+        "F001"
+      ],
+      "confidence": "medium",
+      "reasoning": "The carriers exist, but no production assembly or toolkit-level test uses them."
+    },
+    {
+      "id": "C11",
+      "statement": "Remote (cross-domain) delegation needs a new carrier or the unfinished squawk client, plus token verification.",
+      "evidence": [
+        "F004",
+        "F013"
+      ],
+      "confidence": "medium",
+      "reasoning": "Inferred from absence; the squawk roadmap was not researched."
+    },
+    {
+      "id": "C12",
+      "statement": "No existing proposal or spec covers a bot mounting its own endpoint or governed delegation.",
+      "evidence": [
+        "F014"
+      ],
+      "confidence": "medium",
+      "reasoning": "Wiki search; absence of evidence."
+    },
+    {
+      "id": "C13",
+      "statement": "Role-based agent PBAC exists but is not applied on Roost discovery or serving.",
+      "evidence": [
+        "F015",
+        "F003",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "enforce_agent_access returns without a request; find_capability has no evaluator call."
+    },
+    {
+      "id": "C14",
+      "statement": "to_eval_context lets the target agent's policy be evaluated with the identity carried by Roost.",
+      "evidence": [
+        "F015",
+        "F002"
+      ],
+      "confidence": "medium",
+      "reasoning": "The bridge exists; not exercised on a request-less path."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "The request says 'local and remote', but no carrier reaches a REMOTE agent and the squawk client is not built. What reach should FEAT-1009 deliver?",
+      "blocks_claims": [
+        "C10",
+        "C11"
+      ],
+      "plausible_answers": [
+        "one trust domain: in-process + same-host + network; remote as a follow-up feature",
+        "in-process only",
+        "include a remote carrier now"
+      ],
+      "ask_user": true,
+      "user_answer": "Un dominio de confianza (in-process, mismo host y red); remoto entre dominios como feature posterior"
+    },
+    {
+      "id": "U2",
+      "question": "Should the endpoint assembler and the delegation toolkit be generic (any bot can opt in) or specific to OntologyAgent?",
+      "blocks_claims": [
+        "C1"
+      ],
+      "plausible_answers": [
+        "generic in core, OntologyAgent registers a factory",
+        "OntologyAgent only"
+      ],
+      "ask_user": true,
+      "user_answer": "Genérico en core"
+    },
+    {
+      "id": "U3",
+      "question": "How does a policy name the peers a user may consult: by agent name or by capability id?",
+      "blocks_claims": [
+        "C8"
+      ],
+      "plausible_answers": [
+        "capability id (change query granting)",
+        "agent name (works today)",
+        "both"
+      ],
+      "ask_user": true,
+      "user_answer": "Ambos (nombre de agente y capacidad)"
+    },
+    {
+      "id": "U4",
+      "question": "Can an exposed agent be visible only to certain roles (Workday case)?",
+      "blocks_claims": [
+        "C13",
+        "C14"
+      ],
+      "plausible_answers": [],
+      "ask_user": false,
+      "user_answer": "Raised by the user at the review gate; adopted as a requirement (two-key authorization)."
+    },
+    {
+      "id": "U5",
+      "question": "What happens to a Roost-advertised agent with no PBAC policy registered: visible (public, as on HTTP) or hidden until it declares one?",
+      "blocks_claims": [
+        "C13"
+      ],
+      "plausible_answers": [
+        "visible",
+        "hidden (fail-closed)"
+      ],
+      "ask_user": true,
+      "user_answer": "un agente sin policy es visible by default"
+    },
+    {
+      "id": "U6",
+      "question": "Is the target-side restriction per agent or also per individual capability?",
+      "blocks_claims": [
+        "C14"
+      ],
+      "plausible_answers": [
+        "per agent in the first cut",
+        "per capability from the start"
+      ],
+      "ask_user": true,
+      "user_answer": "por agente"
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Localization is high-confidence and the three scope decisions were answered during Q&A; the remaining uncertainty is FEAT-1007's unbuilt code, which a spec can pin as a dependency."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014",
+      "F015"
+    ],
+    "findings_unused": [],
+    "notes": "Source gap 1 corrected: the Matrix transport does not construct endpoints, it takes a factory. Source's proposed `roost_capabilities` guard is replaced by allowed_from. `agents/ontology_agent.py::CompanyOntologyAgent` exists (F014) and is unrelated to the FEAT-1007 class.",
+    "user_correction": "¿Puede un agente por un policy exponer agentes y/o capacidades pero afectado por una política de seguridad? Un agente con acceso a Workday puede estar expuesto pero solo debería ser visible para ciertos roles."
+  }
+}

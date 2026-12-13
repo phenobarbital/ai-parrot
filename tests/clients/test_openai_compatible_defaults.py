@@ -182,8 +182,8 @@ def test_openai_base_client_declares_no_model_defaults():
 
 def test_openai_client_still_has_gpt_defaults():
     """Positive control: OpenAIClient (the one class allowed to) still does."""
-    assert OpenAIClient._default_model == "gpt-5-mini"
-    assert OpenAIClient._fallback_model == "gpt-5-nano"
+    assert OpenAIClient._default_model == "gpt-5.4-mini"
+    assert OpenAIClient._fallback_model == "gpt-5.4-nano"
     assert OpenAIClient._lightweight_model == "gpt-4.1"
 
 

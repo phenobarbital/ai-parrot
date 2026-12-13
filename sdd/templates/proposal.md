@@ -8,11 +8,17 @@ status: discussion | review | accepted
 source:
   kind: jira | inline | file
   jira_key: NAV-XXXX | null
-  jira_url: https://trocglobal.atlassian.net/browse/NAV-XXXX | null
+  jira_url: https://your-org.atlassian.net/browse/NAV-XXXX | null
   fetched_at: YYYY-MM-DD
   summary_oneline: <≤120 chars>
 overall_confidence: high | medium | low
-base_branch: dev
+base_branch: <base_branch>   # default: the base_branch in sdd/config.json
+# projects: parts of the codebase this doc concerns. Use the project areas of your
+#   repository (`sdd/CONVENTIONS.md` § Project areas, or the `projects` list in
+#   `sdd/config.json`). Unknown values warn, not fail.
+projects: []
+# tags: free-form kebab-case keywords for organizing specs (e.g. memory, mcp).
+tags: []
 research_state: sdd/state/FEAT-XXX/
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
@@ -134,7 +140,7 @@ pytest tests/nextstop/test_pdf.py::test_generate_pdf -s
 
 ### What's New
 
-- **<New module / function / endpoint>** — <one-line role>
+- **<New module / function / endpoint>** — <one-line role>. *If not built*: <requirement left unmet>
 
 ### What Changes
 
@@ -145,6 +151,7 @@ pytest tests/nextstop/test_pdf.py::test_generate_pdf -s
 Explicitly out of scope, to prevent later scope creep:
 - <thing 1>
 - <thing 2>
+- Deferred: <capability considered and not proposed> — <what would justify building it>
 
 ### Patterns to Follow
 

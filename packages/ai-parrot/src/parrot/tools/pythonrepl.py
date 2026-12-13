@@ -219,7 +219,7 @@ class PythonREPLTool(AbstractTool):
         sanitize_input_enabled: bool = True,
         debug: bool = False,
         policy=None,  # FEAT-252 (TASK-1614): PythonExecutionPolicy | None
-        executor_max_workers: int = 4,
+        executor_max_workers: Optional[int] = None,
         worker_config=None,  # FEAT-380 Module 5: repl_worker.protocol.WorkerConfig | None
         execution_mode: Optional[str] = None,
         **kwargs,
@@ -236,6 +236,9 @@ class PythonREPLTool(AbstractTool):
             policy: ``PythonExecutionPolicy`` for the allowlist-first AST gate.
                 Defaults to ``general_profile()``.
             executor_max_workers: Size of the dedicated thread pool used to run
+                (``None`` auto-sizes it to the ``WorkerPool`` capacity:
+                ``_effective_ceiling(cfg) + cfg.prewarm_pool_size`` with
+                ``cfg = worker_config or WorkerConfig()``; an explicit int is used as-is)
                 generated code (FEAT-380 Module 1 / AC1). A runaway loop then
                 only exhausts this REPL-scoped pool instead of the framework's
                 shared default executor. Kept for the palliative that shipped
@@ -283,6 +286,15 @@ class PythonREPLTool(AbstractTool):
         # FEAT-380 Module 1 (AC1): dedicated, bounded executor for generated
         # code — a runaway loop then only hijacks this REPL-scoped pool
         # instead of the framework's shared default ThreadPoolExecutor.
+        if executor_max_workers is None:
+            # Lazy imports: avoid import cycles with the repl_worker package.
+            from parrot.tools.repl_worker import WorkerPool
+            from parrot.tools.repl_worker.protocol import WorkerConfig
+
+            _cfg = worker_config or WorkerConfig()
+            executor_max_workers = (
+                WorkerPool._effective_ceiling(_cfg) + _cfg.prewarm_pool_size
+            )
         self._repl_executor = ThreadPoolExecutor(
             max_workers=executor_max_workers,
             thread_name_prefix="python-repl",
@@ -458,7 +470,7 @@ class PythonREPLTool(AbstractTool):
 
     def _get_default_setup_code(self) -> str:
         """Get the default setup code."""
-        return f"""
+        return """
 # Python REPL Environment Setup
 import warnings
 warnings.filterwarnings('ignore')
@@ -475,12 +487,12 @@ try:
     # )
     pass
 except ImportError as e:
-    print(f"Note: Some parrot tools not available: {{e}}")
+    print(f"Note: Some parrot tools not available: {e}")
 
 print(f"🐍 Python REPL Environment Ready!")
-print(f"📊 Pandas version: {{pd.__version__}}")
-print(f"🔢 NumPy version: {{np.__version__}}")
-print(f"📁 Report directory: {{report_directory}}")
+print(f"📊 Pandas version: {pd.__version__}")
+print(f"🔢 NumPy version: {np.__version__}")
+print(f"📁 Report directory: {report_directory}")
 print("Use 'execution_results' dict to store intermediate results.")
 """
 
@@ -541,9 +553,12 @@ print("Use 'execution_results' dict to store intermediate results.")
         """Redact secret-like values before tool output reaches logs or LLMs.
 
         Redaction is opt-in per agent (``enable_redaction`` flag) — unflagged
-        agents get their REPL output verbatim.
+        agents get their REPL output verbatim. The flag is read from the
+        guards of the current call (FEAT-932): inside a ``ToolManager``
+        dispatch that is the dispatching manager's flag, not whatever this
+        shared instance was stamped with at registration.
         """
-        if not self.enable_redaction:
+        if not self._output_guards().enable_redaction:
             return output
         return redact_text(output)
 
@@ -703,7 +718,7 @@ print("Use 'execution_results' dict to store intermediate results.")
                 module_end_str = ast.unparse(module_end)
 
                 # Check if it's an expression that can be evaluated
-                if is_expression := isinstance(last_statement, ast.Expr):
+                if isinstance(last_statement, ast.Expr):
                     with contextlib.suppress(Exception):
                         # Try to evaluate as expression first
                         ret = eval(module_end_str, ns, ns)
@@ -1331,10 +1346,10 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         def safe_excepthook(exc_type, exc_value, exc_traceback):
             """Custom exception hook that prevents crashes from matplotlib issues."""
-            if exc_type == RuntimeError and "main thread is not in main loop" in str(exc_value):
+            if exc_type is RuntimeError and "main thread is not in main loop" in str(exc_value):
                 self.logger.warning("Caught matplotlib threading issue, continuing...")
                 return
-            elif exc_type == RuntimeError and "Calling Tcl from different apartment" in str(exc_value):
+            elif exc_type is RuntimeError and "Calling Tcl from different apartment" in str(exc_value):
                 self.logger.warning("Caught matplotlib Tcl issue, continuing...")
                 return
             else:

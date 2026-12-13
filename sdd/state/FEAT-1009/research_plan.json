@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Additive verbs ('integrar', 'pueda ubicar', 'enviarles un request'). Named entities: Roost, RoostToolkit, RoostEndpoint, AgentRegistry.find_capability, InterAgentGrant, GrantPolicy.attenuate, squawk_bridge.resolve_authority, find_and_mount, OntologyAgent, ToolGrant, FEAT-1007, FEAT-747. The source carries a prior answer with five unverified gaps; the plan verifies each one.",
+  "queries": [
+    {"id": "Q001", "intent": "Orient: read the FEAT-1007 spec page (ToolGrant / operations / guards / read-only rule).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/specs/declarative-ontology-agent.spec.md"}},
+    {"id": "Q002", "intent": "Read the FEAT-1007 task that defines OntologyToolBuilder, factories and declarative guards — the extension point for a Roost factory.", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/tasks/active/TASK-6323-ontology-tool-builder.md"}},
+    {"id": "Q003", "intent": "Read the FEAT-1007 schema task (ToolGrant / OperationDef / GovernanceDef).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/tasks/active/TASK-6319-operation-schema-and-merger.md"}},
+    {"id": "Q004", "intent": "Read the Roost endpoint authority brief: what the hotfix fixed on the outbound and the serving side (gaps 2 and 4).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/briefs/roost-endpoint-authority-and-budgets.brief.md"}},
+    {"id": "Q005", "intent": "Read the serving-side fail-closed hotfix task (gap 4: does the receiver run under the caller's authority?).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/briefs/roost-endpoint-authority-and-budgets/tasks/HOTFIX-59d1cb0c9814-2-serving-side-fail-closed.md"}},
+    {"id": "Q006", "intent": "Squawk bridge module summary: what it mounts and how authority is resolved (gap 5).", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:packages/ai-parrot/src/parrot/roost/squawk_bridge.py"}},
+    {"id": "Q007", "intent": "Neighbours of the Roost endpoint: who references or constructs it.", "type": "wiki_related", "priority": 0, "params": {"page_id": "file:packages/ai-parrot/src/parrot/roost/endpoint.py"}},
+    {"id": "Q008", "intent": "Find any existing proposal/spec on governed delegation or Roost-in-bots to avoid duplicating work.", "type": "wiki_query", "priority": 0, "params": {"question": "bot mounts RoostEndpoint delegation governed"}},
+
+    {"id": "Q010", "intent": "List the Roost package to know its modules.", "type": "tree", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/roost/", "max_depth": 2}},
+    {"id": "Q011", "intent": "Read RoostToolkit: exact LLM-facing methods and signatures (find_agents, send, performatives).", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/roost/toolkit.py", "lines": null}},
+    {"id": "Q012", "intent": "Read RoostEndpoint: constructor inputs, outbound authority stamping, inbound dispatch, _run_tool, find_and_mount.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/roost/endpoint.py", "lines": null}},
+    {"id": "Q013", "intent": "Gap 1: who constructs a RoostEndpoint outside tests.", "type": "grep", "priority": 1, "params": {"pattern": "RoostEndpoint\\(", "path": "packages/", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q014", "intent": "Read AgentRegistry.find_capability and the roost advert / register_remote / Locality classification.", "type": "grep", "priority": 1, "params": {"pattern": "def find_capability|def register_remote|Locality\\.|RoostAgentConfig", "path": "packages/ai-parrot/src/parrot/registry/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q015", "intent": "Gap 2: locate InterAgentGrant, GrantPolicy and attenuate — where attenuation is applied today.", "type": "grep", "priority": 1, "params": {"pattern": "class InterAgentGrant|class GrantPolicy|def attenuate|\\.attenuate\\(", "path": "packages/", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q016", "intent": "Gap 4: does the serving side republish the caller PermissionContext into the receiver's ContextVar before running the bot turn?", "type": "grep", "priority": 1, "params": {"pattern": "resolve_authority|permission_context|PermissionContext", "path": "packages/ai-parrot/src/parrot/roost/", "case_sensitive": true, "max_results": 50}},
+    {"id": "Q017", "intent": "Gap 4: how a `query` performative is served — does it invoke the receiving bot's ask(), a tool, or nothing.", "type": "grep", "priority": 1, "params": {"pattern": "Performative\\.QUERY|\"query\"|def _handle_query|def _serve|async def _dispatch", "path": "packages/ai-parrot/src/parrot/roost/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q018", "intent": "Read squawk_bridge: remote mount path, degraded mode, authority resolution (gap 5).", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/roost/squawk_bridge.py", "lines": null}},
+    {"id": "Q019", "intent": "Gap 5: does a send/query to a Locality.REMOTE entry have a carrier, or does it fail/require mounting.", "type": "grep", "priority": 2, "params": {"pattern": "REMOTE", "path": "packages/ai-parrot/src/parrot/roost/", "case_sensitive": true, "max_results": 30}},
+    {"id": "Q020", "intent": "Is the ai-parrot-squawk satellite present in the workspace.", "type": "glob", "priority": 2, "params": {"pattern": "packages/ai-parrot-squawk/**/*.py"}},
+    {"id": "Q021", "intent": "Does any OntologyAgent / tool-builder code exist yet on dev, or is FEAT-1007 spec-only.", "type": "grep", "priority": 2, "params": {"pattern": "class OntologyAgent|class OntologyToolBuilder|class ToolGrant", "path": "packages/", "case_sensitive": true, "max_results": 20}},
+    {"id": "Q022", "intent": "Read the FEAT-1007 spec sections on tool factories, guards and the read-only rule (line-level).", "type": "read", "priority": 2, "params": {"path": "sdd/specs/declarative-ontology-agent.spec.md", "lines": null}},
+    {"id": "Q023", "intent": "AgentTool's Roost path: when it is used and what it requires on both sides.", "type": "grep", "priority": 3, "params": {"pattern": "roost", "path": "packages/ai-parrot/src/parrot/tools/agent.py", "case_sensitive": false, "max_results": 20}},
+    {"id": "Q024", "intent": "How a bot would own an endpoint: existing bot-level hooks or attributes for Roost (e.g. `roost`, `_roost_endpoint`) in bots/ and registry.", "type": "grep", "priority": 3, "params": {"pattern": "roost_endpoint|_roost|roost=", "path": "packages/ai-parrot/src/parrot/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q025", "intent": "Existing end-to-end tests of a query across endpoints (local) and any remote/squawk test, to judge how much of gaps 4-5 is already proven.", "type": "grep", "priority": 3, "params": {"pattern": "def test_.*(query|remote|mount)", "path": "packages/ai-parrot/tests/roost/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q026", "intent": "Read the Roost grants/policy module found by Q015 to get the attenuation contract.", "type": "read", "priority": 3, "params": {"path": "<path from Q015>", "lines": null}},
+
+    {"id": "Q030", "intent": "Recent activity on the Roost package (hotfix landed? ongoing work?).", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/roost/", "since": "60.days.ago", "max_results": 20}},
+    {"id": "Q031", "intent": "Recent activity on the ontology agent / knowledge ontology code and FEAT-1007/1008 SDD files.", "type": "git_log", "priority": 2, "params": {"path": "sdd/specs/declarative-ontology-agent.spec.md sdd/specs/ontology-knowledge-planes.spec.md packages/ai-parrot/src/parrot/knowledge/ontology/", "since": "30.days.ago", "max_results": 20}},
+    {"id": "Q032", "intent": "Is FEAT-1007 being implemented on a remote feature branch right now (dev index hides feature-branch progress).", "type": "git_log", "priority": 2, "params": {"command": "git ls-remote --heads origin 'feat-FEAT-1007*' 'feat-FEAT-1008*' 'hotfix-59d1cb0c9814*' ; gh pr list --state all --search 'FEAT-1007 OR 59d1cb0c9814' --limit 10"}},
+    {"id": "Q033", "intent": "Was the roost-endpoint-authority-and-budgets hotfix merged (commits mentioning 59d1cb0c9814 on origin/dev and origin/main).", "type": "git_log", "priority": 2, "params": {"command": "git log --oneline --grep=59d1cb0c9814 origin/dev origin/main -15"}}
+  ],
+  "expected_findings": [
+    "Exact RoostToolkit / RoostEndpoint surface and constructor requirements",
+    "Who mounts a RoostEndpoint today (gap 1)",
+    "Grant model and where attenuation exists (gap 2)",
+    "How a query is served and under whose authority (gap 4)",
+    "Whether a REMOTE entry is reachable by send/query, and state of the squawk satellite (gap 5)",
+    "FEAT-1007 extension points (factories, guards, read-only rule) and its implementation status",
+    "Recent history and landing status of the Roost authority hotfix"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": ["Roost", "RoostToolkit", "RoostEndpoint", "AgentRegistry.find_capability", "InterAgentGrant", "GrantPolicy.attenuate", "squawk_bridge.resolve_authority", "find_and_mount", "OntologyAgent", "ToolGrant", "FEAT-1007", "FEAT-747"],
+      "verbs": ["integrar", "ubicar", "enviar"],
+      "polarity": "positive"
+    },
+    "estimated_budget_use": {"wiki_queries": 8, "files_read": 5, "grep_calls": 12, "git_calls": 4}
+  }
+}

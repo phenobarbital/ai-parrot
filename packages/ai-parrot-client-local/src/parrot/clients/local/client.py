@@ -12,6 +12,7 @@ from logging import getLogger
 
 from navconfig import config
 
+from ..base import request_scoped_tools
 from ..openai_base import OpenAIBaseClient
 
 if TYPE_CHECKING:
@@ -61,6 +62,8 @@ class LocalLLMClient(OpenAIBaseClient):
 
     client_type: str = "localllm"
     client_name: str = "localllm"
+    # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
+    credential_env = ('LOCAL_LLM_API_KEY',)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("local", "localllm", "ollama", "llamacpp")
@@ -183,6 +186,7 @@ class LocalLLMClient(OpenAIBaseClient):
         except Exception:
             return False
 
+    @request_scoped_tools
     async def invoke(
         self,
         prompt: str,

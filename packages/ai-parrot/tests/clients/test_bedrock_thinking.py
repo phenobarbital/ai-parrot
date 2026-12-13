@@ -17,6 +17,7 @@ import pytest
 from parrot.clients.amazon.bedrock import BedrockConverseClient, _requires_adaptive_thinking
 
 ADAPTIVE_MODELS = [
+    "us.anthropic.claude-haiku-5-5",
     "us.anthropic.claude-opus-5",
     "global.anthropic.claude-fable-5",
     "anthropic.claude-opus-4-8",

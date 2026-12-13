@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
@@ -20,6 +21,7 @@ SmokeFn = Callable[[RosterSeat, str], Awaitable[bool]]
 _KEY_RULES: Dict[str, tuple[str, ...]] = {
     "nova": ("BEDROCK_MANTLE_API_KEY", "AWS_NOVA_API_KEY"),  # verified: mantle.py:110
     "google-compat": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "google_antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 _CLI_RULES: Dict[str, str] = {"codex": "codex", "google_coding": "agy"}
 
@@ -96,9 +98,23 @@ class RosterProbe:
                 reason = f"none of {', '.join(keys)} is configured"
         elif backend in _CLI_RULES:
             binary = _CLI_RULES[backend]
-            if self._which(binary) is None:
+            found = self._which(binary)
+            if found is None:
                 static_available = False
                 reason = f"'{binary}' CLI not found on PATH"
+            elif backend == "google_coding":
+                try:
+                    from parrot.flows.dev_loop.feature_launcher import (  # noqa: PLC0415
+                        OFFICIAL_AGY_INSTALL,
+                        agy_is_snap,
+                    )
+
+                    if agy_is_snap(Path(found)):
+                        static_available = False
+                        reason = f"snap 'agy' is unsupported; install the official build: {OFFICIAL_AGY_INSTALL}"
+                except Exception as exc:  # noqa: BLE001 — probe must remain total
+                    static_available = False
+                    reason = f"unable to verify 'agy' CLI installation: {exc}"
         else:
             reason = "no probe rule; assumed available"
 
@@ -238,22 +254,57 @@ class RosterProbe:
         )
 
 
+def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
+    """Return True when `seat` is one of `policy.strong_models` (FEAT-987).
+
+    A seat is strong when its exact `(backend, model)` pair -- `backend="native"`
+    for `kind="native"` seats -- matches a configured strong-model identity. A
+    strong seat serves only complex/unknown tasks; every other seat serves only
+    standard tasks. Never matches a seat label or an inferred alias.
+
+    Args:
+        seat: The roster seat to test.
+        policy: The complexity policy holding `strong_models`.
+
+    Returns:
+        True when the seat is a strong seat.
+    """
+    backend = "native" if seat.kind == "native" else (seat.backend or "")
+    return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
+
+
 def eligible_seats(
     assessment: ComplexityAssessment, seats: List[RosterSeat], policy: ComplexityPolicy
 ) -> List[RosterSeat]:
     """Filter `seats` to those permitted for `assessment`'s classification (spec §2).
 
-    `standard` tasks may use any of the supplied seats, unchanged and in order
-    ("Standard tasks retain the configured roster rotation behavior"). `complex`
-    and `unknown` tasks are restricted to seats whose exact `(backend, model)`
-    pair -- `backend="native"` for `kind="native"` seats -- matches one of
-    `policy.strong_models`'s configured identities. Never matches a seat
-    nickname or an inferred alias, and never overrides seat availability or
-    suspension: `seats` is expected to already be the caller's
-    available/unsuspended subset.
+    `standard` tasks may use only seats that are not configured in
+    `policy.strong_models`, keeping their supplied roster order.
+
+    `complex` AND `unknown` tasks are both restricted to seats whose exact
+    `(backend, model)` pair -- `backend="native"` for `kind="native"` seats --
+    matches one of `policy.strong_models`'s configured identities (spec §2:
+    "Both complex and unknown require the strong-model allowlist"; §"Models and
+    dispatch rules": "Complex/unknown tasks may use only a matching, available
+    model"). `unknown` means an applicable signal could not be measured, and an
+    unmeasured task may well be a complex one, so it is routed conservatively
+    rather than defaulting to the full roster.
+
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
+    dispatch-time admission check, which rejects BOTH classifications on a
+    non-strong seat. While this function was the looser of the two, `plan()`
+    handed every `unknown` task to a standard MCP seat that dispatch then
+    refused with `complex_model_unavailable`, and `_eligible_retry_labels` --
+    which derives its restricted retry set from right here -- resolved to the
+    full roster, so the retry ladder rotated through the same ineligible seats
+    and never reached a strong one. Such tasks were permanently undispatchable.
+
+    Never matches a seat nickname or an inferred alias, and never overrides
+    seat availability or suspension: `seats` is expected to already be the
+    caller's available/unsuspended subset.
     """
     if assessment.classification == "standard":
-        return list(seats)
+        return [seat for seat in seats if not is_strong_seat(seat, policy)]
 
     strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
     out: List[RosterSeat] = []
@@ -262,6 +313,29 @@ def eligible_seats(
         if (backend, seat.model or "") in strong_keys:
             out.append(seat)
     return out
+
+
+def eligible_seats_for_tier(
+    tier: str, seats: List[RosterSeat], policy: ComplexityPolicy, config: RosterConfig
+) -> List[RosterSeat]:
+    """Seat hint for an expert tier (FEAT-890 AC11); unknown tier -> standard.
+
+    The tier is mapped through ``config.expert_tier_seats``:
+
+    * ``complex``: reuse :func:`eligible_seats` with a synthetic complex assessment
+      (only strong-model seats).
+    * ``standard``: plain seats only, in roster order.
+    * ``cheap``: plain seats only, in roster order. Seats carry no cost data, so
+      there is no further ordering among the plain seats.
+
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
+    dispatch-time admission check.
+    """
+    hint = config.expert_tier_seats.get(tier, "standard")
+    if hint == "complex":
+        synthetic = ComplexityAssessment.model_construct(classification="complex")
+        return eligible_seats(synthetic, seats, policy)
+    return [seat for seat in seats if not is_strong_seat(seat, policy)]
 
 
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:

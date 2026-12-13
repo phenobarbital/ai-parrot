@@ -4,9 +4,12 @@
   database-query:
     class: parrot.tools.databasequery.toolkit.DatabaseQueryToolkit
     # This toolkit has NO allow_write / allow_raw_sql / dsn options — its
-    # constructor accepts only output_dir and static_dir, its DDL/DML guard is
-    # unconditional, and connection credentials are a per-call tool argument.
+    # DDL/DML guard is unconditional.
+    # Without `data_catalog` every query is DENIED (default-deny, FEAT-988);
+    # provision catalog entries first, then uncomment it. See
+    # wiki/tools/data-catalog.md.
     # Setting output_dir below is what exposes dq_save_result.
     kwargs:
       output_dir: {{repo_root}}/.parrot/db_results
+      # data_catalog: {categories: [finance]}
     env: {}

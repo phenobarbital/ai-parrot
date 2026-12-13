@@ -14,7 +14,9 @@ import pytest
 # ---------------------------------------------------------------------------
 # Load the .py module directly — bypasses the compiled .so if still present
 # ---------------------------------------------------------------------------
-_PY_PATH = Path(__file__).parent.parent / "parrot" / "exceptions.py"
+# FEAT-617: the uv-workspace layout moved the package under src/; this test still
+# loads the .py by path on purpose (bypassing any stale compiled .so -- see above).
+_PY_PATH = Path(__file__).parent.parent / "src" / "parrot" / "exceptions.py"
 _spec = importlib.util.spec_from_file_location("parrot.exceptions_py", _PY_PATH)
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
@@ -24,6 +26,9 @@ ConfigError = _mod.ConfigError
 SpeechGenerationError = _mod.SpeechGenerationError
 DriverError = _mod.DriverError
 ToolError = _mod.ToolError
+PublicAgentError = _mod.PublicAgentError
+find_public_error = _mod.find_public_error
+typed_reply_errors = _mod.typed_reply_errors
 
 
 # ---------------------------------------------------------------------------
@@ -130,3 +135,86 @@ def test_pure_python_subclassable():
     assert str(e) == "custom"
     assert repr(e) == "custom"
     assert e.get() == "custom"
+
+
+def test_public_agent_error_attributes():
+    details = {"field": "x"}
+    err = PublicAgentError("Doc changed", code="doc_conflict", details=details)
+    assert err.message == "Doc changed"
+    assert err.code == "doc_conflict"
+    assert err.details == {"field": "x"}
+    details["field"] = "y"
+    assert err.details == {"field": "x"}
+    assert err.status == 422
+    assert str(err) == "Doc changed"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"code": "Bad Code"}, {"code": ""}, {"code": "ok", "status": 200}, {"code": "ok", "status": 600}],
+)
+def test_public_agent_error_rejects_bad_code_and_status(kwargs):
+    with pytest.raises(ValueError):
+        PublicAgentError("m", **kwargs)
+
+
+def test_find_public_error_wrapped_and_cycle():
+    pub = PublicAgentError("p", code="c")
+    # (a) __cause__
+    try:
+        try:
+            raise pub
+        except PublicAgentError as e:
+            raise RuntimeError("wrap") from e
+    except RuntimeError as wrapped:
+        assert find_public_error(wrapped) is pub
+    # (b) __context__ only
+    try:
+        try:
+            raise pub
+        except PublicAgentError:
+            raise RuntimeError("ctx")  # noqa: B904 - context-only on purpose
+    except RuntimeError as ctx:
+        assert find_public_error(ctx) is pub
+    # (c) cycle
+    a, b = RuntimeError("a"), RuntimeError("b")
+    a.__context__ = b
+    b.__context__ = a
+    assert find_public_error(a) is None
+    # (d) depth: public error at link 9 is not found; at link 8 it is
+    def chain(depth):
+        cur = pub
+        for i in range(depth - 1):
+            nxt = RuntimeError(str(i))
+            nxt.__cause__ = cur
+            cur = nxt
+        return cur
+    assert find_public_error(chain(8)) is pub
+    assert find_public_error(chain(9)) is None
+
+
+def test_find_public_error_none_for_other():
+    assert find_public_error(ValueError("secret")) is None
+
+
+def test_typed_reply_errors_contents():
+    from parrot.auth.credentials import CredentialRequired
+    from parrot.auth.exceptions import AuthorizationRequired
+    from parrot.core.exceptions import HumanInteractionInterrupt
+    from parrot.memory.hydration import HydrationUnavailableError, SessionDeletedError
+
+    types = typed_reply_errors()
+    assert set(types) == {
+        SessionDeletedError, HydrationUnavailableError, AuthorizationRequired,
+        CredentialRequired, HumanInteractionInterrupt,
+    }
+    instances = [
+        SessionDeletedError("x"),
+        HydrationUnavailableError("x"),
+        AuthorizationRequired("tool", "msg"),
+        CredentialRequired("prov", "http://u", "oauth"),
+        HumanInteractionInterrupt("prompt"),
+    ]
+    for inst in instances:
+        inst.__cause__ = PublicAgentError("p", code="c")
+        assert find_public_error(inst) is None

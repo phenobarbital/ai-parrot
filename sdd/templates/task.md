@@ -22,6 +22,8 @@
 > Precisely what this task must implement. Nothing more.
 > Use imperative language: "Implement X", "Add Y", "Refactor Z".
 
+**Ladder**: <rung> · reuses <evidence> · est. <n> LOC   <!-- the module's row in the spec's §3 Necessity Ladder; omit when the spec has no table -->
+
 - Implement ...
 - Add ...
 - Write tests for ...
@@ -165,7 +167,7 @@ safety net against shipping an unverified packet:
 ```bash
 sha256sum pkg/__init__.py
 # or, without coreutils:
-python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" pkg/__init__.py
+python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" pkg/__init__.py
 ```
 
 A `create` target MUST have a block tagged with `path=<target>`; that block
@@ -267,7 +269,7 @@ anchor unique` instead of a bare one-line anchor.
 
 - [ ] Implementation complete per scope
 - [ ] All tests pass: `pytest <test_path> -v`
-- [ ] No linting errors: `ruff check parrot/<path>`
+- [ ] No linting errors from the linters the repository configures (e.g. `ruff check <path>` when it configures ruff)
 - [ ] Imports work: `from parrot.<module> import <Component>`
 - [ ] Criterion N
 
@@ -275,10 +277,11 @@ anchor unique` instead of a bare one-line anchor.
 
 ## Validation Commands
 
-> File-level pytest only — no directories, no package roots.
+> Commands a registered test runner recognises — `pytest`, `vitest`, `cargo test`, `parrot e2e` or an
+> `[extensions]` entry in `.parrot/test_runners.toml`. pytest: file-level only — no directories, no package roots.
 
-- `pytest packages/ai-parrot/tests/flows/dev_loop/test_scope/test_mirror.py -q`
-- `pytest tests/sdd_scripts/test_check_task_graph.py::test_validation_contract_findings -q`
+- `pytest <tests>/path/test_module.py -q`
+- `pytest <tests>/path/test_module.py::test_case -q`
 
 ---
 
@@ -325,20 +328,26 @@ class Test<Component>:
 
 When you pick up this task:
 
-1. **Read the spec** at the path listed above for full context
-2. **Check dependencies** — verify `Depends-on` tasks are in `tasks/completed/`
-3. **Verify the Codebase Contract** — before writing ANY code:
+1. **Work in the feature worktree** — never on `base_branch`
+   (`parrot sdd worktree ensure --slug <feature-slug> --feature-id FEAT-<NNN>`)
+2. **Read the spec** at the path listed above for full context
+3. **Check dependencies** — every `Depends-on` task must be `"done"` in the
+   per-spec index `sdd/tasks/index/<feature-slug>.json`
+4. **Verify the Codebase Contract** — before writing ANY code:
    - Confirm every import in "Verified Imports" still exists (`grep` or `read` the source)
    - Confirm every class/method in "Existing Signatures" still has the listed attributes
    - If anything has changed, update the contract FIRST, then implement
    - **NEVER** reference an import, attribute, or method not in the contract without verifying it exists
-4. **Update status** in `tasks/.index.json` → `"in-progress"` with your session ID
-5. **Implement** — start from the Implementation Blueprint blocks, complete every
+5. **Update status** in `sdd/tasks/index/<feature-slug>.json` → `"in-progress"`
+   (set `started_at`) and commit only that index file
+6. **Implement** — start from the Implementation Blueprint blocks, complete every
    `# FILL IN:` marker, and never change a signature or path the blueprint fixes
-6. **Verify** all acceptance criteria are met
-7. **Move this file** to `tasks/completed/TASK-<NNN>-<slug>.md`
-8. **Update index** → `"done"`
-9. **Fill in the Completion Note** below
+7. **Verify** all acceptance criteria are met — run the Validation Commands
+8. **Commit the code** — stage only the files this task lists (never `git add .` / `-A`)
+9. **Close the task** with `parrot sdd task close TASK-<NNN> <feature-slug> verified`
+   — it moves this file to `sdd/tasks/completed/` and marks it `"done"` in the
+   index; never move or copy the file by hand
+10. **Fill in the Completion Note** below, then commit the staged SDD state
 
 ---
 

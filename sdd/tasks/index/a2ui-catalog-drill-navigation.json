@@ -1,0 +1,214 @@
+{
+  "feature": "a2ui-catalog-drill-navigation",
+  "feature_id": "FEAT-983",
+  "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-06T06:41:38+00:00",
+  "completed_at": "2026-12-06T16:46:21+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_interactions.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_conformance_drill.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_dataagent_chart_schema.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export_artifact.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_export.py",
+          "packages/ai-parrot/tests/outputs/a2ui/conformance/test_agent_output_golden.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:eacde001f889ee808a12aaddb6947f8e8259951bea08714d7710aafda457d395"
+  },
+  "launch_rule": "Worktree from origin/dev. Pending tasks must leave the committed catalog artifact byte-identical (no version bump, no re-export); blocked-external tasks wait for Juan's catalog version decision.",
+  "tasks": [
+    {
+      "id": "TASK-6176",
+      "slug": "back-widget-gating",
+      "title": "M1 validator half: offered_reaction_args and back.widget dropped while drill is closed",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "first wave: adds offered_reaction_args (_interactions.py) used by TASK-6178 tests and TASK-6180's export",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:44:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6176-back-widget-gating.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6177",
+      "slug": "chart-drill-schema",
+      "title": "M2: Chart.drill schema (catalog-only), DRILL_INVALID and drill-target rules",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6176"
+      ],
+      "parallel": false,
+      "parallelism_notes": "depends on TASK-6176: both edit _interactions.py, _conformance.py and test_interactions.py; exclusive because it edits tests/outputs/a2ui/conftest.py (enable_all_features) that every a2ui test loads",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:47:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6177-chart-drill-schema.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6178",
+      "slug": "select-context-tab-index",
+      "title": "M3: select.context, TAB_INDEX_OUT_OF_RANGE",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6177"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6177: imports DRILL_INVALID's import block in _conformance.py and edits base.py/_interactions.py after it; uses offered_reaction_args (TASK-6176) in test_conformance_interactions.py",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:49:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6178-select-context-tab-index.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6179",
+      "slug": "guide-examples-goldens",
+      "title": "M4: gated guide text, E-tabs / E-select examples and shared goldens",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6178"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6178: E-select golden needs select.context (TASK-6178) to validate; edits chart.py after TASK-6177",
+      "assigned_to": null,
+      "started_at": "2026-12-06T06:43:40+00:00",
+      "completed_at": "2026-12-06T06:58:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6179-guide-examples-goldens.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6180",
+      "slug": "export-offered-reaction-args",
+      "title": "M1 export half: export phase-aware reaction args, drop back.widget from the artifact (version-sequenced)",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6176",
+        "TASK-6179"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6176 (offered_reaction_args in export.py) and TASK-6179 (both edit guide.py); blocked on catalog version sequencing",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6180-export-offered-reaction-args.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; this task changes the committed artifact (back loses `widget`, the always-on back guide line changes) and needs a catalog version bump + re-export.",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6181",
+      "slug": "open-drill-gate",
+      "title": "Gate task: open `drill` (version-sequenced)",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6177",
+        "TASK-6179",
+        "TASK-6180"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6177 (DRILL_SCHEMA), TASK-6179 (gated guide/examples) and TASK-6180 (artifact/lock/test_export_artifact.py same files); blocked on version + renderer merge",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6181-open-drill-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `drill` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6131/6134/6135 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6182",
+      "slug": "open-tabs-gate",
+      "title": "Gate task: open `tabs` (version-sequenced)",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6181"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6181: same ENABLED_FEATURES line, artifact and lock (gate order drill -> tabs)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6182-open-tabs-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `tabs` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6132/6135 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6183",
+      "slug": "open-selection-gate",
+      "title": "Gate task: open `selection` (version-sequenced)",
+      "feature_id": "FEAT-983",
+      "feature": "a2ui-catalog-drill-navigation",
+      "spec": "sdd/specs/a2ui-catalog-drill-navigation.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6182"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6182: same ENABLED_FEATURES line, artifact and lock (gate order tabs -> selection)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-06T16:46:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6183-open-selection-gate.md",
+      "blocked_reason": "catalog version sequencing — decided by Juan after the parallel build; opening `selection` changes the exported artifact (new catalog version) and needs navigator-svelte FEAT-1090 TASK-6133/6135/6136 merged plus a first-shot report >= 70 % on attempt 1.",
+      "verification": "verified"
+    }
+  ]
+}

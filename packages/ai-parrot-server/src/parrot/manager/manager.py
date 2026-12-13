@@ -4,10 +4,13 @@ Chatbot Manager.
 Tool for instanciate, managing and interacting with Chatbot through APIs.
 """
 
-from typing import Any, Dict, Type, Optional, Tuple, List, TYPE_CHECKING
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Dict, Type, Optional, Tuple, List, TYPE_CHECKING
+import importlib.util
 from importlib import import_module
 from pathlib import Path
 import contextlib
+import weakref
 import os
 import time
 import asyncio
@@ -21,6 +24,10 @@ from navconfig.logging import logging
 
 # FEAT-153: PBAC agent-access enforcement
 from ..auth.agent_guard import enforce_agent_access, AgentAccessDenied  # noqa: F401
+from ..auth.session_profile import UserdataConfig
+
+# FEAT-598: default data-plane guard wiring (TASK-3805)
+from ..auth.pbac import setup_dataplane_guard
 from asyncdb.exceptions import NoDataFound
 
 # FEAT-133: reranker + parent-searcher factories
@@ -28,12 +35,17 @@ from ..rerankers.factory import create_reranker
 from ..stores.parents.factory import create_parent_searcher
 from ..exceptions import ConfigError, ParrotError
 from ..bots.abstract import AbstractBot
+from ..auth.context import UserContext
+from .scoped import BotScope, ScopedBotCache, ScopedBotEntry
 from ..bots.basic import BasicBot
 from ..bots.chatbot import Chatbot
 from ..bots.agent import BasicAgent
 from ..handlers.chat import ChatHandler, BotHandler
 from ..handlers.agent import AgentTalk
 from ..handlers.a2ui import A2UIHandler
+from ..handlers.connection_events import ConnectionEventsHandler
+from ..handlers.channel_links import ChannelLinksHandler
+from ..handlers.connections import ConnectionsHandler
 from ..handlers.integrations import IntegrationsHandler
 from ..handlers.infographic import InfographicTalk
 from ..handlers.agents.data import DataAnalystHandler
@@ -42,6 +54,8 @@ from ..handlers.print_pdf import PrintPDFHandler
 from ..handlers.datasets import DatasetManagerHandler
 from ..handlers.infographic_recipes import RecipeHandler
 from ..handlers.ui_surfaces import UISurfacesHandler
+from ..handlers.metric_definitions import MetricDefinitionsHandler
+from parrot.handlers.datacatalog import DataCatalogHandler, register_catalog_clearance
 from ..handlers.database import (
     DatabaseDriversHandler,
     DatabaseFormatsHandler,
@@ -56,6 +70,14 @@ from ..storage import (
     build_conversation_backend,
     build_overflow_store,
 )
+from ..storage.turn_bus import (
+    TurnPersistence,
+    TurnPersistenceNotConfigured,
+    setup_turn_persistence,
+    shutdown_turn_persistence,
+)
+from ..storage.hydration import ChatStorageHydrationSource
+from ..memory.hydration import LocalSequenceAllocator, RedisSequenceAllocator
 from ..handlers import ChatbotHandler
 from ..handlers.bots import ToolList
 from ..handlers.config_handler import BotConfigHandler
@@ -77,9 +99,11 @@ from ..handlers.prompt import PromptTunerHandler
 from ..handlers.stream import StreamHandler
 from ..handlers.knowledge import AgentKnowledgeHandler
 from ..registry import agent_registry, AgentRegistry, BotConfigStorage
+from ..registry.registry import AgentKind
 
 # Crew:
 from ..bots.flows.crew import AgentCrew
+from ..bots.flows.crew.credentials import get_crew_google_api_key
 from ..models.crew_definition import CrewDefinition
 from ..handlers.crew.handler import CrewHandler
 from ..handlers.crew.execution_handler import CrewExecutionHandler
@@ -87,18 +111,27 @@ from ..handlers.crew.execution_history_handler import CrewExecutionHistoryHandle
 from ..handlers.crew.tool_catalog import CrewToolCatalogHandler
 from ..handlers.crew.special_nodes import CrewSpecialNodeCatalogHandler
 from ..handlers.crew.redis_persistence import CrewRedis
+from ..handlers.crew.postgres_persistence import CrewPostgres
+from ..handlers.crew.definition_storage import CrewDefinitionStorage, CrewStorageConflict, CrewStorageUnavailable
 from ..handlers.flows.checkpoints import FlowCheckpointHandler
 from parrot.bots.flows.core.checkpoint.recovery import get_recovery_service
 from ..openapi.config import setup_swagger
 from ..conf import (
+    AGENT_TALK_SCOPED_AGENTS,
+    AGENT_TALK_SCOPED_IDLE_TTL,
+    AGENT_TALK_SCOPED_MAX_PER_USER,
     BOT_CLEANUP_TIMEOUT,
+    CREW_DEFINITION_MIGRATION,
+    CREW_DEFINITION_STORAGE,
     ENABLE_CREWS,
     ENABLE_DATABASE_BOTS,
     ENABLE_DASHBOARDS,
     ENABLE_STRUCTURED_OUTPUT_TRANSPORT,
     ENABLE_REGISTRY_BOTS,
     ENABLE_SWAGGER,
+    PARROT_PBAC_POLICY_DIR,
     REDIS_URL,
+    default_dsn,
 )
 
 # Credentials handler
@@ -106,6 +139,7 @@ from ..handlers.credentials import setup_credentials_routes
 
 # Agent Studio — /api/v1/astudio/* route registration (FEAT-467)
 from ..handlers.studio import setup_studio_routes
+from ..handlers.scope import has_installed_resolver
 
 # CommCenter bulk notification sender (FEAT-417) — method-based handler,
 # mirrors ScrapingInfoHandler's instantiate-then-.setup(app) convention.
@@ -134,6 +168,9 @@ from ..handlers.web_hitl import HITLResponseHandler, setup_web_hitl
 # when the app starts serving traffic.
 if TYPE_CHECKING:
     from parrot.integrations import IntegrationBotManager
+
+    from ..handlers.studio.storage.models import StudioAgentKey
+    from .studio_runtime import StudioAgentRuntime
 
 
 class AgentNotFoundError(ParrotError):
@@ -175,6 +212,54 @@ class ReloadResult(BaseModel):
     warnings: List[str] = Field(default_factory=list)
 
 
+_REGISTRY_ONLY_APP_KEY = "_bot_manager_registry_only"
+
+
+@dataclass(frozen=True)
+class _DurableMemory:
+    """Collaborators every managed bot receives once turn persistence is running (FEAT-886)."""
+
+    chat_storage: ChatStorage
+    handle: TurnPersistence
+    hydration_source: Optional[ChatStorageHydrationSource]
+    sequence_allocator: Any
+
+
+_STUDIO_PREFIXES = ("studio:", "studio-agent:")
+_cleanup_logger = logging.getLogger("Parrot.Manager")
+
+
+async def cleanup_bot_instance(bot: "AbstractBot", *, label: str) -> bool:
+    """Run ``bot.cleanup()`` with ``BOT_CLEANUP_TIMEOUT`` and exception isolation. Never raises.
+
+    Shared by :meth:`BotManager._safe_cleanup` (name-guarded) and the Studio runtime (identity-guarded).
+
+    Returns:
+        ``True`` when the cleanup completed, ``False`` on timeout or exception.
+    """
+    try:
+        await asyncio.wait_for(bot.cleanup(), timeout=BOT_CLEANUP_TIMEOUT)
+    except asyncio.TimeoutError:
+        _cleanup_logger.warning("BotManager: cleanup of bot '%s' timed out after %ds", label, BOT_CLEANUP_TIMEOUT)
+        return False
+    except Exception:  # noqa: BLE001 — teardown must not raise
+        _cleanup_logger.exception("BotManager: cleanup of bot '%s' raised an unexpected exception", label)
+        return False
+    return True
+
+
+class ScopedBotBuildError(Exception):
+    """A scoped instance could not be built for a rebuildable agent."""
+
+
+class _ScopedUnbuildable(Exception):
+    """Internal sentinel: the agent has no scoped construction path; waiters fall back to the shared bot."""
+
+
+class _ScopedBuildCancelled(Exception):
+    """Internal sentinel: the building request was cancelled; waiters retry the build instead of failing."""
+
+
 class BotManager:
     """BotManager.
 
@@ -190,7 +275,10 @@ class BotManager:
         enable_database_bots: bool = ENABLE_DATABASE_BOTS,
         enable_crews: bool = ENABLE_CREWS,
         enable_registry_bots: bool = ENABLE_REGISTRY_BOTS,
+        enable_experts: bool = True,
         enable_swagger_api: bool = ENABLE_SWAGGER,
+        crew_storage_backend: Optional[str] = None,
+        crew_migration: Optional[bool] = None,
     ) -> None:
         """Initialize BotManager.
 
@@ -204,15 +292,26 @@ class BotManager:
                 pipeline (load_modules, discover_config_agents,
                 load_agent_definitions, instantiate_startup_agents). Defaults
                 to ``ENABLE_REGISTRY_BOTS`` (True).
+            enable_experts: When True, load domain experts during registry
+                discovery. Defaults to ``True``.
             enable_swagger_api: When True, register the OpenAPI/Swagger routes
                 via ``setup_swagger()``. Defaults to ``ENABLE_SWAGGER``.
+            crew_storage_backend: Optional crew definition backend override.
+            crew_migration: Optional crew definition migration override.
         """
         self.app = None
         self._bots: Dict[str, AbstractBot] = {}
+        self._durable_bots = weakref.WeakSet()
         self._botdef: Dict[str, Type] = {}  # Store class definitions for each bot
         self._bot_expiration: Dict[str, float] = {}  # Track expiration timestamps for temporary bots
         self._cleanup_task: Optional[asyncio.Task] = None  # Background cleanup task
         self._cleaned_up: set[str] = set()  # Idempotency guard for _safe_cleanup
+        # FEAT-969: per-(tenant, agent, user, session) AgentTalk instances; never stored in _bots / _cleaned_up.
+        self._scoped = self._new_scoped_cache()
+        self._scoped_unbuildable_warned: set[str] = set()
+        # Studio runtime (FEAT-621): installed by ``install_studio_runtime`` when the storage backend is ``database``.
+        # Its instances live in its own cache, never in ``_bots``/``_botdef``.
+        self.studio: "StudioAgentRuntime | None" = None
         self.logger = logging.getLogger(name="Parrot.Manager")
         self.registry: AgentRegistry = agent_registry
         self._crews: Dict[str, Tuple[AgentCrew, CrewDefinition]] = {}
@@ -220,9 +319,29 @@ class BotManager:
         self.enable_database_bots: bool = enable_database_bots
         self.enable_crews: bool = enable_crews
         self.enable_registry_bots: bool = enable_registry_bots
+        self.enable_experts: bool = enable_experts
         self.enable_swagger_api: bool = enable_swagger_api
-        # Initialize Redis persistence for crews — keyed off instance attr
+        # Initialize crew persistence only when the feature is enabled.
         self.crew_redis = CrewRedis() if self.enable_crews else None
+        configured_backend = crew_storage_backend if crew_storage_backend is not None else CREW_DEFINITION_STORAGE
+        self.crew_storage_backend = configured_backend.lower()
+        self.crew_migration = CREW_DEFINITION_MIGRATION if crew_migration is None else crew_migration
+        self.crew_storage: Optional[CrewDefinitionStorage] = None
+        if self.enable_crews:
+            postgres = None
+            if self.crew_storage_backend == "postgres":
+                postgres = CrewPostgres()
+            elif self.crew_storage_backend != "redis":
+                self.logger.warning(
+                    "Unknown crew definition storage backend %r; using Redis for backward compatibility",
+                    configured_backend,
+                )
+                self.crew_storage_backend = "redis"
+            self.crew_storage = CrewDefinitionStorage(
+                self.crew_redis,
+                postgres,
+                migration=self.crew_migration,
+            )
         # Integration manager
         self._integration_manager: Optional["IntegrationBotManager"] = None
         # Shared Redis client published at app['redis'] during setup(). True
@@ -384,6 +503,7 @@ class BotManager:
             if result["status"] == "success":
                 if instance := result.get("instance"):
                     self._bots[agent_name] = instance
+                    self._attach_durable_memory(instance)
                     self.logger.info(f"Added startup agent to active bots: {agent_name}")
             else:
                 self.logger.error(f"Startup agent {agent_name} failed: {result['error']}")
@@ -415,6 +535,11 @@ class BotManager:
                 def_count = self.registry.load_agent_definitions(definitions_dir)
                 self.logger.info(f"Loaded {def_count} agents from YAML definitions")
 
+            # Step 2c: domain experts (FEAT-778) — fail-open
+            from parrot.experts.bootstrap import load_experts  # noqa: PLC0415
+
+            await load_experts(self.registry, enabled=self.enable_experts)
+
             # Step 3: Instantiate startup agents
             startup_results = await self.registry.instantiate_startup_agents(app)
             await self._process_startup_results(startup_results)
@@ -423,6 +548,9 @@ class BotManager:
 
         # Step 4: Load database bots
         if self.enable_database_bots:
+            from parrot.migrations.startup import warn_pending_migrations
+
+            await warn_pending_migrations(default_dsn, logger=self.logger)
             await self._load_database_bots(app)
         else:
             self.logger.debug("Database bot loading skipped (enable_database_bots=False)")
@@ -481,6 +609,17 @@ class BotManager:
         has_prompt_mutations = any(prompt_config_dict.get(key) for key in ("remove", "add", "customize"))
         prompt_preset_name = prompt_config_dict.get("preset") or ("default" if has_prompt_mutations else None)
 
+        # FEAT-593: DB agents get their tools (+ toolkit specs, agent-level MCP) through the
+        # same normalization boundary as YAML agents. The dead kwarg it replaces was never
+        # consumed by AbstractBot.
+        from ..tools.spec import normalize_tooling  # pylint: disable=import-outside-toplevel
+
+        tooling = normalize_tooling(
+            bot_model.tools,
+            mcp_servers=getattr(bot_model, "mcp_servers", None) or [],
+            toolkit_config=getattr(bot_model, "toolkit_config", None) or {},
+        )
+
         bot_instance = class_name(
             chatbot_id=bot_model.chatbot_id,
             name=bot_model.name,
@@ -491,6 +630,7 @@ class BotManager:
             # top_k/top_p. AbstractBot resolves them from there.
             use_llm=bot_model.llm,
             model_config=bot_model.model_config,
+            allow_custom_llm=getattr(bot_model, "allow_custom_llm", False) is True,
             # Bot personality
             role=bot_model.role,
             goal=bot_model.goal,
@@ -511,13 +651,20 @@ class BotManager:
             tools_enabled=bot_model.tools_enabled,
             auto_tool_detection=bot_model.auto_tool_detection,
             tool_threshold=bot_model.tool_threshold,
-            available_tools=bot_model.tools,
+            tools=tooling.tools + tooling.toolkits,
+            agent_mcp_servers=tooling.mcp_servers,
             operation_mode=bot_model.operation_mode,
             # Memory configuration
             memory_type=bot_model.memory_type,
             memory_config=bot_model.memory_config,
             max_context_turns=bot_model.max_context_turns,
             use_conversation_history=bot_model.use_conversation_history,
+            # Follow-up suggestion chips (FEAT-752)
+            enable_suggestions=getattr(bot_model, "enable_suggestions", False),
+            suggest_followups=getattr(bot_model, "suggest_followups", False),
+            suggestion_timeout_s=getattr(bot_model, "suggestion_timeout_s", 4.0),
+            max_suggestions=getattr(bot_model, "max_suggestions", 6),
+            suggestion_model=getattr(bot_model, "suggestion_model", None),
             # Security and permissions
             permissions=bot_permissions,
             # Metadata
@@ -615,6 +762,7 @@ class BotManager:
                 try:
                     bot_instance = await self._build_database_bot(bot_model, app)
                     self.add_bot(bot_instance)
+                    self._database_origin.add(bot_instance.name)
                     self.logger.info(
                         f"Successfully loaded bot '{bot_model.name}' "
                         f"with {len(bot_model.tools) if bot_model.tools else 0} tools"
@@ -664,6 +812,10 @@ class BotManager:
         if not prompt_config:
             return
         builder = getattr(bot, "_prompt_builder", None)
+        # FEAT-999: userdata is independent of layer mutations — normalize it
+        # even when there are no remove/add/customize entries.
+        if "userdata" in prompt_config:
+            bot.userdata_config = UserdataConfig.coerce(prompt_config["userdata"])
         has_prompt_mutations = any(prompt_config.get(key) for key in ("remove", "add", "customize"))
         if builder is None and has_prompt_mutations:
             from ..bots.prompts.presets import get_preset
@@ -719,10 +871,17 @@ class BotManager:
         return chatbot
 
     def add_bot(self, bot: AbstractBot) -> None:
-        """Add a Bot to the manager."""
+        """Add a Bot to the manager.
+
+        Raises:
+            ValueError: ``bot`` is a Studio instance (``_studio_key``); those live in ``StudioRuntimeCache`` only.
+        """
+        if getattr(bot, "_studio_key", None) is not None:
+            raise ValueError("Studio agents live in StudioRuntimeCache, never in BotManager._bots")
         self._bots[bot.name] = bot
         # Store the class definition for future instance creation
         self._botdef[bot.name] = bot.__class__
+        self._attach_durable_memory(bot)
 
     async def get_bot(
         self, name: str, new: bool = False, session_id: str = "", request: Optional[web.Request] = None, **kwargs
@@ -746,6 +905,15 @@ class BotManager:
             AgentAccessDenied: When ``request`` is provided and the caller's
                 subject does not match the bot's PBAC policies.
         """
+        # Studio ids (qualified keys, session ids, tooling refs) never resolve here: before _bots/_botdef/registry.
+        if isinstance(name, str) and name.startswith(_STUDIO_PREFIXES):
+            return None
+        return await self._get_bot_legacy(name, new, session_id, request, **kwargs)
+
+    async def _get_bot_legacy(
+        self, name: str, new: bool, session_id: str, request: Optional[web.Request], **kwargs
+    ) -> Optional[AbstractBot]:
+        """The pre-FEAT-621 ``get_bot`` body (registry/``_bots`` lookup) plus the Studio GLOBAL tail fallback."""
         # Handle new instance creation
         if new:
             # FEAT-153: Enforce PBAC on the base name BEFORE constructing the new
@@ -811,6 +979,7 @@ class BotManager:
 
             # Add to bots dictionary
             self._bots[new_name] = bot
+            self._attach_durable_memory(bot)
 
             # Set expiration time (1 hour from now)
             self._bot_expiration[new_name] = time.time() + 3600
@@ -848,11 +1017,52 @@ class BotManager:
                 # AgentAccessDenied is NOT swallowed as "Failed to get bot instance".
                 await enforce_agent_access(self.registry.evaluator, name, request)
                 return bot_instance
-        return None
+        return await self._studio_global_fallback(name, request)
+
+    async def _studio_global_fallback(self, name: str, request: Optional[web.Request]) -> Optional[AbstractBot]:
+        """The only additive ``get_bot`` fallback (Q9): a GLOBAL (tenant NULL) Studio agent by bare name.
+
+        Only when the Studio runtime is installed (``database`` backend) and the app has no scope resolver
+        (a plain host); tenant rows are never reachable by name. The instance stays in the Studio cache.
+        """
+        if self.studio is None or has_installed_resolver(self.app):
+            return None
+        from ..handlers.studio.storage.models import StudioAgentKey
+
+        await enforce_agent_access(self.registry.evaluator, name, request)  # BEFORE any build (FEAT-153 order)
+        try:
+            return await self.studio.get(StudioAgentKey(None, name))
+        except Exception as exc:  # noqa: BLE001 — a refused/failed Studio build is "not served" on the legacy path
+            self.logger.warning("Studio fallback for '%s' failed: %r", name, exc)
+            return None
+
+    async def get_studio_bot(
+        self, key: "StudioAgentKey", *, new: bool = False, session_id: str = "", request: Optional[web.Request] = None
+    ) -> Optional[AbstractBot]:
+        """A Studio agent by qualified key, from the Studio runtime cache (never ``_bots``).
+
+        PBAC on ``key.qualified`` runs FIRST in both forms (before any build, the FEAT-153 ordering): ``new=False`` →
+        the revalidated base instance; ``new=True`` (test chat) → the session instance for ``session_id``.
+
+        Raises:
+            StudioStorageUnavailable: the Studio runtime is not installed (backend is not ``database``).
+            ValueError: ``new=True`` without a ``session_id``.
+        """
+        if self.studio is None:
+            from ..handlers.studio.storage.models import StudioStorageUnavailable
+
+            raise StudioStorageUnavailable("studio runtime is not installed")
+        if new and not session_id:
+            raise ValueError("get_studio_bot(new=True) requires a session_id")
+        await enforce_agent_access(self.registry.evaluator, key.qualified, request)  # BEFORE any build
+        if new:
+            return await self.studio.get_session(key, session_id)
+        return await self.studio.get(key)
 
     def remove_bot(self, name: str) -> None:
         """Remove a Bot by name."""
         del self._bots[name]
+        self._database_origin.discard(name)
         # Clean up expiration tracking if it exists (but keep class definition)
         self._bot_expiration.pop(name, None)
 
@@ -905,7 +1115,9 @@ class BotManager:
         # --- Rebuild succeeded: only now do we touch live state ---
         old_instance = self._bots.pop(name, None)
         self._bots[name] = new_instance
+        self._attach_durable_memory(new_instance)
         self._botdef[name] = type(new_instance)
+        await self._cleanup_scoped_entries(self._scoped.retire_agent(name))
 
         closed = False
         if old_instance is not None:
@@ -1037,12 +1249,15 @@ class BotManager:
             )
 
         db = self.app["database"]
-        async with await db.acquire() as conn:
-            BotModel.Meta.connection = conn
-            try:
-                bot_model = await BotModel.get(name=name)
-            except NoDataFound as exc:
-                raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
+        # ``BotModel.Meta.connection`` is class-level state: serialize the set-and-read so concurrent
+        # per-request scoped builds cannot read through each other's connection.
+        async with self._bot_model_lock:
+            async with await db.acquire() as conn:
+                BotModel.Meta.connection = conn
+                try:
+                    bot_model = await BotModel.get(name=name)
+                except NoDataFound as exc:
+                    raise AgentNotFoundError(f"Agent '{name}' is not registered.") from exc
 
         try:
             return await self._build_database_bot(bot_model, self.app)
@@ -1085,7 +1300,186 @@ class BotManager:
         with contextlib.suppress(Exception):
             self._apply_prompt_config(bot, prompt_config_dict)
         await bot.configure(self.app)
+        self._attach_durable_memory(bot)
         return bot
+
+    @staticmethod
+    def _new_scoped_cache() -> ScopedBotCache:
+        return ScopedBotCache(idle_ttl=AGENT_TALK_SCOPED_IDLE_TTL, max_per_user=AGENT_TALK_SCOPED_MAX_PER_USER)
+
+    @property
+    def _scoped(self) -> ScopedBotCache:
+        """Scoped-instance cache (FEAT-969); created on first use for managers built without ``__init__``."""
+        cache = self.__dict__.get("_scoped_cache")
+        if cache is None:
+            cache = self.__dict__["_scoped_cache"] = self._new_scoped_cache()
+        return cache
+
+    @_scoped.setter
+    def _scoped(self, cache: ScopedBotCache) -> None:
+        self.__dict__["_scoped_cache"] = cache
+
+    @property
+    def _bot_model_lock(self) -> asyncio.Lock:
+        """Serializes the class-level ``BotModel.Meta.connection`` assignment (created lazily)."""
+        lock = self.__dict__.get("_bot_model_lock_obj")
+        if lock is None:
+            lock = self.__dict__["_bot_model_lock_obj"] = asyncio.Lock()
+        return lock
+
+    @property
+    def _database_origin(self) -> set[str]:
+        """Names of agents loaded from the database (they alone can be rebuilt from a ``BotModel`` row)."""
+        return self.__dict__.setdefault("_database_origin_names", set())
+
+    def _scoped_buildable(self, base: AbstractBot) -> bool:
+        """Whether ``base`` has a scoped construction path; decided BEFORE any cache reservation."""
+        if type(base).clone_for_user is not AbstractBot.clone_for_user:
+            return True
+        meta = self.registry.get_metadata(base.name)
+        if meta is not None:
+            return meta.kind == AgentKind.LOCAL
+        return base.name in self._database_origin
+
+    async def _cleanup_scoped_entries(self, entries: list[ScopedBotEntry]) -> None:
+        """Clean every entry of a batch the cache already detached, even if the caller is cancelled.
+
+        The cache marks entries cleaned before this runs, so a cancellation partway through would lose the
+        rest; the shielded task finishes the whole batch.
+        """
+        if not entries:
+            return
+        batch = asyncio.ensure_future(
+            asyncio.gather(*(cleanup_bot_instance(e.bot, label=f"{e.scope.agent}[scoped]") for e in entries))
+        )
+        await asyncio.shield(batch)
+
+    def _apply_dataplane_guard(self, bot: AbstractBot) -> None:
+        """Give ``bot`` the app-level FEAT-598 data-plane guard; a bot's own guard is never overwritten."""
+        guard = self.app.get("dataplane_guard") if self.app is not None else None
+        if guard is not None and getattr(bot, "_dataplane_guard", None) is None:
+            bot._dataplane_guard = guard  # noqa: SLF001
+
+    async def lease_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> ScopedBotEntry | None:
+        """Lease the scoped instance of ``base`` for ``(tenant, base.name, user_id, session_id)`` (FEAT-969).
+
+        Returns the cached entry with one more lease, building it on first use (single-flight per scope:
+        concurrent first requests await one build). The caller MUST call :meth:`release_scoped_bot` in a
+        ``finally``. Returns ``None`` — meaning "use the shared ``base``" — when scoping is disabled by
+        setting or by the agent class (``scoped_instances = False``), when ``user_context.user_id`` is empty
+        (anonymous) or when the agent has no scoped construction path.
+
+        Raises:
+            ScopedBotLimitError: the user is at the per-user cap and every instance is in use (HTTP 429).
+            ScopedBotBuildError: the build of a rebuildable agent failed (HTTP 503); never falls back to ``base``.
+        """
+        if not AGENT_TALK_SCOPED_AGENTS or not getattr(base, "scoped_instances", True) or not user_context.user_id:
+            return None
+        scope = BotScope(base.name, user_context.tenant, user_context.user_id, user_context.session_id)
+        entry = self._scoped.lease(scope)
+        if entry is not None:
+            return entry
+        pending = self._scoped.pending(scope)
+        if pending is not None:
+            try:
+                await asyncio.shield(pending)
+            except _ScopedUnbuildable:
+                return None
+            except _ScopedBuildCancelled:
+                return await self.lease_scoped_bot(base, user_context)  # the builder was cancelled: build anew
+            # The installer holds a lease for itself; this waiter needs its own (or retries if reclaimed).
+            return self._scoped.lease(scope) or await self.lease_scoped_bot(base, user_context)
+        if not self._scoped_buildable(base):
+            # Decided before ``reserve``: a shared-path agent must never hit the cap nor evict an unrelated instance.
+            self._warn_unbuildable(base)
+            return None
+        _, evicted = self._scoped.reserve(scope)  # may raise ScopedBotLimitError -> propagates (429)
+        try:
+            await self._cleanup_scoped_entries(evicted)
+            bot = await self._build_scoped_bot(base, user_context)
+        except BaseException as exc:
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            self._scoped.fail(scope, _ScopedBuildCancelled() if cancelled else exc)
+            raise
+        if bot is None:
+            self._scoped.fail(scope, _ScopedUnbuildable())
+            return None
+        return self._scoped.install(scope, bot)
+
+    async def release_scoped_bot(self, entry: ScopedBotEntry) -> None:
+        """Release one lease; clean the instance when it was retired and this was its last lease. Never raises."""
+        try:
+            if self._scoped.release(entry):
+                # Shielded: the cache already marked the entry cleaned, so a cancelled caller (CancelledError is
+                # not an ``Exception``) must not abandon the cleanup.
+                await asyncio.shield(cleanup_bot_instance(entry.bot, label=f"{entry.scope.agent}[scoped]"))
+        except Exception:  # noqa: BLE001 — release must never raise into a finally block
+            self.logger.exception("BotManager: releasing scoped instance of '%s' failed", entry.scope.agent)
+
+    async def _build_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """Build and prepare one scoped instance of ``base`` for ``user_context``.
+
+        Construction (first match, see :meth:`_construct_scoped_bot`): a ``clone_for_user`` override, then a
+        fresh registry instance, then the database row. The new instance is configured, tagged with the
+        tenant, wired to durable memory and given ``post_login``. It is never stored in ``_bots``.
+
+        Returns:
+            The prepared instance, or ``None`` when ``base`` has no scoped construction path.
+
+        Raises:
+            ScopedBotBuildError: construction or preparation failed (a half-built instance is cleaned).
+        """
+        bot = await self._construct_scoped_bot(base, user_context)
+        if bot is None:
+            return None
+        try:
+            if bot.name != base.name:
+                raise ScopedBotBuildError(f"scoped instance of '{base.name}' is named '{bot.name}'")
+            # Always against the app: a ``fresh`` registry build of an ``at_startup=False`` agent was already
+            # configured WITHOUT one; ``configure(app)`` is a no-op for the same app and a genuine
+            # reconfiguration for no-app -> app (it binds the server param source).
+            await bot.configure(self.app)
+            self._apply_dataplane_guard(bot)
+            if user_context.tenant is not None:
+                bot._tenant_id = user_context.tenant  # noqa: SLF001 - read via getattr by tenant-aware mixins
+            self._attach_durable_memory(bot)
+            try:
+                await bot.post_login(user_context)
+            except NotImplementedError:
+                pass
+        except ScopedBotBuildError:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise
+        except Exception as exc:
+            await cleanup_bot_instance(bot, label=f"{base.name}[scoped]")
+            raise ScopedBotBuildError(f"scoped build of '{base.name}' failed") from exc
+        except BaseException:  # cancellation: do not leak the half-built instance
+            await asyncio.shield(cleanup_bot_instance(bot, label=f"{base.name}[scoped]"))
+            raise
+        return bot
+
+    async def _construct_scoped_bot(self, base: AbstractBot, user_context: UserContext) -> AbstractBot | None:
+        """First-match construction: clone_for_user override -> registry fresh -> database row -> None."""
+        try:
+            if type(base).clone_for_user is not AbstractBot.clone_for_user:
+                return await base.clone_for_user(user_context)
+            meta = self.registry.get_metadata(base.name)
+            if meta is not None and meta.kind == AgentKind.LOCAL:
+                return await meta.get_instance(fresh=True)
+            if meta is None and base.name in self._database_origin:
+                return await self._rebuild_database_agent(base.name)
+        except Exception as exc:
+            raise ScopedBotBuildError(f"scoped construction of '{base.name}' failed") from exc
+        self._warn_unbuildable(base)
+        return None
+
+    def _warn_unbuildable(self, base: AbstractBot) -> None:
+        """Log once per agent that it is served through the shared instance."""
+        if base.name not in self._scoped_unbuildable_warned:
+            self._scoped_unbuildable_warned.add(base.name)
+            self.logger.warning(
+                "BotManager: agent '%s' has no scoped construction path; serving the shared instance", base.name
+            )
 
     async def get_user_bot(
         self,
@@ -1121,6 +1515,7 @@ class BotManager:
         cid = str(chatbot_id)
         cached = cache.get(cid)
         if cached is not None:
+            self._attach_durable_memory(cached)  # a bot cached before the bus started
             return cached
 
         bot_model = await self._fetch_user_bot_model(user_id, cid)
@@ -1162,6 +1557,7 @@ class BotManager:
     def add_agent(self, agent: AbstractBot) -> None:
         """Add a Agent to the manager."""
         self._bots[str(agent.chatbot_id)] = agent
+        self._attach_durable_memory(agent)
 
     def remove_agent(self, agent: AbstractBot) -> None:
         """Remove a Bot by name."""
@@ -1681,6 +2077,8 @@ class BotManager:
         and isolates failures so one misbehaving bot cannot block the rest.
         Logs a summary line at INFO level when done.
         """
+        scoped = self._scoped.all_entries()
+        await self._cleanup_scoped_entries(scoped)
         if not self._bots:
             self.logger.debug("BotManager: no bots to clean up")
             return
@@ -1720,20 +2118,7 @@ class BotManager:
         if name in self._cleaned_up:
             self.logger.debug("BotManager: bot '%s' already cleaned up", name)
             return True
-        try:
-            await asyncio.wait_for(bot.cleanup(), timeout=BOT_CLEANUP_TIMEOUT)
-        except asyncio.TimeoutError:
-            self.logger.warning(
-                "BotManager: cleanup of bot '%s' timed out after %ds",
-                name,
-                BOT_CLEANUP_TIMEOUT,
-            )
-            return False
-        except Exception:  # noqa: BLE001 — teardown must not raise
-            self.logger.exception(
-                "BotManager: cleanup of bot '%s' raised an unexpected exception",
-                name,
-            )
+        if not await cleanup_bot_instance(bot, label=name):
             return False
         self._cleaned_up.add(name)
         return True
@@ -1838,7 +2223,13 @@ class BotManager:
             return False
 
         broadcast_service, nova_bot_factory = self._build_broadcast_service(app)
+        # require_auth: the route is reached without the global auth middleware
+        # (browsers cannot set Authorization on a WebSocket handshake, so hosts
+        # exclude /ws/voice from it), so the handler is the only gate. Without
+        # it an anonymous client could open Gemini Live sessions on the
+        # server's credentials and act as any user via the legacy ?user_id=.
         handler = VoiceChatHandler(
+            require_auth=True,
             broadcast_service=broadcast_service,
             nova_bot_factory=nova_bot_factory,
         )
@@ -1846,6 +2237,54 @@ class BotManager:
         self.logger.info("VoiceChatHandler registered at /ws/voice (Mode D).")
         if broadcast_service is not None:
             self._register_voice_broadcast_routes(app, broadcast_service)
+        return True
+
+    def _register_speech_routes(self, router, app: web.Application) -> bool:
+        """Mount the FEAT-941 narration and transcription routes.
+
+        ``POST /api/v1/agents/speak/{agent_id}`` (``AgentSpeak``), ``GET /ws/transcribe/{agent_id}``
+        (``TranscribeWSHandler``) and ``GET /ws/speak/{agent_id}`` (``SpeakWSHandler``), under the same lazy-import
+        guard as ``_register_transcribe_route``. Hosts must exclude ``/ws/transcribe/*`` and ``/ws/speak/*`` from the
+        auth middleware (the sockets authenticate themselves).
+
+        Args:
+            router: The aiohttp ``UrlDispatcher`` for the HTTP view.
+            app: The aiohttp Application (WebSocket routes and the cleanup hook).
+
+        Returns:
+            ``True`` if the routes were registered, ``False`` if skipped.
+        """
+        try:
+            from ..handlers.agent_speak import AgentSpeak
+            from ..handlers.speak_ws import SpeakWSHandler
+            from ..handlers.transcribe_ws import TranscribeWSHandler
+        except ImportError as exc:
+            self.logger.warning(
+                "Speech routes disabled (%s); install 'ai-parrot-integrations[voice]' to enable "
+                "/api/v1/agents/speak/{agent_id}, /ws/transcribe/{agent_id} and /ws/speak/{agent_id}.",
+                exc,
+            )
+            return False
+        router.add_view("/api/v1/agents/speak/{agent_id}", AgentSpeak)
+        app.router.add_get("/ws/transcribe/{agent_id}", TranscribeWSHandler().handle)
+        app.router.add_get("/ws/speak/{agent_id}", SpeakWSHandler().handle)
+        try:
+            from parrot.voice.tts.synthesizer import close_shared_synthesizers
+        except ImportError as exc:
+            # The handlers import the voice stack lazily, so a missing distribution first shows here. A missing
+            # provider extra is only detected when a request needs it.
+            self.logger.warning(
+                "Voice stack unavailable (%s); speech routes will answer 'unavailable' until "
+                "'ai-parrot-integrations[voice]' is installed.",
+                exc,
+            )
+        else:
+
+            async def _close_speech_synthesizers(_app: web.Application) -> None:
+                await close_shared_synthesizers()
+
+            app.on_cleanup.append(_close_speech_synthesizers)
+        self.logger.info("Speech routes registered: /api/v1/agents/speak, /ws/transcribe, /ws/speak (FEAT-941).")
         return True
 
     def _build_broadcast_service(self, app: web.Application):
@@ -2227,11 +2666,15 @@ class BotManager:
         agent_mount_auth_template: Optional[MCPServerConfig] = None,
         agent_mount_pbac_resolver: Optional[PBACResolver] = None,
         agent_mount_audit_sink: Optional[AuditSink] = None,
+        studio_routes: bool = True,
     ) -> web.Application:
         """Register BotManager routes on `app`.
 
         Args:
             app: The aiohttp application to configure.
+            studio_routes: When ``False`` the default ``/api/v1/astudio``
+                mount is skipped (a host mounts Studio itself, e.g. under a
+                tenant prefix, via ``setup_studio_routes``).
             agent_mount_config: Optional FEAT-477 agent-as-MCP-server mount
                 configuration. When provided, one MCP endpoint per listed
                 agent (plus the optional aggregate) is registered alongside
@@ -2269,16 +2712,44 @@ class BotManager:
         # Register per-bot cleanup BEFORE shared-Redis cleanup so bots can
         # still use app['redis'] inside their own cleanup() coroutines.
         self.app.on_cleanup.append(self._cleanup_all_bots)
+        # Studio runtime (FEAT-621): hooks added once per app; a no-op at startup unless the backend is ``database``.
+        from .studio_runtime import add_studio_runtime_hooks
+
+        add_studio_runtime_hooks(self.app)
         # Publish a shared Redis client so every ai-parrot component that
         # expects ``app['redis']`` (navigator-auth refresh-token rotation,
         # FEAT-108 VaultTokenSync, Jira OAuth state, etc.) finds one. If a
         # prior component already set the key, respect it.
         self._register_shared_redis()
+        # FEAT-878: validate user-store switches (fail closed) + Redis diagnostics/cleanup hooks.
+        from parrot.userstore.checks import install_user_store_hooks
+
+        install_user_store_hooks(self.app)
         # Add Manager to main Application:
         self.app["bot_manager"] = self
         # Register OAuth2 providers after startup (FEAT-144)
         # Uses a deferred callback so app["jira_oauth_manager"] is available.
+        # Descriptor managers must be wired before aiohttp freezes the router
+        # and startup signal; their setup adds both routes and lifecycle hooks.
+        # FEAT-777 M1: shared connection-event publisher + per-principal Redis push sink (SSE).
+        self._setup_connection_push(self.app)
+        # FEAT-777 M2: Slack account-link issuer + request-independent connection authorizer.
+        self._setup_channel_links(self.app)
+        self._register_descriptor_oauth2_providers(self.app)
+        self._register_o365_oauth2_provider(self.app)
+        self._register_jira_oauth2_provider(self.app)
         self.app.on_startup.append(self._register_oauth2_providers)
+        # FEAT-598 (TASK-3805): default data-plane guard wiring, in two phases.
+        # 1. Build PBAC + the guard NOW, while the app is still mutable:
+        #    PDP.setup(app) appends a middleware, on_startup/on_shutdown
+        #    signals and /api/v1/abac/* routes, all of which are frozen by the
+        #    time on_startup callbacks run ("Cannot modify frozen list").
+        setup_dataplane_guard(self.app, policy_dir=PARROT_PBAC_POLICY_DIR)
+        # 2. Inject it into bots in a deferred callback, after self.on_startup
+        #    (registered above) has completed load_bots(app) — on_startup
+        #    callbacks run in append order, so the managed-bot collection is
+        #    populated by the time this callback walks it.
+        self.app.on_startup.append(self._setup_dataplane_guard)
         ## Configure Routes
         router = self.app.router
         # Chat Information Router
@@ -2311,8 +2782,18 @@ class BotManager:
         router.add_view("/api/v1/ui/surfaces", UISurfacesHandler)
         router.add_view("/api/v1/ui/surfaces/{surface_id}", UISurfacesHandler)
         router.add_view("/api/v1/ui/surfaces/{surface_id}/refresh", UISurfacesHandler)
+        router.add_view("/api/v1/ui/surfaces/{surface_id}/sources/{key}/data", UISurfacesHandler)
         router.add_view("/api/v1/ui/surfaces/{surface_id}/share", UISurfacesHandler)
         router.add_view("/api/v1/ui/surfaces/{surface_id}/share/{token}", UISurfacesHandler)
+        # FEAT-756: metric definition registry REST lane — /schema before /{metric_id}.
+        router.add_view("/api/v1/metrics", MetricDefinitionsHandler)
+        router.add_view("/api/v1/metrics/schema", MetricDefinitionsHandler)
+        router.add_view("/api/v1/metrics/{metric_id}", MetricDefinitionsHandler)
+        # FEAT-988: data catalog administration and refresh routes — /refresh before /{entry_id}.
+        router.add_view("/api/v1/datacatalog", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}/refresh", DataCatalogHandler)
+        router.add_view("/api/v1/datacatalog/{entry_id}", DataCatalogHandler)
+        self.app.on_startup.append(register_catalog_clearance)
         # Agent knowledge index (PageIndex / GraphIndex) management.
         # Literal action sub-route ({action}: search|ask) MUST be registered
         # before the bare {agent_id} route so aiohttp resolves /search and /ask
@@ -2341,13 +2822,23 @@ class BotManager:
             IntegrationsHandler,
         )
         router.add_view(
-            "/api/v1/agents/integrations/{agent_id}/{provider}/enable",
-            IntegrationsHandler,
-        )
-        router.add_view(
             "/api/v1/agents/integrations/{agent_id}/{provider}",
             IntegrationsHandler,
         )
+        # Principal-level OAuth connection routes (FEAT-773).
+        router.add_view("/api/v1/connections", ConnectionsHandler)
+        # FEAT-777 M1: register before /{provider} so "events" is not captured as a provider id.
+        router.add_view("/api/v1/connections/events", ConnectionEventsHandler)
+        router.add_view("/api/v1/connections/me", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}/start", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}/token", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}/complete", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}/device/start", ConnectionsHandler)
+        router.add_view("/api/v1/connections/{provider}/device/poll", ConnectionsHandler)
+        # FEAT-777 M2: Slack account-link preview + explicit confirm (session principal only).
+        router.add_view("/api/v1/channel-links/{nonce}", ChannelLinksHandler)
+        router.add_view("/api/v1/channel-links/{nonce}/confirm", ChannelLinksHandler)
         # User-defined bots: PUT/PATCH/GET/DELETE
         router.add_view("/api/v1/user_agents", UserAgentHandler)
         router.add_view("/api/v1/user_agents/{chatbot_id}", UserAgentHandler)
@@ -2443,6 +2934,9 @@ class BotManager:
         # Mode D: Gemini Live + LITE avatar WebSocket (FEAT-245/FEAT-249). Mounted
         # under the optional-integration guard; missing [voice] logs a warning.
         self._register_voice_chat_routes(self.app)
+        # FEAT-941: text-to-speech narration (HTTP + WS) and WS transcription. Same optional guard;
+        # a missing [voice] extra logs a warning and skips the routes.
+        self._register_speech_routes(router, self.app)
         # Avatar session routes (FEAT-242 Phase A) — start/stop the LiveAvatar
         # session. Registered under the optional-integration guard like voice:
         # a missing ai-parrot-integrations[liveavatar] extra logs a warning and
@@ -2459,6 +2953,11 @@ class BotManager:
         # Dataset Manager for agents:
         router.add_view("/api/v1/agents/datasets/{agent_id}", DatasetManagerHandler)
         router.add_view("/api/v1/agents/datasets/{agent_id}/{dataset_id}", DatasetManagerHandler)
+        if importlib.util.find_spec("parrot.semantic") is not None:
+            from ..handlers.semantic import SemanticLayerHandler
+
+            router.add_view("/api/v1/agents/semantic/{agent_id}", SemanticLayerHandler)
+            router.add_view("/api/v1/agents/semantic/{agent_id}/{tail:.*}", SemanticLayerHandler)
         # Infographic Recipes (FEAT-324): CRUD + on-demand replay. Unlike
         # DatasetManagerHandler, the recipe store/runner have no per-request
         # cloning path — configure them via
@@ -2537,12 +3036,14 @@ class BotManager:
         # User credential management routes
         setup_credentials_routes(self.app)
         # Agent Studio — /api/v1/astudio/* management API (FEAT-467)
-        setup_studio_routes(self.app)
+        if studio_routes:
+            setup_studio_routes(self.app)
         # MCP helper routes (discovery, activation, management)
         setup_mcp_helper_routes(self.app)
         # Thales research flow routes (FEAT-425): POST + polling + artifacts
         setup_thales_routes(self.app)
-        # Embedded Admin UI (FEAT-468): mounts the compiled SPA when present,
+        # Embedded web UI (FEAT-468): mounts the compiled SPA (end-user pages at
+        # /, /login, /agents; administration under /admin) when present,
         # gracefully absent otherwise (install-from-git without Node build).
         setup_admin_ui(self.app)
         # CommCenter bulk notification sender routes (FEAT-417)
@@ -2632,6 +3133,8 @@ Available documentation UIs:
                         f"Tracked expirations: {len(self._bot_expiration)}"
                     )
 
+                await self._cleanup_scoped_entries(self._scoped.reclaimable())
+
                 # Sweep expired ephemeral bots (FEAT-149).
                 # FIX-8: removed outer bare except — the lazy _ephemeral_registry
                 # property never raises, so it is safe to call unconditionally.
@@ -2656,6 +3159,189 @@ Available documentation UIs:
                 self.logger.error(f"Error in cleanup task: {e}", exc_info=True)
                 # Continue running even if there's an error
 
+    def _setup_connection_push(self, app: web.Application) -> None:
+        """Attach the shared connection publisher to the Redis-backed SSE sink."""
+        if app.get("connection_push") is not None:
+            return
+
+        try:
+            from parrot.auth.oauth2.events import (
+                ChannelNotifierRegistry,
+                ConnectionEventPublisher,
+                setup_connection_fanout,
+            )
+            from parrot.observability.fanout import get_event_fanout_bus
+            from parrot.security.audit_ledger import AuditLedger
+            from parrot.services.connection_push import RedisConnectionPush
+
+            publisher = app.get("connection_event_publisher")
+            if publisher is None:
+                audit_ledger = app.get("connection_audit_ledger")
+                if audit_ledger is None:
+                    audit_ledger = AuditLedger()
+                    app["connection_audit_ledger"] = audit_ledger
+                publisher = ConnectionEventPublisher(
+                    notifiers=ChannelNotifierRegistry(),
+                    audit_ledger=audit_ledger,
+                )
+                try:
+                    bus = get_event_fanout_bus()
+                    if bus is not None:
+                        setup_connection_fanout(bus, publisher)
+                except Exception:  # noqa: BLE001 - observability fan-out is additive
+                    self.logger.warning("Connection event fan-out bus not attached", exc_info=True)
+                app["connection_event_publisher"] = publisher
+
+            push = RedisConnectionPush(REDIS_URL)
+            publisher.add_sink(push)
+            app["connection_push"] = push
+
+            async def _start_push(_app: web.Application) -> None:
+                await push.start()
+
+            async def _close_push(_app: web.Application) -> None:
+                await push.close()
+
+            app.on_startup.append(_start_push)
+            app.on_cleanup.append(_close_push)
+        except Exception:  # noqa: BLE001 - SSE is additive; never block server setup
+            self.logger.exception("Connection event push not configured; /api/v1/connections/events will return 503")
+
+    def _setup_channel_links(self, app: web.Application) -> None:
+        """Wire the channel-link issuer and request-independent connection authorizer."""
+        from parrot.conf import CHANNEL_LINK_TTL_SECONDS, CONNECTIONS_LINK_BASE_URL
+
+        if app.get("channel_link_issuer") is None:
+            if CONNECTIONS_LINK_BASE_URL:
+                from parrot.auth.channel_link import ChannelLinkIssuer
+
+                app["channel_link_issuer"] = ChannelLinkIssuer(
+                    app["redis"], base_url=CONNECTIONS_LINK_BASE_URL, ttl_seconds=CHANNEL_LINK_TTL_SECONDS
+                )
+            else:
+                self.logger.warning("CONNECTIONS_LINK_BASE_URL is not set — Slack account linking is disabled (D5)")
+        if app.get("connection_authorizer") is None:
+            try:
+                from parrot.services.connection_authorization import NavigatorConnectionAuthorizer
+
+                app["connection_authorizer"] = NavigatorConnectionAuthorizer(app)
+            except Exception:  # noqa: BLE001 - Slack operations fail closed without the adapter
+                self.logger.exception("Connection authorizer not configured; Slack operations will fail closed")
+
+    def _register_descriptor_oauth2_providers(self, app: web.Application, *, credential_store: Any = None) -> None:
+        """Register configured descriptor providers while the app is mutable.
+
+        Args:
+            app: The aiohttp application.
+            credential_store: An Identity Vault store the caller already built.
+                When omitted, one is constructed here — the ``setup()`` call
+                site has none to share.
+        """
+        from parrot.conf import OAUTH2_PROVIDERS_FILE
+
+        if not OAUTH2_PROVIDERS_FILE or app.get("_descriptor_oauth2_providers_registered"):
+            return
+
+        try:
+            from parrot.auth.oauth2.descriptor import load_provider_descriptors, register_descriptor_providers
+            from parrot.services.identity_credential_sink import IdentityVaultCredentialStore
+
+            descriptors = load_provider_descriptors(OAUTH2_PROVIDERS_FILE)
+            authdb = app.get("authdb")
+            if credential_store is None:
+                credential_store = IdentityVaultCredentialStore(authdb) if authdb is not None else None
+            providers = register_descriptor_providers(
+                descriptors,
+                app=app,
+                credential_store=credential_store,
+                event_publisher=app.get("connection_event_publisher"),
+            )
+            app["_descriptor_oauth2_providers_registered"] = True
+            self.logger.info("Registered %d descriptor OAuth2 providers", len(providers))
+        except Exception:  # noqa: BLE001
+            self.logger.exception("Failed to register descriptor OAuth2 providers")
+
+    def _register_jira_oauth2_provider(self, app: web.Application) -> None:
+        """Wire the shared Jira manager and provider while the app is mutable.
+
+        Mirrors :meth:`_register_o365_oauth2_provider`.  Without this, a plain
+        web deployment never gets a ``JiraOAuthManager``: only the Slack/MS
+        Teams path (per-bot ``{BOTNAME}_JIRA_*`` keys) builds one, so
+        :meth:`_register_oauth2_providers` finds ``app['jira_oauth_manager']``
+        unset and the Connections panel lists no Jira provider.
+
+        No-op when ``JIRA_CLIENT_ID`` is unset or the provider was already
+        registered.  Never raises: a misconfigured Jira must not block startup.
+
+        Args:
+            app: The aiohttp application, still mutable at ``setup()`` time.
+        """
+        from parrot.conf import JIRA_CLIENT_ID, JIRA_CLIENT_SECRET, JIRA_REDIRECT_URI
+
+        if not JIRA_CLIENT_ID or app.get("_jira_oauth2_provider_registered"):
+            return
+
+        try:
+            from parrot.auth.jira_oauth import JiraOAuthManager
+            from parrot.auth.oauth2.jira_provider import JiraOAuth2Provider
+            from parrot.auth.oauth2.registry import register_oauth2_provider
+            from parrot.services.identity_credential_sink import IdentityVaultCredentialStore
+
+            # Inspect BOTH keys before constructing: JiraOAuthManager.setup()
+            # sets each of them and raises RuntimeError when either already
+            # holds a different instance.
+            manager = app.get("jira_oauth_manager") or app.get("oauth2_manager_jira")
+            if manager is None:
+                authdb = app.get("authdb")
+                manager = JiraOAuthManager(
+                    JIRA_CLIENT_ID,
+                    JIRA_CLIENT_SECRET,
+                    JIRA_REDIRECT_URI,
+                    app=app,
+                    credential_store=IdentityVaultCredentialStore(authdb) if authdb is not None else None,
+                    event_publisher=app.get("connection_event_publisher"),
+                )
+                manager.setup()
+
+            register_oauth2_provider(JiraOAuth2Provider(manager=manager))
+            app["_jira_oauth2_provider_registered"] = True
+            self.logger.info("Registered JiraOAuth2Provider with the global OAuth2ProviderRegistry")
+        except Exception:  # noqa: BLE001
+            self.logger.exception("Failed to register the Jira OAuth2 provider")
+
+    def _register_o365_oauth2_provider(self, app: web.Application) -> None:
+        """Wire the shared O365 manager and provider while the app is mutable."""
+        from parrot.conf import O365_CLIENT_ID, O365_CLIENT_SECRET, O365_REDIRECT_URI, O365_TENANT_ID
+
+        if not O365_CLIENT_ID or app.get("_o365_oauth2_provider_registered"):
+            return
+
+        try:
+            from parrot.auth.o365_oauth import O365OAuthManager
+            from parrot.auth.oauth2.o365_provider import O365OAuth2Provider
+            from parrot.auth.oauth2.registry import register_oauth2_provider
+            from parrot.services.identity_credential_sink import IdentityVaultCredentialStore
+
+            manager = app.get(f"oauth2_manager_{O365OAuthManager.provider_id}")
+            if manager is None:
+                authdb = app.get("authdb")
+                manager = O365OAuthManager(
+                    O365_CLIENT_ID,
+                    O365_CLIENT_SECRET,
+                    O365_REDIRECT_URI,
+                    tenant_id=O365_TENANT_ID or "common",
+                    app=app,
+                    credential_store=IdentityVaultCredentialStore(authdb) if authdb is not None else None,
+                    event_publisher=app.get("connection_event_publisher"),
+                )
+                manager.setup()
+
+            register_oauth2_provider(O365OAuth2Provider(manager=manager))
+            app["_o365_oauth2_provider_registered"] = True
+            self.logger.info("Registered O365OAuth2Provider with the global OAuth2ProviderRegistry")
+        except Exception:  # noqa: BLE001
+            self.logger.exception("Failed to register the O365 OAuth2 provider")
+
     async def _register_oauth2_providers(self, app: web.Application) -> None:
         """Register OAuth2 providers with the global registry (FEAT-144).
 
@@ -2676,10 +3362,303 @@ Available documentation UIs:
                     "JiraOAuth2Provider not registered.  "
                     "Ensure JiraOAuthManager.setup(app) is called before startup."
                 )
+
+            o365_manager = app.get("oauth2_manager_o365")
+            connection_event_publisher = app.get("connection_event_publisher")
+            if (
+                o365_manager is not None
+                and getattr(o365_manager, "_events", None) is None
+                and connection_event_publisher is not None
+            ):
+                o365_manager._events = connection_event_publisher
+
+            identity_store = None
+            authdb = app.get("authdb")
+            if authdb is not None:
+                from parrot.auth.principal import set_principal_resolver
+                from parrot.services.identity_principal import IdentityPrincipalResolver
+
+                from parrot.services.identity_credential_sink import IdentityVaultCredentialStore
+
+                set_principal_resolver(IdentityPrincipalResolver(authdb))
+
+                identity_store = IdentityVaultCredentialStore(authdb)
+                seen: set = set()
+                candidates = [app.get("jira_oauth_manager")]
+                candidates.extend(
+                    value
+                    for key, value in list(app.items())
+                    if isinstance(key, str) and key.startswith("oauth2_manager_")
+                )
+                for candidate in candidates:
+                    if candidate is None or id(candidate) in seen:
+                        continue
+                    seen.add(id(candidate))
+                    bind = getattr(candidate, "bind_credential_store", None)
+                    if bind is not None:
+                        bind(identity_store)
+            else:
+                self.logger.info(
+                    "app['authdb'] unavailable — Identity Vault not bound; "
+                    "OAuth2 managers keep their default credential store"
+                )
+
+            self._register_descriptor_oauth2_providers(app, credential_store=identity_store)
         except Exception:  # noqa: BLE001
             self.logger.exception(
                 "Failed to register OAuth2 providers — integrations endpoints " "will return empty provider lists."
             )
+
+    async def _setup_dataplane_guard(self, app: web.Application) -> None:
+        """Inject the default FEAT-598 data-plane guard into managed bots.
+
+        Called as an ``on_startup`` callback (same deferred pattern as
+        :meth:`_register_oauth2_providers`), registered AFTER
+        :meth:`on_startup` (which runs ``load_bots``), so ``self._bots`` is
+        already populated when this callback walks it.
+
+        The guard itself is built eagerly in :meth:`setup` via
+        :func:`parrot.auth.pbac.setup_dataplane_guard` — it cannot be built
+        here because ``PDP.setup(app)`` mutates middlewares, signals and the
+        router, all frozen once startup callbacks run. This callback only
+        reads ``app["dataplane_guard"]``. When PBAC could not initialize
+        (navigator-auth missing or no policy directory), the key is absent
+        and no bot is touched — linked A2UI surfaces keep answering 403
+        (fail-closed) until an operator configures PBAC.
+
+        Every managed bot that does not already carry its own
+        ``_dataplane_guard`` receives the app-level guard; a bot's own
+        pre-set guard is never overwritten.
+        """
+        guard = app.get("dataplane_guard")
+        if guard is None:
+            return
+        for bot in self._bots.values():
+            self._apply_dataplane_guard(bot)
+
+    def setup_registry_only(
+        self,
+        app: web.Application,
+        *,
+        import_modules: bool = False,
+        load_definitions: bool = False,
+        turn_persistence: bool = False,
+    ) -> None:
+        """Mount the agent registry without ``setup()`` (no routes, no startup agents).
+
+        Idempotent per app. Appends exactly one ``on_startup``, one
+        ``on_shutdown`` and one ``on_cleanup`` hook; non-Studio bots only.
+        Also installs the Studio runtime hooks once (``add_studio_runtime_hooks``).
+
+        Args:
+            app: The aiohttp application.
+            import_modules: Import ``AGENTS_DIR`` modules at startup.
+            load_definitions: Load YAML agent definitions at startup.
+            turn_persistence: Also initialize ChatStorage and the turn bus at startup (FEAT-886).
+
+        Raises:
+            RuntimeError: When a scope resolver is installed on ``app`` and
+                either opt-in flag is True (tenant hosts never import
+                host-wide content).
+        """
+        if (import_modules or load_definitions) and has_installed_resolver(app):
+            raise RuntimeError("setup_registry_only: import_modules/load_definitions are refused in a tenant host")
+        if app.get(_REGISTRY_ONLY_APP_KEY):
+            self.logger.info("setup_registry_only: already installed on this app")
+            return
+        app[_REGISTRY_ONLY_APP_KEY] = {
+            "import_modules": import_modules,
+            "load_definitions": load_definitions,
+            "turn_persistence": turn_persistence,
+        }
+        self.app = app
+        app["bot_manager"] = self
+        app.on_startup.append(self._registry_only_startup)
+        app.on_shutdown.append(self._registry_only_shutdown)
+        app.on_cleanup.append(self._cleanup_all_bots)
+        from .studio_runtime import add_studio_runtime_hooks
+
+        add_studio_runtime_hooks(app)
+        from parrot.userstore.checks import install_user_store_hooks
+
+        install_user_store_hooks(app)
+
+    _durable_memory: Optional[_DurableMemory] = None
+    #: Live bots wired to the turn bus (weak: an evicted per-user / temporary bot is collectable).
+    _durable_bots: "weakref.WeakSet[AbstractBot]"
+    _registry_only_chat_storage: Optional[ChatStorage] = None
+
+    def _build_durable_memory(self, chat_storage: ChatStorage, handle: TurnPersistence) -> _DurableMemory:
+        """Build the shared hydration source and sequence allocator from the running ChatStorage."""
+        cold = chat_storage.cold_backend
+        hot_client = chat_storage.hot_redis_client
+        return _DurableMemory(
+            chat_storage=chat_storage,
+            handle=handle,
+            hydration_source=ChatStorageHydrationSource(cold) if cold is not None else None,
+            sequence_allocator=(
+                RedisSequenceAllocator(hot_client) if hot_client is not None else LocalSequenceAllocator()
+            ),
+        )
+
+    async def _start_turn_persistence(
+        self, app: web.Application, chat_storage: ChatStorage, *, required: bool = False
+    ) -> None:
+        """Start the turn bus; unconfigured logs WARNING (ERROR when required), other failures log ERROR (Q16).
+
+        Args:
+            required: Whether the host explicitly opted in to turn persistence.
+        """
+        try:
+            handle = await setup_turn_persistence(chat_storage)
+        except TurnPersistenceNotConfigured as exc:
+            if required:
+                self.logger.error(
+                    "Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True
+                )
+            else:
+                self.logger.warning("Turn persistence disabled, agents run without ChatStorage: %s", exc)
+            return
+        except Exception as exc:  # noqa: BLE001 - startup must never be blocked by the audit bus
+            self.logger.error("Turn persistence not started, agents run without ChatStorage: %s", exc, exc_info=True)
+            return
+        app["turn_persistence"] = handle
+        self._durable_memory = self._build_durable_memory(chat_storage, handle)
+        # ONE working-memory cleaner for the whole manager; it resolves the bots by agent name at call time
+        chat_storage.register_memory_cleaner(self._clean_working_memory)
+        chat_storage.register_turn_memory_cleaner(self._clean_working_memory_turn)
+        for bot in list(self._bots.values()):  # bots loaded before the bus existed
+            self._attach_durable_memory(bot)
+        self.logger.info("Turn persistence started")
+
+    async def _stop_turn_persistence(self, app: web.Application) -> None:
+        """Detach and stop the turn bus BEFORE ChatStorage closes (preserves the outbox)."""
+        handle = app.pop("turn_persistence", None)
+        self._durable_memory = None
+        if handle is None:
+            return
+        try:
+            await shutdown_turn_persistence(handle)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Turn persistence shutdown failed: %s", exc)
+
+    def _attach_durable_memory(self, bot: "AbstractBot") -> None:
+        """Set ``turn_publisher`` / ``hydration_source`` / ``sequence_allocator`` on ``bot`` (FEAT-886 M17).
+
+        No-op when turn persistence is not running. A collaborator the bot already carries is kept.
+        Registers one working-memory cleaner per bot with ChatStorage.
+        """
+        durable = self._durable_memory
+        if durable is None or getattr(bot, "_durable_memory_attached", False):
+            return
+        if bot.turn_publisher is None:
+            bot.turn_publisher = durable.handle.publisher
+        if bot.hydration_source is None:
+            bot.hydration_source = durable.hydration_source
+        if bot.sequence_allocator is None:
+            bot.sequence_allocator = durable.sequence_allocator
+        self._durable_bots.add(bot)
+        bot._durable_memory_attached = True  # noqa: SLF001 - idempotency marker
+
+    def _bots_named(self, agent_id: str) -> List["AbstractBot"]:
+        """Live durable bots named ``agent_id`` that own a conversation memory (resolved at call time)."""
+        return [
+            bot
+            for bot in list(self._durable_bots)
+            if getattr(bot, "conversation_memory", None) is not None and getattr(bot, "name", None) == agent_id
+        ]
+
+    async def _clean_each_bot(
+        self, agent_id: str, what: str, clean: Callable[["AbstractBot"], Awaitable[None]]
+    ) -> None:
+        """Run ``clean`` on every matching bot; one failing bot never stops the rest.
+
+        Raises:
+            RuntimeError: at the END, aggregating every failure, so ChatStorage's cleanup retry still happens.
+        """
+        errors: List[BaseException] = []
+        for bot in self._bots_named(agent_id):
+            try:
+                await clean(bot)
+            except Exception as exc:  # noqa: BLE001 - isolate the bot, keep cleaning the others
+                self.logger.error("working-memory cleanup (%s) failed for a bot named %s: %s", what, agent_id, exc)
+                errors.append(exc)
+        if errors:
+            raise RuntimeError(
+                f"working-memory cleanup ({what}) failed for {len(errors)} bot(s) named {agent_id}: "
+                + "; ".join(type(e).__name__ for e in errors)
+            ) from errors[0]
+
+    async def _clean_working_memory(self, user_id: str, agent_id: str, session_id: str) -> None:
+        """The single ``ChatStorage`` memory cleaner: clear the history of every live bot named ``agent_id``.
+
+        Resolves the bots at call time (shared bots, cached per-user bots, temporary bots) through a weak set,
+        so an evicted bot is neither kept alive nor awaited. Each bot is isolated (see ``_clean_each_bot``).
+        """
+
+        async def clean(bot: "AbstractBot") -> None:
+            await bot.conversation_memory.delete_history(user_id, session_id, chatbot_id=bot.memory_key_id)
+
+        await self._clean_each_bot(agent_id, f"session {session_id}", clean)
+
+    async def _clean_working_memory_turn(self, user_id: str, agent_id: str, session_id: str, turn_id: str) -> None:
+        """Drop ONE deleted turn from the working memory of every live bot named ``agent_id``.
+
+        Without this a bot keeps feeding the deleted turn to the LLM until the history's TTL
+        (``_load_or_hydrate_history`` returns an existing history untouched). Each bot is isolated.
+        The removal is the memory's own atomic ``remove_turn`` (compare-and-swap on Redis), so a turn the bot
+        appends concurrently is never overwritten.
+        """
+
+        async def clean(bot: "AbstractBot") -> None:
+            await bot.conversation_memory.remove_turn(user_id, session_id, turn_id, chatbot_id=bot.memory_key_id)
+
+        await self._clean_each_bot(agent_id, f"turn {turn_id}", clean)
+
+    async def _start_registry_only_persistence(self, app: web.Application) -> None:
+        """Registry-only hosts have no on_startup: create + initialize ChatStorage, then start the bus."""
+        chat_storage = ChatStorage()
+        try:
+            await chat_storage.initialize()
+        except Exception as exc:  # noqa: BLE001
+            self.logger.error("ChatStorage initialization failed, turn persistence disabled: %s", exc)
+            return
+        app["chat_storage"] = chat_storage
+        self._registry_only_chat_storage = chat_storage
+        await self._start_turn_persistence(app, chat_storage, required=True)
+
+    async def _registry_only_startup(self, app: web.Application) -> None:
+        """registry.setup(app) (+ opt-in imports), then start the legacy expiry loop."""
+        opts = app[_REGISTRY_ONLY_APP_KEY]
+        if (opts["import_modules"] or opts["load_definitions"]) and has_installed_resolver(app):
+            raise RuntimeError("setup_registry_only: import_modules/load_definitions are refused in a tenant host")
+        if self.enable_registry_bots:
+            self.registry.setup(app)
+            if opts["import_modules"]:
+                await self.registry.load_modules()
+            if opts["load_definitions"]:
+                definitions_dir = self.registry.agents_dir / "agents"
+                if definitions_dir.is_dir():
+                    self.registry.load_agent_definitions(definitions_dir)
+        self._cleanup_task = asyncio.create_task(self._cleanup_expired_bots())
+        if opts.get("turn_persistence"):
+            await self._start_registry_only_persistence(app)
+
+    async def _registry_only_shutdown(self, app: web.Application) -> None:
+        """Cancel the legacy expiry loop (mirrors ``on_shutdown``)."""
+        await self._stop_turn_persistence(app)
+        owned_storage, self._registry_only_chat_storage = self._registry_only_chat_storage, None
+        if owned_storage is not None:
+            await owned_storage.close()
+        task = self._cleanup_task
+        self._cleanup_task = None
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self.logger.info("Stopped background cleanup task")
 
     async def on_startup(self, app: web.Application) -> None:
         """On startup."""
@@ -2713,8 +3692,12 @@ Available documentation UIs:
         # Initialize BotConfigStorage and attach to app
         if self.enable_registry_bots:
             app["bot_config_storage"] = BotConfigStorage()
-        # Load crews from Redis
+        # Initialize the configured store before loading crews from it.
         if self.enable_crews:
+            if self.crew_storage is not None:
+                report = await self.crew_storage.initialize()
+                if report is not None:
+                    self._log_crew_migration_report(report)
             await self.load_crews()
         # Start background cleanup task for expired bots
         self._cleanup_task = asyncio.create_task(self._cleanup_expired_bots())
@@ -2724,6 +3707,7 @@ Available documentation UIs:
         try:
             await chat_storage.initialize()
             self.logger.info("ChatStorage initialized (Redis + DocumentDB)")
+            await self._start_turn_persistence(app, chat_storage)
         except Exception as exc:
             self.logger.warning("ChatStorage initialization failed: %s", exc)
         # Initialize Dashboard indexes
@@ -2760,6 +3744,7 @@ Available documentation UIs:
         # Stop Integration bots
         if self._integration_manager:
             await self._integration_manager.shutdown()
+        await self._stop_turn_persistence(app)
         # Close ChatStorage
         chat_storage = app.get("chat_storage")
         if chat_storage:
@@ -2793,16 +3778,23 @@ Available documentation UIs:
         if crew_key in self._crews:
             raise ValueError(f"Crew '{name}' already exists")
 
-        # Add to memory
-        self._crews[crew_key] = (crew, crew_def)
-
-        # Persist to Redis (only when Redis-backed persistence is enabled)
+        # Preserve Redis mode's historic best-effort cache-first behavior.
         if self.crew_redis is None:
+            self._crews[crew_key] = (crew, crew_def)
             self.logger.debug(
                 "Crew persistence disabled (ENABLE_CREWS is False); " "crew '%s' registered in memory only",
                 name,
             )
             return
+
+        if self.crew_storage is not None and self.crew_storage_backend == "postgres":
+            # A create must never replace a live same-name crew another worker already persisted.
+            await self.crew_storage.create_crew(crew_def)
+            self._crews[crew_key] = (crew, crew_def)
+            self.logger.info("Registered crew '%s' after PostgreSQL persistence", name)
+            return
+
+        self._crews[crew_key] = (crew, crew_def)
 
         try:
             await self.crew_redis.save_crew(crew_def)
@@ -2862,11 +3854,12 @@ Available documentation UIs:
             return (None, None)
 
         try:
+            storage = self.crew_storage or self.crew_redis
             # Try to load by name first
-            crew_def = await self.crew_redis.load_crew(identifier, tenant)
+            crew_def = await storage.load_crew(identifier, tenant)
             # If not found by name, try by ID
             if not crew_def:
-                crew_def = await self.crew_redis.load_crew_by_id(identifier, tenant)
+                crew_def = await storage.load_crew_by_id(identifier, tenant)
 
             if crew_def:
                 # We found it in Redis!
@@ -2884,6 +3877,8 @@ Available documentation UIs:
                 else:
                     return (base_crew, crew_def)
 
+        except (CrewStorageUnavailable, CrewStorageConflict):
+            raise
         except Exception as e:
             self.logger.error(f"Error loading crew '{identifier}' from Redis: {e}")
             return (None, None)
@@ -2919,6 +3914,35 @@ Available documentation UIs:
         crew_def = None
         tenant = self._normalize_tenant(tenant)
 
+        if self.crew_storage is not None and self.crew_storage_backend == "postgres":
+            resolution = await self.crew_storage.resolve_for_delete(identifier, tenant)
+            if resolution.state == "absent":
+                return False
+            if resolution.state == "deleted":
+                if resolution.definition is not None:
+                    self._crews.pop(self._get_crew_key(tenant, resolution.definition.name), None)
+                return True
+
+            resolved = resolution.definition
+            if resolved is None:
+                # A malformed authoritative row keeps its identity; tombstone it without a decodable document.
+                if resolution.name is None or resolution.crew_id is None:
+                    raise CrewStorageUnavailable("Crew deletion resolution had no definition")
+                cached = self._crews.get(self._get_crew_key(tenant, resolution.name))
+                if cached is not None and cached[1].crew_id != resolution.crew_id:
+                    raise CrewStorageConflict("Crew definition delete conflicts with the current identity")
+                await self.crew_storage.tombstone_resolution(resolution)
+                self._crews.pop(self._get_crew_key(tenant, resolution.name), None)
+                self.logger.info("Removed malformed crew '%s' after PostgreSQL tombstone persistence", resolution.name)
+                return True
+            cached = self._crews.get(self._get_crew_key(tenant, resolved.name))
+            if cached is not None and cached[1].crew_id != resolved.crew_id:
+                raise CrewStorageConflict("Crew definition delete conflicts with the current identity")
+            await self.crew_storage.delete_crew(resolved)
+            self._crews.pop(self._get_crew_key(tenant, resolved.name), None)
+            self.logger.info("Removed crew '%s' after PostgreSQL tombstone persistence", resolved.name)
+            return True
+
         # Try by name first
         crew_key = self._get_crew_key(tenant, identifier)
         if crew_key in self._crews:
@@ -2951,6 +3975,66 @@ Available documentation UIs:
             return True
 
         return False
+
+    def _log_crew_migration_report(self, report: Any) -> None:
+        """Log the outcome of the startup crew-definition migration.
+
+        Args:
+            report: ``CrewMigrationReport`` returned by ``CrewDefinitionStorage.initialize``.
+        """
+        if report.skipped_reason:
+            self.logger.warning("Crew definition migration skipped: %s", report.skipped_reason)
+        self.logger.info(
+            "Crew definition migration: %d migrated, %d already present, %d deleted sources, "
+            "%d conflicts, %d failed, %d Redis cleanups failed%s",
+            len(report.migrated),
+            len(report.already_present),
+            len(report.deleted_sources),
+            len(report.conflicts),
+            len(report.failed),
+            len(report.redis_cleanup_failed),
+            " (dry run)" if report.dry_run else "",
+        )
+        for key in report.conflicts:
+            self.logger.warning("Crew definition migration conflict retained in Redis for reconciliation: %s", key)
+        for key, reason in report.failed.items():
+            self.logger.warning("Crew definition migration kept source %s: %s", key, reason)
+        for key in report.redis_cleanup_failed:
+            self.logger.warning("Crew definition migration could not remove verified Redis source: %s", key)
+
+    async def persist_crew_update(self, identifier: str, crew: AgentCrew, crew_def: CrewDefinition) -> None:
+        """Persist a same-name update once before replacing its cache entry.
+
+        Args:
+            identifier: Existing crew name or identifier.
+            crew: Rebuilt crew instance for the updated definition.
+            crew_def: Requested updated definition.
+
+        Raises:
+            CrewStorageConflict: If the requested update renames or conflicts.
+            CrewStorageUnavailable: If the configured store cannot persist it.
+        """
+        if self.crew_storage is None:
+            raise CrewStorageUnavailable("Crew persistence is disabled")
+
+        tenant = self._normalize_tenant(crew_def.tenant)
+        existing = await self.crew_storage.load_crew(identifier, tenant)
+        if existing is None:
+            existing = await self.crew_storage.load_crew_by_id(identifier, tenant)
+        if existing is None:
+            raise CrewStorageConflict("Crew definition update conflicts with an absent crew")
+        if crew_def.name != existing.name:
+            raise CrewStorageConflict("Crew definition updates cannot rename a crew")
+
+        persisted_def = crew_def.model_copy(
+            update={
+                "crew_id": existing.crew_id,
+                "tenant": existing.tenant,
+                "created_at": existing.created_at,
+            }
+        )
+        await self.crew_storage.save_crew(persisted_def)
+        self._crews[self._get_crew_key(existing.tenant, existing.name)] = (crew, persisted_def)
 
     def update_crew(self, identifier: str, crew: AgentCrew, crew_def: CrewDefinition) -> bool:
         """
@@ -2989,13 +4073,12 @@ Available documentation UIs:
             self.logger.debug("Crew persistence disabled (ENABLE_CREWS is False); " "skipping crew loading from Redis")
             return
         try:
-            # Check Redis connection
-            if not await self.crew_redis.ping():
-                self.logger.warning("Redis connection failed, skipping crew loading")
+            storage = self.crew_storage or self.crew_redis
+            if not await storage.ping():
+                self.logger.warning("Crew definition storage connection failed, skipping crew loading")
                 return
 
-            # Get all crew definitions from Redis
-            crew_defs = await self.crew_redis.get_all_crews()
+            crew_defs = await storage.get_all_crews()
 
             if not crew_defs:
                 self.logger.info("No crews found in Redis")
@@ -3037,8 +4120,8 @@ Available documentation UIs:
             # Redis-backed persistence disabled; nothing to sync (in-memory only)
             return
         try:
-            # Get all crew names from Redis
-            remote_entries = await self.crew_redis.list_all_crews()
+            storage = self.crew_storage or self.crew_redis
+            remote_entries = await storage.list_all_crews()
             remote_names = {self._get_crew_key(entry["tenant"], entry["name"]) for entry in remote_entries}
             local_names = set(self._crews.keys())
 
@@ -3055,7 +4138,7 @@ Available documentation UIs:
             for key in added:
                 try:
                     tenant, name = self._split_crew_key(key)
-                    crew_def = await self.crew_redis.load_crew(name, tenant)
+                    crew_def = await storage.load_crew(name, tenant)
                     if crew_def:
                         crew = await self._create_crew_from_definition(crew_def)
                         self._crews[key] = (crew, crew_def)
@@ -3085,7 +4168,9 @@ Available documentation UIs:
         ``self.get_bot_class`` as ``class_resolver``. Shared tool
         resolution is not available in this context (no tool registry on
         BotManager); ``from_definition`` handles the ``tool_resolver=None``
-        default by skipping shared tool resolution.
+        default by skipping shared tool resolution. Google agents without
+        their own credential receive ``CREW_AI_KEY`` when it is configured
+        (FEAT-575).
 
         Args:
             crew_def: Crew definition.
@@ -3096,6 +4181,7 @@ Available documentation UIs:
         return AgentCrew.from_definition(
             crew_def,
             class_resolver=self.get_bot_class,
+            google_api_key=get_crew_google_api_key(),
         )
 
     def get_crew_stats(self) -> Dict[str, Any]:
@@ -3112,7 +4198,7 @@ Available documentation UIs:
             "crews": [],
         }
 
-        for name, (crew, crew_def) in self._crews.items():
+        for _name, (crew, crew_def) in self._crews.items():
             mode = crew_def.execution_mode.value
             stats["crews_by_mode"][mode] = stats["crews_by_mode"].get(mode, 0) + 1
             stats["total_agents"] += len(crew.agents)

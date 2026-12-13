@@ -473,6 +473,7 @@ def _make_abstract_tool_for_manager(
 
     tool = MagicMock(spec=AbstractTool)
     tool.name = name
+    tool.executor = None  # instance attribute, invisible to ``spec``; ToolManager reads it
     tool.routing_meta = {"requires_grant": requires_grant, **extra_meta}
     tool.execute = AsyncMock(
         return_value=ToolResult(success=True, status="success", result="deployed")

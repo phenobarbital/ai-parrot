@@ -9,11 +9,16 @@ Endpoints:
     PUT    /datasets/{agent_id} → upload files → DatasetUploadResponse
     POST   /datasets/{agent_id} → add queries
     DELETE /datasets/{agent_id} → DatasetDeleteResponse
+    PATCH  /agents/chat/{agent_id} → DatasetContextRequest (FEAT-949)
 """
-from enum import Enum
-from typing import Optional
 
-from pydantic import BaseModel, Field
+import re
+from enum import Enum
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from parrot.tools.dataset_manager.config import CONTEXT_NAME_PATTERN
 
 
 class DatasetAction(str, Enum):
@@ -44,17 +49,12 @@ class DatasetQueryRequest(BaseModel):
 
     name: str = Field(..., description="Dataset name/identifier")
     query: Optional[str] = Field(None, description="Raw SQL query")
-    query_slug: Optional[str] = Field(
-        None, description="Query slug from QuerySource"
-    )
-    description: Optional[str] = Field(
-        default="", description="Dataset description"
-    )
+    query_slug: Optional[str] = Field(None, description="Query slug from QuerySource")
+    description: Optional[str] = Field(default="", description="Dataset description")
     datasource: Optional[dict] = Field(
         default=None,
         description=(
-            "Datasource configuration. Supported types: dataframe, query_slug, "
-            "sql, table, airtable, smartsheet"
+            "Datasource configuration. Supported types: dataframe, query_slug, " "sql, table, airtable, smartsheet"
         ),
     )
 
@@ -73,11 +73,60 @@ class DatasetQueryRequest(BaseModel):
             return
 
         if not self.query and not self.query_slug:
-            raise ValueError(
-                "Either 'query', 'query_slug', or 'datasource' must be provided"
-            )
+            raise ValueError("Either 'query', 'query_slug', or 'datasource' must be provided")
         if self.query and self.query_slug:
             raise ValueError("Provide either 'query' or 'query_slug', not both")
+
+
+class ExtraQuerySlug(BaseModel):
+    """One client-supplied query slug to add to the active dataset catalog (FEAT-949)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(..., pattern=r"^[\w.:-]{1,128}$", description="QuerySource slug")
+    name: Optional[str] = Field(
+        default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$", description="Dataset name; defaults to the slug"
+    )
+    description: Optional[str] = Field(default=None, max_length=500, description="Dataset description")
+
+    @property
+    def dataset_name(self) -> str:
+        """Return ``name`` when given, otherwise the slug as a valid identifier."""
+        if self.name:
+            return self.name
+        dataset_name = re.sub(r"\W", "_", self.slug, flags=re.ASCII)
+        if dataset_name[0].isdigit():
+            return f"_{dataset_name}"
+        return dataset_name
+
+
+class DatasetContextRequest(BaseModel):
+    """Body of the dataset-context branch of PATCH /api/v1/agents/chat/{agent_id} (FEAT-949).
+
+    Built only from the ``dataset_context`` and ``query_slugs`` keys of the request body.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_context: Optional[str] = Field(
+        default=None, pattern=CONTEXT_NAME_PATTERN, description="Context to activate; null clears it"
+    )
+    query_slugs: list[ExtraQuerySlug] = Field(
+        default_factory=list, max_length=20, description="Query slugs added to the active catalog"
+    )
+
+    @field_validator("query_slugs", mode="before")
+    @classmethod
+    def _coerce_bare_slugs(cls, value: Any) -> Any:
+        """Accept a bare string item as ``{"slug": <string>}``."""
+        if isinstance(value, list):
+            return [{"slug": item} if isinstance(item, str) else item for item in value]
+        return value
+
+    @property
+    def clears_context(self) -> bool:
+        """Return true when ``dataset_context`` was sent explicitly as null."""
+        return "dataset_context" in self.model_fields_set and self.dataset_context is None
 
 
 class DatasetListResponse(BaseModel):
@@ -86,9 +135,7 @@ class DatasetListResponse(BaseModel):
     Returns metadata about all datasets in the user's DatasetManager.
     """
 
-    datasets: list[dict] = Field(
-        ..., description="List of DatasetInfo dictionaries"
-    )
+    datasets: list[dict] = Field(..., description="List of DatasetInfo dictionaries")
     total: int = Field(..., description="Total number of datasets")
     active_count: int = Field(..., description="Number of active datasets")
 
@@ -134,4 +181,6 @@ __all__ = [
     "DatasetUploadResponse",
     "DatasetDeleteResponse",
     "DatasetErrorResponse",
+    "ExtraQuerySlug",
+    "DatasetContextRequest",
 ]

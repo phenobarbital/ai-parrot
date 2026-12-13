@@ -2,7 +2,8 @@
 
 This module provides the ``PolicyRuleConfig`` Pydantic model for declaring
 access rules at the bot/agent level. Rules are converted to the policy dict
-format expected by ``PolicyEvaluator.load_policies()``.
+format consumed by ``PolicyLoader.load_from_dict()``. The resulting
+``ResourcePolicy`` objects can then be passed to ``PolicyEvaluator.load_policies()``.
 
 Typical usage::
 
@@ -22,6 +23,7 @@ Or in BotConfig YAML::
 Public API:
     - ``PolicyRuleConfig``: Pydantic model for a single policy rule.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
@@ -49,6 +51,8 @@ class PolicyRuleConfig(BaseModel):
         description: Human-readable description of this rule.
         conditions: Reserved for future extensibility (time windows, IP
             restrictions, etc.). Passed through to the policy dict if present.
+        resource: Explicit non-agent resource identifier for this rule. When
+            ``None``, the policy targets ``agent:<name>`` as before.
 
     Example::
 
@@ -86,6 +90,10 @@ class PolicyRuleConfig(BaseModel):
         default=None,
         description="Reserved for future extensibility (time, IP, attributes, etc.)",
     )
+    resource: Optional[str] = Field(
+        default=None,
+        description="Explicit resource id (e.g. 'tool:spawn_sub_agent'); None keeps 'agent:<name>'",
+    )
 
     @field_validator("action")
     @classmethod
@@ -108,7 +116,7 @@ class PolicyRuleConfig(BaseModel):
     def to_resource_policy(self, agent_name: str) -> dict:
         """Convert this rule to a navigator-auth policy dict.
 
-        Produces the dict format expected by ``PolicyEvaluator.load_policies()``,
+        Produces a policy entry for ``PolicyLoader.load_from_dict()``,
         which mirrors the YAML policy schema used in ``policies/agents.yaml``.
 
         Args:
@@ -148,9 +156,13 @@ class PolicyRuleConfig(BaseModel):
             subjects["roles"] = self.roles
 
         policy: dict[str, Any] = {
-            "name": f"code_rule_{agent_name}_{self.action}",
+            "name": (
+                f"code_rule_{agent_name}_{self.action}"
+                if self.resource is None
+                else f"code_rule_{agent_name}_{self.action}_{self.resource}"
+            ),
             "effect": self.effect,
-            "resources": [f"agent:{agent_name}"],
+            "resources": [self.resource] if self.resource is not None else [f"agent:{agent_name}"],
             "actions": [self.action],
             "subjects": subjects,
             "priority": self.priority,

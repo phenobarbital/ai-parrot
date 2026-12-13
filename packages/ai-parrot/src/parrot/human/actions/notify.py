@@ -8,7 +8,9 @@ FEAT-194 — TASK-1276
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
+
+from pydantic import BaseModel, Field
 
 from .base import EscalationAction
 from .backends import (
@@ -17,6 +19,59 @@ from .backends import (
     NotifyBackend,
     WebhookBackend,
 )
+
+
+def _env_provider() -> str:
+    """Return ``HITL_NOTIFY_PROVIDER`` from navconfig, defaulting to email."""
+    from navconfig import config
+
+    return str(config.get("HITL_NOTIFY_PROVIDER", fallback="email"))
+
+
+def _env_from() -> Optional[str]:
+    """Return the default sender from ``HITL_SMTP_FROM``."""
+    from navconfig import config
+
+    return config.get("HITL_SMTP_FROM", fallback="parrot-hitl@parrot.local")
+
+
+def _env_provider_options() -> Dict[str, Any]:
+    """Return SMTP provider options from the ``HITL_SMTP_*`` environment variables."""
+    from navconfig import config
+
+    return {
+        "hostname": config.get("HITL_SMTP_HOST", fallback="localhost"),
+        "port": int(config.get("HITL_SMTP_PORT", fallback=25)),
+        "username": config.get("HITL_SMTP_USERNAME", fallback=None),
+        "password": config.get("HITL_SMTP_PASSWORD", fallback=None),
+        "use_tls": config.getboolean("HITL_SMTP_STARTTLS", fallback=False),
+        "use_ssl": config.getboolean("HITL_SMTP_SSL", fallback=False),
+    }
+
+
+class NotifyConfig(BaseModel):
+    """Ready-to-use configuration for the async-notify backend.
+
+    Defaults are read from the environment through ``navconfig.config`` when the instance is
+    created (navconfig is imported inside the default factories, never at module import):
+    ``HITL_NOTIFY_PROVIDER`` (``"email"``), ``HITL_SMTP_FROM`` (``"parrot-hitl@parrot.local"``),
+    and ``provider_options`` = ``hostname`` ``HITL_SMTP_HOST`` (``"localhost"``), ``port``
+    ``HITL_SMTP_PORT`` (``25``), ``username`` ``HITL_SMTP_USERNAME``, ``password``
+    ``HITL_SMTP_PASSWORD``, ``use_tls`` ``HITL_SMTP_STARTTLS`` (``False``), ``use_ssl``
+    ``HITL_SMTP_SSL`` (``False``). ``repr`` hides ``provider_options``. Explicit arguments win.
+    """
+
+    default_provider: str = Field(default_factory=_env_provider)
+    default_from: Optional[str] = Field(default_factory=_env_from)
+    provider_options: Dict[str, Any] = Field(default_factory=_env_provider_options, repr=False)
+
+    def backend_kwargs(self) -> Dict[str, Any]:
+        """Return the keyword arguments accepted by ``NotifyBackend``."""
+        return {
+            "default_provider": self.default_provider,
+            "default_from": self.default_from,
+            "provider_options": dict(self.provider_options),
+        }
 
 
 class NotifyAction(EscalationAction):
@@ -39,9 +94,9 @@ class NotifyAction(EscalationAction):
         email_cfg: Keyword arguments forwarded to :class:`EmailBackend.__init__`
             (SMTP-flavoured options for the legacy ``"email"`` kind).
         webhook_cfg: Keyword arguments forwarded to :class:`WebhookBackend.__init__`.
-        notify_cfg: Keyword arguments forwarded to :class:`NotifyBackend.__init__`
-            (``default_provider``, ``default_from``, ``provider_options``) for
-            the ``"notify"`` kind.
+        notify_cfg: A dict or :class:`NotifyConfig` whose keyword arguments are forwarded to
+            :class:`NotifyBackend.__init__` (``default_provider``, ``default_from``,
+            ``provider_options``) for the ``"notify"`` kind.
     """
 
     def __init__(
@@ -49,10 +104,12 @@ class NotifyAction(EscalationAction):
         *,
         email_cfg: Optional[Dict[str, Any]] = None,
         webhook_cfg: Optional[Dict[str, Any]] = None,
-        notify_cfg: Optional[Dict[str, Any]] = None,
+        notify_cfg: Optional[Union[Dict[str, Any], NotifyConfig]] = None,
     ) -> None:
         self._email_cfg: Dict[str, Any] = email_cfg or {}
         self._webhook_cfg: Dict[str, Any] = webhook_cfg or {}
+        if isinstance(notify_cfg, NotifyConfig):
+            notify_cfg = notify_cfg.backend_kwargs()
         self._notify_cfg: Dict[str, Any] = notify_cfg or {}
         self._cache: Dict[str, Any] = {}
         self.logger = logging.getLogger("parrot.human.actions.notify")

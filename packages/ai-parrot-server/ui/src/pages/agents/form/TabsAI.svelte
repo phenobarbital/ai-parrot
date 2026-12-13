@@ -12,6 +12,7 @@
   import { Input } from "$lib/ui/internal/shadcn/ui/input/index.js";
   import { Label } from "$lib/ui/internal/shadcn/ui/label/index.js";
   import { Slider } from "$lib/ui/internal/shadcn/ui/slider/index.js";
+  import { Switch } from "$lib/ui/internal/shadcn/ui/switch/index.js";
 
   let { state, catalog }: { state: AgentFormState; catalog: AdminCatalog } = $props();
 
@@ -51,6 +52,18 @@
 </script>
 
 <div class="flex flex-col gap-4" data-testid="tabs-ai">
+  <div class="flex flex-col gap-1.5">
+    <div class="flex items-center gap-2">
+      <Switch
+        id="allow_custom_llm"
+        checked={state.values.allow_custom_llm ?? false}
+        onCheckedChange={(value: boolean) => (state.values.allow_custom_llm = value)}
+        data-testid="field-allow_custom_llm"
+      />
+      <Label for="allow_custom_llm">Allow users to choose a model</Label>
+    </div>
+    <p class="text-muted-foreground text-sm">Chat users can select another provider or model. Superusers can always do this.</p>
+  </div>
   <div class="flex flex-col gap-1.5">
     <Label for="llm">LLM provider</Label>
     <select

@@ -1,5 +1,5 @@
 <!--
-  Login page (TASK-2528) — route /admin/login.
+  Login page (TASK-2528) — route /login.
 
   Structurally adapted from navigator-frontend-next's
   src/lib/navauth/components/LoginForm.svelte + src/routes/login/+page.svelte
@@ -14,6 +14,7 @@
 
   import { config } from "$lib/config";
   import ProviderButtons, { type AuthMethodInfo } from "$lib/components/ProviderButtons.svelte";
+  import PasskeySignIn from "$lib/components/auth/PasskeySignIn.svelte";
   import { isInAppPath, router } from "$lib/router.svelte";
   import { authStore } from "$lib/stores/auth.svelte";
   import { Button } from "$lib/ui/internal/shadcn/ui/button/index.js";
@@ -27,11 +28,16 @@
   let loading = $state(false);
   let error = $state("");
   let methods = $state<Record<string, AuthMethodInfo> | null>(null);
+  // Gated: "webauthn" autofill token is only emitted once passkeys are confirmed
+  // available, so the markup is unchanged when PasskeyAuth is disabled (AC01).
+  let passkeyAvailable = $state(false);
 
   function nextTarget(): string {
     const params = new URLSearchParams(window.location.search);
     const next = params.get("next");
-    return next && isInAppPath(next) ? next : "/admin/home";
+    return next && isInAppPath(next) && !next.startsWith(config.loginPath)
+      ? next
+      : config.homePath;
   }
 
   onMount(async () => {
@@ -79,7 +85,7 @@
 <main class="bg-background text-foreground flex min-h-screen items-center justify-center p-4">
   <Card class="w-full max-w-sm">
     <CardHeader>
-      <CardTitle class="text-xl">Sign in to AI-Parrot Admin</CardTitle>
+      <CardTitle class="text-xl">Sign in to AI-Parrot</CardTitle>
     </CardHeader>
     <CardContent class="flex flex-col gap-4">
       {#if error}
@@ -100,7 +106,7 @@
             bind:value={username}
             disabled={loading}
             required
-            autocomplete="username"
+            autocomplete={passkeyAvailable ? "username webauthn" : "username"}
           />
         </div>
 
@@ -132,6 +138,13 @@
           {loading ? "Signing in…" : "Sign In"}
         </Button>
       </form>
+
+      <PasskeySignIn
+        {username}
+        disabled={loading}
+        onAvailable={() => (passkeyAvailable = true)}
+        onSuccess={() => router.navigate(nextTarget(), { replace: true })}
+      />
 
       <ProviderButtons {methods} />
     </CardContent>

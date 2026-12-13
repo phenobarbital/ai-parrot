@@ -32,6 +32,7 @@ from typing import (
 )
 from datetime import datetime
 from pathlib import Path
+import functools
 
 if TYPE_CHECKING:
     from ....models.crew_definition import CrewDefinition
@@ -41,6 +42,7 @@ import contextlib
 import asyncio
 import re
 import uuid
+
 try:
     from tqdm.asyncio import tqdm as async_tqdm
 except ImportError:  # pragma: no cover — exercised via sys.modules patching
@@ -57,6 +59,9 @@ from ...agent import BasicAgent
 from ...abstract import AbstractBot, _resolve_supported_client
 from ....clients import AbstractClient
 from ....clients.factory import SUPPORTED_CLIENTS
+from ....llm_defaults import resolve_component_api_key, resolve_component_llm
+from ....observability.context import usage_component
+from .credentials import GOOGLE_PROVIDER_KEYS, apply_google_api_key, has_explicit_google_credential
 from ....tools.manager import ToolManager
 from ....tools.agent import AgentTool
 from ....tools.abstract import AbstractTool, ToolResult
@@ -112,6 +117,45 @@ AgentNode = CrewAgentNode
 # These must NOT be forwarded to agent calls (agent.ask / .conversation / .invoke)
 # because they contain non-serialisable internal objects (ExecutionMemory, dicts, …).
 _INTERNAL_SHARED_KEYS: frozenset = frozenset({"execution_memory", "shared_state", "crew_execution_id"})
+
+_CREW_BUILTIN_LLM = "google:gemini-4-hydrogen"
+
+
+def _build_crew_client(google_api_key: Optional[str], kwargs: Dict[str, Any], **extra: Any):
+    """Build the crew's orchestration client from ``CREW_LLM`` -> ``DEFAULT_LLM`` -> builtin (FEAT-796).
+
+    With nothing configured (source ``builtin``) this is the legacy behavior: a Google client built
+    from ``kwargs`` (+ the crew Google key). A configured ``provider:model`` selects that provider's
+    client and model; an explicit credential in ``kwargs`` always wins, then the crew Google key
+    (Google family only), then ``CREW_<PROVIDER>_API_KEY`` and the legacy ``CREW_AI_KEY``.
+
+    Returns:
+        The client instance, or ``None`` when the provider's client is not installed.
+    """
+    resolved = resolve_component_llm("CREW", builtin=_CREW_BUILTIN_LLM)
+    is_google = resolved.provider.lower() in GOOGLE_PROVIDER_KEYS
+    client_cls = _resolve_supported_client(SUPPORTED_CLIENTS.get(resolved.provider.lower()))
+    client_kwargs = {**kwargs, **extra}
+    if resolved.source != "builtin":
+        client_kwargs.setdefault("model", resolved.model)
+    if not has_explicit_google_credential(client_kwargs):
+        api_key = (google_api_key if is_google else None) or resolve_component_api_key(
+            ("CREW",), resolved.provider, legacy=("CREW_AI_KEY",)
+        )
+        if api_key:
+            client_kwargs["api_key"] = api_key
+    return client_cls(**client_kwargs) if client_cls else None
+
+
+def _crew_usage_scope(func):
+    """Tag every client call made inside a crew entry point as component ``CREW`` (FEAT-796)."""
+
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        with usage_component("CREW"):
+            return await func(*args, **kwargs)
+
+    return wrapper
 
 
 class AgentCrew(PersistenceMixin, SynthesisMixin):
@@ -177,6 +221,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
         generate_infographic: bool = False,
         result_agent_name: str = "result-agent",
         infographic_theme: Optional[str] = None,
+        google_api_key: Optional[str] = None,
         **kwargs,
     ):
         """
@@ -213,6 +258,10 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
             infographic_theme: Optional design-system theme name for that
                 infographic (e.g. ``"light"``, ``"dark"``, ``"corporate"``).
                 ``None``/empty keeps the ResultAgent's default.
+            google_api_key: Gemini API key for every Google client this crew
+                builds by default (orchestration LLM, run_loop /
+                executive-summary fallbacks). None -> provider default
+                (GOOGLE_API_KEY).
         """
         self.name = name or "AgentCrew"
         self.agents: Dict[str, Union[BasicAgent, AbstractBot]] = {}
@@ -224,14 +273,17 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
         self.execution_log: List[Dict[str, Any]] = []
         self.logger = logging.getLogger(f"parrot.crews.{self.name}")
         self.semaphore = asyncio.Semaphore(max_parallel_tasks)
+        self._google_api_key = google_api_key
         if isinstance(llm, str):
             client_cls = _resolve_supported_client(SUPPORTED_CLIENTS.get(llm.lower(), None))
-            self._llm = client_cls(**kwargs) if client_cls else None
+            client_kwargs = kwargs
+            if google_api_key and llm.lower() in GOOGLE_PROVIDER_KEYS and not has_explicit_google_credential(kwargs):
+                client_kwargs = {**kwargs, "api_key": google_api_key}
+            self._llm = client_cls(**client_kwargs) if client_cls else None
         elif isinstance(llm, AbstractClient):
             self._llm = llm  # Optional LLM for orchestration tasks
         else:
-            client_cls = _resolve_supported_client(SUPPORTED_CLIENTS.get("google"))
-            self._llm = client_cls(**kwargs) if client_cls else None
+            self._llm = _build_crew_client(google_api_key, kwargs)
         self.truncation_length = (
             truncation_length if truncation_length is not None else self.__class__.default_truncation_length
         )
@@ -770,6 +822,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
         *,
         class_resolver: Callable[[str], Optional[type]],
         tool_resolver: Optional[Callable[[str], Optional[AbstractTool]]] = None,
+        google_api_key: Optional[str] = None,
         **kwargs,
     ) -> "AgentCrew":
         """Create an AgentCrew from a CrewDefinition.
@@ -782,6 +835,10 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
             tool_resolver: Optional callable that maps tool name str to an
                 ``AbstractTool`` instance. When ``None`` shared tools are
                 skipped.
+            google_api_key: When set, every Google agent without its own
+                credential receives it, and it is forwarded to
+                ``AgentCrew.__init__``. ``None`` -> today's behaviour
+                (``GOOGLE_API_KEY``).
             **kwargs: Extra kwargs forwarded to ``AgentCrew.__init__``
                 (e.g. ``llm``, ``auto_configure``).
 
@@ -799,6 +856,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
                 **agent_def.config,
             )
             cls._apply_definition_prompt(agent, agent_def.system_prompt)
+            apply_google_api_key(agent, google_api_key)
             agents.append(agent)
 
         # Allow callers to override max_parallel_tasks/tenant via kwargs.
@@ -839,6 +897,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
             infographic_theme=infographic_theme,
             enable_execution_wiki=enable_execution_wiki,
             execution_wiki_path=execution_wiki_path,
+            google_api_key=google_api_key,
             **kwargs,
         )
 
@@ -1308,7 +1367,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
 
         # Process results and handle errors
         execution_results = {}
-        for agent_name, result in zip(agent_name_map, results):
+        for agent_name, result in zip(agent_name_map, results, strict=True):
             node = self.workflow_graph[agent_name]
             if isinstance(result, Exception):
                 context.errors[agent_name] = result
@@ -1720,6 +1779,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
     # Execution Methods (run_parallel, sequential, loop, flow)
     # -------------------------------
 
+    @_crew_usage_scope
     async def run_sequential(
         self,
         query: str,
@@ -1731,7 +1791,7 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
         agent_sequence: List[str] = None,
         max_tokens: int = 8192,
         temperature: float = 0.1,
-        model: Optional[str] = "gemini-2.5-pro",
+        model: Optional[str] = None,
         **kwargs,
     ) -> FlowResult:
         """
@@ -1768,6 +1828,11 @@ class AgentCrew(PersistenceMixin, SynthesisMixin):
                 - agent_results: Dictionary mapping agent_id to its result
                 - success: Whether all agents executed successfully
         """
+        if model is None:
+            # Agents default to Google: forward the CREW model only when it is a Google-family
+            # model; otherwise each agent keeps its own model (a foreign model name would break it).
+            _crew = resolve_component_llm("CREW", builtin=_CREW_BUILTIN_LLM)
+            model = _crew.model if _crew.provider.lower() in GOOGLE_PROVIDER_KEYS else None
         if not self.agents:
             return FlowResult(
                 output="No agents in crew",
@@ -2066,6 +2131,7 @@ Current task: {current_input}"""
 
         return result
 
+    @_crew_usage_scope
     async def run_loop(
         self,
         initial_task: str,
@@ -2123,13 +2189,9 @@ Current task: {current_input}"""
             )
 
         if not self._llm:
-            # Let's create an LLM session if none is provided:
-            # FEAT-523 (TASK-2852): lazy import — core must not import a
-            # provider module at module scope (AC-3); "google" now ships
-            # from the ai-parrot-client-google satellite.
-            from ....clients.google import GoogleGenAIClient
-
-            self._llm = GoogleGenAIClient(model="gemini-2.5-pro", max_tokens=8192)
+            self._llm = _build_crew_client(self._google_api_key, {}, max_tokens=8192)
+            if self._llm is None:
+                raise RuntimeError("No client available for the configured CREW_LLM provider")
 
         agent_sequence = agent_sequence or list(self.agents.keys())
         if not agent_sequence:
@@ -2560,6 +2622,7 @@ Current task: {current_input}"""
 
         return result
 
+    @_crew_usage_scope
     async def run_parallel(
         self,
         tasks: List[Dict[str, Any]],
@@ -2703,7 +2766,7 @@ Current task: {current_input}"""
         # Process results from all parallel executions
         parallel_results = {}
 
-        for i, (result, metadata) in enumerate(zip(results, task_metadata)):
+        for i, (result, metadata) in enumerate(zip(results, task_metadata, strict=True)):
             agent_id = metadata["agent_id"]
             agent_name = metadata["agent_name"]
             agent_ids.append(agent_id)
@@ -2906,6 +2969,7 @@ Current task: {current_input}"""
 
         return result
 
+    @_crew_usage_scope
     async def run_flow(
         self,
         initial_task: str,
@@ -3766,7 +3830,6 @@ analyze, and present information in the most helpful way for the user.
             "los",
             "las",
             "the",
-            "a",
             "an",
             "and",
             "or",
@@ -3806,6 +3869,7 @@ analyze, and present information in the most helpful way for the user.
 
         return context
 
+    @_crew_usage_scope
     async def ask(
         self,
         question: str,
@@ -4380,7 +4444,9 @@ above. Ensure the summary:
             try:
                 # Default to Google GenAI if no LLM provided
                 self.logger.warning("No LLM provided for executive summary. Defaulting to Google GenAI.")
-                self._llm = _resolve_supported_client(SUPPORTED_CLIENTS["google"])()
+                self._llm = _build_crew_client(self._google_api_key, {})
+                if self._llm is None:
+                    raise RuntimeError("No client available for the configured CREW_LLM provider")
             except Exception as ex:
                 self.logger.error(f"Failed to initialize default LLM: {ex}")
                 raise ValueError(

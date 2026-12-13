@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -64,6 +64,51 @@ class LyriaMusicParameters(BaseModel):
         default=None,
         description="Deterministic integer seed for reproducible generation.",
     )
+    model: Optional[str] = Field(
+        default=None,
+        description="Optional Lyria model override (e.g. 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview').",
+    )
+    lyrics: Optional[str] = Field(
+        default=None,
+        description="Optional custom lyrics or section markers for Lyria 3 / 3.5.",
+    )
+    instrumental: bool = Field(
+        default=False,
+        description="When True, instructs Lyria 3 / 3.5 to produce instrumental-only audio.",
+    )
+    language: Optional[str] = Field(
+        default=None,
+        description="Optional vocal/lyric language for Lyria 3 / 3.5.",
+    )
+    guidance: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=6.0,
+        description="Prompt adherence guidance (0.0-6.0, Lyria RealTime).",
+    )
+    scale: Optional[str] = Field(
+        default=None,
+        description="Musical key/scale for Lyria RealTime (e.g. 'C_MAJOR_A_MINOR').",
+    )
+    mute_bass: Optional[bool] = Field(default=None, description="Mute bass stem (Lyria RealTime).")
+    mute_drums: Optional[bool] = Field(default=None, description="Mute drums stem (Lyria RealTime).")
+    only_bass_and_drums: Optional[bool] = Field(
+        default=None,
+        description="Isolate bass and drums stems only (Lyria RealTime).",
+    )
+    music_generation_mode: Optional[str] = Field(
+        default=None,
+        description="Lyria RealTime generation mode ('QUALITY', 'DIVERSITY', 'VOCALIZATION').",
+    )
+    reference_images: Optional[List[str]] = Field(
+        default=None,
+        max_length=10,
+        description="Up to 10 reference image paths or URIs for Lyria 3 / 3.5.",
+    )
+    previous_interaction_id: Optional[str] = Field(
+        default=None,
+        description="Previous interaction ID for multi-turn Lyria 3 / 3.5 refinement.",
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -89,12 +134,17 @@ class LyriaMusicResult(BaseModel):
     """Result object returned after music generation."""
 
     status: Literal["success", "error"] = "success"
-    file_path: str = Field(..., description="Absolute path to the output WAV file on disk.")
-    duration_seconds: float = Field(..., description="Length of audio file in seconds.")
-    sample_rate: int = Field(default=48000, description="Audio sample rate in Hz.")
-    channels: int = Field(default=2, description="Number of audio channels (2 = stereo).")
-    format: str = Field(default="wav", description="Audio container format.")
+    file_path: str = Field(..., description="Absolute path to the output audio file on disk.")
+    duration_seconds: Optional[float] = Field(None, description="Length of audio file in seconds, if known.")
+    sample_rate: Optional[int] = Field(default=48000, description="Audio sample rate in Hz.")
+    channels: Optional[int] = Field(default=2, description="Number of audio channels (2 = stereo).")
+    format: str = Field(default="wav", description="Audio container format (e.g. 'wav', 'mp3').")
+    mime_type: Optional[str] = Field(default=None, description="Audio MIME type (e.g. 'audio/mp3', 'audio/wav').")
     size_bytes: int = Field(..., description="File size in bytes.")
+    model: Optional[str] = Field(default=None, description="Lyria model ID used for generation.")
+    interaction_id: Optional[str] = Field(default=None, description="Interaction ID for follow-up refinement.")
+    lyrics: Optional[str] = Field(default=None, description="Generated lyrics / song structure text, if available.")
+    audio_uri: Optional[str] = Field(default=None, description="Remote audio URI, if returned.")
     parameters: LyriaMusicParameters = Field(..., description="Resolved parameters.")
     error_message: Optional[str] = Field(default=None, description="Error details if failed.")
 

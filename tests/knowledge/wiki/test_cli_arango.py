@@ -15,6 +15,12 @@ from parrot.knowledge.wiki.cli import wiki
 from parrot.knowledge.wiki.project import load_project_config
 
 
+@pytest.fixture(autouse=True)
+def _set_arango_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """resolve_arango_params requires ARANGODB_HOST since FEAT-540."""
+    monkeypatch.setenv("ARANGODB_HOST", "127.0.0.1")
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """A small fake repository."""
@@ -83,14 +89,33 @@ class TestBuildBackendChoice:
         assert config.backend == "arangodb"
 
     def test_build_creates_collections_and_view(self, runner, repo, mock_arango_driver):
+        # The ADR refresh opens another store after ingestion. Model persistent
+        # database state so reopening it checks the existing schema.
+        collections: set[str] = set()
+        views: dict[str, dict] = {}
+
+        def create_collection(name: str, *, edge: bool) -> None:
+            """Retain collection creation across store connections."""
+            collections.add(name)
+
+        def create_view(*, name: str, view_type: str, properties: dict) -> None:
+            """Retain the view properties for subsequent initialization."""
+            views[name] = properties
+
+        mock_arango_driver.collection_exists.side_effect = collections.__contains__
+        mock_arango_driver.create_collection.side_effect = create_collection
+        connection = mock_arango_driver._connection
+        connection.views.side_effect = lambda: [{"name": name} for name in views]
+        connection.create_view.side_effect = create_view
+        connection.view_info = AsyncMock(side_effect=views.__getitem__)
         with patch(
             "parrot.knowledge.wiki.arango_store.AsyncDB",
             return_value=mock_arango_driver,
         ):
             result = _build_arangodb(runner, repo, "--no-graph", "--no-export")
         assert result.exit_code == 0, result.output
-        mock_arango_driver._connection.create_view.assert_awaited_once()
-        assert mock_arango_driver.create_collection.await_count == 5
+        assert mock_arango_driver._connection.create_view.await_count == 2  # pages + symbols views
+        assert mock_arango_driver.create_collection.await_count == 6
 
     def test_sqlite_backend_still_works(self, runner, repo):
         result = runner.invoke(

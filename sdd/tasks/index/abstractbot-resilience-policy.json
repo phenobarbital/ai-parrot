@@ -1,0 +1,234 @@
+{
+  "feature": "abstractbot-resilience-policy",
+  "feature_id": "FEAT-968",
+  "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-04T16:36:04+00:00",
+  "completed_at": "2026-12-04T17:03:04+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/bots/test_resilience_policy.py",
+          "packages/ai-parrot/tests/bots/test_resilience_stream.py",
+          "packages/ai-parrot/tests/bots/test_model_switching_mixin.py",
+          "packages/ai-parrot/tests/clients/test_retry_policy.py",
+          "packages/ai-parrot/tests/clients/test_bedrock_errors.py",
+          "tests/clients/test_base_fallback.py",
+          "tests/clients/test_openai_fallback.py",
+          "tests/clients/test_anthropic_fallback.py",
+          "tests/clients/test_google_fallback.py",
+          "tests/clients/test_fallback_model_shadowing.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:2d0a5843ef252a8fd988601c19efa18bbc9e0f3011cd19c1130e21784d09ae47"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6074",
+      "slug": "resilience-policy-models-and-retry-seam",
+      "title": "Policy models and AbstractClient retry seam",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: creates LLMRetryPolicy/ResiliencePolicy (clients/models.py) and AbstractClient.retry_policy/_retry_call (clients/base.py) that every other task consumes.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:55:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6074-resilience-policy-models-and-retry-seam.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6075",
+      "slug": "openai-funnel-retry-policy",
+      "title": "OpenAI-compatible funnels derive tenacity stop/wait from the retry policy",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6074"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads AbstractClient.retry_policy (LLMRetryPolicy) from TASK-6074 (clients/base.py); only touches openai_base.py and tests/clients/test_openai_fallback.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:55:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6075-openai-funnel-retry-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6076",
+      "slug": "anthropic-wire-call-retry-policy",
+      "title": "Anthropic non-streaming wire call honours the retry policy",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6074"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls AbstractClient._retry_call and reads retry_policy from TASK-6074 (clients/base.py); only the anthropic client package and tests/clients/test_anthropic_fallback.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:56:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6076-anthropic-wire-call-retry-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6077",
+      "slug": "google-ask-loop-retry-policy",
+      "title": "Google ask loop takes attempts and backoff from the retry policy",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6074"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads AbstractClient.retry_policy fields (max_attempts, base_delay, backoff_factor, max_delay) from TASK-6074; only google/client.py and tests/clients/test_google_fallback.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:57:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6077-google-ask-loop-retry-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6078",
+      "slug": "bedrock-wire-call-retry-policy",
+      "title": "Bedrock non-budgeted converse() honours the retry policy",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6074"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Calls AbstractClient._retry_call from TASK-6074 (clients/base.py); only amazon/bedrock.py and test_bedrock_errors.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:58:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6078-bedrock-wire-call-retry-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6079",
+      "slug": "abstractbot-resilience-policy-and-fallback",
+      "title": "AbstractBot resilience policy — deadline, client hand-down and cross-provider fallback",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6074"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports ResiliencePolicy (clients/models.py) and passes retry_policy= to AbstractClient ctor, both from TASK-6074; owns bots/abstract.py first among FEAT-968 tasks.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T16:59:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6079-abstractbot-resilience-policy-and-fallback.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6080",
+      "slug": "model-switching-mixin-delegation",
+      "title": "ModelSwitchingMixin delegates fallback mode to AbstractBot",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6079"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Inherits _fallback_client/_secondary_client/helpers that TASK-6079 relocates into bots/abstract.py, and edits test_model_switching_mixin.py after TASK-6079 touched it.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T17:01:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6080-model-switching-mixin-delegation.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6081",
+      "slug": "ask-stream-first-chunk-guard",
+      "title": "ask_stream first-chunk deadline and pre-emission fallback",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6079"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Modifies bots/abstract.py after TASK-6079 and calls its should_switch_on/_fallback_client/_emit_switch_event; also bots/base.py:2774.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T17:02:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6081-ask-stream-first-chunk-guard.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6082",
+      "slug": "resilience-policy-documentation",
+      "title": "Documentation — llm-resilience-policy page, abstract-client update",
+      "feature_id": "FEAT-968",
+      "feature": "abstractbot-resilience-policy",
+      "spec": "sdd/specs/abstractbot-resilience-policy.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6075",
+        "TASK-6076",
+        "TASK-6077",
+        "TASK-6078",
+        "TASK-6080",
+        "TASK-6081"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents what each dependency ships: TASK-6075 OpenAI mapping (openai_base.py), TASK-6076 Anthropic mapping (anthropic/client.py), TASK-6077 Google loop (google/client.py), TASK-6078 Bedrock mapping (amazon/bedrock.py), TASK-6080 mixin migration note (bots/mixins/model_switching.py), TASK-6081 execute_llm_stream (bots/abstract.py, bots/base.py); last in the graph.",
+      "assigned_to": null,
+      "started_at": "2026-12-04T16:54:10+00:00",
+      "completed_at": "2026-12-04T17:03:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6082-resilience-policy-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ from ..core.exceptions import HumanInteractionInterrupt
 from ..tools.abstract import AbstractTool, AbstractToolArgsSchema
 from .models import (
     ChoiceOption,
+    CommentMode,
     HumanInteraction,
     InteractionResult,
     InteractionStatus,
@@ -18,7 +19,6 @@ from .models import (
     Severity,
     WaitStrategy,
 )
-
 
 _CHOICE_TYPES = {
     InteractionType.SINGLE_CHOICE,
@@ -80,7 +80,8 @@ class HumanToolInput(AbstractToolArgsSchema):
             "'description': '<optional>'}. Always include an escape hatch "
             "option like {'key': 'skip', 'label': 'Skip'} or "
             "{'key': 'cancel', 'label': 'Cancel'} so the human can bail "
-            "without inventing a free-text reply."
+            "without inventing a free-text reply. For single_choice, a dict may add "
+            "'comment': 'optional' | 'required' to ask for a reason when that option is chosen."
         ),
     )
     context: Optional[str] = Field(
@@ -138,6 +139,14 @@ class HumanToolInput(AbstractToolArgsSchema):
             "actions, or anything affecting production data. "
             "Use 'critical' ONLY for production-down / data-loss / "
             "safety-critical situations that require immediate human response."
+        ),
+    )
+    comment_mode: CommentMode = Field(
+        default="none",
+        description=(
+            "approval only: ask the human for a comment/reason with the decision. "
+            "'optional' shows a comment box; 'required_on_reject' demands a reason when rejecting; "
+            "'required' demands one for any decision. The comment comes back as data in the result."
         ),
     )
 
@@ -240,6 +249,7 @@ class HumanTool(AbstractTool):
                         key=key or label.lower().replace(" ", "_"),
                         label=label,
                         description=opt.get("description"),
+                        comment=opt.get("comment") or "none",
                         metadata=opt.get("metadata") or {},
                     )
                 )
@@ -269,6 +279,7 @@ class HumanTool(AbstractTool):
         target_humans: Optional[list] = kwargs.get("target_humans")
         policy_id: Optional[str] = kwargs.get("policy_id")
         raw_severity: str = kwargs.get("severity", "normal")
+        comment_mode: str = kwargs.get("comment_mode", "none")
 
         # Validate severity — Literal in the schema constrains this at schema
         # level, but provide a defensive check for LLMs that bypass validation.
@@ -330,6 +341,7 @@ class HumanTool(AbstractTool):
                 source_agent=self.source_agent,
                 policy_id=policy_id,
                 severity=severity_enum,
+                comment_mode=comment_mode,
             )
         except ValueError as exc:
             return f"HumanTool error: invalid interaction — {exc}"
@@ -385,6 +397,7 @@ class HumanTool(AbstractTool):
         so AbstractTool.execute doesn't raise ValueError. For escalated
         results with a non-string value we wrap the payload in a dict so
         the LLM still sees the escalation signal.
+        Completed approval or single-choice results with comments use decision-and-comment dict shapes.
         """
         prefix = "[escalated] " if result.escalated else ""
 
@@ -398,6 +411,23 @@ class HumanTool(AbstractTool):
             return f"{prefix}The interaction was cancelled."
 
         value = result.consolidated_value
+        if (
+            result.status == InteractionStatus.COMPLETED
+            and value is not None
+            and any(response.comment for response in result.responses)
+        ):
+            # FEAT-996: decision + deciding comment + every vote's comment. The shape follows the value
+            # type because a static method has no interaction to read the type from (spec rev 0.3).
+            decider = result.responses[-1]
+            key = "approved" if isinstance(value, bool) else "choice"
+            value = {
+                key: value,
+                "comment": decider.comment,
+                "comments": [
+                    {"respondent": response.respondent, key: response.value, "comment": response.comment}
+                    for response in result.responses
+                ],
+            }
 
         # If the interaction was resolved via an automatic escalation action
         # (e.g. TICKET) return the action's message to the LLM.

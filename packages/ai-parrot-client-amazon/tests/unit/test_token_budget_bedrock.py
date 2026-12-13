@@ -80,9 +80,11 @@ class TestBedrockAccounting:
 
 
 class TestStrictQualification:
-    def test_registry_ships_empty_and_probe_false_on_installed_sdk(self):
+    def test_registry_ships_empty_and_probe_reflects_installed_sdk(self):
         assert STRICT_QUALIFICATIONS == ()
-        assert probe_count_tokens_support() is False  # botocore 1.35.36 has no CountTokens (spec §2.5)
+        # botocore 1.40.61 (uv.lock) exposes CountTokens; strict mode stays refused because the
+        # registry is empty (spec §2.5) — see test_strict_refused_without_qualification.
+        assert probe_count_tokens_support() is True
 
     async def test_strict_refused_without_qualification(self):
         with pytest.raises(BudgetUnsupported):

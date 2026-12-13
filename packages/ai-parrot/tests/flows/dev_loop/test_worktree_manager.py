@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 import pytest
 
+from parrot.flows.dev_loop.native_artifacts import NativeSyncReport
 from parrot.flows.dev_loop.worktree_manager import (
     SubWorktreeManager,
     SubWorktreeMergeError,
@@ -22,9 +24,7 @@ async def _run_git(*args: str, cwd: Path) -> None:
         stderr=asyncio.subprocess.PIPE,
     )
     out, err = await proc.communicate()
-    assert proc.returncode == 0, (
-        f"git {' '.join(args)} failed in {cwd}: {err.decode()}\n{out.decode()}"
-    )
+    assert proc.returncode == 0, f"git {' '.join(args)} failed in {cwd}: {err.decode()}\n{out.decode()}"
 
 
 async def _write_and_commit(repo: Path, filename: str, content: str, message: str) -> None:
@@ -219,9 +219,7 @@ class TestCleanup:
 
         await _write_and_commit(Path(clean_path), "clean.py", "clean\n", "clean work")
         await _write_and_commit(base_worktree, "README.md", "base change\n", "base edits readme")
-        await _write_and_commit(
-            Path(conflict_path), "README.md", "worker change\n", "worker edits readme"
-        )
+        await _write_and_commit(Path(conflict_path), "README.md", "worker change\n", "worker edits readme")
 
         with pytest.raises(SubWorktreeMergeError):
             await manager.merge_sequential(resolver=None)
@@ -230,3 +228,124 @@ class TestCleanup:
 
         assert not Path(clean_path).exists()
         assert Path(conflict_path).exists()
+
+
+@pytest.mark.asyncio
+async def test_merge_sequential_aborts_an_interrupted_merge(tmp_path, monkeypatch) -> None:
+    """Host cancellation mid-`git merge` must leave the feature worktree clean (no MERGE_HEAD)."""
+    import asyncio
+
+    from parrot.flows.dev_loop.worktree_manager import SubWorktreeManager
+
+    base = tmp_path / "base"
+    base.mkdir()
+    manager = SubWorktreeManager(base_worktree=str(base), feature_branch="feat", worktree_base_path=str(tmp_path))
+    manager._created["w1"] = (str(tmp_path / "w1"), "feat--w1")
+    calls: list[tuple[str, ...]] = []
+
+    async def fake_git(*args: str, cwd: str):
+        calls.append(args)
+        if args[0] == "rev-list":
+            return 0, "1\n", ""
+        if args[:2] == ("merge", "--abort"):
+            return 0, "", ""
+        if args[0] == "merge":
+            await asyncio.sleep(30)  # the child hangs until the host cancels us
+        return 0, "", ""
+
+    monkeypatch.setattr(manager, "_git", fake_git)
+    task = asyncio.create_task(manager.merge_sequential(resolver=None))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ("merge", "--abort") in calls
+    assert calls.index(("merge", "--abort")) > calls.index(("merge", "--no-ff", "feat--w1", "-m", "merge feat--w1"))
+
+
+@pytest.mark.asyncio
+async def test_create_with_base_forks_from_that_branch(git_sandbox) -> None:
+    """FEAT-709: create(base=...) starts the new branch at the given branch."""
+    base_worktree, feature_branch, worktree_base_path = git_sandbox
+    await _run_git("checkout", "-b", "attempt-a1", cwd=base_worktree)
+    await _write_and_commit(base_worktree, "fix.txt", "x\n", "attempt commit")
+    await _run_git("checkout", feature_branch, cwd=base_worktree)
+    manager = SubWorktreeManager(
+        base_worktree=str(base_worktree),
+        feature_branch=feature_branch,
+        worktree_base_path=str(worktree_base_path),
+    )
+    path = await manager.create("development.w9", base="attempt-a1")
+    assert (Path(path) / "fix.txt").exists()
+    await _run_git("merge-base", "--is-ancestor", "attempt-a1", "HEAD", cwd=Path(path))
+
+
+@pytest.mark.asyncio
+async def test_subworktree_create_syncs_artifacts(git_sandbox) -> None:
+    """A declared artifact from the sandbox main checkout lands in the sub-worktree."""
+    base_worktree, feature_branch, worktree_base_path = git_sandbox
+    artifact = base_worktree / "native" / "artifact.so"
+    artifact.parent.mkdir()
+    artifact.write_bytes(b"native artifact")
+    (base_worktree / "pyproject.toml").write_text(
+        "[tool.parrot.worktree]\n"
+        "enabled = true\n\n"
+        "[[tool.parrot.worktree.native_group]]\n"
+        'name = "test-native"\n'
+        'copy_globs = ["native/*.so"]\n'
+    )
+    manager = SubWorktreeManager(
+        base_worktree=str(base_worktree),
+        feature_branch=feature_branch,
+        worktree_base_path=str(worktree_base_path),
+    )
+
+    path = await manager.create("development.w1")
+
+    assert (Path(path) / "native" / "artifact.so").read_bytes() == b"native artifact"
+
+
+@pytest.mark.asyncio
+async def test_subworktree_sync_failure_does_not_raise(git_sandbox, monkeypatch, caplog) -> None:
+    """A sync that raises is logged and ``create()`` still returns the path."""
+    base_worktree, feature_branch, worktree_base_path = git_sandbox
+
+    def failing_sync(*, main_root: Path, target: Path) -> NativeSyncReport:
+        raise RuntimeError("sync exploded")
+
+    monkeypatch.setattr("parrot.flows.dev_loop.worktree_manager.sync_native_artifacts", failing_sync)
+    manager = SubWorktreeManager(
+        base_worktree=str(base_worktree),
+        feature_branch=feature_branch,
+        worktree_base_path=str(worktree_base_path),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        path = await manager.create("development.w1")
+
+    assert Path(path).exists()
+    assert "native artifact sync failed" in caplog.text
+    assert "sync exploded" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_subworktree_sync_warnings_are_logged(git_sandbox, monkeypatch, caplog) -> None:
+    """Each report warning reaches the logger at WARNING level."""
+    base_worktree, feature_branch, worktree_base_path = git_sandbox
+
+    def warning_sync(*, main_root: Path, target: Path) -> NativeSyncReport:
+        return NativeSyncReport(enabled=True, warnings=["first warning", "second warning"])
+
+    monkeypatch.setattr("parrot.flows.dev_loop.worktree_manager.sync_native_artifacts", warning_sync)
+    manager = SubWorktreeManager(
+        base_worktree=str(base_worktree),
+        feature_branch=feature_branch,
+        worktree_base_path=str(worktree_base_path),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        await manager.create("development.w1")
+
+    warning_messages = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert "native artifacts: first warning" in warning_messages
+    assert "native artifacts: second warning" in warning_messages

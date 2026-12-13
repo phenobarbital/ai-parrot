@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, List
 
 import pytest
@@ -29,8 +31,15 @@ class _FakeBot:
 
     def __init__(self, name: str) -> None:
         self.name = name
+        self.calls: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_FakeBot"]:
+        """Provide the request session contract used by StreamHandler."""
+        yield self
 
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
+        self.calls.append(kwargs)
         yield "Hel"
         await _OkTool(name=f"tool-{self.name}").execute()
         # Simulate the LLM round-trip latency that always separates a tool
@@ -55,6 +64,11 @@ class _TextOnlyBot:
     def __init__(self, name: str) -> None:
         self.name = name
 
+    @asynccontextmanager
+    async def session(self, **kwargs: Any) -> AsyncIterator["_TextOnlyBot"]:
+        """Provide the request session contract used by StreamHandler."""
+        yield self
+
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[Any]:
         yield "Hel"
         yield "lo"
@@ -74,6 +88,17 @@ class _BotManager:
     async def get_bot(self, bot_id: str) -> Any:
         return self._bots.get(bot_id)
 
+    async def get_user_bot(self, request: web.Request, bot_id: str) -> None:
+        """Keep the tests on the system-bot resolution path."""
+        return None
+
+
+@web.middleware
+async def _identity_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Attach the authenticated caller expected by stream request preparation."""
+    request.user = SimpleNamespace(id="tool-test-user")
+    return await handler(request)
+
 
 def _parse_frames(body: str) -> List[Any]:
     """Return the decoded `data:` payloads in order ('[DONE]' kept as a string)."""
@@ -87,7 +112,7 @@ def _parse_frames(body: str) -> List[Any]:
 
 @pytest.fixture
 async def client():
-    app = web.Application()
+    app = web.Application(middlewares=[_identity_middleware])
     app["bot_manager"] = _BotManager(
         {
             "a": _FakeBot("a"),
@@ -103,7 +128,7 @@ async def client():
 
 class TestToolEventFrames:
     async def test_frame_order_with_tool(self, client):
-        resp = await client.post("/bots/a/stream/sse", json={"prompt": "hi"})
+        resp = await client.post("/bots/a/stream/sse", json={"prompt": "hi", "turn_id": "client-turn"})
         frames = _parse_frames(await resp.text())
 
         assert frames[0] == {"content": "Hel"}
@@ -112,6 +137,7 @@ class TestToolEventFrames:
         assert started["type"] == "tool_event"
         assert started["data"]["event"] == "started"
         assert started["data"]["tool_name"] == "tool-a"
+        assert started["data"]["turn_id"] == "client-turn"
 
         finished = frames[2]
         assert finished["type"] == "tool_event"

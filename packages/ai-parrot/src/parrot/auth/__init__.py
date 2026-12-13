@@ -26,60 +26,68 @@ Example:
     True
 """
 
-from .context import UserContext
-from .permission import PermissionContext, UserSession
-from .resolver import (
-    AbstractPermissionResolver,
-    AllowAllResolver,
-    DefaultPermissionResolver,
-    DenyAllResolver,
-    PBACPermissionResolver,
-)
-from .pbac import setup_pbac
-# Canonical PBAC EvalContext builder (FEAT-446) — single source of truth
-# consolidated from the former agent_guard.py / handlers/{bots,agent}.py copies.
-from .eval_context import build_eval_context
-# UserInfoService + EmployeeProfile (FEAT-406) — curated structured user
-# attributes, feeding both PBAC EvalContext enrichment and UserinfoTool.
-from .userinfo import EmployeeProfile, UserInfoService
-from .dataset_guard import DatasetPolicyGuard
-from .dataplane_guard import DataPlanePolicyGuard
-from .rls_registry import RlsRegistry, RlsRule, RlsPredicate
-from .models import PolicyRuleConfig
-from .exceptions import AuthorizationRequired
-from .agent_guard import AgentAccessDenied
-from .credentials import (
-    CredentialResolver,
-    OAuthCredentialResolver,
-    StaticCredentialResolver,
-    StaticCredentials,
-    # FEAT-264 additions
-    AuthKind,
-    ProviderCredentialConfig,
-    ResolvedCredential,
-    NeedsAuth,
-    CredentialRequired,
-)
-# FEAT-264: surface-agnostic CredentialBroker + factory
-from .broker import CredentialBroker, CredentialResolverFactory
-# Grants (bounded approval windows — FEAT-211)
-from .grants import (
-    Grant,
-    GrantConfig,
-    GrantStore,
-    InMemoryGrantStore,
-    GrantGuard,
-    GuardDecision,
-)
-# Confirmation (per-call HITL review — FEAT-235)
-from .confirmation import (
-    ConfirmationConfig,
-    ConfirmationDecision,
-    ConfirmationWindowStore,
-    InMemoryConfirmationWindowStore,
-    ConfirmationGuard,
-    compute_args_hash,
-)
+from typing import Any
+
+_LAZY_ATTRS: dict[str, str] = {
+    "UserContext": "parrot.auth.context",
+    "PermissionContext": "parrot.auth.permission",
+    "UserSession": "parrot.auth.permission",
+    "AbstractPermissionResolver": "parrot.auth.resolver",
+    "AllowAllResolver": "parrot.auth.resolver",
+    "DefaultPermissionResolver": "parrot.auth.resolver",
+    "DenyAllResolver": "parrot.auth.resolver",
+    "PBACPermissionResolver": "parrot.auth.resolver",
+    "setup_pbac": "parrot.auth.pbac",
+    "build_eval_context": "parrot.auth.eval_context",
+    "EmployeeProfile": "parrot.auth.userinfo",
+    "UserInfoService": "parrot.auth.userinfo",
+    "UserdataConfig": "parrot.auth.session_profile",
+    "HierarchySummary": "parrot.auth.session_profile",
+    "SessionProfile": "parrot.auth.session_profile",
+    "SessionProfileResolver": "parrot.auth.session_profile",
+    "resolve_session_user_id": "parrot.auth.session_profile",
+    "current_session_profile": "parrot.auth.session_profile",
+    "bind_tool_caller": "parrot.auth.session_profile",
+    "tool_caller": "parrot.auth.session_profile",
+    "render_userdata": "parrot.auth.session_profile",
+    "EmployeeRecord": "parrot.auth.hierarchy",
+    "EmployeeHierarchyService": "parrot.auth.hierarchy",
+    "DatasetPolicyGuard": "parrot.auth.dataset_guard",
+    "DataPlanePolicyGuard": "parrot.auth.dataplane_guard",
+    "RlsRegistry": "parrot.auth.rls_registry",
+    "RlsRule": "parrot.auth.rls_registry",
+    "RlsPredicate": "parrot.auth.rls_registry",
+    "PolicyRuleConfig": "parrot.auth.models",
+    "AuthorizationRequired": "parrot.auth.exceptions",
+    "AgentAccessDenied": "parrot.auth.agent_guard",
+    "CredentialResolver": "parrot.auth.credentials",
+    "Principal": "parrot.auth.principal",
+    "PrincipalResolver": "parrot.auth.principal",
+    "set_principal_resolver": "parrot.auth.principal",
+    "resolve_principal": "parrot.auth.principal",
+    "OAuthCredentialResolver": "parrot.auth.credentials",
+    "StaticCredentialResolver": "parrot.auth.credentials",
+    "StaticCredentials": "parrot.auth.credentials",
+    "AuthKind": "parrot.auth.credentials",
+    "ProviderCredentialConfig": "parrot.auth.credentials",
+    "ResolvedCredential": "parrot.auth.credentials",
+    "NeedsAuth": "parrot.auth.credentials",
+    "CredentialRequired": "parrot.auth.credentials",
+    "CredentialBroker": "parrot.auth.broker",
+    "CredentialResolverFactory": "parrot.auth.broker",
+    "Grant": "parrot.auth.grants",
+    "GrantConfig": "parrot.auth.grants",
+    "GrantStore": "parrot.auth.grants",
+    "InMemoryGrantStore": "parrot.auth.grants",
+    "GrantGuard": "parrot.auth.grants",
+    "GuardDecision": "parrot.auth.grants",
+    "ConfirmationConfig": "parrot.auth.confirmation",
+    "ConfirmationDecision": "parrot.auth.confirmation",
+    "ConfirmationWindowStore": "parrot.auth.confirmation",
+    "InMemoryConfirmationWindowStore": "parrot.auth.confirmation",
+    "ConfirmationGuard": "parrot.auth.confirmation",
+    "compute_args_hash": "parrot.auth.confirmation",
+}
 
 __all__ = [
     # Data models
@@ -99,6 +107,18 @@ __all__ = [
     # UserInfoService + EmployeeProfile (FEAT-406)
     "EmployeeProfile",
     "UserInfoService",
+    # Session profile resolver + Postgres hierarchy (FEAT-999)
+    "UserdataConfig",
+    "HierarchySummary",
+    "SessionProfile",
+    "SessionProfileResolver",
+    "resolve_session_user_id",
+    "current_session_profile",
+    "bind_tool_caller",
+    "tool_caller",
+    "render_userdata",
+    "EmployeeRecord",
+    "EmployeeHierarchyService",
     # Dataset policy guard
     "DatasetPolicyGuard",
     # Data-plane policy guard (FEAT-228)
@@ -114,6 +134,10 @@ __all__ = [
     "AgentAccessDenied",
     # Credential resolvers (pre-FEAT-264)
     "CredentialResolver",
+    "Principal",
+    "PrincipalResolver",
+    "set_principal_resolver",
+    "resolve_principal",
     "OAuthCredentialResolver",
     "StaticCredentialResolver",
     "StaticCredentials",
@@ -140,3 +164,31 @@ __all__ = [
     "ConfirmationGuard",
     "compute_args_hash",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve a public auth export on first access and cache it.
+
+    Args:
+        name: Attribute requested on the package.
+
+    Returns:
+        The object defined in the owning submodule.
+
+    Raises:
+        AttributeError: If ``name`` is not a public auth export.
+    """
+    module_path = _LAZY_ATTRS.get(name)
+    if module_path is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    import importlib
+
+    value = getattr(importlib.import_module(module_path), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Expose lazy exports to ``dir()``."""
+    return sorted(set(globals()) | set(__all__))

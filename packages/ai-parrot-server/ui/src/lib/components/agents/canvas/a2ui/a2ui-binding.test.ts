@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBinding, resolveBinding, resolveProps } from './a2ui-binding';
+import { isBinding, isPathOnlyBinding, resolveBinding, resolveProps } from './a2ui-binding';
 
 describe('resolveBinding', () => {
   const dm = {
@@ -54,5 +54,16 @@ describe('resolveProps', () => {
   it('shallow-resolves every prop', () => {
     const resolved = resolveProps({ data: { path: '/rows' }, title: 'Fixed' }, dm);
     expect(resolved).toEqual({ data: [1, 2, 3], title: 'Fixed' });
+  });
+});
+
+describe('isPathOnlyBinding', () => {
+  it('is true only for exactly {path: string}', () => {
+    expect(isPathOnlyBinding({ path: '/x' })).toBe(true);
+    expect(isPathOnlyBinding({ path: 1 })).toBe(false);
+    expect(isPathOnlyBinding({ path: '/x', extra: 1 })).toBe(false);
+    expect(isPathOnlyBinding({ call: 'f' })).toBe(false);
+    expect(isPathOnlyBinding([])).toBe(false);
+    expect(isPathOnlyBinding(null)).toBe(false);
   });
 });

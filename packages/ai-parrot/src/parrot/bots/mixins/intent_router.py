@@ -20,6 +20,7 @@ Cross-feature dependency: The LLM routing path uses ``self.invoke()``
 (FEAT-069). If invoke() is not available, the mixin falls back gracefully to
 FREE_LLM.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -33,6 +34,7 @@ from parrot.registry.capabilities.models import (
     RoutingDecision,
     RoutingTrace,
     RoutingType,
+    RoutedContext,
     RouterCandidate,
     TraceEntry,
 )
@@ -42,12 +44,21 @@ from parrot.registry.routing.embedding_router import (  # FEAT-224
     EmbeddingIntentRouter,
     RouteScore,
 )
+from parrot.registry.routing.route_labels import (  # FEAT-755
+    OutputShape,
+    is_inline_component,
+    parse_route_label,
+    set_output_shape,
+)
+from parrot.skills.tenancy import current_skill_tenant  # FEAT-755
+from parrot.bots.internal_call import internal_llm_call
 
 # Lazy import guard — ContextEnvelope and EnrichedContext are only available when
 # the knowledge.ontology package is installed.  We do a try/except at module level
 # so that the router still works in environments without ontology dependencies.
 try:
     from parrot.knowledge.ontology.schema import ContextEnvelope, EnrichedContext
+
     _CONTEXT_ENVELOPE_AVAILABLE = True
 except ImportError:
     ContextEnvelope = None  # type: ignore[assignment,misc]
@@ -149,6 +160,9 @@ class IntentRouterMixin:
         self._capability_registry = None
         # FEAT-224: output-mode router (separate, optional second concern).
         self._output_router: Optional[EmbeddingIntentRouter] = None
+        # FEAT-755: one router per tenant, all sharing the global router's encoder.
+        self._tenant_output_routers: dict[str, EmbeddingIntentRouter] = {}
+        self._warned_output_router_tenants: set[str] = set()
         super().__init__(**kwargs)  # type: ignore[call-arg]
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -169,6 +183,15 @@ class IntentRouterMixin:
         self._router_active = True
         logger = getattr(self, "logger", logging.getLogger(__name__))
         logger.info("Intent router configured and active.")
+        # FEAT-1003: on the legacy Template path routed context reaches the LLM only through $context.
+        if getattr(self, "_prompt_builder", None) is None:
+            template = getattr(self, "system_prompt_template", "") or ""
+            if "$context" not in template and "${context}" not in template:
+                logger.warning(
+                    "Agent %s: routed context will not reach the LLM — no PromptBuilder and its "
+                    "system_prompt_template has no $context placeholder.",
+                    getattr(self, "name", type(self).__name__),
+                )
 
     # ── FEAT-224: output-mode routing (CONFIGURE + REQUEST) ────────────────────
 
@@ -187,24 +210,84 @@ class IntentRouterMixin:
         logger = getattr(self, "logger", logging.getLogger(__name__))
         if not config.enable_output_mode_routing:
             return
-        router = EmbeddingIntentRouter(
-            config.embedding_model,
-            config.output_mode_threshold,
-            config.discrepancy_margin,
-        )
-        for mode_value, utterances in config.output_mode_routes.items():
-            try:
-                router.add_route(OutputMode(mode_value), utterances)
-            except ValueError:
-                logger.warning(
-                    "Unknown OutputMode in output_mode_routes: %s", mode_value
-                )
+        router = self._build_output_router(config, config.output_mode_routes)
         self._output_router = router
+        self._tenant_output_routers = {}
+        self._warned_output_router_tenants.clear()
+        # Share ONE encoder across tenant routers (no per-tenant model load).
+        # Only forced when tenant banks exist, so an empty config stays lazy.
+        # Each tenant router re-encodes its full merged bank, so configure()
+        # encode cost grows with the number of tenants.
+        encoder = router._ensure_encoder() if config.tenant_output_mode_routes else None
+        for tenant, bank in config.tenant_output_mode_routes.items():
+            self._tenant_output_routers[tenant] = self._build_output_router(config, bank, encoder=encoder)
         logger.info(
             "Output-mode router configured (%d routes, threshold=%.2f).",
             len(config.output_mode_routes),
             config.output_mode_threshold,
         )
+
+    def _build_output_router(
+        self,
+        config: IntentRouterConfig,
+        routes: "dict[str, list[str]]",
+        encoder: Any = None,
+    ) -> "EmbeddingIntentRouter":
+        """Build one embedding router from a route bank, skipping invalid labels.
+
+        Args:
+            config: Router configuration (model, threshold, margin).
+            routes: Mapping of route label to utterances.
+            encoder: Optional shared encoder to reuse instead of loading one.
+
+        Returns:
+            The populated router.
+        """
+        logger = getattr(self, "logger", logging.getLogger(__name__))
+        router = EmbeddingIntentRouter(
+            config.embedding_model,
+            config.output_mode_threshold,
+            config.discrepancy_margin,
+            encoder=encoder,
+        )
+        for label, utterances in routes.items():
+            try:
+                shape = parse_route_label(label)
+            except ValueError:
+                logger.warning("Invalid route label in output_mode_routes: %s", label)
+                continue
+            if shape.component is not None and not is_inline_component(shape.component):
+                logger.warning(
+                    "Route label %s names a component that is not registered or is action-bearing; skipping.",
+                    label,
+                )
+                continue
+            router.add_route(label, utterances)
+        return router
+
+    def _select_output_router(self, ctx: Any) -> Optional["EmbeddingIntentRouter"]:
+        """Pick the router for this request.
+
+        Order: ``current_skill_tenant()`` -> ``ctx.kwargs.get("tenant")`` -> the global
+        router. An unknown tenant falls back to the global router and warns once.
+        """
+        tenant = current_skill_tenant()
+        if tenant is None:
+            kwargs = getattr(ctx, "kwargs", None) if ctx is not None else None
+            if isinstance(kwargs, dict):
+                tenant = kwargs.get("tenant")
+        if tenant is None:
+            return self._output_router
+
+        router = self._tenant_output_routers.get(tenant)
+        if router is not None:
+            return router
+
+        if tenant not in self._warned_output_router_tenants:
+            self._warned_output_router_tenants.add(tenant)
+            logger = getattr(self, "logger", logging.getLogger(__name__))
+            logger.warning("Unknown output-router tenant %r; falling back to global router", tenant)
+        return self._output_router
 
     async def _resolve_output_mode(
         self,
@@ -224,7 +307,7 @@ class IntentRouterMixin:
         call site mirrors ``ctx.output_mode``. The blocking ``route()`` runs off
         the event loop via :func:`asyncio.to_thread`.
         """
-        router = getattr(self, "_output_router", None)
+        router = self._select_output_router(ctx)
         if router is None:
             return await super()._resolve_output_mode(query, ctx)  # type: ignore[misc]
 
@@ -233,27 +316,27 @@ class IntentRouterMixin:
             # Below threshold -> abstain, cooperate with the rest of the MRO.
             return await super()._resolve_output_mode(query, ctx)  # type: ignore[misc]
 
-        chosen = rs.mode
+        chosen_shape = OutputShape(rs.mode, rs.component)
         if rs.ambiguous:
             # Assemble the close-candidate set off the event loop (re-uses the
             # warm encoder); only modes within ``margin`` of the winner.
-            scores = await asyncio.to_thread(router.route_scores, query)
-            candidates = [
-                m for m, sc in scores if (rs.score - sc) < router.margin
-            ]
+            scores = await asyncio.to_thread(router.route_label_scores, query)
+            candidates = [label for label, sc in scores if (rs.score - sc) < router.margin]
             llm_choice = await self._llm_disambiguate_output_mode(query, candidates)
             if llm_choice is not None:
-                chosen = llm_choice
+                chosen_shape = parse_route_label(llm_choice)
 
         if ctx is not None:
             ctx.intent_score = rs.score
-        return chosen
+        if chosen_shape.component is not None:
+            return set_output_shape(ctx, chosen_shape)
+        return chosen_shape.mode
 
     async def _llm_disambiguate_output_mode(
         self,
         query: str,
-        candidates: "list[OutputMode]",
-    ) -> "Optional[OutputMode]":
+        candidates: "list[str]",
+    ) -> "Optional[str]":
         """Bounded LLM tie-breaker over the close candidate modes (FEAT-224).
 
         Consulted ONLY on genuine ambiguity. Uses ``self.invoke()`` (FEAT-069)
@@ -262,31 +345,28 @@ class IntentRouterMixin:
 
         Args:
             query: The user query.
-            candidates: The close candidate modes (winner + any within margin).
+            candidates: The close candidate labels (winner + any within margin).
 
         Returns:
-            A candidate :class:`OutputMode`, or ``None`` to abstain to the
-            embedding winner.
+            A candidate route label, or ``None`` to abstain to the embedding winner.
         """
         invoke = getattr(self, "invoke", None)
         if invoke is None or not candidates:
             return None
 
         logger = getattr(self, "logger", logging.getLogger(__name__))
-        candidate_values = [m.value for m in candidates]
         prompt = (
             "You pick the single best OUTPUT MODE for rendering an answer.\n"
             f"User query: {query}\n"
-            f"Candidate output modes: {', '.join(candidate_values)}\n"
+            f"Candidate output modes: {', '.join(candidates)}\n"
             'Respond with JSON only: {"output_mode": "<one of the candidates>"}'
         )
-        timeout = (
-            getattr(self._router_config, "strategy_timeout_s", 30.0)
-            if self._router_config is not None
-            else 30.0
-        )
+        timeout = getattr(self._router_config, "strategy_timeout_s", 30.0) if self._router_config is not None else 30.0
         try:
-            raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
+            from parrot.skills.tenancy import isolated_skill_scope
+
+            with isolated_skill_scope(), internal_llm_call():
+                raw = await asyncio.wait_for(invoke(prompt), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning("Output-mode LLM tie-breaker timed out; abstaining.")
             return None
@@ -297,12 +377,9 @@ class IntentRouterMixin:
         parsed = extract_json_from_response(raw)
         if not parsed:
             return None
-        try:
-            mode = OutputMode(parsed.get("output_mode"))
-        except ValueError:
-            return None
         # Only accept a value that is one of the close candidates.
-        return mode if mode in candidates else None
+        choice = parsed.get("output_mode")
+        return choice if choice in candidates else None
 
     async def conversation(self, prompt: str, **kwargs: Any) -> Any:
         """Intercept conversation to route via intent router when active.
@@ -336,11 +413,34 @@ class IntentRouterMixin:
 
         return await super().conversation(prompt, **kwargs)  # type: ignore[misc]
 
+    async def _resolve_routed_context(self, question: str) -> Optional[RoutedContext]:
+        """Route one ask()/ask_stream()/invoke() turn (FEAT-1003).
+
+        Inactive (``_router_active`` False) → chains ``super()`` (``None`` from ``AbstractBot``).
+        Active → exactly one ``self._route(question)``. A HITL decision becomes a ``direct_reply``
+        built by ``_build_hitl_question``; anything else becomes ``context``. Exceptions from
+        ``_route`` propagate: a governed agent must not fall back to unrouted retrieval.
+
+        Args:
+            question: The user question with any ``/trigger`` command already stripped.
+
+        Returns:
+            The routing outcome for this turn, or ``None`` when the router is inactive.
+        """
+        if not self._router_active:
+            return await super()._resolve_routed_context(question)  # type: ignore[misc]
+        context, decision, trace = await self._route(question)
+        if decision is not None and decision.routing_type == RoutingType.HITL:
+            return RoutedContext(
+                direct_reply=self._build_hitl_question(question, decision.candidates),
+                decision=decision,
+                trace=trace,
+            )
+        return RoutedContext(context=context, decision=decision, trace=trace)
+
     # ── Core Routing ──────────────────────────────────────────────────────────
 
-    async def _route(
-        self, prompt: str
-    ) -> tuple[Optional[str], Optional[RoutingDecision], Optional[RoutingTrace]]:
+    async def _route(self, prompt: str) -> tuple[Optional[str], Optional[RoutingDecision], Optional[RoutingTrace]]:
         """Main routing logic: discover → candidate search → decide → execute.
 
         Returns:
@@ -359,9 +459,7 @@ class IntentRouterMixin:
         candidates: list[RouterCandidate] = []
         if self._capability_registry:
             try:
-                candidates = await self._capability_registry.search(
-                    prompt, top_k=self._router_config.max_cascades + 2
-                )
+                candidates = await self._capability_registry.search(prompt, top_k=self._router_config.max_cascades + 2)
             except Exception as exc:  # noqa: BLE001
                 _logger = getattr(self, "logger", logging.getLogger(__name__))
                 _logger.warning("Registry search failed: %s", exc)
@@ -431,9 +529,7 @@ class IntentRouterMixin:
         # Graph / PageIndex
         if getattr(self, "_ont_graph_store", None) or getattr(self, "graph_store", None):
             available.add(RoutingType.GRAPH_PAGEINDEX)
-        if getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        ):
+        if getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None):
             available.add(RoutingType.GRAPH_PAGEINDEX)
 
         # Vector search
@@ -511,18 +607,38 @@ class IntentRouterMixin:
 
     # ── LLM Path ──────────────────────────────────────────────────────────────
 
+    async def _invoke_router_llm(self, prompt: str) -> Any:
+        """Run one routing classification call (FEAT-1007).
+
+        Default: delegate to the public ``self.invoke(prompt)``; ``None`` when the bot has no
+        ``invoke``. Subclasses whose public ``invoke`` runs a governed turn override this to call
+        the client directly, without tools or history.
+
+        Args:
+            prompt: The routing classification prompt.
+
+        Returns:
+            Raw LLM response from ``self.invoke(prompt)``, or ``None`` if ``invoke`` is absent.
+        """
+        invoke = getattr(self, "invoke", None)
+        if invoke is None:
+            return None
+        return await invoke(prompt)
+
     async def _llm_route(
         self,
         prompt: str,
         strategies: list[RoutingType],
         candidates: list[RouterCandidate],
     ) -> Optional[RoutingDecision]:
-        """LLM-based routing via ``self.invoke()`` (FEAT-069).
+        """LLM-based routing via ``self._invoke_router_llm()`` (FEAT-069 / FEAT-1007).
 
         Builds a structured prompt with available strategies and registry
-        candidates, then calls ``invoke()`` to get a ``RoutingDecision``.
+        candidates, then calls ``self._invoke_router_llm()`` (which defaults
+        to ``self.invoke()``) to get a ``RoutingDecision``.
 
-        Falls back to FREE_LLM if ``invoke()`` is not available or raises.
+        Falls back to FREE_LLM if ``invoke()`` is not available or the
+        classification call raises.
 
         Args:
             prompt: The user query.
@@ -532,8 +648,7 @@ class IntentRouterMixin:
         Returns:
             RoutingDecision from LLM, or None if unavailable.
         """
-        invoke = getattr(self, "invoke", None)
-        if invoke is None:
+        if getattr(self, "invoke", None) is None:
             return None
 
         strategy_names = ", ".join(s.value for s in strategies)
@@ -553,16 +668,19 @@ class IntentRouterMixin:
             f"Available strategies: {strategy_names}\n"
             f"Registry candidates:{candidate_info if candidate_info else ' (none)'}\n\n"
             f"Respond with JSON: "
-            f'{{\"routing_type\": \"<strategy>\", \"confidence\": <0.0-1.0>, '
-            f'\"reasoning\": \"<brief explanation>\", '
-            f'\"cascades\": [\"<fallback1>\", \"<fallback2>\"]}}'
+            f'{{"routing_type": "<strategy>", "confidence": <0.0-1.0>, '
+            f'"reasoning": "<brief explanation>", '
+            f'"cascades": ["<fallback1>", "<fallback2>"]}}'
         )
 
         try:
-            raw_response = await asyncio.wait_for(
-                invoke(routing_prompt),
-                timeout=self._router_config.strategy_timeout_s,
-            )
+            from parrot.skills.tenancy import isolated_skill_scope
+
+            with isolated_skill_scope(), internal_llm_call():
+                raw_response = await asyncio.wait_for(
+                    self._invoke_router_llm(routing_prompt),
+                    timeout=self._router_config.strategy_timeout_s,
+                )
             # Parse the LLM response into a RoutingDecision
             return self._parse_invoke_response(raw_response, strategies)
         except asyncio.TimeoutError:
@@ -683,11 +801,7 @@ class IntentRouterMixin:
         parts: list[str] = []
 
         # Exclude meta-strategies from exhaustive execution
-        exec_strategies = [
-            s
-            for s in strategies
-            if s not in (RoutingType.HITL, RoutingType.FALLBACK)
-        ]
+        exec_strategies = [s for s in strategies if s not in (RoutingType.HITL, RoutingType.FALLBACK)]
 
         for strategy in exec_strategies:
             entry_start = time.monotonic()
@@ -801,15 +915,13 @@ class IntentRouterMixin:
         # Try OntologyRAGMixin integration
         ontology_process = getattr(self, "ontology_process", None)
         if ontology_process:
-            perm_ctx = (
-                self._get_permission_context()
-                if hasattr(self, "_get_permission_context")
-                else {}
-            )
+            perm_ctx = self._get_permission_context() if hasattr(self, "_get_permission_context") else {}
             tenant_id = getattr(self, "_tenant_id", "default")
             try:
                 result = await ontology_process(
-                    prompt, user_context=perm_ctx, tenant_id=tenant_id,
+                    prompt,
+                    user_context=perm_ctx,
+                    tenant_id=tenant_id,
                 )
 
                 # --- ContextEnvelope branch logic (FEAT-159) ---
@@ -830,9 +942,7 @@ class IntentRouterMixin:
                             return self._format_envelope_context(envelope)
 
                         # Context is empty / None → fall through to unscoped PageIndex
-                        _logger.debug(
-                            "ontology_process ok but empty context; falling back to PageIndex"
-                        )
+                        _logger.debug("ontology_process ok but empty context; falling back to PageIndex")
 
                     elif envelope.state in ("disabled", "not_configured"):
                         # Silently fall through to the non-ontology paths below
@@ -864,9 +974,7 @@ class IntentRouterMixin:
                         pass
 
         # Try PageIndexRetriever (lazy import)
-        retriever = getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        )
+        retriever = getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None)
         if retriever:
             try:
                 result = await retriever.retrieve(prompt)
@@ -934,11 +1042,13 @@ class IntentRouterMixin:
             cl = envelope.clarification or {}
             mention = cl.get("mention", "")
             candidates = cl.get("candidates", [])
-            cand_names = [c.get("name", str(c)) for c in candidates[:5]]
-            return (
-                f"Ambiguous reference '{mention}'. "
-                f"Did you mean: {', '.join(cand_names)}?"
+            enriched = any(cl.get(key) for key in ("operation", "note", "missing", "unsupported")) or any(
+                isinstance(c, dict) and (c.get("description") or c.get("example")) for c in candidates
             )
+            if enriched:
+                return IntentRouterMixin._format_enriched_clarification(cl)
+            cand_names = [c.get("name", str(c)) for c in candidates[:5]]
+            return f"Ambiguous reference '{mention}'. " f"Did you mean: {', '.join(cand_names)}?"
 
         if state == "denied":
             reason = envelope.denial_reason or "Access denied."
@@ -951,16 +1061,68 @@ class IntentRouterMixin:
             ap = envelope.auth_prompt or {}
             provider = ap.get("provider", "unknown provider")
             auth_url = ap.get("auth_url", "")
-            return (
-                f"Authorization required for {provider}. "
-                f"Please authenticate at: {auth_url}"
-            )
+            return f"Authorization required for {provider}. " f"Please authenticate at: {auth_url}"
 
         if state in ("render_error", "tool_failed"):
             return envelope.error or f"Pipeline error: {state}"
 
         # Catch-all for any unexpected non-ok states
         return f"Pipeline returned state: {state}"
+
+    @staticmethod
+    def _format_enriched_clarification(clarification: dict[str, Any]) -> str:
+        """Render a clarification that says why it was raised and how to complete the request.
+
+        Used when the producer of an ``ambiguous`` envelope supplies any of the optional keys
+        below; a clarification with only ``mention`` and bare ``candidates`` keeps the short
+        "Did you mean" rendering. Every candidate is listed, not only the first five.
+
+        Args:
+            clarification: Mapping with ``mention`` and ``candidates`` (each a mapping with
+                ``name`` and optionally ``description`` and ``example``), plus optionally
+                ``operation`` (the closest option), ``operation_description``, ``example``
+                (a request that would work for it), ``missing`` and ``unsupported``
+                (argument names), ``hints`` (argument name to a short explanation) and
+                ``note`` (the selector's own reason).
+
+        Returns:
+            One line starting with ``Ambiguous reference`` that names the closest option,
+            what it lacks or does not accept, its example, the note and every option.
+        """
+        parts = [f"Ambiguous reference '{clarification.get('mention', '')}'. No operation ran."]
+        operation = clarification.get("operation")
+        if operation:
+            description = clarification.get("operation_description")
+            parts.append(
+                f"Closest operation: {operation} ({description})."
+                if description
+                else f"Closest operation: {operation}."
+            )
+        hints = clarification.get("hints") or {}
+        missing = clarification.get("missing") or []
+        if missing:
+            needs = "; ".join(f"{name} ({hints[name]})" if hints.get(name) else str(name) for name in missing)
+            parts.append(f"It still needs: {needs}.")
+        unsupported = clarification.get("unsupported") or []
+        if unsupported:
+            parts.append(f"It does not accept: {', '.join(str(name) for name in unsupported)}.")
+        if clarification.get("example"):
+            parts.append(f'Example question for it: "{clarification["example"]}"')
+        if clarification.get("note"):
+            parts.append(f"Selector note: {clarification['note']}")
+        described = []
+        for candidate in clarification.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                described.append(str(candidate))
+                continue
+            details = [str(candidate["description"])] if candidate.get("description") else []
+            if candidate.get("example"):
+                details.append(f'example: "{candidate["example"]}"')
+            name = candidate.get("name", str(candidate))
+            described.append(f"{name} ({'; '.join(details)})" if details else str(name))
+        if described:
+            parts.append(f"Available options: {'; '.join(described)}.")
+        return " ".join(parts)
 
     async def _run_dataset_query(
         self,
@@ -1025,8 +1187,7 @@ class IntentRouterMixin:
                         results = await search_fn(prompt)
                         if results:
                             return "\n".join(
-                                r.get("content", str(r)) if isinstance(r, dict) else str(r)
-                                for r in results
+                                r.get("content", str(r)) if isinstance(r, dict) else str(r) for r in results
                             )
                     except Exception:  # noqa: BLE001
                         pass
@@ -1060,9 +1221,7 @@ class IntentRouterMixin:
 
         # Enrich the tool-call path with PageIndex context so the LLM can
         # answer informational queries without misusing product tools.
-        retriever = getattr(self, "_pageindex_retriever", None) or getattr(
-            self, "pageindex_retriever", None
-        )
+        retriever = getattr(self, "_pageindex_retriever", None) or getattr(self, "pageindex_retriever", None)
         if retriever:
             try:
                 context = await retriever.retrieve(prompt)
@@ -1133,11 +1292,7 @@ class IntentRouterMixin:
         Returns:
             Enriched prompt string for the fallback LLM call.
         """
-        tried = ", ".join(
-            e.routing_type.value
-            for e in trace.entries
-            if not e.produced_context
-        )
+        tried = ", ".join(e.routing_type.value for e in trace.entries if not e.produced_context)
         if tried:
             summary = (
                 f"[Routing note: The following strategies were tried but produced no results: "
@@ -1165,9 +1320,7 @@ class IntentRouterMixin:
             Clarifying question string.
         """
         if candidates:
-            options = ", ".join(
-                f"'{c.entry.name}'" for c in candidates[:3]
-            )
+            options = ", ".join(f"'{c.entry.name}'" for c in candidates[:3])
             return (
                 f"I need a bit more context to answer your question accurately. "
                 f"Your query '{prompt}' could refer to: {options}. "

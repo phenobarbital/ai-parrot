@@ -13,6 +13,7 @@
   import type { RecordedVoiceNote } from "$lib/utils/voice-recorder";
   import { chatWithBot } from "$lib/api/botChat";
   import { createApiClient } from "$lib/api/http";
+  import { getAgent } from "$lib/api/agents";
   import { streamChatWithAgent, streamChatWithBot } from "$lib/api/stream";
   import { ChunkAccumulator } from "$lib/utils/chunk-accumulator";
   import { browser } from "$app/environment";
@@ -22,6 +23,7 @@
     InteractiveArtifactResult,
     InteractiveArtifactTabData,
   } from "$lib/types/agent";
+  import type { AgentChatSuggestion } from "$lib/types/generated/AgentChatResponse";
   import type { BotChatRequest } from "$lib/types/bot-chat";
   import {
     stripSourcesFromResponse,
@@ -40,6 +42,7 @@
 
   import Icon from "@iconify/svelte";
   import { toastStore } from "$lib/stores/toast.svelte";
+  import { connectionsStore } from "$lib/stores/connections.svelte";
   import { notificationStore } from "$lib/stores/notifications.svelte";
   import { wsService } from "$lib/services/websocket-service";
   import { onDestroy } from "svelte";
@@ -78,7 +81,7 @@
     agentId,
     chatbotId,
     chartBackend = "chartjs",
-    allow_custom_llm = false,
+    allow_custom_llm,
     apiUrl,
     welcomeIcon,
     botMode = false,
@@ -199,6 +202,23 @@
   let pendingQuestions = $state<
     Map<string, { query: string; controller: AbortController }>
   >(new Map());
+
+  const SKILL_TRIGGER_RE = /^\s*(\/[a-zA-Z0-9_-]+)(?:\s|$)/;
+  const INSTANT_SKILL_COMMANDS = new Set(["/skills", "/help"]);
+
+  function extractSkillTrigger(text: string): string | null {
+    const match = SKILL_TRIGGER_RE.exec(text);
+    if (!match) return null;
+    return INSTANT_SKILL_COMMANDS.has(match[1].toLowerCase()) ? null : match[1];
+  }
+
+  let activeSkillTrigger = $derived.by(() => {
+    for (const entry of pendingQuestions.values()) {
+      const trigger = extractSkillTrigger(entry.query);
+      if (trigger) return trigger;
+    }
+    return null;
+  });
   let chatContainer = $state<HTMLElement>();
   let messagesContent = $state<HTMLElement>(); // Inner scrollable content (for scroll anchoring)
   let drawerOpen = $state(false); // Mobile drawer
@@ -368,6 +388,27 @@
     scrollToBottom();
   }
 
+  let serverAllowsCustomLlm = $state(false);
+  const canOverrideLlm = $derived(allow_custom_llm ?? serverAllowsCustomLlm);
+
+  // Embedded chat panels have no detail response to pass in. Resolve their
+  // permission from the server and discard responses for a previous agent.
+  $effect(() => {
+    const currentAgent = agentId;
+    const suppliedPermission = allow_custom_llm;
+    let cancelled = false;
+    serverAllowsCustomLlm = false;
+    if (suppliedPermission === undefined) {
+      getAgent(currentAgent, scopedClient).then(
+        (agent) => {
+          if (!cancelled) serverAllowsCustomLlm = agent.can_override_llm === true;
+        },
+        () => { /* An unavailable capability leaves model controls disabled. */ },
+      );
+    }
+    return () => { cancelled = true; };
+  });
+
   // Initialize streaming toggle from localStorage (runs on mount and on agentId change)
   $effect(() => {
     if (browser) {
@@ -431,6 +472,8 @@
   let historyOpen = $derived(chatLayout.getHistoryOpen());
   let canvasOpen = $derived(chatLayout.getCanvasOpen());
   let canvasExpanded = $derived(chatLayout.getCanvasExpanded());
+  // FEAT-611: swapped layout — canvas takes the flexible width, chat becomes the fixed side pane.
+  let canvasPrimary = $derived(canvasOpen && !canvasExpanded && chatLayout.getCanvasPrimary());
 
   // Canvas resize state
   let canvasWidth = $state(480);
@@ -443,7 +486,9 @@
     const startWidth = canvasWidth;
 
     function onMove(ev: PointerEvent) {
-      const delta = startX - ev.clientX;
+      // `canvasWidth` is the width of whichever pane is fixed: the canvas normally (dragging LEFT
+      // grows it), the chat when swapped (the chat is left of the handle, so dragging RIGHT grows it).
+      const delta = canvasPrimary ? ev.clientX - startX : startX - ev.clientX;
       canvasWidth = Math.max(
         280,
         Math.min(startWidth + delta, window.innerWidth * 0.7),
@@ -551,6 +596,7 @@
   let wsUnsubscribe: (() => void) | null = null;
 
   onMount(async () => {
+    connectionsStore.start();
     // Validate the synchronously-hydrated session id (from localStorage)
     // still maps to a real conversation in IndexedDB. If it doesn't (cache
     // cleared, dev DB wiped, …), clear it so the UI shows the empty state
@@ -612,6 +658,7 @@
   });
 
   onDestroy(() => {
+    connectionsStore.stop();
     // Abort all pending requests
     for (const { controller } of pendingQuestions.values()) {
       controller.abort();
@@ -749,6 +796,22 @@
     canvasTabManager.initCanvas();
   }
 
+  function completePendingMessage(pendingId: string, completed: AgentMessage): void {
+    // Retrying a turn can return an assistant ID already on screen. Replace
+    // that answer and remove the placeholder instead of duplicating its key.
+    if (messages.some((message) => message.id === completed.id && message.id !== pendingId)) {
+      messages = messages
+        .filter((message) => message.id !== pendingId)
+        .map((message) => (message.id === completed.id ? completed : message));
+    } else if (messages.some((message) => message.id === pendingId)) {
+      messages = messages.map((message) =>
+        message.id === pendingId ? completed : message,
+      );
+    } else {
+      messages = [...messages, completed];
+    }
+  }
+
   async function handleSend(
     query: string,
     methodName?: string,
@@ -757,6 +820,7 @@
     kwargs?: Record<string, string>,
     existingUserMsgId?: string,
   ) {
+    if (!canOverrideLlm) llm = undefined;
     let sessionId = currentSessionId;
     let isNewConversation = false;
 
@@ -787,12 +851,34 @@
 
     const abortController = new AbortController();
 
-    // Generate a stable user message ID upfront so it can be sent to the
-    // backend as message_id, keeping both sides in sync and avoiding
-    // duplicate bubbles when syncMessagesFromBackend runs later.
-    const userMsgId = existingUserMsgId || uuidv4();
+    // The backend echoes message_id as turn_id for the assistant. Keep the
+    // user bubble in the same role-specific namespace as history hydration,
+    // otherwise Svelte and Dexie receive two messages with the same key.
+    const existingUserMsg = existingUserMsgId
+      ? messages.find((message) => message.id === existingUserMsgId)
+      : undefined;
+    const turnId =
+      existingUserMsg?.metadata?.turn_id ||
+      (existingUserMsgId ? existingUserMsgId.replace(/^u_/, "") : uuidv4());
+    const userMsgId =
+      existingUserMsgId && existingUserMsgId !== turnId
+        ? existingUserMsgId
+        : `u_${turnId}`;
 
     if (existingUserMsgId) {
+      // Older local history used the bare turn ID for user messages. Move
+      // that bubble before its retry returns an assistant with the same ID.
+      if (existingUserMsg && existingUserMsg.id !== userMsgId) {
+        const userMsg = {
+          ...existingUserMsg,
+          id: userMsgId,
+          metadata: { ...existingUserMsg.metadata, turn_id: turnId },
+        };
+        messages = messages.map((message) =>
+          message.id === existingUserMsgId ? userMsg : message,
+        );
+        await ChatService.saveMessage(userMsg);
+      }
       // Optmistic Update for pending placeholder only
       messages = [...messages, pendingMsg];
       pendingQuestions = new Map([
@@ -810,7 +896,7 @@
           session_id: sessionId,
           model: "",
           provider: "",
-          turn_id: "",
+          turn_id: turnId,
           response_time: 0,
         },
       };
@@ -828,11 +914,20 @@
     await tick();
     scrollToBottom();
 
+    const skillTrigger = extractSkillTrigger(query);
+    if (skillTrigger) {
+      toastStore.info(
+        `Running skill ${skillTrigger} — this can be a long-running job and may take several minutes.`,
+        8000,
+      );
+    }
+
     try {
       let assistantMsg: AgentMessage;
 
       // ── Streaming branch ──
-      if (streamEnabled) {
+      // StreamHandler only permits superusers to override; AgentTalk honors bot opt-in too.
+      if (streamEnabled && !llm) {
         isStreaming = true;
         streamingMessageId = pendingResponseId;
         const streamController = new AbortController();
@@ -842,6 +937,7 @@
         let streamFailed = false;
         let streamError: unknown = null;
         let finalMessage: AgentMessage | null = null;
+        let authRequiredReceived = false;
 
         try {
           // Build the appropriate payload with stream: true
@@ -851,7 +947,7 @@
             const botPayload: BotChatRequest & { stream: true } = {
               query,
               session_id: sessionId!,
-              message_id: userMsgId,
+              message_id: turnId,
               ...(followupTurnId && { turn_id: followupTurnId }),
               stream: true,
             };
@@ -911,7 +1007,7 @@
             const payload: AgentChatRequest & { stream: true } = {
               query: finalQuery,
               session_id: sessionId,
-              message_id: userMsgId,
+              message_id: turnId,
               ...(followupTurnId && { turn_id: followupTurnId }),
               ...(followupData && { data: followupData }),
               ...(outputMode &&
@@ -920,6 +1016,8 @@
               ...(context && { context }),
               ...(llm && { llm }),
               ...(kwargs && kwargs),
+              // FEAT-752 rev 0.3: chips arrive in a trailing frame; the bubble completes on the envelope.
+              suggestions_trailer: true,
               stream: true,
             };
             clearFollowup();
@@ -1027,8 +1125,53 @@
                         : null,
                   sources: resolveAgentSources(agentResult.sources),
                   a2ui_envelope: agentResult.a2ui_envelope,
+                  suggestions: agentResult.suggestions,
                 };
               }
+              // FEAT-752 rev 0.3: the envelope is complete — finish the visible bubble now instead of at EOF so a
+              // slow trailing chips frame never delays it. The after-loop block below stays the single place that
+              // saves, titles and opens canvases.
+              if (finalMessage) {
+                completePendingMessage(pendingResponseId, finalMessage);
+                streamingMessageId = null;
+              }
+            } else if (event.type === "suggestions") {
+              // Trailing chips frame: patch the finished bubble and the local copy the after-loop save uses.
+              if (finalMessage) {
+                const withChips = {
+                  ...finalMessage,
+                  suggestions: event.suggestions,
+                };
+                finalMessage = withChips;
+                messages = messages.map((m) =>
+                  m.id === withChips.id ? withChips : m,
+                );
+              }
+            } else if (event.type === "auth_required" && !authRequiredReceived) {
+              authRequiredReceived = true;
+              messages = [
+                ...messages,
+                {
+                  id: uuidv4(),
+                  role: "assistant",
+                  type: "auth_required",
+                  content:
+                    event.payload.message ||
+                    "Authorization required to use this feature.",
+                  provider: event.payload.provider,
+                  scopes: event.payload.scopes ?? [],
+                  retry_safe: event.retry_safe === true,
+                  origin_user_msg_id: userMsgId,
+                  timestamp: new Date(),
+                  metadata: {
+                    session_id: sessionId,
+                    model: "system",
+                    provider: event.payload.provider,
+                    turn_id: event.turn_id ?? "",
+                    response_time: 0,
+                  },
+                },
+              ];
             }
           }
         } catch (err: unknown) {
@@ -1065,16 +1208,7 @@
 
         if (finalMessage) {
           // Stream completed successfully with final message
-          const pendingExists = messages.some(
-            (m) => m.id === pendingResponseId,
-          );
-          if (pendingExists) {
-            messages = messages.map((m) =>
-              m.id === pendingResponseId ? finalMessage! : m,
-            );
-          } else {
-            messages = [...messages, finalMessage];
-          }
+          completePendingMessage(pendingResponseId, finalMessage);
           await ChatService.saveMessage(finalMessage);
           maybeOpenInfographicCanvas(finalMessage);
           maybeOpenInteractiveArtifactCanvas(finalMessage);
@@ -1165,8 +1299,9 @@
         // ── Bot mode: call /api/v1/chat/{chatbot_id} ──
         const botPayload: BotChatRequest = {
           query,
+          ...(llm && { llm }),
           session_id: sessionId,
-          message_id: userMsgId,
+          message_id: turnId,
           ...(followupTurnId && { turn_id: followupTurnId }),
         };
 
@@ -1260,7 +1395,7 @@
         const payload: AgentChatRequest = {
           query: finalQuery,
           session_id: sessionId,
-          message_id: userMsgId,
+          message_id: turnId,
           ...(followupTurnId && { turn_id: followupTurnId }),
           ...(followupData && { data: followupData }),
           ...(outputMode &&
@@ -1277,7 +1412,7 @@
         // 2. Call API (non-blocking - allows more questions)
         // FEAT-169: when the avatar is live, route text turns through the avatar voice endpoint
         const result =
-          avatarLive && !methodName && !botMode
+          avatarLive && !methodName && !botMode && !llm
             ? await sendAvatarTextTurn(
                 agentId,
                 sessionId,
@@ -1315,6 +1450,8 @@
             provider: rawResult.provider,
             auth_url: rawResult.auth_url,
             scopes: rawResult.scopes,
+            retry_safe: rawResult.retry_safe === true,
+            origin_user_msg_id: userMsgId,
             timestamp: new Date(),
             metadata: {
               session_id: sessionId,
@@ -1368,21 +1505,12 @@
                   : null,
             sources: resolveAgentSources(result.sources),
             a2ui_envelope: result.a2ui_envelope,
+            suggestions: result.suggestions,
           };
         }
       }
 
-      // Check if pending message still exists (it might have been wiped by a loadMessages race)
-      const pendingExists = messages.some((m) => m.id === pendingResponseId);
-
-      if (pendingExists) {
-        messages = messages.map((m) =>
-          m.id === pendingResponseId ? assistantMsg : m,
-        );
-      } else {
-        // If lost, append it (this fixes the "sometimes not rendered" issue)
-        messages = [...messages, assistantMsg];
-      }
+      completePendingMessage(pendingResponseId, assistantMsg);
 
       await ChatService.saveMessage(assistantMsg);
       maybeOpenInfographicCanvas(assistantMsg);
@@ -1466,7 +1594,8 @@
       currentSessionId = sessionId;
     }
 
-    const userMsgId = uuidv4();
+    const turnId = uuidv4();
+    const userMsgId = `u_${turnId}`;
     const pendingResponseId = uuidv4();
     const abortController = new AbortController();
 
@@ -1479,7 +1608,7 @@
         session_id: sessionId,
         model: "",
         provider: "",
-        turn_id: "",
+        turn_id: turnId,
         response_time: 0,
       },
     };
@@ -1513,7 +1642,7 @@
         {
           filename: `voice-note.${note.extension}`,
           sessionId,
-          messageId: userMsgId,
+          messageId: turnId,
           // FEAT-169: when avatar is live, route voice note through avatar pipeline
           ...(avatarLive && { avatar: true, tenantId }),
         },
@@ -1553,6 +1682,7 @@
         htmlResponse: isInteractive ? null : isHtml ? responseText : null,
         sources: resolveAgentSources(result.sources),
         a2ui_envelope: result.a2ui_envelope,
+        suggestions: result.suggestions,
         // Spoken answer (present only when TTS succeeded) — kept in-memory only.
         // FEAT-169: in avatar mode, audio comes from the LiveKit room — do not play audio_base64
         audio_base64: avatarLive ? undefined : result.audio_base64,
@@ -1668,6 +1798,15 @@
 
   function handleRepeat(text: string) {
     inputText = text;
+  }
+
+  function handleSuggestion(message: AgentMessage, s: AgentChatSuggestion) {
+    // FEAT-752: explain chips reuse the existing explain flow; everything else is an ordinary chat turn.
+    if (s.kind === "action") {
+      if (s.action === "explain") handleExplain(message.id, message.data);
+      return; // unknown actions are ignored, never sent as a chat turn
+    }
+    handleSend(s.prompt, undefined, s.output_mode ?? undefined);
   }
 
   function handleFollowup(turnId: string, data: any) {
@@ -1895,12 +2034,61 @@
     return pendingQuestions.has(msgId);
   }
 
+  const autoRetried = new Set<string>();
+  let manualRetryMessageIds = $state<string[]>([]);
+
+  function requireManualRetry(msgId: string): void {
+    if (!manualRetryMessageIds.includes(msgId)) {
+      manualRetryMessageIds = [...manualRetryMessageIds, msgId];
+    }
+  }
+
+  async function handleAuthConnected(msg: AgentMessage): Promise<void> {
+    const origin = msg.origin_user_msg_id;
+    if (msg.retry_safe !== true) return;
+    if (!origin || autoRetried.has(origin)) {
+      requireManualRetry(msg.id);
+      return;
+    }
+
+    const originIndex = messages.findIndex((candidate) => candidate.id === origin);
+    if (
+      originIndex === -1 ||
+      messages
+        .slice(originIndex + 1)
+        .some((candidate) => candidate.role === "user")
+    ) {
+      requireManualRetry(msg.id);
+      return;
+    }
+
+    autoRetried.add(origin);
+    await connectionsStore.refresh();
+    const connection = connectionsStore.items.find(
+      (item) => item.provider === msg.provider,
+    );
+    const requiredScopes = msg.scopes ?? [];
+    if (
+      !connection?.connected ||
+      !requiredScopes.every((scope) =>
+        connection.scopes_granted?.includes(scope),
+      )
+    ) {
+      requireManualRetry(msg.id);
+      return;
+    }
+
+    await handleRetry(msg.id);
+  }
+
   async function handleRetry(msgId: string) {
     const msgIndex = messages.findIndex((m) => m.id === msgId);
     if (msgIndex === -1) return;
 
-    // The user message should be immediately before the error message
-    const userMsg = messages[msgIndex - 1];
+    const retryMessage = messages[msgIndex];
+    const userMsg = retryMessage.origin_user_msg_id
+      ? messages.find((message) => message.id === retryMessage.origin_user_msg_id)
+      : messages[msgIndex - 1];
     if (!userMsg || userMsg.role !== "user") {
       console.error(
         "Cannot retry: previous message not found or not from user",
@@ -1935,6 +2123,7 @@
     option: "retry" | "details" | "model",
     payload?: string,
   ) {
+    if (option === "model" && !canOverrideLlm) return;
     // Get the last user message context
     // We assume regeneration applies to the *last* exchange usually
     const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
@@ -2056,7 +2245,8 @@
 
   <!-- Main Chat Area (hidden when canvas is expanded) -->
   <main
-    class={`flex-1 flex flex-col h-full relative overflow-hidden${canvasExpanded ? " hidden" : ""}`}
+    class={`${canvasPrimary ? "shrink-0" : "flex-1"} flex flex-col h-full relative overflow-hidden${canvasExpanded ? " hidden" : ""}`}
+    style={canvasPrimary ? `width: ${canvasWidth}px` : ""}
   >
     <!-- Desktop Header — hidden in compact (caller is expected to provide its own
          section heading; the agentId + title are noise in a narrow side rail). -->
@@ -2419,9 +2609,13 @@
                   {#if msg.type === "auth_required"}
                     <ConnectIntegrationPill
                       provider={msg.provider ?? ""}
-                      authUrl={msg.auth_url ?? ""}
                       message={msg.content}
                       {agentId}
+                      scopes={msg.scopes ?? []}
+                      retrySafe={msg.retry_safe === true &&
+                        !manualRetryMessageIds.includes(msg.id)}
+                      onConnected={() => handleAuthConnected(msg)}
+                      onRetry={() => handleRetry(msg.id)}
                     />
                   {:else}
                     <ChatBubble
@@ -2436,9 +2630,11 @@
                       onRepeat={handleRepeat}
                       onFollowup={handleFollowup}
                       onExplain={handleExplain}
+                      onSuggestion={handleSuggestion}
                       onRetry={handleRetry}
                       onDetailedFeedback={handleDetailedFeedback}
                       onRegenerate={handleRegenerate}
+                      allow_custom_llm={canOverrideLlm}
                       onDelete={handleDeleteMessage}
                       onOpenSpreadsheet={handleOpenSpreadsheet}
                       onMoveToCanvas={handleMoveToCanvas}
@@ -2484,6 +2680,19 @@
               ? "w-full"
               : "max-w-3xl mx-auto"}
           >
+            {#if activeSkillTrigger}
+              <div
+                data-testid="skill-long-running-notice"
+                role="status"
+                aria-live="polite"
+                class="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+              >
+                <Icon icon="mdi:clock-outline" class="size-4 shrink-0" />
+                <span>
+                  Running skill <code class="font-mono font-semibold">{activeSkillTrigger}</code> — skills can be long-running jobs and may take several minutes.
+                </span>
+              </div>
+            {/if}
             <ChatInput
               bind:text={inputText}
               onSend={handleSend}
@@ -2491,7 +2700,7 @@
               {followupTurnId}
               onClearFollowup={clearFollowup}
               {recentQuestions}
-              {allow_custom_llm}
+              allow_custom_llm={canOverrideLlm}
               hideOutputMode={botMode || isCompact}
               enterToSend={isCompact}
               {streamEnabled}
@@ -2563,21 +2772,22 @@
     <div
       class={`hidden md:flex items-center justify-center w-1.5 cursor-col-resize hover:bg-primary/20 active:bg-primary/30 transition-colors shrink-0 select-none ${isResizing ? "bg-primary/20" : ""}`}
       onpointerdown={startCanvasResize}
+      ondblclick={() => chatLayout.toggleCanvasPrimary()}
       role="separator"
       aria-orientation="vertical"
-      title="Drag to resize canvas"
+      title="Drag to resize · double-click to swap chat and canvas sizes"
     >
       <div class="w-0.5 h-8 rounded-full bg-border"></div>
     </div>
   {/if}
   <aside
-    class={`hidden md:flex flex-col bg-card border-border overflow-hidden ${canvasOpen ? (canvasExpanded ? "flex-1" : "") : "w-0"}`}
-    style={canvasOpen && !canvasExpanded ? `width: ${canvasWidth}px` : ""}
+    class={`hidden md:flex flex-col bg-card border-border overflow-hidden ${canvasOpen ? (canvasExpanded || canvasPrimary ? "flex-1 min-w-0" : "") : "w-0"}`}
+    style={canvasOpen && !canvasExpanded && !canvasPrimary ? `width: ${canvasWidth}px` : ""}
   >
     {#if canvasOpen}
       <div
-        class={`${canvasExpanded ? "w-full" : ""} h-full`}
-        style={!canvasExpanded ? `width: ${canvasWidth}px` : ""}
+        class={`${canvasExpanded || canvasPrimary ? "w-full" : ""} h-full`}
+        style={!canvasExpanded && !canvasPrimary ? `width: ${canvasWidth}px` : ""}
       >
         {#if features.canvas}
           {#await import("./canvas/CanvasPanel.svelte") then { default: CanvasPanel }}

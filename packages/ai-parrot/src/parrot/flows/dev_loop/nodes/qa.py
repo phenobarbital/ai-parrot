@@ -55,6 +55,7 @@ from parrot.flows.dev_loop.nodes.base import (
     condense_qa_failure,
     register_dev_loop_node,
 )
+from parrot.flows.dev_loop.nodes.e2e import run_e2e_stage
 from parrot.flows.dev_loop.session_state import QaAttemptRecorded
 from parrot.flows.dev_loop.test_scope import plan_tests
 from parrot.flows.dev_loop.test_scope import mirror as _scope_mirror
@@ -351,8 +352,16 @@ class QANode(DevLoopNode):
         if blocking_manual:
             report, blocking_passed = await self._resolve_blocking_manual_criteria(shared, blocking_manual, report)
 
+        e2e_result = await run_e2e_stage(
+            worktree=Path(research.worktree_path),
+            spec_path=Path(research.spec_path),
+            feature_id=research.feat_id,
+        )
+        shared["e2e_result"] = e2e_result
+        e2e_required_passed = not e2e_result["required"] or e2e_result["gate_satisfied"]
+
         update: Dict[str, Any] = {
-            "passed": deterministic_passed and cr_passed and blocking_passed,
+            "passed": deterministic_passed and cr_passed and blocking_passed and e2e_required_passed,
             "code_review_passed": cr_passed,
             "code_review_findings": cr_findings,
         }
@@ -376,6 +385,12 @@ class QANode(DevLoopNode):
         # FEAT-377 TASK-1915: ungrounded findings are demoted to notes, not
         # gate-failing (see the grounding block above).
         extra_notes.extend(ungrounded_notes)
+        extra_notes.append(
+            "E2E stage: "
+            f"policy={e2e_result['policy']} status={e2e_result['status']} "
+            f"gate_satisfied={e2e_result['gate_satisfied']}. "
+            f"{e2e_result.get('reason', '')}".strip()
+        )
         if extra_notes:
             existing_notes = report.notes or ""
             sep = "\n\n" if existing_notes else ""
@@ -536,8 +551,8 @@ class QANode(DevLoopNode):
     ) -> List[AcceptanceCriterion]:
         """Derive one executable criterion for a run that declared none.
 
-        Runs pytest scoped to the narrowest existing test directory that
-        mirrors each changed file (see :meth:`_pytest_targets`) — the
+        Runs pytest scoped to the existing test files that mirror each
+        changed file (file-level, FEAT-699; see :meth:`_pytest_targets`) — the
         whole-monorepo suite is minutes of wall clock, and so is the full
         test tree of ``ai-parrot`` itself (1250+ test modules), for a
         change that usually lands in one subsystem.
@@ -563,7 +578,7 @@ class QANode(DevLoopNode):
             research: Upstream research output, for the worktree path.
 
         Returns:
-            One ``ShellCriterion`` per feature-tier ``PytestInvocation``
+            One ``ShellCriterion`` per feature-tier ``Invocation``
             (FEAT-563) — never a bare, unscoped ``pytest`` — or an empty
             list when nothing pytest-shaped changed or nothing mapped.
         """
@@ -590,10 +605,10 @@ class QANode(DevLoopNode):
             return []
         criteria: List[AcceptanceCriterion] = []
         for inv in plan.invocations:
-            core = any(t.reason == "core" for t in inv.targets)
+            core = any(t.reason in ("core", "escalated") for t in inv.targets)
             criteria.append(
                 ShellCriterion(
-                    name=f"pytest[{inv.distribution}]" + (" (core escalation)" if core else ""),
+                    name=f"pytest[{inv.distribution}]" + (" (escalation)" if core else ""),
                     command=shlex.join(inv.argv),
                 )
             )
@@ -603,40 +618,36 @@ class QANode(DevLoopNode):
     async def _record_green_escalations(
         self, shared: Dict[str, Any], research: ResearchOutput, report: QAReport
     ) -> None:
-        """Record passed core-escalation criteria in the test-scope ledger (FEAT-563 AC9c). Never raises."""
+        """Record passed core escalation criteria in the test-scope ledger. Never raises."""
         plan = shared.get("test_scope_plan")
         if plan is None or not plan.core_hits:
             return
         try:
             for result in report.criterion_results:
-                if not result.passed or not result.name.endswith(" (core escalation)"):
+                if not result.passed or not result.name.endswith(" (escalation)"):
                     continue
                 dist = result.name[len("pytest[") : result.name.index("]")]
                 core_files = [hit.path for hit in plan.core_hits if dist in hit.distributions]
                 if not core_files:
                     continue
-                await asyncio.to_thread(record_green_escalation, Path(research.worktree_path), [dist], core_files)
+                await asyncio.to_thread(
+                    record_green_escalation,
+                    Path(research.worktree_path),
+                    [dist],
+                    core_files,
+                )
         except Exception as exc:  # noqa: BLE001 — ledger recording must never fail QA
-            self.logger.warning("Could not record green core escalations for %s: %s", research.feat_id, exc)
+            self.logger.warning("Could not record green escalations for %s: %s", research.feat_id, exc)
 
     @classmethod
     def _pytest_targets(cls, files: List[str], worktree_path: str) -> List[str]:
-        """Delegates to test_scope.mirror.pytest_targets (FEAT-563)."""
-        return _scope_mirror.pytest_targets(files, worktree_path)
+        """Delegates to test_scope.mirror.pytest_file_targets (FEAT-699 file-level mirror)."""
+        return _scope_mirror.pytest_file_targets(files, worktree_path)
 
     @classmethod
     def _pytest_target_for(cls, path: str, worktree_path: str) -> Optional[str]:
-        """Delegates to test_scope.mirror.pytest_target_for (FEAT-563)."""
-        return _scope_mirror.pytest_target_for(path, worktree_path)
-
-    @staticmethod
-    def _deepest_existing_dir(
-        tests_root: str,
-        subdirs: Tuple[str, ...],
-        worktree_path: str,
-    ) -> str:
-        """Delegates to test_scope.mirror.deepest_existing_dir (FEAT-563)."""
-        return _scope_mirror.deepest_existing_dir(tests_root, subdirs, worktree_path)
+        """Delegates to test_scope.mirror.pytest_file_target_for (FEAT-699 file-level mirror)."""
+        return _scope_mirror.pytest_file_target_for(path, worktree_path)
 
     @staticmethod
     def _prune_nested(targets: set) -> List[str]:

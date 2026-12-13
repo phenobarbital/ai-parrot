@@ -649,12 +649,12 @@ class BigQueryStore(AbstractStore):
 
         # Add score threshold
         if score_threshold is not None:
-            sql_query += f" AND {distance_func}({embedding_column}, {embedding_literal}) <= {score_threshold}"
+            sql_query += f" AND {distance_func}({embedding_column}, {embedding_literal}) <= {float(score_threshold)}"
 
         # Order and limit
         sql_query += f" ORDER BY distance ASC"
         if limit:
-            sql_query += f" LIMIT {limit}"
+            sql_query += f" LIMIT {int(limit)}"
 
         # Configure query parameters
         job_config = None

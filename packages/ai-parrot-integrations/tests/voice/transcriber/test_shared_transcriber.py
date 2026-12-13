@@ -38,6 +38,7 @@ class TestSharedTranscriberImports:
             "AbstractTranscriberBackend",
             "FasterWhisperBackend",
             "OpenAIWhisperBackend",
+            "GeminiTranscriberBackend",
             "TranscriberBackend",
             "VoiceTranscriberConfig",
             "TranscriptionResult",
@@ -55,7 +56,7 @@ class TestVoiceTranscriberConfig:
         expected_fields = {
             "enabled", "backend", "model_size", "language",
             "show_transcription", "max_audio_duration_seconds",
-            "openai_api_key",
+            "openai_api_key", "model",
         }
         assert set(VoiceTranscriberConfig.model_fields.keys()) == expected_fields
 

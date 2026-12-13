@@ -7,7 +7,7 @@ name = "ai-parrot-embeddings"
 dynamic = ["version"]
 description = "Concrete embedding, vector-store, and reranker backends for AI-Parrot"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11.5,<3.14"
 license = "MIT"
 authors = [
     {name = "Jesus Lara", email = "jesuslara@phenobarbital.info"}
@@ -52,10 +52,10 @@ google = [
     # google-cloud-storage<=3.1.0 (e.g. navigator-api[google]). Keep this extra
     # to google-genai only; add a dedicated `vertex` extra if Vertex SDK use is
     # ever introduced.
-    "google-genai>=2.18.1",
+    "google-genai>=3.6.1",
 ]
 openai = [
-    "openai==3.3.1",
+    "openai==3.66.0",
     "tiktoken>=0.9.0",
 ]
 
@@ -91,7 +91,7 @@ reranker-llm = []  # uses existing LLM clients (anthropic/openai/etc.) declared 
 multimodal = [
     "uform>=3.1",
     "onnxruntime>=1.16",
-    "pillow>=9.0",
+    "pillow>=13.0.0",
 ]
 
 # Aggregator extra (TASK-1334/1335/1336)

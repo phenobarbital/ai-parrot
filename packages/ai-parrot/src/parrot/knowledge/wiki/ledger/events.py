@@ -1,7 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from pydantic import BaseModel, Field
 
 LedgerEventKind = Literal[
@@ -10,6 +10,7 @@ LedgerEventKind = Literal[
     "issue.acknowledged",
     "issue.closed",
     "issue.superseded",
+    "issue.unclaimed",
     "issue.linked",
     "task.started",
     "task.closed",
@@ -18,9 +19,17 @@ LedgerEventKind = Literal[
     "insight.superseded",
 ]
 
-IssueKind = Literal["bug", "tech_debt", "feature_gap", "vulnerability"]
+IssueKind = Literal["bug", "tech_debt", "feature_gap", "vulnerability", "lint"]
 IssueSeverity = Literal["critical", "major", "minor", "low"]
 IssueStatus = Literal["open", "claimed", "closed", "superseded"]
+
+SEVERITY_ORDER: Final[dict[IssueSeverity, int]] = {"critical": 0, "major": 1, "minor": 2, "low": 3}
+"""Canonical severity order, most urgent first (FEAT-572, design research S6).
+
+Defined HERE, beside the Literal it orders, so ``LedgerService.ready_work()``,
+the fix planner, ``wikitoolkit ledger ready`` and the MCP ``ledger_ready`` tool
+all share one key. Never redefine it in a consumer — import it.
+"""
 
 
 class IssueOpenedPayload(BaseModel):
@@ -34,6 +43,17 @@ class IssueOpenedPayload(BaseModel):
 
 class IssueClaimedPayload(BaseModel):
     claimed_by: str = Field(description="Agent or task claiming work, e.g. task:TASK-3205")
+
+
+class IssueUnclaimedPayload(BaseModel):
+    """Release a claim so the issue returns to the ready pool (FEAT-572).
+
+    Reduces ``claimed -> open`` and clears ``claimed_by``; a no-op on any
+    other status. Mirrors :class:`IssueClaimedPayload`.
+    """
+
+    unclaimed_by: str = Field(description="Actor releasing the claim, e.g. agent:sdd-fix")
+    reason: str
 
 
 class IssueAcknowledgedPayload(BaseModel):
@@ -50,6 +70,20 @@ class IssueClosedPayload(BaseModel):
     reason: str
     closed_by: str
     resolved_by: str | None = None  # e.g. task:TASK-3205
+
+
+class IssueLinkedPayload(BaseModel):
+    """Link a ledger issue to its external tracker ticket (FEAT-986).
+
+    Carries ticket keys only. Never put a URL, a host or a credential here: the event
+    is committed to the shared log.
+    """
+
+    system: Literal["jira"] = "jira"
+    key: str = Field(description="External ticket key, e.g. NAV-1234")
+    parent_key: str | None = Field(default=None, description="Parent (Epic) key")
+    group: str = Field(description="Feature group: FEAT-<NNN> or 'unassigned'")
+    done: bool = Field(default=False, description="True once the ticket was finished in the tracker")
 
 
 class InsightRecordedPayload(BaseModel):

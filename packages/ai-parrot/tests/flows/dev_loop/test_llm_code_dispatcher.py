@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Sequence
 from unittest.mock import AsyncMock
 
@@ -18,6 +22,8 @@ from parrot.flows.dev_loop import (
     ResearchOutput,
 )
 from parrot.flows.dev_loop.dispatchers import llm as llm_module
+from parrot.flows.dev_loop.experience import ExperienceInterceptor
+from parrot.knowledge.wiki.experience.models import CommandOutcome
 from parrot.flows.dev_loop.test_scope.guard import GuardOutcome
 
 
@@ -122,6 +128,23 @@ def _published_events(dispatcher: LLMCodeDispatcher) -> list[dict[str, Any]]:
         fields = call.args[1]
         events.append(json.loads(fields["event"]))
     return events
+
+
+@pytest.mark.asyncio
+async def test_interceptor_replay_per_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify replay records a missed observation while skipping its hook alias."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".parrot" / "experience").mkdir(parents=True)
+    monkeypatch.setenv("PARROT_HOME", str(tmp_path / "home"))
+    interceptor = ExperienceInterceptor(session="dispatch-1", cwd=str(tmp_path), seat="codex")
+
+    first = CommandOutcome(command="gh pr edit 12", ok=False, error="permission denied", observation_id="hook-a")
+    second = CommandOutcome(command="gh pr list", ok=False, error="permission denied", observation_id="hook-b")
+    assert await interceptor.replay([first, second]) == 2
+    events = (tmp_path / ".parrot" / "experience" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(events) == 2
+    assert json.loads(events[0])["observation_id"] == "hook-a"
+    assert json.loads(events[1])["observation_id"] == "hook-b"
 
 
 @pytest.mark.asyncio
@@ -564,6 +587,23 @@ def test_write_file_rejects_path_escaping_cwd(monkeypatch, tmp_path):
             {"path": "../outside.txt", "content": "nope"},
             LLMCodeDispatchProfile(),
         )
+
+
+@pytest.mark.parametrize("path", [".claude/agents/sdd-worker.md", "alias/sdd-brief.md"])
+def test_file_tools_refuse_agent_configuration(monkeypatch, tmp_path, path):
+    """A delegated coder cannot write agent definitions or commands, even through a symlink (issue:5c75ea61aceb)."""
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    (tmp_path / ".claude" / "commands").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(tmp_path / ".claude" / "commands")
+    profile = LLMCodeDispatchProfile()
+
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._tool_write_file(str(tmp_path), {"path": path, "content": "x"}, profile)
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._tool_edit_file(str(tmp_path), {"path": path, "old_string": "a", "new_string": "b"}, profile)
+    with pytest.raises(ValueError, match="host-applied agent configuration"):
+        dispatcher._validate_patch_paths(str(tmp_path), f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n")
+    assert not (tmp_path / path).exists()
 
 
 def test_budget_marks_are_descending_and_deduplicated():
@@ -1590,8 +1630,12 @@ class TestObservationalScope:
 
     @pytest.mark.asyncio
     async def test_disabled_binds_no_scope(self, monkeypatch, brief, _patch_worktree_base):
-        # DEV_LOOP_CODER_TELEMETRY defaults to False — AC-1: no scope, no
-        # BudgetScope construction, current_budget_scope() stays None.
+        # AC-1: with the master switch off there is no scope, no BudgetScope construction, and
+        # current_budget_scope() stays None. Pin the switch rather than trusting its default:
+        # the repo's own env/.env sets DEV_LOOP_CODER_TELEMETRY=true, so reading the ambient
+        # value made this test fail on any machine that loads it while staying green in CI
+        # (issue:8d6136b63a8c). The two sibling tests in this class already pin it.
+        monkeypatch.setattr("parrot.flows.dev_loop.dispatchers.llm.conf.DEV_LOOP_CODER_TELEMETRY", False)
         (_patch_worktree_base / "app.py").write_text("print('hello')\n", encoding="utf-8")
 
         class _ScopeCheckingClient(_FakeClient):
@@ -1740,24 +1784,92 @@ class TestObservationalScope:
         assert host.telemetry[0].budget_report is None
 
 
+class _FakeCapability:
+    def __init__(self, verdict):
+        self.verdict = verdict
+        self.calls: list[list[str]] = []
+
+    async def run(self, *, targets):
+        self.calls.append(list(targets))
+        return self.verdict
+
+
 @pytest.mark.asyncio
-async def test_run_command_rewrites_broad_pytest(monkeypatch, tmp_path):
+async def test_run_command_verdict_routes_to_capability(monkeypatch, tmp_path):
     dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
-    replacement = (("pytest", "tests/test_a.py", "-q"), ("pytest", "packages/x/tests/test_b.py", "-q"))
     monkeypatch.setattr(
-        llm_module, "guard_argv", lambda argv, *, worktree: GuardOutcome("rewrite", replacement, "scoped")
+        llm_module, "guard_argv", lambda argv, *, worktree: GuardOutcome("verdict", (("x",),), "scoped")
     )
+    capability = _FakeCapability({"status": "passed"})
+    dispatcher.set_validation_runner(capability)
     ran: list[list[str]] = []
 
     async def _fake_run(argv, *, cwd, timeout, stdin=None):
         ran.append(list(argv))
-        return {"exit_code": 0, "stdout": "ok", "stderr": ""}
+        return {"exit_code": 0, "stdout": "RAW", "stderr": "RAW"}
 
     monkeypatch.setattr(dispatcher, "_run_argv", _fake_run)
-    result = await dispatcher._tool_run_command(str(tmp_path), {"argv": ["pytest"]}, LLMCodeDispatchProfile())
-    assert ran == [list(a) for a in replacement]
+    try:
+        result = await dispatcher._tool_run_command(str(tmp_path), {"argv": ["pytest"]}, LLMCodeDispatchProfile())
+    finally:
+        dispatcher.set_validation_runner(None)
+    assert ran == []
+    assert capability.calls == [[]]
+    assert result == {"ok": True, "verdict": {"status": "passed"}}
+    assert "stdout" not in result and "stderr" not in result
+
+
+@pytest.mark.asyncio
+async def test_run_command_verdict_reaches_capability_for_non_allowlisted_binary(monkeypatch, tmp_path):
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    monkeypatch.setattr(
+        llm_module, "guard_argv", lambda argv, *, worktree: GuardOutcome("verdict", (("x",),), "scoped")
+    )
+    capability = _FakeCapability({"status": "failed"})
+    dispatcher.set_validation_runner(capability)
+    try:
+        result = await dispatcher._tool_run_command(
+            str(tmp_path), {"argv": ["pnpm", "exec", "vitest", "run"]}, LLMCodeDispatchProfile()
+        )
+    finally:
+        dispatcher.set_validation_runner(None)
+    assert capability.calls == [[]]
+    assert result["ok"] is False
+    assert result["verdict"] == {"status": "failed"}
+
+
+@pytest.mark.asyncio
+async def test_run_validation_unbound_is_hard_error(monkeypatch, tmp_path):
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    dispatcher.set_validation_runner(None)
+    result = await dispatcher._tool_run_validation(str(tmp_path), {}, LLMCodeDispatchProfile())
+    assert result["ok"] is False
+    assert "not bound" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_run_validation_passes_targets_and_routes(monkeypatch, tmp_path):
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    capability = _FakeCapability({"status": "passed"})
+    dispatcher.set_validation_runner(capability)
+    try:
+        result = await dispatcher._run_tool(
+            tool_name="run_validation",
+            tool_args={"targets": ["tests/a.py"]},
+            cwd=str(tmp_path),
+            profile=LLMCodeDispatchProfile(),
+        )
+    finally:
+        dispatcher.set_validation_runner(None)
+    assert capability.calls == [["tests/a.py"]]
     assert result["ok"] is True
-    assert result["hint"] == "scoped"
+
+
+def test_run_validation_in_tool_schemas(monkeypatch):
+    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
+    names = [t["function"]["name"] for t in dispatcher._tool_schemas(DevelopmentOutput)]
+    assert "run_validation" in names
+    assert names.index("run_validation") < names.index("run_command")
 
 
 @pytest.mark.asyncio
@@ -1781,30 +1893,6 @@ async def test_run_command_blocks_without_exec(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_run_command_first_nonzero_exit_wins(monkeypatch, tmp_path):
-    dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
-    replacement = (("pytest", "a.py"), ("pytest", "b.py"))
-    monkeypatch.setattr(
-        llm_module, "guard_argv", lambda argv, *, worktree: GuardOutcome("rewrite", replacement, "scoped")
-    )
-    ran: list[list[str]] = []
-
-    async def _fake_run(argv, *, cwd, timeout, stdin=None):
-        ran.append(list(argv))
-        return (
-            {"exit_code": 1, "stdout": "", "stderr": ""}
-            if list(argv) == ["pytest", "a.py"]
-            else {"exit_code": 0, "stdout": "", "stderr": ""}
-        )
-
-    monkeypatch.setattr(dispatcher, "_run_argv", _fake_run)
-    result = await dispatcher._tool_run_command(str(tmp_path), {"argv": ["pytest"]}, LLMCodeDispatchProfile())
-    assert ran == [list(a) for a in replacement]
-    assert result["exit_code"] == 1
-    assert result["ok"] is False
-
-
-@pytest.mark.asyncio
 async def test_run_command_guard_exception_runs_unchanged(monkeypatch, tmp_path):
     dispatcher = _dispatcher(monkeypatch, _FakeClient([]))
 
@@ -1822,3 +1910,181 @@ async def test_run_command_guard_exception_runs_unchanged(monkeypatch, tmp_path)
     result = await dispatcher._tool_run_command(str(tmp_path), {"argv": ["pytest"]}, LLMCodeDispatchProfile())
     assert calls == [["pytest"]]
     assert result["ok"] is True
+
+
+# -- stdin isolation (issue:995ad869e502) ---------------------------------------
+#
+# A stdio MCP server's fd 0 *is* its JSON-RPC channel, and Claude Code backs it
+# with a socketpair rather than a pipe. A child that inherits fd 0 and shuts it
+# down EOFs the SERVER's own read, because shutdown() acts on the shared file
+# description, not on one descriptor. `StdioMCPServer.start()` then leaves its
+# serve loop and exits 0 silently -- the `Connection closed` / `has disconnected`
+# failure, observed four times before the launcher was fixed.
+
+
+def _read_sync_stdout_until_any(stream: Any, markers: Sequence[bytes]) -> bytes:
+    """Drain a ``subprocess.Popen`` stdout pipe until one of *markers* appears.
+
+    Importing the full ``parrot`` package tree prints unrelated ANSI-colored
+    framework debug lines to this same stdout, so scan for the exact markers
+    rather than assuming they are the next line. Returns the marker that was
+    seen so the caller can assert on WHICH outcome occurred.
+    """
+    while True:
+        line = stream.readline()
+        if not line:
+            raise AssertionError(f"stream closed before any of {markers!r} was seen")
+        stripped = line.strip()
+        if stripped in markers:
+            return stripped
+
+
+class TestRunArgvStdinIsolation:
+    """`LLMCodeDispatcher._run_argv` must never hand fd 0 to a child."""
+
+    @staticmethod
+    def _dispatcher() -> LLMCodeDispatcher:
+        return LLMCodeDispatcher(max_concurrent=1, redis_url="redis://localhost:6379/0", stream_ttl_seconds=300)
+
+    @pytest.fixture
+    def _captured_spawn(self, monkeypatch):
+        """Capture the spawn kwargs and stop before a real child is created."""
+        captured: dict[str, Any] = {}
+
+        async def _fake_exec(*args: Any, **kwargs: Any):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            raise FileNotFoundError("stop before spawning")
+
+        monkeypatch.setattr(llm_module, "protected_argv", lambda cwd, argv: list(argv))
+        monkeypatch.setattr(llm_module.asyncio, "create_subprocess_exec", _fake_exec)
+        return captured
+
+    @pytest.mark.asyncio
+    async def test_run_argv_without_payload_uses_devnull(self, _captured_spawn, tmp_path):
+        result = await self._dispatcher()._run_argv(["ls"], cwd=str(tmp_path), timeout=5)
+
+        assert _captured_spawn["kwargs"]["stdin"] is asyncio.subprocess.DEVNULL
+        assert result["exit_code"] == 127  # the FileNotFoundError branch, not a crash
+
+    @pytest.mark.asyncio
+    async def test_run_argv_with_payload_still_uses_pipe(self, _captured_spawn, tmp_path):
+        """DEVNULL must not cost us the ability to feed a child real stdin."""
+        await self._dispatcher()._run_argv(["patch", "-p1"], cwd=str(tmp_path), timeout=5, stdin="a payload")
+
+        assert _captured_spawn["kwargs"]["stdin"] is asyncio.subprocess.PIPE
+
+    @pytest.mark.asyncio
+    async def test_child_cannot_eof_parents_socketpair_stdin(self, tmp_path):
+        """Integration regression for issue:995ad869e502.
+
+        A harness process puts a ``socket.socketpair()`` end on its own fd 0 --
+        exactly the shape Claude Code gives a stdio MCP server -- and spawns a
+        real child through the PRODUCTION ``_run_argv``. The child shuts fd 0
+        down. The harness's own read on fd 0 must still find the description
+        open (``BlockingIOError``); pre-fix it returned ``b""`` and that EOF is
+        what made the server exit.
+
+        The harness is pinned to the source tree THIS session imported: an
+        absolute ``PYTHONPATH`` plus a ``samefile`` guard. Importing ``parrot``
+        makes navconfig ``chdir`` to the primary checkout, so a *relative*
+        ``PYTHONPATH=packages/ai-parrot/src`` (the worktree convention) silently
+        re-resolves inside the harness and would exercise the pre-fix code --
+        that was the root cause of issue:bde3a98caed2 in the Codex twin of this
+        test.
+        """
+        child_script = tmp_path / "child.py"
+        child_script.write_text(
+            "import socket\n"
+            "try:\n"
+            "    s = socket.socket(fileno=0)\n"
+            "except OSError:\n"
+            "    print('CHILD_NOT_A_SOCKET', flush=True)\n"
+            "else:\n"
+            "    try:\n"
+            "        s.shutdown(socket.SHUT_RDWR)\n"
+            "    finally:\n"
+            "        s.detach()\n"
+            "    print('CHILD_SHUTDOWN_DONE', flush=True)\n"
+        )
+
+        harness_script = tmp_path / "harness.py"
+        harness_script.write_text(
+            "import os\n"
+            "import socket\n"
+            "import sys\n"
+            "import uvloop\n"
+            "async def main():\n"
+            "    import parrot.flows.dev_loop.dispatchers.llm as llm_module\n"
+            "    from parrot.flows.dev_loop.dispatchers.llm import LLMCodeDispatcher\n"
+            "    if not os.path.samefile(llm_module.__file__, sys.argv[2]):\n"
+            "        sys.stderr.write('HARNESS_WRONG_CODE ' + llm_module.__file__ + '\\n')\n"
+            "        sys.exit(3)\n"
+            # `peer` is held open and never written, so a read on fd 0 can only
+            # block -- unless the description itself was shut down.
+            "    peer, own = socket.socketpair()\n"
+            "    os.dup2(own.fileno(), 0)\n"
+            "    own.close()\n"
+            "    llm_module.protected_argv = lambda cwd, argv: list(argv)\n"
+            "    d = LLMCodeDispatcher(max_concurrent=1, redis_url='redis://localhost', stream_ttl_seconds=300)\n"
+            "    print('HARNESS_READY', flush=True)\n"
+            "    await d._run_argv([sys.executable, sys.argv[1]], cwd=os.path.dirname(sys.argv[1]), timeout=60)\n"
+            "    os.set_blocking(0, False)\n"
+            "    try:\n"
+            "        data = os.read(0, 1)\n"
+            "    except BlockingIOError:\n"
+            "        print('PARENT_STDIN_ALIVE', flush=True)\n"
+            "    else:\n"
+            "        print('PARENT_STDIN_EOF' if data == b'' else 'PARENT_STDIN_ALIVE', flush=True)\n"
+            "    peer.close()\n"
+            # uvloop.run (not asyncio.run) for the same reason as the Codex twin:
+            # importing `parrot` rebinds the global policy to uvloop's, and a
+            # stdlib loop created before that import cannot spawn subprocesses
+            # under it.
+            "uvloop.run(main())\n"
+        )
+
+        module_under_test = Path(llm_module.__file__).resolve()
+        source_root = module_under_test.parents[4]
+        inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if e and os.path.isabs(e)]
+        harness_env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(source_root), *inherited])}
+
+        harness = await asyncio.to_thread(
+            subprocess.Popen,
+            [sys.executable, str(harness_script), str(child_script), str(module_under_test)],
+            env=harness_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+            start_new_session=True,
+        )
+        try:
+            # Import/bootstrap time is deliberately outside the verdict budget.
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_read_sync_stdout_until_any, harness.stdout, [b"HARNESS_READY"]),
+                    timeout=90,
+                )
+            except AssertionError as exc:
+                harness.wait(timeout=30)
+                tail = harness.stderr.read().decode(errors="replace")[-2000:]
+                raise AssertionError(f"harness exited {harness.returncode} before READY: {tail}") from exc
+
+            verdict = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _read_sync_stdout_until_any, harness.stdout, [b"PARENT_STDIN_ALIVE", b"PARENT_STDIN_EOF"]
+                ),
+                timeout=60,
+            )
+            assert verdict == b"PARENT_STDIN_ALIVE", "the child EOF'd its parent's stdin -- fd 0 was inherited"
+
+            await asyncio.wait_for(asyncio.to_thread(harness.wait), timeout=30)
+            assert harness.returncode == 0
+        finally:
+            if harness.poll() is None:
+                harness.kill()
+                harness.wait()
+            for stream in (harness.stdin, harness.stdout, harness.stderr):
+                if stream is not None:
+                    stream.close()

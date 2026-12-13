@@ -15,6 +15,24 @@ from typing import Optional
 from .models import TranscriptionResult
 
 
+def primary_language_subtag(language: Optional[str]) -> Optional[str]:
+    """Return the lowercase primary subtag of a language tag.
+
+    Whisper-family backends accept only an ISO 639-1 code, while callers such as
+    browsers send BCP-47 tags (``"es-ES"``, ``"en_US"``).
+
+    Args:
+        language: A language code or BCP-47 tag, or ``None``.
+
+    Returns:
+        The primary subtag (``"es-ES"`` -> ``"es"``), or ``None`` when
+        ``language`` is empty.
+    """
+    if not language or not language.strip():
+        return None
+    return language.strip().replace("_", "-").split("-", 1)[0].lower()
+
+
 class AbstractTranscriberBackend(ABC):
     """
     Abstract base class for transcription backends.

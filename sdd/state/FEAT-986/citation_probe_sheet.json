@@ -1,0 +1,1022 @@
+{
+ "sheets": [
+  [
+   {
+    "id": "c70",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "__init__"
+   },
+   {
+    "id": "c71",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 897
+   },
+   {
+    "id": "c72",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "jira_create_issue"
+   },
+   {
+    "id": "c73",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 2877
+   },
+   {
+    "id": "c74",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "jira_transition_to"
+   },
+   {
+    "id": "c75",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 2459
+   },
+   {
+    "id": "c76",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "CreateIssueInput"
+   },
+   {
+    "id": "c77",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 528
+   },
+   {
+    "id": "c78",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 4457
+   },
+   {
+    "id": "c80",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "JiraToolkit"
+   },
+   {
+    "id": "c81",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 4705
+   },
+   {
+    "id": "c82",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "jira_search_issues"
+   },
+   {
+    "id": "c83",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 3938
+   },
+   {
+    "id": "c84",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "name": "jira_add_comment"
+   },
+   {
+    "id": "c85",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "line": 3099
+   },
+   {
+    "id": "c86",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py"
+   },
+   {
+    "id": "c139",
+    "kind": "anchor",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "anchor": "JIRA_SERVER_URL"
+   },
+   {
+    "id": "c140",
+    "kind": "anchor",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "anchor": "JIRA_INSTANCE"
+   },
+   {
+    "id": "c141",
+    "kind": "anchor",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jiratoolkit.py",
+    "anchor": "to_thread"
+   },
+   {
+    "id": "c8",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "_issue_dict"
+   },
+   {
+    "id": "c9",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 154
+   },
+   {
+    "id": "c29",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "close_issue"
+   },
+   {
+    "id": "c30",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 517
+   },
+   {
+    "id": "c35",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "export_snapshot"
+   },
+   {
+    "id": "c36",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 625
+   },
+   {
+    "id": "c43",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "LedgerService"
+   },
+   {
+    "id": "c44",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 839
+   },
+   {
+    "id": "c45",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "issue_history"
+   },
+   {
+    "id": "c46",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 469
+   },
+   {
+    "id": "c47",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "_write_snapshot_if_changed"
+   },
+   {
+    "id": "c48",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 65
+   },
+   {
+    "id": "c57",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "list_issues"
+   },
+   {
+    "id": "c58",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 425
+   },
+   {
+    "id": "c62",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "_task_feature_ids_sync"
+   },
+   {
+    "id": "c63",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "line": 379
+   },
+   {
+    "id": "c106",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py",
+    "name": "import_shared_log"
+   },
+   {
+    "id": "c107",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py"
+   }
+  ],
+  [
+   {
+    "id": "c15",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger"
+   },
+   {
+    "id": "c16",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 3366
+   },
+   {
+    "id": "c17",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger_export"
+   },
+   {
+    "id": "c18",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 3781
+   },
+   {
+    "id": "c19",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger_sync"
+   },
+   {
+    "id": "c20",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 4144
+   },
+   {
+    "id": "c21",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger_close"
+   },
+   {
+    "id": "c22",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 3632
+   },
+   {
+    "id": "c23",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger_plan_fix"
+   },
+   {
+    "id": "c24",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 3678
+   },
+   {
+    "id": "c25",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ledger_open"
+   },
+   {
+    "id": "c26",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 3412
+   },
+   {
+    "id": "c27",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py"
+   },
+   {
+    "id": "c67",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "name": "ingest_jira"
+   },
+   {
+    "id": "c68",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "line": 6668
+   },
+   {
+    "id": "c132",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "anchor": "@ledger.command(\"export\")"
+   },
+   {
+    "id": "c133",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/cli.py",
+    "anchor": "@ledger.command(\"sync\")"
+   },
+   {
+    "id": "c10",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "name": "apply_event"
+   },
+   {
+    "id": "c11",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "line": 176
+   },
+   {
+    "id": "c12",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "name": "_apply_issue_closed"
+   },
+   {
+    "id": "c13",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "line": 274
+   },
+   {
+    "id": "c31",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "name": "close_issue"
+   },
+   {
+    "id": "c32",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "line": 616
+   },
+   {
+    "id": "c33",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "name": "_apply_issue_opened"
+   },
+   {
+    "id": "c34",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "line": 242
+   },
+   {
+    "id": "c130",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "anchor": "issue.linked"
+   },
+   {
+    "id": "c134",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "anchor": "ledger_transaction(\"ledger.close\")"
+   },
+   {
+    "id": "c135",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/index.py",
+    "anchor": "unknown kinds are ignored"
+   },
+   {
+    "id": "c0",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "name": "LedgerEventKind"
+   },
+   {
+    "id": "c1",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "line": 24
+   },
+   {
+    "id": "c2",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "name": "IssueOpenedPayload"
+   },
+   {
+    "id": "c3",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "line": 41
+   },
+   {
+    "id": "c4",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "name": "IssueClosedPayload"
+   },
+   {
+    "id": "c5",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "line": 72
+   },
+   {
+    "id": "c6",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "line": 122
+   },
+   {
+    "id": "c7",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py"
+   },
+   {
+    "id": "c14",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "name": "compute_event_id"
+   },
+   {
+    "id": "c129",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py",
+    "anchor": "\"issue.linked\""
+   }
+  ],
+  [
+   {
+    "id": "c28",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py"
+   },
+   {
+    "id": "c99",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "name": "is_shareable"
+   },
+   {
+    "id": "c100",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "line": 75
+   },
+   {
+    "id": "c101",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "line": 330
+   },
+   {
+    "id": "c102",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "name": "SUPERSEDING_CLAIM_KINDS"
+   },
+   {
+    "id": "c103",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "line": 27
+   },
+   {
+    "id": "c104",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "name": "export_events"
+   },
+   {
+    "id": "c105",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "line": 177
+   },
+   {
+    "id": "c142",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/shared_log.py",
+    "anchor": "def is_shareable("
+   },
+   {
+    "id": "c87",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py"
+   },
+   {
+    "id": "c121",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "name": "_jira_get"
+   },
+   {
+    "id": "c122",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "line": 64
+   },
+   {
+    "id": "c123",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "name": "_load_fresh_token"
+   },
+   {
+    "id": "c124",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "line": 126
+   },
+   {
+    "id": "c125",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "name": "auth"
+   },
+   {
+    "id": "c126",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_cli.py",
+    "line": 174
+   },
+   {
+    "id": "c37",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+    "line": 38
+   },
+   {
+    "id": "c38",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+    "name": "_default_runner"
+   },
+   {
+    "id": "c39",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+    "line": 152
+   },
+   {
+    "id": "c40",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+    "name": "close_resolved_issues"
+   },
+   {
+    "id": "c41",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py",
+    "line": 251
+   },
+   {
+    "id": "c51",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+    "name": "FixGroup"
+   },
+   {
+    "id": "c52",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+    "line": 73
+   },
+   {
+    "id": "c53",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+    "name": "group_issues"
+   },
+   {
+    "id": "c54",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+    "line": 163
+   },
+   {
+    "id": "c136",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/fix_planner.py",
+    "anchor": "group_id = \"fixgroup:\""
+   },
+   {
+    "id": "c90",
+    "kind": "file",
+    "path": ".claude/commands/sdd-tojira.md",
+    "line": 30
+   },
+   {
+    "id": "c91",
+    "kind": "file",
+    "path": ".claude/commands/sdd-tojira.md",
+    "line": 69
+   },
+   {
+    "id": "c92",
+    "kind": "file",
+    "path": ".claude/commands/sdd-tojira.md",
+    "line": 145
+   },
+   {
+    "id": "c93",
+    "kind": "file",
+    "path": ".claude/commands/sdd-tojira.md",
+    "line": 330
+   },
+   {
+    "id": "c94",
+    "kind": "file",
+    "path": ".claude/commands/sdd-tojira.md",
+    "line": 345
+   },
+   {
+    "id": "c116",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+    "name": "SddConfig"
+   },
+   {
+    "id": "c117",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+    "line": 97
+   },
+   {
+    "id": "c118",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+    "name": "_lanes"
+   },
+   {
+    "id": "c119",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+    "line": 141
+   },
+   {
+    "id": "c145",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/sdd/config.py",
+    "anchor": "extra=\"forbid\""
+   },
+   {
+    "id": "c55",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/listing.py",
+    "name": "enrich_issue_listing"
+   },
+   {
+    "id": "c56",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/listing.py",
+    "line": 67
+   },
+   {
+    "id": "c59",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/listing.py",
+    "line": 12
+   },
+   {
+    "id": "c108",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/listing.py"
+   }
+  ],
+  [
+   {
+    "id": "c95",
+    "kind": "file",
+    "path": ".agent/workflows/sdd-tojira.md",
+    "line": 45
+   },
+   {
+    "id": "c96",
+    "kind": "file",
+    "path": ".agent/workflows/sdd-tojira.md",
+    "line": 78
+   },
+   {
+    "id": "c97",
+    "kind": "file",
+    "path": ".agent/workflows/sdd-tojira.md",
+    "line": 122
+   },
+   {
+    "id": "c98",
+    "kind": "file",
+    "path": ".agent/workflows/sdd-tojira.md",
+    "line": 330
+   },
+   {
+    "id": "c60",
+    "kind": "file",
+    "path": "sdd/specs/featgroup-ledger-issue.spec.md",
+    "line": 100
+   },
+   {
+    "id": "c61",
+    "kind": "file",
+    "path": "sdd/specs/featgroup-ledger-issue.spec.md",
+    "line": 49
+   },
+   {
+    "id": "c64",
+    "kind": "file",
+    "path": "sdd/specs/featgroup-ledger-issue.spec.md",
+    "line": 115
+   },
+   {
+    "id": "c88",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_config.py"
+   },
+   {
+    "id": "c127",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_config.py",
+    "name": "JiraToolkitConfig"
+   },
+   {
+    "id": "c128",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/jira_config.py",
+    "line": 29
+   },
+   {
+    "id": "c114",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/conf.py",
+    "name": "DEV_LOOP_JIRA_TRANSITIONS_READY"
+   },
+   {
+    "id": "c115",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/conf.py",
+    "line": 1070
+   },
+   {
+    "id": "c143",
+    "kind": "anchor",
+    "path": "packages/ai-parrot/src/parrot/conf.py",
+    "anchor": "DEV_LOOP_JIRA_TRANSITIONS_READY"
+   },
+   {
+    "id": "c49",
+    "kind": "symbol",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/wiki/tools.py",
+    "name": "LedgerCloseTool"
+   },
+   {
+    "id": "c50",
+    "kind": "file",
+    "path": "packages/ai-parrot-tools/src/parrot_tools/wiki/tools.py"
+   },
+   {
+    "id": "c65",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/interfaces/jira/client.py",
+    "line": 191
+   },
+   {
+    "id": "c66",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/interfaces/jira/client.py",
+    "line": 629
+   },
+   {
+    "id": "c110",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/flows/dev_loop/nodes/close.py",
+    "name": "execute"
+   },
+   {
+    "id": "c111",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/flows/dev_loop/nodes/close.py"
+   },
+   {
+    "id": "c112",
+    "kind": "symbol",
+    "path": "packages/ai-parrot/src/parrot/flows/dev_loop/nodes/base.py",
+    "name": "transition_issue_with_candidates"
+   },
+   {
+    "id": "c113",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/flows/dev_loop/nodes/base.py",
+    "line": 328
+   },
+   {
+    "id": "c120",
+    "kind": "file",
+    "path": "sdd/config.json"
+   },
+   {
+    "id": "c144",
+    "kind": "anchor",
+    "path": "sdd/config.json",
+    "anchor": "\"jira_host\""
+   },
+   {
+    "id": "c137",
+    "kind": "absent",
+    "name": "create_issue",
+    "scope": "packages/ai-parrot/src/parrot/interfaces/jira/"
+   },
+   {
+    "id": "c138",
+    "kind": "absent",
+    "name": "transition_issue",
+    "scope": "packages/ai-parrot/src/parrot/interfaces/jira/"
+   },
+   {
+    "id": "c42",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/sdd/cli.py"
+   },
+   {
+    "id": "c69",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/jira_sync.py",
+    "line": 112
+   },
+   {
+    "id": "c79",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/mcp_server.py",
+    "line": 442
+   },
+   {
+    "id": "c89",
+    "kind": "file",
+    "path": "docs/auth/jira-credential-ownership.md"
+   },
+   {
+    "id": "c109",
+    "kind": "file",
+    "path": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/operations.py"
+   },
+   {
+    "id": "c131",
+    "kind": "absent",
+    "name": "jira",
+    "scope": "packages/ai-parrot/src/parrot/knowledge/wiki/ledger/"
+   }
+  ]
+ ],
+ "map": {
+  "c0": "F001",
+  "c1": "F001",
+  "c2": "F001",
+  "c3": "F001",
+  "c4": "F001",
+  "c5": "F001",
+  "c6": "F001",
+  "c7": "F001",
+  "c8": "F001",
+  "c9": "F001",
+  "c10": "F001",
+  "c11": "F001",
+  "c12": "F001",
+  "c13": "F001",
+  "c14": "F001",
+  "c15": "F002",
+  "c16": "F002",
+  "c17": "F002",
+  "c18": "F002",
+  "c19": "F002",
+  "c20": "F002",
+  "c21": "F002",
+  "c22": "F002",
+  "c23": "F002",
+  "c24": "F002",
+  "c25": "F002",
+  "c26": "F002",
+  "c27": "F002",
+  "c28": "F002",
+  "c29": "F003",
+  "c30": "F003",
+  "c31": "F003",
+  "c32": "F003",
+  "c33": "F003",
+  "c34": "F003",
+  "c35": "F003",
+  "c36": "F003",
+  "c37": "F003",
+  "c38": "F003",
+  "c39": "F003",
+  "c40": "F003",
+  "c41": "F003",
+  "c42": "F003",
+  "c43": "F003",
+  "c44": "F003",
+  "c45": "F003",
+  "c46": "F003",
+  "c47": "F003",
+  "c48": "F003",
+  "c49": "F003",
+  "c50": "F003",
+  "c51": "F004",
+  "c52": "F004",
+  "c53": "F004",
+  "c54": "F004",
+  "c55": "F004",
+  "c56": "F004",
+  "c57": "F004",
+  "c58": "F004",
+  "c59": "F004",
+  "c60": "F004",
+  "c61": "F004",
+  "c62": "F004",
+  "c63": "F004",
+  "c64": "F004",
+  "c65": "F005",
+  "c66": "F005",
+  "c67": "F005",
+  "c68": "F005",
+  "c69": "F005",
+  "c70": "F006",
+  "c71": "F006",
+  "c72": "F006",
+  "c73": "F006",
+  "c74": "F006",
+  "c75": "F006",
+  "c76": "F006",
+  "c77": "F006",
+  "c78": "F006",
+  "c79": "F006",
+  "c80": "F006",
+  "c81": "F006",
+  "c82": "F006",
+  "c83": "F006",
+  "c84": "F006",
+  "c85": "F006",
+  "c86": "F006",
+  "c87": "F006",
+  "c88": "F006",
+  "c89": "F006",
+  "c90": "F007",
+  "c91": "F007",
+  "c92": "F007",
+  "c93": "F007",
+  "c94": "F007",
+  "c95": "F007",
+  "c96": "F007",
+  "c97": "F007",
+  "c98": "F007",
+  "c99": "F008",
+  "c100": "F008",
+  "c101": "F008",
+  "c102": "F008",
+  "c103": "F008",
+  "c104": "F008",
+  "c105": "F008",
+  "c106": "F008",
+  "c107": "F008",
+  "c108": "F009",
+  "c109": "F009",
+  "c110": "F011",
+  "c111": "F011",
+  "c112": "F011",
+  "c113": "F011",
+  "c114": "F011",
+  "c115": "F011",
+  "c116": "F012",
+  "c117": "F012",
+  "c118": "F012",
+  "c119": "F012",
+  "c120": "F012",
+  "c121": "F013",
+  "c122": "F013",
+  "c123": "F013",
+  "c124": "F013",
+  "c125": "F013",
+  "c126": "F013",
+  "c127": "F013",
+  "c128": "F013",
+  "c129": "F001",
+  "c130": "F001",
+  "c131": "F001",
+  "c132": "F002",
+  "c133": "F002",
+  "c134": "F003",
+  "c135": "F003",
+  "c136": "F004",
+  "c137": "F005",
+  "c138": "F005",
+  "c139": "F006",
+  "c140": "F006",
+  "c141": "F006",
+  "c142": "F008",
+  "c143": "F011",
+  "c144": "F012",
+  "c145": "F012"
+ }
+}

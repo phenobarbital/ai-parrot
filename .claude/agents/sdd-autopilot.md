@@ -88,9 +88,9 @@ can execute without asking questions.
 ### Usage
 
 ```
-/sdd-fromjira NAV-8036
-/sdd-fromjira NAV-8036 --auto-approve    # skip manual spec approval (risky)
-/sdd-fromjira NAV-8036 --complexity=fix  # hint: simple fix, minimal Q&A
+/sdd-fromjira PROJ-123
+/sdd-fromjira PROJ-123 --auto-approve    # skip manual spec approval (risky)
+/sdd-fromjira PROJ-123 --complexity=fix  # hint: simple fix, minimal Q&A
 ```
 
 ### Flow
@@ -250,7 +250,7 @@ After spec approval, automatically runs task decomposition.
 #### 6. Create Worktree
 
 ```bash
-python -m scripts.sdd.ensure_worktree --json \
+parrot sdd worktree ensure --json \
   --slug <slug> --feature-id FEAT-<NNN> \
   --spec sdd/specs/<slug>.spec.md \
   --index sdd/tasks/index/<slug>.json
@@ -259,22 +259,26 @@ python -m scripts.sdd.ensure_worktree --json \
 #### 7. Output & Handoff
 
 ```
-✅ /sdd-fromjira complete for NAV-8036
+✅ /sdd-fromjira complete for PROJ-123
 
-   Jira: NAV-8036 — "Add OAuth 2.0 support for JiraToolkit"
+   Jira: PROJ-123 — "Add OAuth 2.0 support for JiraToolkit"
    Spec: sdd/specs/jira-oauth.spec.md (committed to dev)
    Tasks: 4 tasks generated (committed to dev)
-   Worktree: .claude/worktrees/feat-071-jira-oauth
+   Worktree: .parrot/worktrees/feat-071-jira-oauth
 
    AC Coverage: 3/3 criteria mapped to tasks
 
    To execute autonomously:
-     cd .claude/worktrees/feat-071-jira-oauth
+     MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+     WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
+     cd "$WORKTREES_DIR/feat-071-jira-oauth"
      claude --agent sdd-autopilot --verbose
 
    Or manually:
-     cd .claude/worktrees/feat-071-jira-oauth
-     claude --agent sdd-worker --verbose
+     MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+     WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
+     cd "$WORKTREES_DIR/feat-071-jira-oauth"
+     parrot sdd launch worker <FEAT-ID>
 ```
 
 ---
@@ -324,14 +328,15 @@ REVIEW_ITERATION=0
 # ──────────────────────────────────────────────
 # Stage 1: IMPLEMENT (sdd-worker)
 # ──────────────────────────────────────────────
-claude --agent sdd-worker \
+# Not natively sandboxed: a non-interactive `-p` run cannot go through `parrot sdd launch worker` (it starts an interactive session).
+claude --agent sdd-worker --setting-sources project,local \
   --model sonnet \
   --verbose \
   --output-format json \
   -p "Implement all tasks for $FEAT_ID" \
   2>&1 | tee .autopilot/worker-output.log
 
-WORKER_EXIT=$?
+WORKER_EXIT=${PIPESTATUS[0]}  # `$?` would be tee's status
 if [[ $WORKER_EXIT -ne 0 ]]; then
     echo "❌ sdd-worker failed. Check .autopilot/worker-output.log"
     exit 1
@@ -359,7 +364,8 @@ while [[ $REVIEW_ITERATION -lt $MAX_REVIEW_ITERATIONS ]]; do
     echo "⚠️ Code review: NEEDS_CHANGES (iteration $((REVIEW_ITERATION + 1)))"
     
     # Feed review findings back to worker for fixes
-    claude --agent sdd-worker \
+    # Not natively sandboxed: a non-interactive `-p` run cannot go through `parrot sdd launch worker` (it starts an interactive session).
+    claude --agent sdd-worker --setting-sources project,local \
       --model sonnet \
       -p "Fix the issues found in .autopilot/review-report.md for $FEAT_ID. \
           Only fix the issues listed — no scope creep." \
@@ -393,7 +399,9 @@ if [[ "$QA_VERDICT" != "PASS" ]]; then
     echo "❌ QA failed. See .autopilot/qa-report.md"
     echo "   Attempting auto-fix..."
     
-    claude --agent sdd-worker \
+    # Not natively sandboxed: a non-interactive `-p` run cannot go through `parrot sdd launch worker` (it starts an interactive session).
+    
+    claude --agent sdd-worker --setting-sources project,local \
       --model sonnet \
       -p "Fix failing tests described in .autopilot/qa-report.md for $FEAT_ID." \
       2>&1 | tee .autopilot/qa-fix-output.log
@@ -417,11 +425,14 @@ fi
 # Push feature branch
 git push origin HEAD
 
-# Create PR against dev
+# This feature's spec only: `sdd/specs/` holds every feature's spec.
+SPEC_FILE=$(jq -r --arg id "$FEAT_ID" 'select(.feature_id? == $id) | .spec' sdd/tasks/index/*.json | head -1)
+
+# Create PR against the flow's base_branch
 PR_URL=$(gh pr create \
-  --base dev \
+  --base "$BASE_BRANCH" \
   --head "$(git branch --show-current)" \
-  --title "feat($FEAT_ID): $(cat sdd/specs/*.spec.md | head -1 | sed 's/# //')" \
+  --title "feat($FEAT_ID): $(grep -m1 '^# ' "${SPEC_FILE:-/dev/null}" | sed 's/^# //')" \
   --body-file .autopilot/review-report.md \
   2>&1)
 
@@ -431,12 +442,23 @@ echo "PR created: $PR_URL"
 # Stage 5: PR REVIEW against Jira AC (pr-review)
 # ──────────────────────────────────────────────
 # Extract Jira key from spec metadata
-JIRA_KEY=$(grep -oP '(?<=jira:\s)\S+' sdd/specs/*.spec.md || echo "")
+JIRA_KEY=$(grep -ohP '(?<=jira:\s)\S+' "${SPEC_FILE:-/dev/null}" | head -1)
 
-if [[ -n "$JIRA_KEY" ]]; then
+# /pr-review is optional: `parrot sdd install` does not ship it, so the stage runs only where the repository has it.
+if [[ -z "$JIRA_KEY" ]]; then
+    PR_REVIEW="⏭ skipped (no Jira key)"
+elif [[ ! -f .claude/commands/pr-review.md ]]; then
+    PR_REVIEW="⏭ skipped (/pr-review not installed)"
+else
     claude -p "/pr-review $PR_URL $JIRA_KEY --auto-draft" \
       2>&1 | tee .autopilot/pr-review-output.log
+    if [[ ${PIPESTATUS[0]} -eq 0 ]]; then  # `$?` would be tee's status
+        PR_REVIEW="✅"
+    else
+        PR_REVIEW="❌ failed (see .autopilot/pr-review-output.log)"
+    fi
 fi
+echo "Jira AC review: $PR_REVIEW"
 
 # ──────────────────────────────────────────────
 # Stage 6: NOTIFY
@@ -449,7 +471,7 @@ echo "
 ║  Review:      ✅ Approved (iter: $REVIEW_ITERATION)║
 ║  QA:          ✅ $QA_VERDICT                       ║
 ║  PR:          $PR_URL                             ║
-║  Jira review: $([ -n "$JIRA_KEY" ] && echo "✅" || echo "⏭ skipped") ║
+║  Jira review: $PR_REVIEW ║
 ╚══════════════════════════════════════════════════╝
 
 Next: Review and merge the PR.
@@ -478,7 +500,7 @@ Each stage produces a checkpoint file in `.autopilot/`:
 ```json
 {
   "feature_id": "FEAT-071",
-  "jira_key": "NAV-8036",
+  "jira_key": "PROJ-123",
   "started_at": "2026-04-14T10:30:00Z",
   "stages": {
     "worker": {
@@ -564,7 +586,8 @@ You validate feature implementations. You do NOT fix code — you report issues.
 1. Read the spec and task files to understand what was implemented.
 2. Identify all new/modified files from git diff.
 3. Run the test suite:
-   a. `TASK_FILES=$(jq -r '.tasks[].file' sdd/tasks/index/<feature-slug>.json); python -m scripts.sdd.select_tests --tier feature
+   a. If `test_command` in `sdd/config.json` is set, run it once from the repo root instead of `select_tests` (record command, exit code and output tail; non-zero blocks the merge; zero tests run → "⚠️ not run — no tests selected", never ✅). When null, use:
+      `TASK_FILES=$(jq -r '.tasks[].file' sdd/tasks/index/<feature-slug>.json); parrot sdd tests select --tier feature
       --base origin/<base_branch> $(printf -- '--task-file %s ' $TASK_FILES) --run` — the feature
       tier (mirror of directories ∪ declared Validation Commands ∪ core escalation); never a full-suite run
    b. `ruff check` on modified files
@@ -660,8 +683,8 @@ worker never needs to ask:
 
 ## Codebase Contract
 ### Verified Imports
-- `from parrot_tools.toolkit import AbstractToolkit` — packages/ai-parrot-tools/src/parrot_tools/toolkit.py:15
-- `from parrot.tools.manager import ToolManager` — packages/ai-parrot/src/parrot/tools/manager.py:1
+- `from <pkg>.module import ClassName` — <src>/<pkg>/module.py:15
+- `from <pkg>.other import helper` — <src>/<pkg>/other.py:1
 
 ### Does NOT Exist
 - `parrot.auth.CredentialResolver` — must be created in this task
@@ -699,10 +722,12 @@ async def test_oauth_callback_invalid_state():
 
 ```bash
 # Human does: review Jira ticket, approve spec
-/sdd-fromjira NAV-8036
+/sdd-fromjira PROJ-123
 
 # Then walk away
-cd .claude/worktrees/feat-071-jira-oauth
+MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
+cd "$WORKTREES_DIR/feat-071-jira-oauth"
 claude --agent sdd-autopilot --verbose
 # ... coffee ...
 # Come back to a ready-to-review PR
@@ -712,22 +737,24 @@ claude --agent sdd-autopilot --verbose
 
 ```bash
 # Planning phase (interactive)
-/sdd-fromjira NAV-8036
+/sdd-fromjira PROJ-123
 
 # Run worker + reviewer only
-cd .claude/worktrees/feat-071-jira-oauth
-claude --agent sdd-worker --verbose
+MAIN_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
+WORKTREES_DIR=$(parrot sdd worktree root --root "$MAIN_ROOT") || exit $?
+cd "$WORKTREES_DIR/feat-071-jira-oauth"
+parrot sdd launch worker <FEAT-ID>
 claude --agent code-reviewer -p "Review feat-071"
 
 # Human reviews code, then:
 /sdd-done FEAT-071
-/pr-review <PR_URL> NAV-8036
+/pr-review <PR_URL> PROJ-123   # optional: only where the repository provides /pr-review
 ```
 
 ### Background Execution (tmux)
 
 ```bash
-cd .claude/worktrees/feat-071-jira-oauth
+cd .parrot/worktrees/feat-071-jira-oauth
 tmux new -s feat-071 \
   "claude --agent sdd-autopilot --verbose 2>&1 | tee .autopilot/full.log"
 # Ctrl+B, D to detach
@@ -791,7 +818,7 @@ curl -s -X POST "$SLACK_WEBHOOK_URL" \
 | `.claude/commands/sdd-fromjira.md` | Command | Interactive Jira-seeded planner | exists |
 | `.claude/agents/sdd-autopilot.md` | Agent | Autonomous orchestrator (this doc) | exists |
 | `.claude/agents/qa-runner.md` | Agent | Test execution & reporting | exists |
-| `.claude/commands/pr-review.md` | Command | PR vs Jira AC review | see `pr-review` skill |
+| `.claude/commands/pr-review.md` | Command | PR vs Jira AC review | optional — not shipped by `parrot sdd install` |
 
 ---
 

@@ -30,7 +30,10 @@ import asyncio
 import json
 import logging
 import math
+import os
+import uuid
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,6 +86,8 @@ class InMemoryWikiStore(BaseWikiStore):
         hits = await store.search_fts("neural networks", limit=5)
     """
 
+    supports_attrs: bool = True
+
     def __init__(self, bundle_dir: str | Path, wiki_name: str = "") -> None:
         self._bundle_dir = Path(bundle_dir)
         self._bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -91,6 +96,11 @@ class InMemoryWikiStore(BaseWikiStore):
 
         self._loaded = False
         self._lock = asyncio.Lock()
+
+        # FEAT-578: serializes compare-and-swap writes on managed ADR pages.
+        # Deliberately NOT `self._lock`, which `_ensure_loaded` holds while
+        # loading the bundle — asyncio.Lock is not reentrant.
+        self._adr_lock = asyncio.Lock()
 
         # RAM indexes (built by _load_bundle / maintained on mutation)
         self._pages: dict[str, dict[str, Any]] = {}
@@ -101,6 +111,10 @@ class InMemoryWikiStore(BaseWikiStore):
         self._postings: dict[str, dict[str, int]] = {}
         self._doc_len: dict[str, int] = {}
         self._tree: dict[str, Any] = {}  # nested prefix tree of concept_ids
+
+        # FEAT-609 Q2: plane-level metadata, persisted to ``.meta.json``.
+        self._meta: dict[str, str] = {}
+        self._meta_loaded = False
 
     @property
     def bundle_dir(self) -> Path:
@@ -187,6 +201,11 @@ class InMemoryWikiStore(BaseWikiStore):
             "created_at": str(front.get("created_at") or front.get("timestamp") or ""),
             "updated_at": str(front.get("timestamp") or ""),
             "content_hash": front.get("content_hash"),
+            "attrs": (
+                {str(key): str(value) for key, value in (front.get("attrs") or {}).items()}
+                if isinstance(front.get("attrs"), dict)
+                else {}
+            ),
         }
         relates = [
             (str(item.get("concept")), str(item.get("rel") or "references"))
@@ -201,16 +220,16 @@ class InMemoryWikiStore(BaseWikiStore):
         stem = flatten_concept_id_for_filename(page["concept_id"])
         return self._bundle_dir / cat_dir / f"{stem}.md"
 
-    def _write_page_file(self, page: dict[str, Any]) -> None:
-        """Render + write one page's OKF markdown file (sync, threaded)."""
+    def _render_page_file(self, page: dict[str, Any]) -> str:
+        """Render one page's full OKF markdown file content (sync, pure)."""
         relates = [{"concept": dst, "rel": rel} for dst, rel in self._out_edges.get(page["concept_id"], [])]
         front = page_frontmatter(page, relates)
         # Machine fields appended into the same frontmatter block — OKF
         # consumers tolerate unknown keys.
         machine: dict[str, Any] = {}
-        for key in ("category", "node_id", "source_id", "token_count", "created_at", "content_hash"):
+        for key in ("category", "node_id", "source_id", "token_count", "created_at", "content_hash", "attrs"):
             if page.get(key) not in (None, ""):
-                machine[key] = page[key]
+                machine[key] = dict(page[key]) if key == "attrs" else page[key]
         if machine:
             extra = yaml.dump(
                 machine,
@@ -219,9 +238,28 @@ class InMemoryWikiStore(BaseWikiStore):
                 default_flow_style=False,
             )
             front = front[: -len("---\n")] + extra + "---\n"
+        return front + "\n" + (page.get("body") or "")
+
+    def _write_page_file(self, page: dict[str, Any]) -> None:
+        """Render + write one page's OKF markdown file (sync, threaded)."""
         path = self._page_path(page)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(front + "\n" + (page.get("body") or ""), encoding="utf-8")
+        path.write_text(self._render_page_file(page), encoding="utf-8")
+
+    def _write_page_file_atomic(self, page: dict[str, Any]) -> None:
+        """Render + atomically replace one page's OKF markdown file.
+
+        Sync by design — call it through :func:`asyncio.to_thread`. Writes
+        to a sibling temp file first, then ``os.replace`` (same filesystem,
+        atomic on POSIX), so a crash mid-write cannot leave a partially
+        written record behind (spec §2: CAS "atomically replaces its
+        file").
+        """
+        path = self._page_path(page)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp_path.write_text(self._render_page_file(page), encoding="utf-8")
+        os.replace(tmp_path, path)
 
     def _write_index_md(self) -> None:
         """Regenerate the bundle's root ``index.md`` (sync, threaded)."""
@@ -316,14 +354,14 @@ class InMemoryWikiStore(BaseWikiStore):
 
     def _remove_edges_touching(self, concept_id: str) -> None:
         """Drop every edge where ``concept_id`` is src or dst."""
-        for dst, rel in self._out_edges.pop(concept_id, []):
+        for dst, _rel in self._out_edges.pop(concept_id, []):
             self._in_edges[dst] = [e for e in self._in_edges.get(dst, []) if e[0] != concept_id]
-        for src, rel in self._in_edges.pop(concept_id, []):
+        for src, _rel in self._in_edges.pop(concept_id, []):
             self._out_edges[src] = [e for e in self._out_edges.get(src, []) if e[0] != concept_id]
 
     def _stub(self, page: dict[str, Any]) -> dict[str, Any]:
         """Stub view of a page row (no body)."""
-        return {
+        stub = {
             k: page.get(k)
             for k in (
                 "concept_id",
@@ -339,6 +377,8 @@ class InMemoryWikiStore(BaseWikiStore):
                 "content_hash",
             )
         }
+        stub["attrs"] = dict(page.get("attrs") or {})
+        return stub
 
     # ------------------------------------------------------------------
     # Write API
@@ -367,6 +407,7 @@ class InMemoryWikiStore(BaseWikiStore):
                 "origin": p.origin,
                 "asserted_by": p.asserted_by,
                 "content_hash": p.content_hash,
+                "attrs": dict(p.attrs),
             }
             old_path = self._page_path(existing) if existing else None
             self._index_page(row)
@@ -376,6 +417,82 @@ class InMemoryWikiStore(BaseWikiStore):
             rows.append(row)
         await self._persist_pages(rows)
         return len(rows)
+
+    def _read_page_file_hash(self, concept_id: str, category: str) -> tuple[bool, str | None]:
+        """Read one page's persisted ``content_hash`` straight from its file.
+
+        Sync by design — call it through :func:`asyncio.to_thread`.
+
+        Args:
+            concept_id: The page identity to resolve a bundle path for.
+            category: The page's category, needed to resolve the same
+                bundle path :meth:`_page_path` would produce (ADR pages
+                keep a fixed ``category``, so this is stable across CAS
+                calls for a given ``concept_id``).
+
+        Returns:
+            ``(exists, content_hash)``. ``(False, None)`` when no file is
+            present. Never consults the RAM indexes, so it sees writes made
+            by another process since this store loaded its bundle (spec §7:
+            "do not trust only a startup snapshot").
+        """
+        path = self._page_path({"concept_id": concept_id, "category": category})
+        if not path.exists():
+            return False, None
+        try:
+            page, _relates = self._parse_page_file(path)
+        except (OSError, ValueError) as exc:
+            self.logger.warning("compare_and_swap_page: unreadable bundle file %s: %s", path, exc)
+            return False, None
+        return True, page.get("content_hash")
+
+    async def compare_and_swap_page(
+        self,
+        page: WikiPageRecord,
+        expected_content_hash: str | None,
+    ) -> bool:
+        """Conditionally write one page against the bundle file's current hash.
+
+        See :meth:`BaseWikiStore.compare_and_swap_page` for the contract.
+        The precondition is evaluated against the **persisted file**, not the
+        RAM snapshot, so a peer process's write is never silently clobbered.
+        """
+        self._assert_writable()
+        await self._ensure_loaded()
+        async with self._adr_lock:
+            exists, stored = await asyncio.to_thread(self._read_page_file_hash, page.concept_id, page.category)
+            if expected_content_hash is None:
+                if exists:
+                    return False
+            elif not exists or stored != expected_content_hash:
+                return False
+
+            now = _now_iso()
+            existing = self._pages.get(page.concept_id, {})
+            row = {
+                "concept_id": page.concept_id,
+                "node_id": page.node_id,
+                "title": page.title,
+                "category": page.category,
+                "summary": page.summary,
+                "body": page.body,
+                "source_id": page.source_id,
+                "token_count": page.token_count or estimate_tokens(page.body),
+                "created_at": existing.get("created_at") or now,
+                "updated_at": now,
+                "origin": page.origin,
+                "asserted_by": page.asserted_by,
+                "content_hash": page.content_hash,
+                "attrs": dict(page.attrs),
+            }
+            old_path = self._page_path(existing) if existing else None
+            self._index_page(row)
+            new_path = self._page_path(row)
+            if old_path and old_path != new_path and old_path.exists():
+                await asyncio.to_thread(old_path.unlink)
+            await asyncio.to_thread(self._write_page_file_atomic, row)
+        self.logger.debug("compare_and_swap_page: wrote %s", page.concept_id)
+        return True
 
     async def add_edges(self, edges: list[tuple]) -> int:
         """Insert typed edges and re-persist affected source pages.
@@ -467,6 +584,97 @@ class InMemoryWikiStore(BaseWikiStore):
     # Read API
     # ------------------------------------------------------------------
 
+    async def get_attrs(self, concept_id: str) -> dict[str, str]:
+        """Return a defensive copy of attrs for an existing page.
+
+        Args:
+            concept_id: Page identity to look up.
+
+        Returns:
+            Stored attribute mapping, or an empty mapping for an unknown page.
+        """
+        await self._ensure_loaded()
+        page = self._pages.get(concept_id)
+        if page is None:
+            mapped = self._by_node.get(concept_id)
+            page = self._pages.get(mapped) if mapped else None
+        return dict((page or {}).get("attrs") or {})
+
+    async def list_by_attrs(
+        self,
+        filters: Mapping[str, str | Sequence[str]],
+        *,
+        date_key: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """List attr-bearing page stubs matching AND/IN/date predicates.
+
+        Args:
+            filters: Attribute keys and expected values. Keys are ANDed and
+                sequences are matched with IN semantics.
+            date_key: Attribute key used for inclusive date bounds.
+            since: Inclusive lower ISO-date bound.
+            until: Inclusive upper ISO-date bound.
+            limit: Maximum rows, ordered newest first.
+
+        Returns:
+            Matching stubs with defensive attrs mappings and no bodies.
+
+        Raises:
+            ValueError: If a date bound is supplied without ``date_key``.
+        """
+        if (since is not None or until is not None) and not date_key:
+            raise ValueError("since/until require date_key")
+        await self._ensure_loaded()
+        normalized_filters: list[tuple[str, set[str]]] = []
+        for key, wanted in filters.items():
+            values = {str(wanted)} if isinstance(wanted, str) else {str(value) for value in wanted}
+            if not values:
+                return []
+            normalized_filters.append((str(key), values))
+
+        rows: list[dict[str, Any]] = []
+        for page in self._pages.values():
+            attrs = page.get("attrs") or {}
+            if not attrs:
+                continue
+            if any(attrs.get(key) not in values for key, values in normalized_filters):
+                continue
+            if date_key and (since is not None or until is not None):
+                date_value = attrs.get(date_key)
+                if (
+                    date_value is None
+                    or (since is not None and date_value < since)
+                    or (until is not None and date_value > until)
+                ):
+                    continue
+            rows.append(self._stub(page))
+        rows.sort(key=lambda row: str(row["concept_id"]))
+        rows.sort(key=lambda row: str(row.get("updated_at") or ""), reverse=True)
+        return rows[:limit]
+
+    async def upsert_attrs(self, concept_id: str, attrs: Mapping[str, str], *, replace: bool = True) -> int:
+        """Persist attrs for an existing page and rewrite its bundle file.
+
+        Args:
+            concept_id: Existing page identity.
+            attrs: Attribute mapping to merge or replace.
+            replace: Whether to replace the full attrs mapping.
+
+        Returns:
+            Number of supplied attrs written, or zero for an unknown page.
+        """
+        await self._ensure_loaded()
+        page = self._pages.get(concept_id)
+        if page is None:
+            return 0
+        values = {str(key): str(value) for key, value in attrs.items()}
+        page["attrs"] = values if replace else {**page.get("attrs", {}), **values}
+        await self._persist_pages([page])
+        return len(values)
+
     async def get_page(self, concept_id: str, include_body: bool = True) -> dict[str, Any] | None:
         """Fetch a page by ``concept_id`` (falls back to ``node_id``)."""
         await self._ensure_loaded()
@@ -477,6 +685,7 @@ class InMemoryWikiStore(BaseWikiStore):
         if page is None:
             return None
         row = dict(page)
+        row["attrs"] = dict(page.get("attrs") or {})
         if not include_body:
             row.pop("body", None)
         return row
@@ -597,7 +806,13 @@ class InMemoryWikiStore(BaseWikiStore):
     async def dump_pages(self) -> list[dict[str, Any]]:
         """Return every page row WITH bodies (bulk export path)."""
         await self._ensure_loaded()
-        return [dict(self._pages[cid]) for cid in sorted(self._pages)]
+        rows = []
+        for concept_id in sorted(self._pages):
+            page = self._pages[concept_id]
+            row = dict(page)
+            row["attrs"] = dict(page.get("attrs") or {})
+            rows.append(row)
+        return rows
 
     async def dump_edges(self) -> list[dict[str, Any]]:
         """Return every edge row (bulk export path)."""
@@ -620,6 +835,7 @@ class InMemoryWikiStore(BaseWikiStore):
             "symbols": categories.get("symbol", 0),
             "total_tokens": sum(int(p.get("token_count") or 0) for p in self._pages.values()),
             "categories": dict(categories),
+            "attrs_pages": sum(1 for page in self._pages.values() if page.get("attrs")),
         }
 
     # ------------------------------------------------------------------
@@ -636,6 +852,39 @@ class InMemoryWikiStore(BaseWikiStore):
             return json.loads(manifest.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return {}
+
+    def _meta_path(self) -> Path:
+        """``<bundle_dir>/.meta.json`` — not ``*.md``, so ``_load_bundle`` ignores it."""
+        return self._bundle_dir / ".meta.json"
+
+    def _load_meta(self) -> None:
+        """Load ``.meta.json`` once; a missing or corrupt file means empty (never raises)."""
+        if self._meta_loaded:
+            return
+        try:
+            raw = json.loads(self._meta_path().read_text(encoding="utf-8"))
+            self._meta = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except (OSError, ValueError, AttributeError):
+            self._meta = {}
+        self._meta_loaded = True
+
+    def _write_meta(self) -> None:
+        """Atomically persist the metadata dict (tmp file + ``os.replace``)."""
+        path = self._meta_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(self._meta, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+
+    async def get_meta(self, key: str) -> str | None:
+        """Read one metadata value persisted next to the bundle."""
+        await asyncio.to_thread(self._load_meta)
+        return self._meta.get(key)
+
+    async def set_meta(self, key: str, value: str) -> None:
+        """Persist one metadata value next to the bundle (atomic replace)."""
+        await asyncio.to_thread(self._load_meta)
+        self._meta[key] = value
+        await asyncio.to_thread(self._write_meta)
 
     async def orphan_sources(self) -> list[str]:
         """Sources (from the JSON manifest) that produced no pages."""

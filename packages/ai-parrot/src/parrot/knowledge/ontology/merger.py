@@ -8,6 +8,8 @@ traversal pattern overrides.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,15 +17,57 @@ from .exceptions import FrameworkOverrideError, OntologyIntegrityError, Ontology
 from .parser import OntologyParser
 from .schema import (
     EntityDef,
+    GovernanceDef,
     MergedOntology,
     OntologyDefinition,
+    OperationDef,
+    PlaneDef,
     RelationDef,
     SearchViewDef,
+    ToolGrant,
     TraversalPattern,
     merge_link_field,
 )
 
 logger = logging.getLogger("Parrot.Ontology.Merger")
+
+
+def _grant_signature(grant: ToolGrant) -> tuple:
+    """Return the comparable guard declaration of a ``ToolGrant`` (FEAT-1007 M1).
+
+    Two grants of the same ``(toolkit, method)`` are compatible only when
+    their signatures are identical: same ``allowed_from`` mapping, same
+    ``principal_argument`` and ``max_rows_argument``, and the same ordered
+    ``guards`` list. An unguarded grant (empty signature) next to a guarded
+    one is therefore incompatible.
+
+    Args:
+        grant: The tool grant to fingerprint.
+
+    Returns:
+        A hashable tuple capturing the full declarative guard declaration.
+    """
+    return (
+        tuple(sorted(grant.allowed_from.items())),
+        grant.principal_argument,
+        grant.max_rows_argument,
+        tuple(grant.guards),
+    )
+
+
+@dataclass
+class _MergeAccumulator:
+    """Running state of one merge, shared by every public entry point."""
+
+    entities: dict[str, EntityDef] = dataclass_field(default_factory=dict)
+    relations: dict[str, RelationDef] = dataclass_field(default_factory=dict)
+    patterns: dict[str, TraversalPattern] = dataclass_field(default_factory=dict)
+    search_views: dict[str, SearchViewDef] = dataclass_field(default_factory=dict)
+    planes: dict[str, PlaneDef] = dataclass_field(default_factory=dict)
+    operations: dict[str, OperationDef] = dataclass_field(default_factory=dict)
+    governance: GovernanceDef | None = None
+    layers: list[str] = dataclass_field(default_factory=list)
+    last_name: str = "unnamed"
 
 
 class OntologyMerger:
@@ -64,42 +108,21 @@ class OntologyMerger:
             OntologyMergeError: If merge rules are violated.
             OntologyIntegrityError: If the final result fails integrity checks.
         """
-        result_entities: dict[str, EntityDef] = {}
-        result_relations: dict[str, RelationDef] = {}
-        result_patterns: dict[str, TraversalPattern] = {}
-        result_search_views: dict[str, SearchViewDef] = {}
-        layers: list[str] = []
-        last_name = "unnamed"
+        acc = _MergeAccumulator()
 
         for path in yaml_paths:
             layer = OntologyParser.load(path)
-            layers.append(str(path))
-            last_name = layer.name
+            self._apply_layer(acc, layer, path, str(path))
+            acc.last_name = layer.name
 
-            self._merge_entities(result_entities, layer.entities, path)
-            self._merge_relations(result_relations, layer.relations, result_entities, path)
-            self._merge_patterns(result_patterns, layer.traversal_patterns)
-            self._merge_search_views(result_search_views, layer.search_views)
-
-        merged = MergedOntology(
-            name=last_name,
-            version="1.0",
-            entities=result_entities,
-            relations=result_relations,
-            traversal_patterns=result_patterns,
-            search_views=result_search_views,
-            layers=layers,
-            merge_timestamp=datetime.now(timezone.utc),
-        )
-
-        self._validate_integrity(merged)
+        merged = self._finalize(acc)
         logger.info(
             "Merged %d layers into ontology '%s': %d entities, %d relations, %d patterns",
-            len(layers),
-            last_name,
-            len(result_entities),
-            len(result_relations),
-            len(result_patterns),
+            len(acc.layers),
+            acc.last_name,
+            len(acc.entities),
+            len(acc.relations),
+            len(acc.patterns),
         )
         return merged
 
@@ -112,40 +135,13 @@ class OntologyMerger:
         Returns:
             Fully merged and validated MergedOntology.
         """
-        result_entities: dict[str, EntityDef] = {}
-        result_relations: dict[str, RelationDef] = {}
-        result_patterns: dict[str, TraversalPattern] = {}
-        result_search_views: dict[str, SearchViewDef] = {}
-        layers: list[str] = []
-        last_name = "unnamed"
+        acc = _MergeAccumulator()
 
         for layer in definitions:
-            layers.append(layer.name)
-            last_name = layer.name
+            self._apply_layer(acc, layer, Path(layer.name), layer.name)
+            acc.last_name = layer.name
 
-            self._merge_entities(result_entities, layer.entities, Path(layer.name))
-            self._merge_relations(
-                result_relations,
-                layer.relations,
-                result_entities,
-                Path(layer.name),
-            )
-            self._merge_patterns(result_patterns, layer.traversal_patterns)
-            self._merge_search_views(result_search_views, layer.search_views)
-
-        merged = MergedOntology(
-            name=last_name,
-            version="1.0",
-            entities=result_entities,
-            relations=result_relations,
-            traversal_patterns=result_patterns,
-            search_views=result_search_views,
-            layers=layers,
-            merge_timestamp=datetime.now(timezone.utc),
-        )
-
-        self._validate_integrity(merged)
-        return merged
+        return self._finalize(acc)
 
     def merge_with_overlay(
         self,
@@ -198,26 +194,15 @@ class OntologyMerger:
                 )
 
         # Step 2: Merge all YAML layers normally.
-        result_entities: dict[str, EntityDef] = {}
-        result_relations: dict[str, RelationDef] = {}
-        result_patterns: dict[str, TraversalPattern] = {}
-        result_search_views: dict[str, SearchViewDef] = {}
-        layers: list[str] = []
-        last_name = "unnamed"
+        acc = _MergeAccumulator()
 
         for path in yaml_paths:
             layer = OntologyParser.load(path)
-            layers.append(str(path))
-            last_name = layer.name
-            self._merge_entities(result_entities, layer.entities, path)
-            self._merge_relations(result_relations, layer.relations, result_entities, path)
-            self._merge_patterns(result_patterns, layer.traversal_patterns)
-            self._merge_search_views(result_search_views, layer.search_views)
+            self._apply_layer(acc, layer, path, str(path))
+            acc.last_name = layer.name
 
         # Step 3: Apply each overlay definition on top.
         for overlay in overlay_defs:
-            overlay_path = Path(overlay.name)
-
             # Framework-override guard — overlays may NOT redefine framework items.
             for name in overlay.entities:
                 if name in framework_entity_keys:
@@ -242,35 +227,67 @@ class OntologyMerger:
                     )
 
             # Merge overlay content using the standard helpers.
-            self._merge_entities(result_entities, overlay.entities, overlay_path)
-            self._merge_relations(result_relations, overlay.relations, result_entities, overlay_path)
-            self._merge_patterns(result_patterns, overlay.traversal_patterns)
-            self._merge_search_views(result_search_views, overlay.search_views)
-            layers.append(overlay.name)
-            last_name = overlay.name or last_name
+            self._apply_layer(acc, overlay, Path(overlay.name), overlay.name)
+            acc.last_name = overlay.name or acc.last_name
 
-        merged = MergedOntology(
-            name=last_name,
-            version="1.0",
-            entities=result_entities,
-            relations=result_relations,
-            traversal_patterns=result_patterns,
-            search_views=result_search_views,
-            layers=layers,
-            merge_timestamp=datetime.now(timezone.utc),
-        )
-
-        self._validate_integrity(merged)
+        merged = self._finalize(acc)
         logger.info(
             "merge_with_overlay: %d YAML layers + %d overlays → ontology '%s': "
             "%d entities, %d relations, %d patterns",
             len(yaml_paths),
             len(overlay_defs),
-            last_name,
-            len(result_entities),
-            len(result_relations),
-            len(result_patterns),
+            acc.last_name,
+            len(acc.entities),
+            len(acc.relations),
+            len(acc.patterns),
         )
+        return merged
+
+    def _apply_layer(self, acc: _MergeAccumulator, layer: OntologyDefinition, source_path: Path, label: str) -> None:
+        """Apply one layer's content in the existing order: entities, relations, patterns, search views, planes.
+
+        Args:
+            acc: The shared merge accumulator, mutated in place.
+            layer: The layer whose content is merged.
+            source_path: Path (or synthetic path) of the layer, for error messages.
+            label: Provenance label appended to ``acc.layers``.
+        """
+        acc.layers.append(label)
+        self._merge_entities(acc.entities, layer.entities, source_path)
+        self._merge_relations(acc.relations, layer.relations, acc.entities, source_path)
+        self._merge_patterns(acc.patterns, layer.traversal_patterns)
+        self._merge_search_views(acc.search_views, layer.search_views)
+        self._merge_operations(acc.operations, layer.operations, label)
+        if layer.governance is not None:
+            acc.governance = layer.governance
+        self._merge_planes(acc.planes, layer.planes)
+
+    def _finalize(self, acc: _MergeAccumulator) -> MergedOntology:
+        """Construct the MergedOntology once and run the final integrity validation.
+
+        Args:
+            acc: The fully populated merge accumulator.
+
+        Returns:
+            The validated MergedOntology.
+
+        Raises:
+            OntologyIntegrityError: If the final result fails integrity checks.
+        """
+        merged = MergedOntology(
+            name=acc.last_name,
+            version="1.0",
+            entities=acc.entities,
+            relations=acc.relations,
+            traversal_patterns=acc.patterns,
+            search_views=acc.search_views,
+            planes=acc.planes,
+            operations=acc.operations,
+            governance=acc.governance,
+            layers=acc.layers,
+            merge_timestamp=datetime.now(timezone.utc),
+        )
+        self._validate_integrity(merged)
         return merged
 
     # ── Entity merging ──
@@ -395,8 +412,27 @@ class OntologyMerger:
                     existing.post_action = pattern.post_action
                 if pattern.post_query is not None:
                     existing.post_query = pattern.post_query
+                if pattern.plane is not None:
+                    existing.plane = pattern.plane
             else:
                 target[name] = pattern.model_copy(deep=True)
+
+    # ── Operation merging (FEAT-1007 M1) ──
+
+    def _merge_operations(self, result: dict[str, OperationDef], layer: dict[str, OperationDef], source: str) -> None:
+        """Merge a layer's operations into ``result``.
+
+        A later layer replaces an operation of the same name whole; no field-level merge.
+
+        Args:
+            result: Accumulated operations, mutated in place.
+            layer: Operations declared by the layer being merged.
+            source: Layer name or path, for the debug log.
+        """
+        for name, operation in layer.items():
+            if name in result:
+                logger.debug("Operation '%s' replaced by layer %s", name, source)
+            result[name] = operation.model_copy(deep=True)
 
     # ── Search view merging (FEAT-449 R15) ──
 
@@ -414,6 +450,17 @@ class OntologyMerger:
         for name, view_def in source.items():
             target[name] = view_def.model_copy(deep=True)
 
+    # ── Plane merging (FEAT-1008) ──
+
+    def _merge_planes(self, target: dict[str, PlaneDef], source: dict[str, PlaneDef]) -> None:
+        """A later layer adds planes. Redeclaring a name from an earlier layer raises OntologyMergeError."""
+        for name, plane in source.items():
+            if name in target:
+                raise OntologyMergeError(
+                    f"Plane '{name}' is already declared by an earlier layer; a layer may only add planes."
+                )
+            target[name] = plane.model_copy(deep=True)
+
     # ── Integrity validation ──
 
     def _validate_integrity(self, merged: MergedOntology) -> None:
@@ -424,6 +471,12 @@ class OntologyMerger:
             2. All vectorize fields reference existing entity properties.
             3. All search_views link entities exist and every field path
                matches the supported one-level grammar (FEAT-449 R15).
+            4. Plane integrity (FEAT-1008): at most one writable graph plane;
+               graph-plane precedences are unique; ``plane_ref`` properties
+               require a wiki or schema plane; ``TraversalPattern.plane``
+               references a declared graph plane; every ``collections`` entry
+               of a plane is a declared entity collection or relation edge
+               collection.
 
         Raises:
             OntologyIntegrityError: If any check fails.
@@ -464,3 +517,135 @@ class OntologyMerger:
                             f"'{link.entity}' has an invalid field path "
                             f"{field.path!r}: {exc}"
                         ) from exc
+
+        # Check planes (FEAT-1008): writable uniqueness, precedence uniqueness,
+        # plane_ref backing, pattern plane references and collections ownership.
+        graph_planes = {name: p for name, p in merged.planes.items() if p.kind == "graph"}
+
+        writable_planes = sorted(name for name, plane in graph_planes.items() if plane.writable)
+        if len(writable_planes) > 1:
+            raise OntologyIntegrityError(
+                f"More than one writable graph plane declared: {writable_planes}; "
+                "exactly one graph plane may accept writes."
+            )
+
+        precedences: dict[int, str] = {}
+        for name, plane in graph_planes.items():
+            other = precedences.get(plane.precedence)
+            if other is not None:
+                raise OntologyIntegrityError(
+                    f"Graph planes '{other}' and '{name}' declare the same precedence "
+                    f"{plane.precedence}; precedences must be unique."
+                )
+            precedences[plane.precedence] = name
+
+        has_page_plane = any(plane.kind in ("wiki", "schema") for plane in merged.planes.values())
+        for entity_name, entity in merged.entities.items():
+            for prop_dict in entity.properties:
+                for prop_name, prop_def in prop_dict.items():
+                    if prop_def.type == "plane_ref" and not has_page_plane:
+                        raise OntologyIntegrityError(
+                            f"Entity '{entity_name}' property '{prop_name}' is of type 'plane_ref' "
+                            "but no wiki or schema plane is declared to back it."
+                        )
+
+        for pattern_name, pattern in merged.traversal_patterns.items():
+            if pattern.plane is not None and pattern.plane not in graph_planes:
+                raise OntologyIntegrityError(
+                    f"Traversal pattern '{pattern_name}' references unknown graph plane '{pattern.plane}'."
+                )
+
+        allowed_collections = {e.collection for e in merged.entities.values() if e.collection} | {
+            r.edge_collection for r in merged.relations.values()
+        }
+        for plane_name, plane in merged.planes.items():
+            for collection in plane.collections or []:
+                if collection not in allowed_collections:
+                    raise OntologyIntegrityError(
+                        f"Plane '{plane_name}' declares collection '{collection}' which is not an "
+                        "entity collection or relation edge collection of the merged ontology."
+                    )
+
+        self._validate_governance(merged)
+
+    def _validate_governance(self, merged: MergedOntology) -> None:
+        """Cross-check ``governance`` and ``operations`` (FEAT-1007 M1).
+
+        Rules:
+            1. Operations without a governance section are rejected.
+            2. ``policy_entity``, ``knowledge_entity``, ``group_entity`` (when
+               set) and ``principal.entity`` (when set) must be declared
+               entities.
+            3. When ``group_entity`` is set, that entity must declare a
+               ``key_field`` and declare ``group_title_field`` among its
+               properties.
+            4. Every ``operation.group`` must be a key of
+               ``governance.groups``.
+            5. Shared-grant compatibility: all grants of the same
+               ``(toolkit, method)`` across ALL merged operations must have
+               identical guard declarations (``_grant_signature``); a guarded
+               grant next to an unguarded one is also incompatible.
+
+        Args:
+            merged: The fully merged ontology to validate.
+
+        Raises:
+            OntologyIntegrityError: On any rule above.
+        """
+        if merged.operations and merged.governance is None:
+            raise OntologyIntegrityError("Ontology declares operations but no governance section")
+        governance = merged.governance
+        if governance is None:
+            return
+        entity_names = set(merged.entities)
+
+        # Rule 2: every governance entity reference must be declared.
+        for label, entity_name in (
+            ("policy_entity", governance.policy_entity),
+            ("knowledge_entity", governance.knowledge_entity),
+            ("group_entity", governance.group_entity),
+        ):
+            if entity_name is not None and entity_name not in entity_names:
+                raise OntologyIntegrityError(f"governance.{label} references unknown entity '{entity_name}'")
+        if governance.principal is not None and governance.principal.entity not in entity_names:
+            raise OntologyIntegrityError(
+                f"governance.principal.entity references unknown entity '{governance.principal.entity}'"
+            )
+
+        # Rule 3: the group entity must declare key_field and the title property.
+        if governance.group_entity is not None:
+            group_entity = merged.entities[governance.group_entity]
+            if not group_entity.key_field:
+                raise OntologyIntegrityError(
+                    f"governance.group_entity '{governance.group_entity}' must declare a "
+                    "key_field (it stores the YAML group id)"
+                )
+            if governance.group_title_field not in group_entity.get_property_names():
+                raise OntologyIntegrityError(
+                    f"governance.group_title_field '{governance.group_title_field}' is not a "
+                    f"declared property of entity '{governance.group_entity}'"
+                )
+
+        # Rule 4: every operation group must be declared in governance.groups.
+        for operation_name, operation in merged.operations.items():
+            if operation.group not in governance.groups:
+                raise OntologyIntegrityError(
+                    f"Operation '{operation_name}' references unknown group "
+                    f"'{operation.group}' (not declared in governance.groups)"
+                )
+
+        # Rule 5: shared-grant compatibility across all merged operations.
+        grants_by_tool: dict[tuple[str, str], list[tuple[str, ToolGrant]]] = {}
+        for operation_name, operation in merged.operations.items():
+            for grant in operation.tools:
+                grants_by_tool.setdefault((grant.toolkit, grant.method), []).append((operation_name, grant))
+        for (toolkit, method), grants in grants_by_tool.items():
+            first_operation, first_grant = grants[0]
+            first_signature = _grant_signature(first_grant)
+            for operation_name, grant in grants[1:]:
+                if _grant_signature(grant) != first_signature:
+                    raise OntologyIntegrityError(
+                        f"Incompatible shared grants for '{toolkit}.{method}': operations "
+                        f"'{first_operation}' and '{operation_name}' declare different guards "
+                        "for the same tool; all grants of one (toolkit, method) must be identical"
+                    )

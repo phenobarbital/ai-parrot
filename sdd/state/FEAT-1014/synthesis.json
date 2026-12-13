@@ -1,0 +1,671 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1014",
+  "mode": "enrichment",
+  "summary_oneline": "GitToolkit is already multi-repo in one instance; GitHubReviewer is what pins one repository, in four places, and can watch several with one toolkit.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py",
+      "symbol": "GitToolkit._resolve_connection",
+      "lines": "1125-1168",
+      "role": "maps None / alias / owner/name slug to a per-repository connection; unknown slugs get an ad-hoc connection on the global credentials",
+      "evidence": [
+        "F001",
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py",
+      "symbol": "GitToolkit.__init__",
+      "lines": "987-1104",
+      "role": "accepts the `repositories` registry (alias -> RepositoryCredential) beside the legacy default repository",
+      "evidence": [
+        "F001",
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py",
+      "symbol": "RepositoryCredential",
+      "lines": "100-159",
+      "role": "per-repository credentials and default branch (PAT or its own GitHub App installation)",
+      "evidence": [
+        "F001",
+        "F014"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.__init__",
+      "lines": "998-1035",
+      "role": "takes one required `repository` and stores `self.repository` / `self._repository_lc`",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer._build_git_toolkit",
+      "lines": "1567-1639",
+      "role": "builds one GitToolkit with `default_repository=self.repository` and one global credential; never passes `repositories=`",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.post_configure",
+      "lines": "1267-1280",
+      "role": "adopts a GitToolkit already registered in the ToolManager before building its own; holds a single `self.git_toolkit`",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.handle_hook_event",
+      "lines": "1766-1783",
+      "role": "webhook guard: drops any delivery whose repository is not `self.repository`",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer._ensure_webhook_subscription",
+      "lines": "1716-1726",
+      "role": "subscribes the webhook for `self.repository` only",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer._refresh_wiki_context",
+      "lines": "1382-1387",
+      "role": "wiki-cache wrapper: refuses any repository other than `self.repository`",
+      "evidence": [
+        "F006",
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.today_pr",
+      "lines": "4791-4791",
+      "role": "scheduled report bound to `self.repository` (same for the stale-PR report at 4678 and `report_weekly_activity` at 6445-6446)",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.review_pull_request",
+      "lines": "1941-1942",
+      "role": "review pipeline already repository-parametric: `repo = payload.get(\"repository\") or self.repository`",
+      "evidence": [
+        "F006",
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "GitHubReviewer.allowed_repositories",
+      "lines": "3695-3706",
+      "role": "optional allowlist for the queued PR commands; `None` means any repository the token reaches",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "register_audited_tools",
+      "lines": "4376-4381",
+      "role": "full-review path pins `repository` into the LLM's tool binding per review",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+      "symbol": "_SYSTEM_PROMPT",
+      "lines": "676-722",
+      "role": "Tool Use Guide names three context tools without a `repository` argument",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/wiki/repo_cache.py",
+      "symbol": "RepoWikiCache.paths_for",
+      "lines": "138-159",
+      "role": "per-repository cache paths; accepts only a bare owner/name slug, never a registry alias",
+      "evidence": [
+        "F007",
+        "F015"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/manager.py",
+      "symbol": "ToolManager.register_toolkit",
+      "lines": "1294-1302",
+      "role": "same class + same `tool_prefix` is a no-op that keeps the first instance",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/conf.py",
+      "symbol": "GITHUB_REVIEW_REPOSITORY",
+      "lines": "856-856",
+      "role": "the single scalar setting that selects the watched repository",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "agents/backup/git.py",
+      "symbol": "ParrotReviewer",
+      "lines": "19-52",
+      "role": "the only reviewer subclass found; reads the scalar repository setting",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "wiki/integrations/github-reviewer.md",
+      "symbol": null,
+      "lines": "89-94",
+      "role": "documents the deployment model as one subclass per watched repository",
+      "evidence": [
+        "F006"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "GitToolkit's multi-repo contract is pinned by `packages/ai-parrot-tools/tests/test_gittoolkit_multirepo.py` and 21 of its 23 public tools take a per-call `repository`",
+      "evidence": [
+        "F002",
+        "F003"
+      ],
+      "implication": "the toolkit needs no change for multi-repo; the reviewer must pass `repository` (alias or slug) on every call"
+    },
+    {
+      "statement": "`ToolManager.register_toolkit` keeps only the first instance of a class with the same `tool_prefix`, and GitToolkit sets none",
+      "evidence": [
+        "F008"
+      ],
+      "implication": "one GitToolkit instance per repository is silently dropped unless each gets a distinct prefix, which then multiplies the tool surface and breaks the unprefixed tool names in `_SYSTEM_PROMPT`"
+    },
+    {
+      "statement": "A GitHub App credential is bound to one explicit `installation_id`; auto-discovery by repository is a recorded non-goal in `sdd/specs/github-app-auth-gittoolkit.spec.md`",
+      "evidence": [
+        "F014",
+        "F001"
+      ],
+      "implication": "repositories under another org or installation need their own registry entry, listed by hand"
+    },
+    {
+      "statement": "`RepoWikiCache.paths_for` in `packages/ai-parrot/src/parrot/knowledge/wiki/repo_cache.py` rejects registry aliases and takes one global clone branch and size cap",
+      "evidence": [
+        "F007",
+        "F015"
+      ],
+      "implication": "the reviewer must hand the cache canonical owner/name slugs, and N repositories share one 5 GiB cap and one tracked branch name"
+    },
+    {
+      "statement": "One webhook route fans every delivery out to all registered reviewer listeners, and tests assert the foreign-repository refusals",
+      "evidence": [
+        "F007",
+        "F006"
+      ],
+      "implication": "widening the guard in `GitHubReviewer.handle_hook_event` must keep cross-instance filtering correct and update `test_enrichment_ignores_foreign_payload_repository`"
+    },
+    {
+      "statement": "`jira_project` and `sdd_feature_prefix` are per-instance scalars on GitHubReviewer",
+      "evidence": [
+        "F004"
+      ],
+      "implication": "repositories that map to different Jira projects need per-repository settings, not only a list of slugs"
+    },
+    {
+      "statement": "No in-flight branch or open PR touches `packages/ai-parrot/src/parrot/bots/github_reviewer.py` or the toolkit; the reviewer file has been quiet since 2026-11-09",
+      "evidence": [
+        "F013",
+        "F011",
+        "F010"
+      ],
+      "implication": "no live work to collide with"
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "A watched-repositories setting on GitHubReviewer (the primary `repository` plus further owner/name slugs, each with optional per-repository overrides)",
+        "if_not_built": "the agent cannot work with several repositories at the same time; coverage stays at one agent subclass, one bot and one LLM client per repository",
+        "evidence": [
+          "F004",
+          "F006"
+        ]
+      },
+      {
+        "item": "A list-shaped setting beside `GITHUB_REVIEW_REPOSITORY` in `parrot/conf.py`",
+        "if_not_built": "the watched set can only be declared in subclass code, not in deployment configuration",
+        "evidence": [
+          "F004"
+        ]
+      }
+    ],
+    "deferred": [
+      {
+        "item": "One GitToolkit instance per repository (prefixed tool sets)",
+        "would_justify": "a need to expose two repositories' tools to the LLM under different names in the same turn; the registry and per-review pinning already cover the source's goal",
+        "evidence": [
+          "F008",
+          "F001",
+          "F009"
+        ]
+      },
+      {
+        "item": "Per-repository GitHub credentials wired from reviewer settings into `repositories=`",
+        "would_justify": "a watched repository outside the reach of the reviewer's single token or App installation",
+        "evidence": [
+          "F001",
+          "F005",
+          "F014"
+        ]
+      },
+      {
+        "item": "GitHub App installation auto-discovery by repository",
+        "would_justify": "enough cross-org repositories that listing installation ids by hand becomes an operational cost",
+        "evidence": [
+          "F014"
+        ]
+      },
+      {
+        "item": "Per-repository clone branch and size cap for the wiki cache",
+        "would_justify": "watched repositories whose default branch differs from `GITHUB_REVIEW_CLONE_BRANCH`, or cache eviction thrash at N repositories",
+        "evidence": [
+          "F007",
+          "F015"
+        ]
+      }
+    ],
+    "modified": [
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "GitHubReviewer.handle_hook_event",
+        "change": "admit a delivery when its repository is in the watched set instead of equal to `self.repository`",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "GitHubReviewer._ensure_webhook_subscription",
+        "change": "subscribe the webhook for every watched repository",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "GitHubReviewer._refresh_wiki_context",
+        "change": "refresh the wiki cache for any watched repository, passing the canonical slug",
+        "evidence": [
+          "F006",
+          "F007"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "GitHubReviewer.today_pr",
+        "change": "scheduled reports (stale PRs, today_pr, weekly activity) iterate the watched set",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "_SYSTEM_PROMPT",
+        "change": "state the PR's repository to the model and pin `repository` in the webhook-review tool binding the way the full-review path does",
+        "evidence": [
+          "F008",
+          "F009"
+        ]
+      },
+      {
+        "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py",
+        "symbol": "GitHubReviewer.__init__",
+        "change": "accept the watched set; keep the single-`repository` form working unchanged",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "path": "wiki/integrations/github-reviewer.md",
+        "symbol": null,
+        "change": "document the multi-repository mode beside 'one subclass per watched repository'",
+        "evidence": [
+          "F006"
+        ]
+      }
+    ],
+    "untouched": [
+      "GitToolkit's registry, `_resolve_connection` and tool signatures — already multi-repo",
+      "ToolManager / AbstractToolkit prefix machinery",
+      "RepoWikiCache internals (already keyed per repository slug)",
+      "The shared webhook route and the navigator-eventbus GitHub hook",
+      "GitToolkit's synchronous `requests` HTTP layer"
+    ],
+    "patterns": [
+      {
+        "pattern": "Per-review repository pinning: `register_audited_tools(..., pins={\"repository\": context.repository})`",
+        "evidence": [
+          "F009"
+        ]
+      },
+      {
+        "pattern": "Repository-parametric pipelines: `repo = payload.get(\"repository\") or self.repository`, then `repository=repo` on every toolkit call",
+        "evidence": [
+          "F006",
+          "F009"
+        ]
+      },
+      {
+        "pattern": "Allowlist check for user-typed targets: `_ensure_repository_allowed` with `allowed_repositories`",
+        "evidence": [
+          "F006"
+        ]
+      },
+      {
+        "pattern": "State already keyed by repository: `_reviewed_shas` on `(repo.lower(), pr_number)`, cache entries by slug",
+        "evidence": [
+          "F006",
+          "F015"
+        ]
+      }
+    ],
+    "risks": [
+      {
+        "risk": "Two reviewer instances that both watch the same repository would each review a delivery, because the route fans out to every listener",
+        "mitigation": "reject overlapping watched sets at attach time or dedupe per (repository, PR, sha) across listeners",
+        "evidence": [
+          "F007"
+        ]
+      },
+      {
+        "risk": "The webhook-driven tool-assisted review may rely on the toolkit default repository for the three context tools; once the guard admits several repositories the model could read the wrong one",
+        "mitigation": "trace that binding in the spec and pin `repository` as the full-review path does",
+        "evidence": [
+          "F008",
+          "F009"
+        ]
+      },
+      {
+        "risk": "One Jira project and one set of chat ids per instance: a second repository's PRs would be matched against the wrong Jira project",
+        "mitigation": "per-repository overrides for `jira_project` / `sdd_feature_prefix`",
+        "evidence": [
+          "F004"
+        ]
+      },
+      {
+        "risk": "N clones under one 5 GiB cap with behaviour under eviction unread",
+        "mitigation": "read `ensure_fresh` / eviction in the spec; raise the cap or defer wiki enrichment for secondary repositories",
+        "evidence": [
+          "F007",
+          "F015"
+        ]
+      }
+    ],
+    "scope_confidence": "high"
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "One GitToolkit instance already serves several repositories through a `repositories` registry and per-call `repository` (alias or owner/name).",
+      "evidence": [
+        "F001",
+        "F003",
+        "F012"
+      ],
+      "confidence": "high",
+      "reasoning": "Constructor and resolver read directly, pinned by a dedicated test suite; anchors re-verified by the citation probe."
+    },
+    {
+      "id": "C2",
+      "statement": "An unknown owner/name slug resolves to an ad-hoc connection on the toolkit's global credentials, so a single-credential toolkit reaches every repository that credential can access.",
+      "evidence": [
+        "F001",
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "Code comment and `test_unknown_slug_uses_global_token_and_caches` both verified."
+    },
+    {
+      "id": "C3",
+      "statement": "21 of GitToolkit's 23 public tools accept `repository`; the other two are repository-agnostic.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "medium",
+      "reasoning": "Measured by scanning signatures, not by reading every body."
+    },
+    {
+      "id": "C4",
+      "statement": "GitHubReviewer is one repository per instance by design and never passes `repositories=` to GitToolkit.",
+      "evidence": [
+        "F004",
+        "F005",
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "Constructor, docstrings and both toolkit build branches read; an absence probe for `repositories=` in the file returned no match."
+    },
+    {
+      "id": "C5",
+      "statement": "The hard single-repository sites in the reviewer are four: the webhook guard, webhook auto-subscription, the wiki-cache wrappers, and the scheduled reports.",
+      "evidence": [
+        "F006",
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "Each site read with line numbers; about 70 `self.repository` references were clustered by grep, so a minor fifth site (report headers, retry task names) exists but follows the reports."
+    },
+    {
+      "id": "C6",
+      "statement": "The review pipelines and the `/review_pr` / `/pr_review` commands already work on a foreign repository with the single toolkit.",
+      "evidence": [
+        "F006",
+        "F009"
+      ],
+      "confidence": "medium",
+      "reasoning": "The `repo = ...` lines and 26 `repository=repo` call sites were seen, but not every downstream call in the review bodies was read, and it runs without wiki enrichment and with the instance's one Jira project."
+    },
+    {
+      "id": "C7",
+      "statement": "Registering a second GitToolkit in the same ToolManager is a no-op unless it has a different `tool_prefix`; with one, the model sees the full tool set once per repository.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "`register_toolkit` docstring and `_match_registered_toolkit` read directly."
+    },
+    {
+      "id": "C8",
+      "statement": "`tool_prefix` is a class attribute and cannot be set per instance through the constructor.",
+      "evidence": [
+        "F008",
+        "F016"
+      ],
+      "confidence": "high",
+      "reasoning": "Full AbstractToolkit.__init__ body read; no tool_prefix in it."
+    },
+    {
+      "id": "C9",
+      "statement": "The full-review path already tells the model which repository to use by pinning it into the tool binding, not through the prompt.",
+      "evidence": [
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "`pins={\"repository\": context.repository}` read and probe-verified."
+    },
+    {
+      "id": "C10",
+      "statement": "The webhook review and /review_pr hand the model the unpinned toolkit, so a context-tool call without `repository` reads the default repository.",
+      "evidence": [
+        "F008",
+        "F016"
+      ],
+      "confidence": "high",
+      "reasoning": "_ask_llm_for_review read: plain self.ask(...), no pin."
+    },
+    {
+      "id": "C11",
+      "statement": "The repository wiki cache is keyed per repository slug and it is the reviewer wrapper, not the cache, that restricts it to one repository.",
+      "evidence": [
+        "F007",
+        "F015"
+      ],
+      "confidence": "high",
+      "reasoning": "Spec decision plus `paths_for` / `ensure_fresh` signatures and the wrapper's guard."
+    },
+    {
+      "id": "C12",
+      "statement": "A watched repository under a different GitHub org or App installation needs its own registry entry with its own credentials.",
+      "evidence": [
+        "F001",
+        "F014"
+      ],
+      "confidence": "medium",
+      "reasoning": "Follows from installation-scoped tokens and the explicit-installation rule; not exercised against GitHub."
+    },
+    {
+      "id": "C13",
+      "statement": "Running several reviewer subclasses (one per repository) on one webhook route works today.",
+      "evidence": [
+        "F007",
+        "F004"
+      ],
+      "confidence": "medium",
+      "reasoning": "The route docstring and listener list say so; no deployment with two subclasses was observed, and `agents/backup/git.py` is the only subclass found."
+    },
+    {
+      "id": "C14",
+      "statement": "No in-flight work touches the reviewer or the toolkit.",
+      "evidence": [
+        "F013"
+      ],
+      "confidence": "medium",
+      "reasoning": "Remote-tracking refs other than origin/dev were not re-fetched; local worktree branches not inspected."
+    },
+    {
+      "id": "C15",
+      "statement": "The wiki cache handles several repositories as is: per-slug locks, optional clone branch, LRU eviction under one total cap.",
+      "evidence": [
+        "F016",
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "Constructor, ensure_fresh and _evict_if_needed read."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Which shape do you want: one reviewer agent that watches several repositories, or one reviewer agent per repository (the model the docs describe today)?",
+      "blocks_claims": [
+        "C5",
+        "C13"
+      ],
+      "plausible_answers": [
+        "one agent, several repositories (one bot, one LLM client, one toolkit)",
+        "one agent per repository, documented and smoke-tested, no code change to the guard"
+      ],
+      "ask_user": true,
+      "user_answer": "One agent, many repos (Recommended)"
+    },
+    {
+      "id": "U2",
+      "question": "Are the repositories you want to cover all reachable by the reviewer's current token or GitHub App installation, or do some sit in another org / installation?",
+      "blocks_claims": [
+        "C12"
+      ],
+      "plausible_answers": [
+        "all under the same org or installation",
+        "some need their own credentials"
+      ],
+      "ask_user": true,
+      "user_answer": "Same org / installation"
+    },
+    {
+      "id": "U3",
+      "question": "Do the repositories share one Jira project and one Telegram chat, or does each repository need its own?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "plausible_answers": [
+        "shared Jira project and chats",
+        "per-repository Jira project, shared chats",
+        "per-repository Jira project and chats"
+      ],
+      "ask_user": true,
+      "user_answer": "All shared"
+    },
+    {
+      "id": "U4",
+      "question": "Should the scheduled reports (stale PRs, today's PRs, weekly activity) come as one combined message or one message per repository?",
+      "blocks_claims": [
+        "C5"
+      ],
+      "plausible_answers": [
+        "one combined report grouped by repository",
+        "one report per repository"
+      ],
+      "ask_user": true,
+      "user_answer": "One message per repo"
+    },
+    {
+      "id": "U5",
+      "question": "Once the reviewer has a watched list, should /review_pr and /pr_review be limited to it?",
+      "blocks_claims": [
+        "C6"
+      ],
+      "plausible_answers": [
+        "limit to the watched list",
+        "keep open to any reachable repository"
+      ],
+      "ask_user": true,
+      "user_answer": "Limit to watched list (Recommended)"
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "The architectural fork (one toolkit with per-call repository vs one toolkit instance per repository) is settled by the evidence, and the change sites in GitHubReviewer are localized with line numbers; the remaining items are product choices that U1-U4 answer."
+  },
+  "overall_confidence": "high",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013",
+      "F014",
+      "F015",
+      "F016"
+    ],
+    "findings_unused": [],
+    "notes": "All four code follow-ups were resolved by F016 (read from origin/dev). Citation probe on F001-F015: 40/40 verified. F016 citations were read directly and not probed."
+  }
+}

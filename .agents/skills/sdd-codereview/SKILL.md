@@ -5,6 +5,15 @@ description: Code review a completed SDD task against acceptance criteria, code 
 
 # SDD Code Review
 
+## Full procedure and host adaptations
+
+Before executing, read the [full sdd-codereview procedure](../../../.claude/commands/sdd-codereview.md)
+and your host's adaptation contract: the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract)
+on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#antigravity-adaptation-contract) on Google Antigravity (`agy`).
+Follow the full procedure for details omitted from this summary. The adaptation
+contract and the Codex-specific instructions below override Claude runtime syntax
+and legacy shell examples; retain all workflow gates and evidence requirements.
+
 Use this skill when the user asks to review a completed SDD task, run `sdd-codereview`, or perform an adversarial code review on completed task artifacts.
 
 **Mandatory Deferred Findings Table**: Every CONFIRMED 🔴/🟡 finding not fixed in-review MUST be
@@ -27,6 +36,16 @@ Reads the task file from `sdd/tasks/completed/`, loads all referenced source fil
 
 ## Workflow
 
+## Durable review boundary (FEAT-584)
+Before feature review, settle owned attempts and supervised validations and close execution.
+Unknown activity is a blocker, never evidence of an idle worktree. Persist the checkpoint,
+record actual supported compaction outcome once per checkpoint/context, revalidate and start
+a fresh reviewer. Unsupported contexts continue from checkpoint with an explicit reason.
+Keep review criteria, adversarial checks, full lint, integration validation and ledger gates.
+Changes after checkpoint require new hashes/evidence and invalidate old review coverage.
+For sdd-done, preserve existing verification stamping, approval and push/merge policy;
+do not run task closure again on base_branch and do not clean worktrees with unknown activity.
+
 1. Resolve task:
    - Accept full path, `TASK-NNN`, or slug.
    - Match against `sdd/tasks/completed/TASK-*.md`.
@@ -43,7 +62,7 @@ Reads the task file from `sdd/tasks/completed/`, loads all referenced source fil
    - **Documentation**: Docstrings, type annotations, clarity.
    - **Testing**: Test coverage against criteria, assertions, failure modes.
 4. Adversarial cross-check:
-   - Run external reviewer (`codex exec review`) or spawn a dedicated read-only subagent.
+   - Run the external reviewer (`codex exec review`) only when `reviewer` in `sdd/config.json` is `codex` and the `second-opinion` skill is installed; otherwise spawn a dedicated read-only subagent.
    - Supply only neutral brief: requirements, diff/commit, question.
    - Synthesize agreements and disagreements.
 5. Generate report:

@@ -12,6 +12,13 @@
 # task, and reformatting mid-task would interleave style churn with the task's
 # own diff. Running once at the end produces a single, reviewable style commit.
 #
+# black is OPT-IN per repository: it only runs when the repository root
+# pyproject.toml declares a [tool.black] table. A repository that does not
+# configure black is not black-formatted, so running it there would rewrite
+# every line a worker's file has — not just the lines the worker changed — and
+# bury the real diff under style churn (black's 88-column default against a
+# codebase that never used it). pylint still runs; it never edits.
+#
 # Never blocks: always exits 0, so a formatting problem cannot trap the worker.
 # Skip with PARROT_SKIP_SDD_FORMAT=1.
 set -uo pipefail
@@ -49,10 +56,15 @@ esac
 
 # --- Collect the Python files this worker actually touched -----------------
 # Branch diff against the base plus anything still uncommitted. `dev` is the
-# base for feature flows; fall back to the merge-base with origin/dev, and to
-# HEAD~1 for a branch with no shared ancestor recorded.
-BASE=$(git merge-base HEAD origin/dev 2>/dev/null \
-       || git merge-base HEAD dev 2>/dev/null || echo "")
+# base for feature flows (the base_branch in sdd/config.json); fall back to the
+# merge-base with the remote's default branch, and to HEAD~1 for a branch with
+# no shared ancestor recorded.
+CFG_BASE=$(sed -n 's/.*"base_branch": *"\([^"]*\)".*/\1/p' "$CWD/sdd/config.json" 2>/dev/null | head -n 1)
+BASE=""
+for ref in ${CFG_BASE:+"origin/$CFG_BASE" "$CFG_BASE"} origin/HEAD; do
+    BASE=$(git merge-base HEAD "$ref" 2>/dev/null) && [[ -n "$BASE" ]] && break
+    BASE=""
+done
 if [[ -n "$BASE" ]]; then
     CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD 2>/dev/null)
 else
@@ -72,23 +84,42 @@ if (( ${#FILES[@]} == 0 )); then
 fi
 
 # --- Resolve the venv tools (the worktree has no .venv of its own) ---------
+# PATH first: a black/pylint on PATH wins; the .venv/bin candidates are the fallback.
 VENV_BIN=""
-for candidate in "$CWD/.venv/bin" "${CLAUDE_PROJECT_DIR:-}/.venv/bin" \
-                 "$(git rev-parse --git-common-dir 2>/dev/null)/../.venv/bin"; do
-    if [[ -n "$candidate" && -x "$candidate/black" ]]; then
-        VENV_BIN=$(cd "$candidate" && pwd)
-        break
-    fi
-done
+if ! command -v black >/dev/null 2>&1; then
+    for candidate in "$CWD/.venv/bin" "${CLAUDE_PROJECT_DIR:-}/.venv/bin" \
+                     "$(git rev-parse --git-common-dir 2>/dev/null)/../.venv/bin"; do
+        if [[ -n "$candidate" && -x "$candidate/black" ]]; then
+            VENV_BIN=$(cd "$candidate" && pwd)
+            break
+        fi
+    done
+fi
 BLACK="${VENV_BIN:+$VENV_BIN/}black"
 PYLINT="${VENV_BIN:+$VENV_BIN/}pylint"
-command -v "$BLACK" >/dev/null 2>&1 || { note "black not found — skipping."; exit 0; }
+# --- black: opt-in, configured by the repository root pyproject ------------
+# The root is the checkout's own top level (a worktree carries its own copy).
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+BLACK_CONFIGURED=0
+if [[ -n "$ROOT" && -f "$ROOT/pyproject.toml" ]] \
+        && grep -qE '^[[:space:]]*\[tool\.black\][[:space:]]*$' "$ROOT/pyproject.toml"; then
+    BLACK_CONFIGURED=1
+fi
 
-# --- black (line-length comes from the root pyproject: 120) ----------------
-BLACK_OUT=$("$BLACK" --quiet "${FILES[@]}" 2>&1)
-mapfile -t REFORMATTED < <(git diff --name-only -- "${FILES[@]}" 2>/dev/null)
-
+BLACK_OUT=""
+REFORMATTED=()
 SUMMARY=""
+if (( BLACK_CONFIGURED == 0 )); then
+    note "no [tool.black] in the root pyproject.toml — black skipped (repository does not use it)."
+    SUMMARY="black skipped: the repository does not configure [tool.black]."
+elif ! command -v "$BLACK" >/dev/null 2>&1; then
+    note "black not found — skipping."
+    SUMMARY="black not found — skipped."
+else
+    BLACK_OUT=$("$BLACK" --quiet "${FILES[@]}" 2>&1)
+    mapfile -t REFORMATTED < <(git diff --name-only -- "${FILES[@]}" 2>/dev/null)
+fi
+
 if (( ${#REFORMATTED[@]} > 0 )); then
     note "black reformatted ${#REFORMATTED[@]} file(s):"
     printf '  %s\n' "${REFORMATTED[@]}" >&2
@@ -115,7 +146,7 @@ Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>"
             SUMMARY="black reformatted ${#REFORMATTED[@]} file(s); the commit failed, they are left staged."
         fi
     fi
-else
+elif (( BLACK_CONFIGURED == 1 )) && [[ -z "$SUMMARY" ]]; then
     note "black: ${#FILES[@]} file(s) already formatted."
     SUMMARY="black: ${#FILES[@]} file(s) already clean."
 fi

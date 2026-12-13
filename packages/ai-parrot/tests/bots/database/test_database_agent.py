@@ -1,6 +1,9 @@
 """Tests for DatabaseAgent rewrite (TASK-1128 — FEAT-164)."""
+
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,13 +11,22 @@ import pytest
 from parrot.bots.agent import BasicAgent
 from parrot.bots.database import DatabaseAgent, QueryDataset, QueryResponse
 from parrot.bots.database.models import OutputComponent, UserRole, get_default_components
+from parrot.bots.database.toolkits.base import DatabaseToolkit
 from parrot.bots.prompts.builder import PromptBuilder
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot.models.outputs import StructuredOutputConfig
+
+
+def _trusted_toolkit(toolkit: DatabaseToolkit) -> DatabaseToolkit:
+    """Opt an internal regression fixture into unrestricted database access."""
+    toolkit.data_catalog = TRUSTED_INTERNAL
+    return toolkit
 
 
 # ---------------------------------------------------------------------------
 # Static / class-level checks
 # ---------------------------------------------------------------------------
+
 
 def test_database_agent_inherits_basicagent():
     assert issubclass(DatabaseAgent, BasicAgent)
@@ -24,25 +36,56 @@ def test_database_agent_has_prompt_builder_attr():
     assert isinstance(DatabaseAgent._prompt_builder, PromptBuilder)
 
 
+def test_data_access_examples_use_explicit_catalogs():
+    """Every catalog-gated example compiles and supplies an explicit empty grant."""
+    repo_root = Path(__file__).resolve().parents[5]
+    python_examples = {
+        "examples/a2ui/dashboard.py": 1,
+        "examples/a2ui/server.py": 1,
+        "examples/a2ui_finance/finance_dashboard.py": 1,
+        "examples/a2ui_finance/finance_server.py": 1,
+        "examples/agents/a2ui/linked_e2e/agent.py": 1,
+        "examples/agents/a2ui/linked_e2e/seed_staging.py": 3,
+    }
+
+    for relative_path, expected_calls in python_examples.items():
+        path = repo_root / relative_path
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        compile(tree, str(path), "exec")
+        constructors = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "QuerysourceToolkit"
+        ]
+        assert len(constructors) == expected_calls, relative_path
+        for constructor in constructors:
+            catalog_keyword = next((keyword for keyword in constructor.keywords if keyword.arg == "data_catalog"), None)
+            assert catalog_keyword is not None, relative_path
+            assert isinstance(catalog_keyword.value, ast.Dict) and not catalog_keyword.value.keys, relative_path
+
+    readme = (repo_root / "examples/benchmarks/README.md").read_text(encoding="utf-8")
+    assert 'PostgresToolkit(dsn="postgresql://unused", data_catalog={})' in readme
+
+
 def test_database_agent_no_legacy_prompt_constant():
     """DatabaseAgent must NOT define its own system_prompt_template class attr."""
     # The old 'system_prompt_template = ""' placeholder must be gone.
     # If BasicAgent stub is in place this attribute may not exist at all — that's fine.
     own_attrs = vars(DatabaseAgent)
     assert "system_prompt_template" not in own_attrs, (
-        "DatabaseAgent should not define its own system_prompt_template; "
-        "rely on the PromptBuilder instead."
+        "DatabaseAgent should not define its own system_prompt_template; " "rely on the PromptBuilder instead."
     )
 
 
 def test_database_agent_get_default_components_delegates():
     agent = DatabaseAgent(toolkits=[])
-    assert agent.get_default_components(UserRole.DATA_ANALYST) == \
-        get_default_components(UserRole.DATA_ANALYST)
+    assert agent.get_default_components(UserRole.DATA_ANALYST) == get_default_components(UserRole.DATA_ANALYST)
 
 
 def test_database_agent_init_accepts_retry_config():
     from parrot.bots.database.retries import QueryRetryConfig
+
     cfg = QueryRetryConfig()
     agent = DatabaseAgent(toolkits=[], retry_config=cfg)
     assert agent.retry_config is cfg
@@ -51,6 +94,7 @@ def test_database_agent_init_accepts_retry_config():
 def test_database_agent_init_rejects_enable_retry():
     """enable_retry must no longer be a named parameter."""
     import inspect
+
     sig = inspect.signature(DatabaseAgent.__init__)
     assert "enable_retry" not in sig.parameters
 
@@ -59,10 +103,11 @@ def test_database_agent_init_rejects_enable_retry():
 # LLM-backed ask() — requires configure() + mock _llm
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_database_agent_ask_calls_client_ask(mock_llm_client, fake_postgres_toolkit):
     """ask() invokes _llm.ask with use_tools=True and structured_output=QueryResponse."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -78,9 +123,7 @@ async def test_database_agent_ask_calls_client_ask(mock_llm_client, fake_postgre
 
 
 @pytest.mark.asyncio
-async def test_database_agent_ask_unpacks_structured_output_into_aimessage(
-    mock_llm_client, fake_postgres_toolkit
-):
+async def test_database_agent_ask_unpacks_structured_output_into_aimessage(mock_llm_client, fake_postgres_toolkit):
     """When LLM returns a QueryResponse, ask() sets is_structured=True."""
     qr = QueryResponse(
         explanation="ok",
@@ -88,9 +131,12 @@ async def test_database_agent_ask_unpacks_structured_output_into_aimessage(
         data=None,
     )
     mock_llm_client.ask.return_value = MagicMock(
-        is_structured=True, output=qr, response="ok", data=None,
+        is_structured=True,
+        output=qr,
+        response="ok",
+        data=None,
     )
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -116,11 +162,9 @@ async def test_database_agent_ask_no_toolkits_returns_error_response(mock_llm_cl
 
 
 @pytest.mark.asyncio
-async def test_database_agent_ask_uses_default_components_when_omitted(
-    mock_llm_client, fake_postgres_toolkit
-):
+async def test_database_agent_ask_uses_default_components_when_omitted(mock_llm_client, fake_postgres_toolkit):
     """When output_components is not passed, ask() uses get_default_components()."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -136,11 +180,13 @@ async def test_database_agent_ask_uses_default_components_when_omitted(
 # configure() — internal toolkit
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
 async def test_configure_creates_internal_toolkit(fake_postgres_toolkit):
     """configure() must instantiate and store a DatabaseAgentToolkit."""
     from parrot.bots.database.toolkits import DatabaseAgentToolkit
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     assert agent._internal_toolkit is None
     await agent.configure()
     agent._llm = MagicMock()
@@ -152,12 +198,11 @@ async def test_configure_creates_internal_toolkit(fake_postgres_toolkit):
 # Tool gating
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
-async def test_internal_toolkit_gating_excludes_unrequested_tools(
-    mock_llm_client, fake_postgres_toolkit
-):
+async def test_internal_toolkit_gating_excludes_unrequested_tools(mock_llm_client, fake_postgres_toolkit):
     """SQL_QUERY only → optimization tools must NOT appear; SQL tools must appear."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -172,11 +217,9 @@ async def test_internal_toolkit_gating_excludes_unrequested_tools(
 
 
 @pytest.mark.asyncio
-async def test_internal_toolkit_gating_optimization_components(
-    mock_llm_client, fake_postgres_toolkit
-):
+async def test_internal_toolkit_gating_optimization_components(mock_llm_client, fake_postgres_toolkit):
     """OPTIMIZATION_TIPS → optimization tool set exposed."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -191,14 +234,12 @@ async def test_internal_toolkit_gating_optimization_components(
 
 
 @pytest.mark.asyncio
-async def test_ask_omits_components_uses_router_intent_overlay(
-    mock_llm_client, fake_postgres_toolkit
-):
+async def test_ask_omits_components_uses_router_intent_overlay(mock_llm_client, fake_postgres_toolkit):
     """When output_components is omitted, the router's intent-enriched
     components (role baseline | intent flags) are used — not the role
     baseline alone. Otherwise intent-specific tools are silently dropped.
     """
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
     await agent.configure()
     # Override _llm AFTER configure() — the inherited AbstractBot.configure
     # chain (now reached via super() in DatabaseAgent.configure) replaces
@@ -232,15 +273,20 @@ async def test_ask_non_retryable_exec_error_surfaces_as_failure_response(
         data=None,
     )
     llm = MagicMock()
-    llm.ask = AsyncMock(return_value=MagicMock(
-        is_structured=True, output=qr, response="here is your query", data=None,
-    ))
+    llm.ask = AsyncMock(
+        return_value=MagicMock(
+            is_structured=True,
+            output=qr,
+            response="here is your query",
+            data=None,
+        )
+    )
     fake_postgres_toolkit.execute_query = AsyncMock(  # type: ignore[method-assign]
         side_effect=RuntimeError("permission denied")
     )
 
     agent = DatabaseAgent(
-        toolkits=[fake_postgres_toolkit],
+        toolkits=[_trusted_toolkit(fake_postgres_toolkit)],
         retry_config=QueryRetryConfig(max_retries=1),
     )
     await agent.configure()
@@ -257,14 +303,13 @@ async def test_ask_non_retryable_exec_error_surfaces_as_failure_response(
 # cleanup() — resource teardown + base-cleanup chaining
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.asyncio
-async def test_cleanup_stops_toolkits_closes_cache_and_chains_super(
-    monkeypatch, fake_postgres_toolkit
-):
+async def test_cleanup_stops_toolkits_closes_cache_and_chains_super(monkeypatch, fake_postgres_toolkit):
     """cleanup() stops toolkits, closes the cache manager, and chains
     super().cleanup() so base-agent resources (LLM, store, KBs, MCP) are
     released too."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
 
     fake_postgres_toolkit.stop = AsyncMock()  # type: ignore[method-assign]
     agent.cache_manager.close = AsyncMock()  # type: ignore[method-assign]
@@ -282,11 +327,9 @@ async def test_cleanup_stops_toolkits_closes_cache_and_chains_super(
 @pytest.mark.asyncio
 async def test_cleanup_isolates_toolkit_failure(monkeypatch, fake_postgres_toolkit):
     """A toolkit.stop() failure must not prevent cache close or super cleanup."""
-    agent = DatabaseAgent(toolkits=[fake_postgres_toolkit])
+    agent = DatabaseAgent(toolkits=[_trusted_toolkit(fake_postgres_toolkit)])
 
-    fake_postgres_toolkit.stop = AsyncMock(  # type: ignore[method-assign]
-        side_effect=RuntimeError("boom")
-    )
+    fake_postgres_toolkit.stop = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
     agent.cache_manager.close = AsyncMock()  # type: ignore[method-assign]
     base_cleanup = AsyncMock()
     monkeypatch.setattr(BasicAgent, "cleanup", base_cleanup, raising=False)

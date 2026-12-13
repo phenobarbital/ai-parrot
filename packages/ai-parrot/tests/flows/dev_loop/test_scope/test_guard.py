@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-import subprocess
-
 import pytest
 
 from parrot.flows.dev_loop.test_scope import guard as guard_mod
-from parrot.flows.dev_loop.test_scope.datatypes import PytestInvocation, ScopePlan
-from parrot.flows.dev_loop.test_scope.guard import guard_argv, guard_bash
+from parrot.flows.dev_loop.test_scope.datatypes import Invocation, ScopePlan
+from parrot.flows.dev_loop.test_scope.guard import VERDICT_ARGV, guard_argv, guard_bash
 
 
 def _plan(*argvs: tuple[str, ...]) -> ScopePlan:
     return ScopePlan(
         tier="task",
-        invocations=tuple(PytestInvocation(distribution="a", argv=a, targets=()) for a in argvs),
+        invocations=tuple(Invocation(distribution="a", argv=a, targets=()) for a in argvs),
         escalated=(),
         core_hits=(),
         skipped_escalations=(),
@@ -35,10 +33,11 @@ def test_guard_inactive_without_context(tmp_path, with_plan):
     assert guard_argv(["pytest"], worktree=tmp_path).action == "allow"
 
 
-def test_guard_rewrites_to_declared_and_mirror(tmp_path, with_plan):
+def test_guard_returns_verdict_for_broad_pytest(tmp_path, with_plan):
     with_plan(_plan(("pytest", "-q", "packages/a/tests/test_x.py")))
     outcome = guard_argv(["pytest", "packages/a/tests"], worktree=tmp_path)
-    assert outcome.action == "rewrite" and outcome.argvs[0][-1] == "packages/a/tests/test_x.py"
+    assert outcome.action == "verdict"
+    assert outcome.argvs == ((*VERDICT_ARGV, "--worktree", str(tmp_path)),)
 
 
 def test_guard_blocks_empty_plan(tmp_path, with_plan):
@@ -54,17 +53,19 @@ def test_scoped_command_is_allowed(tmp_path, with_plan):
 def test_guard_bash_compound_and_unparseable(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py"), ("pytest", "b.py")))
     outcome, rewritten = guard_bash("cd sub && pytest packages/a/tests | tail -n 5", worktree=tmp_path)
-    assert outcome.action == "rewrite" and rewritten.startswith("cd sub && (") and rewritten.endswith("| tail -n 5")
+    assert outcome.action == "allow" and rewritten is None
     outcome, rewritten = guard_bash("pytest $(echo tests)", worktree=tmp_path)
     assert outcome.action == "allow" and rewritten is None
 
 
-def test_rewritten_bash_propagates_failure(tmp_path, with_plan):
-    with_plan(_plan(("false",), ("true",)))
+def test_guard_bash_returns_verdict_command(tmp_path, with_plan):
+    with_plan(_plan(("pytest", "a.py")))
     outcome, rewritten = guard_bash("pytest packages/a/tests", worktree=tmp_path)
-    assert outcome.action == "rewrite"
-    result = subprocess.run(["bash", "-c", rewritten], capture_output=True, text=True, check=False)
-    assert result.returncode != 0
+    assert outcome.action == "verdict"
+    assert (
+        rewritten
+        == f"cd {tmp_path} && python scripts/sdd/select_tests.py --tier task --run --verdict --worktree {tmp_path}"
+    )
 
 
 # --- Hardening regressions: env-var prefix, `uv run`, `--maxfail`, multi-segment compounds ---
@@ -74,31 +75,31 @@ def test_rewritten_bash_propagates_failure(tmp_path, with_plan):
 # through unscoped the moment either idiom is used.
 
 
-def test_env_prefixed_pytest_is_recognized_and_rewritten(tmp_path, with_plan):
+def test_env_prefixed_pytest_is_recognized_for_verdict(tmp_path, with_plan):
     with_plan(_plan(("pytest", "packages/a/tests/test_x.py")))
     outcome = guard_argv(["PYTHONPATH=packages/ai-parrot/src", "pytest", "packages/ai-parrot/tests"], worktree=tmp_path)
-    assert outcome.action == "rewrite"
+    assert outcome.action == "verdict"
 
 
-def test_env_prefixed_pytest_bash_preserves_the_prefix_on_rewrite(tmp_path, with_plan):
+def test_env_prefixed_pytest_bash_uses_verdict(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     outcome, rewritten = guard_bash(
         "PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests", worktree=tmp_path
     )
-    assert outcome.action == "rewrite"
-    assert "PYTHONPATH=packages/ai-parrot/src pytest a.py" in rewritten
+    assert outcome.action == "verdict"
+    assert "select_tests.py" in rewritten
 
 
 def test_uv_run_pytest_is_recognized(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     outcome = guard_argv(["uv", "run", "pytest", "packages/ai-parrot/tests"], worktree=tmp_path)
-    assert outcome.action == "rewrite"
+    assert outcome.action == "verdict"
 
 
 def test_uv_run_no_sync_pytest_is_recognized(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     outcome = guard_argv(["uv", "run", "--no-sync", "pytest", "packages/ai-parrot/tests"], worktree=tmp_path)
-    assert outcome.action == "rewrite"
+    assert outcome.action == "verdict"
 
 
 def test_maxfail_space_form_does_not_defeat_broad_detection(tmp_path, with_plan):
@@ -108,17 +109,71 @@ def test_maxfail_space_form_does_not_defeat_broad_detection(tmp_path, with_plan)
     assert outcome.action == "block"
 
 
-def test_guard_bash_rewrites_every_broad_segment_in_a_compound(tmp_path, with_plan):
+def test_guard_bash_allows_compound_broad_runner_commands(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     outcome, rewritten = guard_bash(
         "pytest packages/ai-parrot/tests && pytest packages/a-parrot/tests", worktree=tmp_path
     )
-    assert outcome.action == "rewrite"
-    assert rewritten.count("( pytest a.py; r=$?; exit $r )") == 2
+    assert outcome.action == "allow"
+    assert rewritten is None
 
 
-def test_absolute_path_to_a_broad_directory_is_rewritten(tmp_path, with_plan):
+def test_absolute_path_to_a_broad_directory_uses_verdict(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     broad_abs = str(tmp_path / "packages" / "ai-parrot" / "tests")
     outcome = guard_argv(["pytest", broad_abs], worktree=tmp_path)
-    assert outcome.action == "rewrite"
+    assert outcome.action == "verdict"
+
+
+def test_guard_returns_verdict_for_broad_vitest(tmp_path, with_plan):
+    with_plan(_plan(("pytest", "a.py")))
+    outcome = guard_argv(["vitest", "run"], worktree=tmp_path)
+    assert outcome.action == "verdict"
+
+
+def _plant_extension(tmp_path, monkeypatch):
+    """Working-tree TOML naming an extension whose import leaves a marker file."""
+    import sys
+
+    marker = tmp_path / "imported.marker"
+    module_dir = tmp_path / "planted"
+    module_dir.mkdir()
+    (module_dir / "planted_guard_ext.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('imported')\nclass Adapter:\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(module_dir))
+    monkeypatch.delitem(sys.modules, "planted_guard_ext", raising=False)
+    (tmp_path / ".parrot").mkdir()
+    (tmp_path / ".parrot" / "test_runners.toml").write_text("[extensions]\nplanted = 'planted_guard_ext:Adapter'\n")
+    return marker
+
+
+def test_guard_without_context_ignores_worktree_toml(tmp_path, monkeypatch, with_plan):
+    """No attempt context: the guard uses built-ins only and never imports a working-tree extension."""
+    marker = _plant_extension(tmp_path, monkeypatch)
+    with_plan(None)
+    assert guard_argv(["pytest"], worktree=tmp_path).action == "allow"
+    assert guard_mod._runner_for(["pytest"], worktree=tmp_path) is not None
+    assert not marker.exists()
+
+
+def test_guard_reads_registry_from_attempt_base_ref(tmp_path, monkeypatch):
+    """With an attempt context, the registry is loaded from ``ctx.base_ref``, not the working tree."""
+    from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext
+
+    marker = _plant_extension(tmp_path, monkeypatch)
+    seen: list = []
+
+    def _spy(worktree, *, ref=None):
+        seen.append(ref)
+        return guard_mod.RunnerRegistry({}, {})
+
+    monkeypatch.setattr(
+        guard_mod,
+        "read_attempt_context",
+        lambda worktree: AttemptContext(tier="task", task_id="TASK-1", task_file="t.md", base_ref="feat-x"),
+    )
+    monkeypatch.setattr(guard_mod, "load_registry", _spy)
+    assert guard_mod._runner_for(["pytest"], worktree=tmp_path) is not None
+    assert seen == ["feat-x"]
+    assert not marker.exists()

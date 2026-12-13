@@ -1,0 +1,70 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "stores",
+          "picked"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "columns": [
+          {
+            "name": "store"
+          },
+          {
+            "name": "name"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/stores"
+        },
+        "id": "stores",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "context": {
+                  "name": {
+                    "path": "/$event/row/name"
+                  }
+                },
+                "key": {
+                  "path": "/$event/rowKey"
+                },
+                "scope": "store"
+              },
+              "call": "select"
+            }
+          }
+        },
+        "title": "Stores"
+      },
+      {
+        "component": "Text",
+        "id": "picked",
+        "text": {
+          "path": "/$selection/store/name"
+        }
+      }
+    ],
+    "dataModel": {
+      "stores": [
+        {
+          "name": "Downtown",
+          "store": "S1"
+        },
+        {
+          "name": "Airport",
+          "store": "S2"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

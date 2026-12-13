@@ -31,6 +31,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import time
 import uuid
 from datetime import datetime
 from enum import Enum
@@ -49,6 +50,7 @@ from google import genai
 from google.genai import types
 from google.oauth2 import service_account
 from navconfig import config
+from parrot.human.journal import HitlAuditUnavailable
 
 from ...memory.render import HistoryMessage
 
@@ -187,6 +189,13 @@ class LiveToolAdapter:
 
         return declarations
 
+    def _prepare_json_schema_for_google(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Prepare a tool JSON Schema for ``FunctionDeclaration.parameters_json_schema``."""
+        from .client import GoogleGenAIClient
+
+        helper = GoogleGenAIClient.__new__(GoogleGenAIClient)
+        return helper._prepare_tool_json_schema(schema)
+
     def _tool_to_declaration(self, tool: Any) -> Optional[types.FunctionDeclaration]:
         """Convert a single tool to a FunctionDeclaration."""
         # Handle AbstractTool instances
@@ -196,29 +205,34 @@ class LiveToolAdapter:
             tool_description = full_schema.get("description", getattr(tool, "description", ""))
 
             # Extract parameters schema
-            params_schema = full_schema.get("parameters", {}).copy()
-            params_schema = self._clean_schema_for_google(params_schema)
-            params_schema = self._fix_type_case(params_schema)
+            raw_schema = full_schema.get("parameters", {})
+            params_schema = self._prepare_json_schema_for_google(
+                raw_schema.copy() if isinstance(raw_schema, dict) else {}
+            )
 
-            if not params_schema:
-                params_schema = {"type": "OBJECT", "properties": {}, "required": []}
-
-            return types.FunctionDeclaration(name=tool_name, description=tool_description, parameters=params_schema)
+            return types.FunctionDeclaration(
+                name=tool_name, description=tool_description, parameters_json_schema=params_schema
+            )
 
         # Handle ToolDefinition
         elif hasattr(tool, "input_schema"):
-            params_schema = self._clean_schema_for_google(tool.input_schema.copy())
-            params_schema = self._fix_type_case(params_schema)
+            params_schema = self._prepare_json_schema_for_google(tool.input_schema.copy())
 
-            return types.FunctionDeclaration(name=tool.name, description=tool.description, parameters=params_schema)
+            return types.FunctionDeclaration(
+                name=tool.name, description=tool.description, parameters_json_schema=params_schema
+            )
 
         # Handle callable with metadata
         elif callable(tool) and hasattr(tool, "_tool_metadata"):
             metadata = tool._tool_metadata
+            raw_schema = metadata.get("schema", {})
+            params_schema = self._prepare_json_schema_for_google(
+                raw_schema.copy() if isinstance(raw_schema, dict) else {}
+            )
             return types.FunctionDeclaration(
                 name=metadata["name"],
                 description=metadata["description"],
-                parameters=self._fix_type_case(metadata.get("schema", {})),
+                parameters_json_schema=params_schema,
             )
 
         return None
@@ -314,6 +328,8 @@ class LiveToolAdapter:
 
             return types.FunctionResponse(name=tool_name, id=tool_id, response=response_data), display_data
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             if self.logger:
                 self.logger.error(f"Tool execution error for {tool_name}: {e}")
@@ -371,11 +387,16 @@ class GeminiLiveClient(AbstractClient):
     # Class attributes following AbstractClient pattern
     client_type: str = "google_live"
     client_name: str = "google_live"
+    supports_tool_loop: bool = False  # FEAT-848: ask() takes no tools and yields voice; no text tool loop
+    # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
+    credential_env = ('GOOGLE_API_KEY',)
     _default_model: str = GoogleVoiceModel.DEFAULT.value
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("gemini-live",)
     models: type[Enum] = GoogleModel
+    # realtime audio-in/audio-out client: it cannot serve a Studio (text) agent, so the Studio catalogue omits it
+    studio_offered: bool = False
 
     def __init__(
         self,
@@ -795,6 +816,19 @@ class GeminiLiveClient(AbstractClient):
 
         self.logger.info(f"Starting voice session {session_id}, turn {turn_id}")
 
+        _lc_tc = self._emit_before_call(
+            client_name="gemini-live",
+            model=self.model or "",
+            temperature=None,
+            system_prompt=system_prompt,
+            has_tools=bool(getattr(live_config, "tools", None)),
+            parent_trace=None,
+        )
+        _lc_t0 = time.perf_counter()
+        _lc_error: Optional[BaseException] = None
+        _lc_in_tokens = 0
+        _lc_out_tokens = 0
+
         try:
             async with self.client.aio.live.connect(model=self.model, config=live_config) as session:
                 # Start audio sender task
@@ -967,6 +1001,8 @@ class GeminiLiveClient(AbstractClient):
                                 )
 
                                 # Reset for next turn
+                                _lc_in_tokens += usage.input_tokens
+                                _lc_out_tokens += usage.output_tokens
                                 turn_id = str(uuid.uuid4())
                                 turn_metadata = VoiceTurnMetadata(turn_id=turn_id)
                                 accumulated_text = ""
@@ -1022,6 +1058,8 @@ class GeminiLiveClient(AbstractClient):
 
                                 try:
                                     func_response, display_data = await adapter.execute_tool(fc, context=tool_context)
+                                except HitlAuditUnavailable:
+                                    raise
                                 except Exception as exc:
                                     # adapter.execute_tool() already catches
                                     # tool-execution errors internally and
@@ -1046,8 +1084,11 @@ class GeminiLiveClient(AbstractClient):
                             # call) behavior is exactly the previous
                             # sequential await-in-a-loop.
                             if parallel_tool_execution and len(function_calls) > 1:
-                                async with asyncio.TaskGroup() as tg:
-                                    tasks = [tg.create_task(_run_one_tool_call(fc)) for fc in function_calls]
+                                try:
+                                    async with asyncio.TaskGroup() as tg:
+                                        tasks = [tg.create_task(_run_one_tool_call(fc)) for fc in function_calls]
+                                except* HitlAuditUnavailable as group:
+                                    raise group.exceptions[0] from group
                                 tool_results = [t.result() for t in tasks]
 
                                 # All tool results must reach the model
@@ -1151,7 +1192,11 @@ class GeminiLiveClient(AbstractClient):
         except asyncio.CancelledError:
             self.logger.info(f"Voice session {session_id} cancelled")
             raise
+        except HitlAuditUnavailable as e:
+            _lc_error = e
+            raise
         except Exception as e:
+            _lc_error = e
             self.logger.error(f"Voice session error: {e}")
 
             # Check for unsupported language error
@@ -1214,6 +1259,31 @@ class GeminiLiveClient(AbstractClient):
                 turn_id=turn_id,
                 user_id=user_id,
             )
+        finally:
+            _lc_in_tokens += usage.input_tokens
+            _lc_out_tokens += usage.output_tokens
+            try:
+                duration_ms = (time.perf_counter() - _lc_t0) * 1000
+                if _lc_error is not None:
+                    await self._emit_failed_call(
+                        _lc_tc,
+                        client_name="gemini-live",
+                        model=self.model or "",
+                        duration_ms=duration_ms,
+                        exc=_lc_error,
+                    )
+                else:
+                    await self._emit_after_call(
+                        _lc_tc,
+                        client_name="gemini-live",
+                        model=self.model or "",
+                        duration_ms=duration_ms,
+                        input_tokens=_lc_in_tokens or None,
+                        output_tokens=_lc_out_tokens or None,
+                        finish_reason=None,
+                    )
+            except Exception:  # noqa: BLE001 — telemetry must never break the stream
+                self.logger.debug("Gemini Live voice telemetry emission failed", exc_info=True)
 
     async def _audio_sender(self, session, audio_iterator: AsyncIterator[bytes]) -> None:
         """Send audio chunks to the Gemini session.
@@ -1432,6 +1502,8 @@ class GeminiLiveClient(AbstractClient):
                             )
                             break
 
+        except HitlAuditUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Text session error: {e}")
             # FEAT-176: lifecycle event — ClientCallFailedEvent

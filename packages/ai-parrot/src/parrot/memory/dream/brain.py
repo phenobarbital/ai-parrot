@@ -7,10 +7,12 @@ reproduces ``LLMWikiToolkit.remember()`` semantics byte-for-byte so the
 brain ``wiki.db`` remains fully interoperable with ``LLMWikiToolkit`` and
 the ``wikitoolkit`` CLI.
 """
+
 from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +48,22 @@ class BrainStore:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.wiki_name = wiki_name
         self.asserted_by = asserted_by
-        self._store = create_wiki_store(
-            self.storage_dir, wiki_name=wiki_name, backend="sqlite"
-        )
+        self._store = create_wiki_store(self.storage_dir, wiki_name=wiki_name, backend="sqlite")
+
+    @staticmethod
+    def page_id_for(text: str, title: str | None = None, category: str = "note") -> str:
+        """Return the deterministic page ID used by ``remember`` without writing.
+
+        Args:
+            text: Knowledge body, used for the default title.
+            title: Optional title, normalized exactly as in ``remember``.
+            category: Knowledge category included in the ID.
+
+        Returns:
+            The page ID that publication will create or update.
+        """
+        title = (title or text.strip().splitlines()[0][:80]).strip()
+        return "mem-" + hashlib.sha1(f"{title}::{category}".encode()).hexdigest()[:12]
 
     async def remember(
         self,
@@ -77,10 +92,8 @@ class BrainStore:
             Dict with keys: ``page_id``, ``title``, ``category``, ``status``
             (``"created"`` or ``"updated"``).
         """
+        page_id = self.page_id_for(text, title=title, category=category)
         title = (title or text.strip().splitlines()[0][:80]).strip()
-        page_id = "mem-" + hashlib.sha1(
-            f"{title}::{category}".encode()
-        ).hexdigest()[:12]
 
         existing = await self._store.get_page(page_id, include_body=False)
         record = WikiPageRecord(
@@ -96,12 +109,7 @@ class BrainStore:
         )
         await self._store.upsert_pages([record])
         if related_pages:
-            await self._store.add_edges(
-                [
-                    (page_id, str(rp), "references", "asserted")
-                    for rp in related_pages
-                ]
-            )
+            await self._store.add_edges([(page_id, str(rp), "references", "asserted") for rp in related_pages])
 
         return {
             "page_id": page_id,
@@ -132,9 +140,7 @@ class BrainStore:
         try:
             results = await self._store.search_fts(query, limit=top_k)
         except Exception as exc:  # noqa: BLE001 - memory must never raise
-            self.logger.warning(
-                "BrainStore.search failed for query %r: %s", query, exc
-            )
+            self.logger.warning("BrainStore.search failed for query %r: %s", query, exc)
             return ""
 
         if not results:
@@ -142,6 +148,76 @@ class BrainStore:
 
         packed = pack_results(results, budget_tokens=max_tokens)
         return packed.text
+
+    async def list_pages(
+        self,
+        category: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return page stubs without bodies, or ``[]`` when the read fails."""
+        try:
+            return await self._store.list_pages(category=category, limit=limit)
+        except Exception as exc:  # noqa: BLE001 - memory must never raise
+            self.logger.warning("BrainStore.list_pages failed in %s: %s", self.wiki_name, exc)
+            return []
+
+    async def get_page(self, page_id: str) -> dict[str, Any] | None:
+        """Return one page with its body, or ``None`` when absent or unreadable."""
+        try:
+            return await self._store.get_page(page_id, include_body=True)
+        except Exception as exc:  # noqa: BLE001 - memory must never raise
+            self.logger.warning(
+                "BrainStore.get_page failed for %s in %s: %s",
+                page_id,
+                self.wiki_name,
+                exc,
+            )
+            return None
+
+    async def delete_pages(self, page_ids: Sequence[str]) -> list[str]:
+        """Delete the given pages and return the ids actually deleted, in input order."""
+        deleted: list[str] = []
+        seen: set[str] = set()
+        for page_id in page_ids:
+            if page_id in seen:
+                continue
+            seen.add(page_id)
+            try:
+                if await self._store.delete_page(page_id):
+                    deleted.append(page_id)
+            except Exception as exc:  # noqa: BLE001 - memory must never raise
+                self.logger.warning(
+                    "BrainStore.delete_pages failed for %s in %s: %s",
+                    page_id,
+                    self.wiki_name,
+                    exc,
+                )
+        return deleted
+
+    async def remove_pages(self, page_ids: Sequence[str]) -> tuple[list[str], list[str]]:
+        """Delete pages, telling a page that is gone apart from one that could not be deleted.
+
+        Unlike :meth:`delete_pages`, an absent page counts as handled — the goal is that it no longer
+        exists — and a failed deletion is reported instead of being only logged, so a caller can retry.
+
+        Args:
+            page_ids: Page ids to delete. Duplicates are handled once.
+
+        Returns:
+            ``(handled, failed)``: pages deleted or already absent, and pages that are still present
+            because their deletion raised.
+        """
+        handled: list[str] = []
+        failed: list[str] = []
+        for page_id in dict.fromkeys(page_ids):
+            try:
+                await self._store.delete_page(page_id)
+            except Exception as exc:  # noqa: BLE001 - memory must never raise; the caller retries
+                self.logger.warning("BrainStore.remove_pages failed for %s in %s: %s", page_id, self.wiki_name, exc)
+                failed.append(page_id)
+            else:
+                handled.append(page_id)
+        return handled, failed
 
     async def copy_page_to(self, page_id: str, other: BrainStore) -> str:
         """Copy a page into another BrainStore, preserving attribution.
@@ -157,9 +233,7 @@ class BrainStore:
         """
         page = await self._store.get_page(page_id, include_body=True)
         if page is None:
-            self.logger.warning(
-                "copy_page_to: page %s not found in %s", page_id, self.wiki_name
-            )
+            self.logger.warning("copy_page_to: page %s not found in %s", page_id, self.wiki_name)
             return page_id
 
         record = WikiPageRecord(

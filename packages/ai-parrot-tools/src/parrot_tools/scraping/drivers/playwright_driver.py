@@ -5,11 +5,43 @@ full browser automation with Playwright-exclusive features such as request
 interception, HAR recording, tracing, PDF export, and session persistence.
 """
 
+import asyncio
+import base64
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence
 
 from .abstract import AbstractDriver
 from .playwright_config import PlaywrightConfig
+
+# Obscura mode: `document.readyState` values that satisfy each lifecycle state.
+_READY_STATES: Dict[str, FrozenSet[str]] = {
+    "domcontentloaded": frozenset({"interactive", "complete"}),
+    "load": frozenset({"complete"}),
+}
+_READY_STATE_POLL_INTERVAL = 0.1
+
+# Obscura mode: main-world equivalents of `page.content()` / `locator.inner_text()`.
+_PAGE_SOURCE_JS = """() => {
+    const dt = document.doctype;
+    const head = dt ? `<!DOCTYPE ${dt.name}>` : "";
+    return head + (document.documentElement ? document.documentElement.outerHTML : "");
+}"""
+_INNER_TEXT_JS = """(sel) => {
+    let el;
+    if (sel.startsWith("xpath=")) {
+        el = document.evaluate(sel.slice(6), document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null)
+            .singleNodeValue;
+    } else {
+        el = document.querySelector(sel);
+    }
+    return el ? el.innerText : null;
+}"""
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    """Match Playwright's ``TimeoutError`` by name (playwright is imported lazily)."""
+    return isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError"
 
 
 class PlaywrightDriver(AbstractDriver):
@@ -42,6 +74,7 @@ class PlaywrightDriver(AbstractDriver):
         # would tear down state a supervised process's other clients may
         # still depend on.
         self._owns_context: bool = False
+        self.recording_path: Optional[str] = None
 
     # ── Lifecycle ────────────────────────────────────────────────
 
@@ -63,10 +96,12 @@ class PlaywrightDriver(AbstractDriver):
         instead of a fresh browser + incognito context, so the page sees
         the profile's cookies, saved sessions and credential store
         (``config.channel="chrome"`` opens a real installed Google Chrome
-        for real Chrome profiles).
+        for real Chrome profiles; ``config.executable_path`` points at a
+        binary outside the channel's hardcoded install location).
         """
         from playwright.async_api import async_playwright
 
+        self.recording_path = None
         self._playwright = await async_playwright().start()
         browser_launcher = getattr(self._playwright, self.config.browser_type)
 
@@ -86,6 +121,8 @@ class PlaywrightDriver(AbstractDriver):
             launch_kwargs["proxy"] = self.config.proxy
         if self.config.channel:
             launch_kwargs["channel"] = self.config.channel
+        if self.config.executable_path:
+            launch_kwargs["executable_path"] = self.config.executable_path
 
         if self.config.user_data_dir:
             context_kwargs = self._build_context_kwargs()
@@ -136,6 +173,14 @@ class PlaywrightDriver(AbstractDriver):
         """
         if self._context and self._owns_context:
             await self._context.close()
+            if self.config.record_video_dir and self._page is not None:
+                video = getattr(self._page, "video", None)
+                if video is not None:
+                    try:
+                        self.recording_path = str(await video.path())
+                    except Exception:
+                        # A recorder failure must not prevent browser/transport cleanup.
+                        self.logger.warning("Unable to retrieve session recording", exc_info=True)
         self._context = None
         self._owns_context = False
         if self._browser:
@@ -217,13 +262,41 @@ class PlaywrightDriver(AbstractDriver):
     # ── Content Extraction ───────────────────────────────────────
 
     async def get_page_source(self) -> str:
-        """Return the full HTML of the current page."""
-        return await self._page.content()
+        """Return the full HTML of the current page.
+
+        In Obscura mode, falls back to a main-world ``evaluate`` read when
+        ``page.content()`` fails — Obscura breaks Playwright's utility world
+        after a renderer-initiated navigation (e.g. a form submit).
+        """
+        if not self._is_obscura:
+            return await self._page.content()
+        try:
+            return await self._page.content()
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise
+            self.logger.debug("page.content() failed on Obscura (%s); reading via evaluate", exc)
+            return await self._page.evaluate(_PAGE_SOURCE_JS)
 
     async def get_text(self, selector: str, timeout: int = 10) -> str:
-        """Return the inner text of the first matching element."""
+        """Return the inner text of the first matching element.
+
+        In Obscura mode, falls back to a main-world ``evaluate`` read when the
+        locator fails with a non-timeout error (see :meth:`get_page_source`).
+        """
         sel = self._resolve_selector(selector)
-        return await self._page.locator(sel).inner_text(timeout=timeout * 1000)
+        if not self._is_obscura:
+            return await self._page.locator(sel).inner_text(timeout=timeout * 1000)
+        try:
+            return await self._page.locator(sel).inner_text(timeout=timeout * 1000)
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise
+            self.logger.debug("locator.inner_text() failed on Obscura (%s); reading via evaluate", exc)
+            text = await self._page.evaluate(_INNER_TEXT_JS, sel)
+            if text is None:
+                raise LookupError(f"No element matches selector {selector!r}") from exc
+            return text
 
     async def get_attribute(self, selector: str, attribute: str, timeout: int = 10) -> Optional[str]:
         """Return the value of *attribute* on the matching element."""
@@ -239,8 +312,46 @@ class PlaywrightDriver(AbstractDriver):
         return [await el.inner_text() for el in elements]
 
     async def screenshot(self, path: str, full_page: bool = False) -> bytes:
-        """Take a screenshot and save to *path*."""
-        return await self._page.screenshot(path=path, full_page=full_page)
+        """Take a screenshot and save to *path*.
+
+        In Obscura mode, falls back to a raw CDP ``Page.captureScreenshot``
+        when Playwright's screenshot fails with a non-timeout error (see
+        :meth:`get_page_source`).
+        """
+        if not self._is_obscura:
+            return await self._page.screenshot(path=path, full_page=full_page)
+        try:
+            return await self._page.screenshot(path=path, full_page=full_page)
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise
+            self.logger.debug("page.screenshot() failed on Obscura (%s); capturing via CDP", exc)
+            data = await self._cdp_screenshot(full_page)
+            await asyncio.to_thread(Path(path).write_bytes, data)
+            return data
+
+    async def type_text(
+        self,
+        text: str,
+        selector: Optional[str] = None,
+        delay_ms: int = 0,
+        clear_first: bool = False,
+        timeout: int = 10,
+    ) -> None:
+        """Type keystrokes into a selected or currently focused element."""
+        if selector is None:
+            await self._page.keyboard.type(text, delay=delay_ms)
+            return
+
+        locator = self._page.locator(self._resolve_selector(selector))
+        if clear_first:
+            await locator.fill("")
+        await locator.press_sequentially(text, delay=delay_ms, timeout=timeout * 1000)
+
+    async def screenshot_element(self, selector: str, path: str, timeout: int = 10) -> bytes:
+        """Capture a PNG of a selected element and save it to *path*."""
+        locator = self._page.locator(self._resolve_selector(selector))
+        return await locator.screenshot(path=path, timeout=timeout * 1000)
 
     # ── Waiting ──────────────────────────────────────────────────
 
@@ -251,10 +362,19 @@ class PlaywrightDriver(AbstractDriver):
 
     async def wait_for_navigation(self, timeout: int = 30) -> None:
         """Wait for a navigation event to complete."""
-        await self._page.wait_for_load_state("domcontentloaded", timeout=timeout * 1000)
+        await self.wait_for_load_state("domcontentloaded", timeout=timeout)
 
     async def wait_for_load_state(self, state: str = "load", timeout: int = 30) -> None:
-        """Wait until the page reaches the given load *state*."""
+        """Wait until the page reaches the given load *state*.
+
+        In Obscura mode, ``"load"`` and ``"domcontentloaded"`` are resolved by
+        polling ``document.readyState``: Obscura does not emit those lifecycle
+        events after a renderer-initiated navigation, so Playwright's own wait
+        would always time out.
+        """
+        if self._is_obscura and state in _READY_STATES:
+            await self._poll_ready_state(state, timeout)
+            return
         await self._page.wait_for_load_state(state, timeout=timeout * 1000)
 
     # ── Media / Scripts ──────────────────────────────────────────
@@ -266,6 +386,22 @@ class PlaywrightDriver(AbstractDriver):
     async def evaluate(self, expression: str) -> Any:
         """Evaluate a JavaScript expression and return the result."""
         return await self._page.evaluate(expression)
+
+    async def get_cookies(self, urls: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+        """Return the browser context's cookies (HttpOnly included).
+
+        Args:
+            urls: Restrict to cookies that would be sent to these URLs; ``None`` = all.
+
+        Returns:
+            Cookie dicts as returned by Playwright's ``BrowserContext.cookies()``.
+
+        Raises:
+            RuntimeError: The driver has not been started yet (``self._context`` is ``None``).
+        """
+        if self._context is None:
+            raise RuntimeError("PlaywrightDriver.get_cookies() called before start()")
+        return list(await self._context.cookies(list(urls) if urls else None))
 
     # ── Property ─────────────────────────────────────────────────
 
@@ -390,6 +526,63 @@ class PlaywrightDriver(AbstractDriver):
         return list(self._responses)
 
     # ── Internal Helpers ─────────────────────────────────────────
+
+    @property
+    def _is_obscura(self) -> bool:
+        """Whether this driver is connected to an Obscura endpoint over CDP."""
+        return self.config.engine == "obscura"
+
+    async def _poll_ready_state(self, state: str, timeout: int) -> None:
+        """Poll ``document.readyState`` until it satisfies *state*.
+
+        Evaluate errors are tolerated while a navigation swaps the document.
+
+        Args:
+            state: ``"load"`` or ``"domcontentloaded"``.
+            timeout: Maximum wait time in seconds.
+
+        Raises:
+            TimeoutError: The page did not reach *state* within *timeout*.
+        """
+        accepted = _READY_STATES[state]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        last: Optional[str] = None
+        while True:
+            try:
+                last = await self._page.evaluate("document.readyState")
+            except Exception as exc:  # document being replaced mid-navigation
+                last = f"<error: {exc}>"
+            if last in accepted:
+                return
+            if loop.time() >= deadline:
+                raise TimeoutError(
+                    f"Timeout {timeout}s waiting for load state {state!r} on Obscura "
+                    f"(last document.readyState: {last!r})"
+                )
+            await asyncio.sleep(_READY_STATE_POLL_INTERVAL)
+
+    async def _cdp_screenshot(self, full_page: bool) -> bytes:
+        """Capture a PNG through a raw CDP session, bypassing Playwright's injected scripts.
+
+        Args:
+            full_page: Capture beyond the viewport.
+
+        Returns:
+            The PNG bytes.
+        """
+        session = await self._context.new_cdp_session(self._page)
+        try:
+            result = await session.send(
+                "Page.captureScreenshot",
+                {"format": "png", "captureBeyondViewport": full_page},
+            )
+        finally:
+            try:
+                await session.detach()
+            except Exception as exc:  # detaching must never mask a successful capture
+                self.logger.debug("CDP session detach failed: %s", exc)
+        return base64.b64decode(result["data"])
 
     def _cdp_endpoint(self) -> str:
         """Resolve the Obscura CDP endpoint URL from the config.

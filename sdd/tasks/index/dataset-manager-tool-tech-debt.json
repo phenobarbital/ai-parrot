@@ -1,0 +1,53 @@
+{
+  "feature": "dataset-manager-tool-tech-debt",
+  "feature_id": "FEAT-924",
+  "spec": "sdd/specs/dataset-manager-tool-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-01T02:40:00+00:00",
+  "completed_at": "2026-12-01T02:56:27.960983+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py",
+          "packages/ai-parrot/tests/test_pythonpandas_integration.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:c5c53e7a88303b236cff050fc1f1d86cf7dd7554a1dc3bd15317f61617af119e"
+  },
+  "tasks": [
+    {
+      "id": "TASK-5818",
+      "slug": "governed-shared-surfaces",
+      "title": "Exclude governed frames from shared REPL and guide surfaces",
+      "feature_id": "FEAT-924",
+      "feature": "dataset-manager-tool-tech-debt",
+      "spec": "sdd/specs/dataset-manager-tool-tech-debt.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single atomic change to dataset manager exports and its governed-source regression tests; no shared external resources.",
+      "assigned_to": "agent:sdd-fix:bc44bcbd",
+      "started_at": "2026-12-01T02:44:01.715620+00:00",
+      "completed_at": "2026-12-01T02:56:14+00:00",
+      "file": "sdd/tasks/completed/TASK-5818-governed-shared-surfaces.md",
+      "verification": "verified"
+    }
+  ]
+}

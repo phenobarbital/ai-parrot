@@ -245,6 +245,7 @@ BACKENDS: Tuple[BackendInfo, ...] = (
             "claude-sonnet-5",
             "claude-sonnet-4-6",
             "claude-haiku-4-5",
+            "claude-fable-5-2",
             "claude-fable-5-1",
             "claude-fable-5",
         ),
@@ -276,12 +277,46 @@ BACKENDS: Tuple[BackendInfo, ...] = (
         "barred from every reviewer role (see JudgeBackend).",
     ),
     BackendInfo(
+        id="google_antigravity",
+        label="Google Antigravity (API)",
+        transport="api",
+        model_env="DEV_LOOP_GOOGLE_ANTIGRAVITY_MODEL",
+        default_model="gemini-4-carbon",
+        models=("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"),
+        requires="GEMINI_API_KEY or GOOGLE_API_KEY",
+        roles=("development",),
+        notes="antigravity-preview-09-2026 managed agent; local function tools or remote sync. Development only — "
+        "barred from every reviewer role (see JudgeBackend).",
+    ),
+    BackendInfo(
         id="google_coding",
         label="Google Coding (agy)",
         transport="cli",
         model_env="DEV_LOOP_GOOGLE_CODING_MODEL",
         default_model="auto",
-        models=("auto", "gemini-3.6-flash", "gemini-3.0-pro"),
+        models=(
+            "auto",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-4-carbon-low",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-low",
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-argon",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-medium",
+            "claude-opus-5-5-high",
+            "claude-sonnet-5-5-low",
+            "claude-sonnet-5-5-medium",
+            "claude-sonnet-5-5-high",
+        ),
         requires="`agy` CLI on $PATH, authenticated",
         roles=("development",),
         notes="Headless Google Antigravity CLI console dispatcher. "
@@ -355,6 +390,11 @@ BACKENDS: Tuple[BackendInfo, ...] = (
             # and the counter-reviewer model reachable over bedrock-mantle.
             "qwen.qwen3-coder-480b-a35b-v1:0",
             "gpt-5.6-sol",
+            # FEAT-964 addition (append-only): Amazon Ergo 1.0, served on the bedrock-runtime
+            # OpenAI-compatible route, not on bedrock-mantle.
+            "us.amazon.ergo-1.0",
+            # Kimi K3 (append-only): bedrock-runtime route and inference profile only.
+            "us.moonshotai.kimi-k3",
         ),
         requires="AWS credentials with Bedrock model access (+ Bedrock API key for bedrock-mantle)",
         roles=("development", "adversarial", "research_partner"),
@@ -429,8 +469,7 @@ REVIEW_ONLY_BACKENDS: Tuple[BackendInfo, ...] = (
         model_env="DEV_LOOP_MANTLE_REVIEW_MODEL",
         default_model="gpt-5.6-sol",
         models=("gpt-5.6-sol",),
-        requires="AWS credentials with a Bedrock API key (bedrock-mantle); "
-        "reuses AWS_NOVA_API_KEY",
+        requires="AWS credentials with a Bedrock API key (bedrock-mantle); " "reuses AWS_NOVA_API_KEY",
         roles=("judge", "adversarial"),
         notes="Read-only BY CONSTRUCTION — its profile has no tools/"
         "sandbox field to set. Holds the third default judge seat that "

@@ -1,10 +1,20 @@
-from .abstract import AbstractBot
-from .agent import Agent, BasicAgent
-from .base import BaseBot
-from .basic import BasicBot
-from .chatbot import Chatbot
-from .chrome import WebAgent
-from .search import WebSearchAgent
+"""Bot and Agent implementations.
+
+Every export is resolved lazily on first access (PEP 562), the base hierarchy
+(``AbstractBot``, ``BaseBot``, ``BasicAgent``, ``Agent``) included, so
+``from parrot.bots import X`` works as before while ``import parrot.bots``
+imports nothing. Importing any submodule (``parrot.bots.flows.core.gates``,
+say) runs this package first. An eager base hierarchy pulled the navconfig
+bootstrap into import-light consumers such as the ``parrot sdd`` helpers,
+which run in repositories without ``env/`` (issue:f82571ff889e).
+"""
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .abstract import AbstractBot
+    from .agent import Agent, BasicAgent
+    from .base import BaseBot
 
 __all__ = (
     "AbstractBot",
@@ -20,10 +30,21 @@ __all__ = (
 )
 
 
-# Lazy imports: heavy optional classes resolved on first access only.
+# Lazy imports: every class is resolved on first access only.
+# - AbstractBot / BaseBot / Agent / BasicAgent import navconfig (via .abstract).
+# - Chatbot is loaded by ``.agent`` as well.
+# - WebAgent / WebSearchAgent pull browser and search toolkits.
 # - VoiceBot pulls parrot.clients.google.live -> google.genai (optional google-genai)
 # - InfoAgent pulls the heavy a2ui/infographic chain via its mixins
 _LAZY_ATTRS = {
+    "AbstractBot": ".abstract",
+    "BaseBot": ".base",
+    "Agent": ".agent",
+    "BasicAgent": ".agent",
+    "BasicBot": ".basic",
+    "Chatbot": ".chatbot",
+    "WebAgent": ".chrome",
+    "WebSearchAgent": ".search",
     "VoiceBot": ".voice",
     "InfoAgent": ".info",
 }

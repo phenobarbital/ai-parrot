@@ -1,9 +1,7 @@
 <!--
   TabsCapabilities (TASK-2587, FEAT-475) — tools_enabled,
-  auto_tool_detection, tool_threshold (Slider), tools (checkbox list from
-  GET /api/v1/agent_tools + StringListEditor fallback for names the
-  current catalog doesn't know about — those must remain, never silently
-  dropped), operation_mode (from catalog), use_kb, kb (JsonEditor, array
+  auto_tool_detection, tool_threshold (Slider), operation_mode (from catalog),
+  use_kb, kb (JsonEditor, array
   mode), custom_kbs (StringListEditor, catalog.knowledge_bases class paths
   as suggestions).
 -->
@@ -12,32 +10,18 @@
   import StringListEditor from "$lib/components/StringListEditor.svelte";
   import type { AgentFormState } from "$lib/stores/agent-form.svelte";
   import type { AdminCatalog } from "$lib/types/generated/AdminCatalog";
-  import type { ToolInfo } from "$lib/types/generated/ToolsListResponse";
-  import { Checkbox } from "$lib/ui/internal/shadcn/ui/checkbox/index.js";
   import { Label } from "$lib/ui/internal/shadcn/ui/label/index.js";
   import { Slider } from "$lib/ui/internal/shadcn/ui/slider/index.js";
   import { Switch } from "$lib/ui/internal/shadcn/ui/switch/index.js";
+  import { Input } from "$lib/ui/internal/shadcn/ui/input/index.js";
 
   let {
     state,
     catalog,
-    tools,
   }: {
     state: AgentFormState;
     catalog: AdminCatalog;
-    tools: Record<string, ToolInfo>;
   } = $props();
-
-  const knownToolNames = $derived(Object.keys(tools).sort());
-  const selectedTools = $derived(state.values.tools ?? []);
-  // Selected tool names absent from the current catalog — surfaced, never
-  // silently dropped (e.g. a tool a plugin package removed since save).
-  const unknownTools = $derived(selectedTools.filter((t) => !(t in tools)));
-
-  function toggleTool(name: string, checked: boolean): void {
-    const current = state.values.tools ?? [];
-    state.values.tools = checked ? [...current, name] : current.filter((t) => t !== name);
-  }
 
   const kbSuggestions = $derived(catalog.knowledge_bases.map((kb) => kb.class_path));
 </script>
@@ -81,43 +65,6 @@
     {/if}
   </div>
 
-  <div class="flex flex-col gap-2">
-    <Label>Tools</Label>
-    <div class="flex flex-col gap-1.5" data-testid="tools-checkbox-list">
-      {#each knownToolNames as name (name)}
-        <div class="flex items-center gap-2">
-          <Checkbox
-            id={`tool-${name}`}
-            checked={selectedTools.includes(name)}
-            onCheckedChange={(v: boolean) => toggleTool(name, v)}
-            data-testid={`tool-checkbox-${name}`}
-          />
-          <Label for={`tool-${name}`}>{tools[name].tool_name}</Label>
-        </div>
-      {/each}
-    </div>
-    {#if unknownTools.length > 0}
-      <div class="flex flex-col gap-1" data-testid="tools-unknown-chips">
-        <p class="text-muted-foreground text-xs">
-          Selected but not in the current tools catalog:
-        </p>
-        {#each unknownTools as name (name)}
-          <span class="bg-muted w-fit rounded px-2 py-0.5 text-xs" data-testid={`tool-unknown-${name}`}>
-            {name}
-          </span>
-        {/each}
-      </div>
-    {/if}
-    <StringListEditor
-      id="tools-manual"
-      placeholder="Add a tool name not listed above…"
-      bind:items={
-        () => state.values.tools ?? [],
-        (v) => (state.values.tools = v)
-      }
-    />
-  </div>
-
   <div class="flex flex-col gap-1.5">
     <Label for="operation_mode">Operation mode</Label>
     <select
@@ -148,6 +95,77 @@
     />
     <Label for="use_kb">Use knowledge base</Label>
   </div>
+
+  <fieldset class="flex flex-col gap-3 rounded-md border p-3" data-testid="group-suggestions">
+    <legend class="px-1 text-sm font-medium">Follow-up suggestions</legend>
+    <div class="flex items-center gap-2">
+      <Switch
+        id="enable_suggestions"
+        checked={state.values.enable_suggestions ?? false}
+        onCheckedChange={(v: boolean) => (state.values.enable_suggestions = v)}
+        data-testid="field-enable_suggestions"
+      />
+      <Label for="enable_suggestions">Suggestion chips</Label>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <Switch
+        id="suggest_followups"
+        checked={state.values.suggest_followups ?? false}
+        onCheckedChange={(v: boolean) => (state.values.suggest_followups = v)}
+        data-testid="field-suggest_followups"
+      />
+      <Label for="suggest_followups">LLM follow-up suggestions</Label>
+    </div>
+
+    <div class="flex flex-col gap-1.5">
+      <Label for="suggestion_timeout_s">Suggestion timeout (seconds)</Label>
+      <Input
+        id="suggestion_timeout_s"
+        type="number"
+        min="0"
+        step="0.5"
+        value={state.values.suggestion_timeout_s ?? 4}
+        disabled={!(state.values.suggest_followups ?? false)}
+        oninput={(e) => (state.values.suggestion_timeout_s = Number(e.currentTarget.value))}
+        data-testid="field-suggestion_timeout_s"
+      />
+      {#if state.errors.suggestion_timeout_s}
+        <p class="text-destructive text-xs" data-testid="error-suggestion_timeout_s">
+          {state.errors.suggestion_timeout_s}
+        </p>
+      {/if}
+    </div>
+
+    <div class="flex flex-col gap-1.5">
+      <Label for="max_suggestions">Maximum suggestions</Label>
+      <Input
+        id="max_suggestions"
+        type="number"
+        min="0"
+        step="1"
+        value={state.values.max_suggestions ?? 6}
+        oninput={(e) => (state.values.max_suggestions = Number(e.currentTarget.value))}
+        data-testid="field-max_suggestions"
+      />
+      {#if state.errors.max_suggestions}
+        <p class="text-destructive text-xs" data-testid="error-max_suggestions">
+          {state.errors.max_suggestions}
+        </p>
+      {/if}
+    </div>
+
+    <div class="flex flex-col gap-1.5">
+      <Label for="suggestion_model">Suggestion model (optional)</Label>
+      <Input
+        id="suggestion_model"
+        value={state.values.suggestion_model ?? ""}
+        disabled={!(state.values.suggest_followups ?? false)}
+        oninput={(e) => (state.values.suggestion_model = e.currentTarget.value || null)}
+        data-testid="field-suggestion_model"
+      />
+    </div>
+  </fieldset>
 
   <JsonEditor
     id="kb"

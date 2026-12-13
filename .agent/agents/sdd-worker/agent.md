@@ -68,9 +68,9 @@ parallel), you are operating in **task-scoped mode**:
 - Implement **ONLY** the single task identified by `task_id`. Do NOT pick
   up any other pending task, even if it is unblocked in the per-spec
   index — other workers in the pool own those.
-- Skip the normal "Resolve the Feature" / "Mark All Tasks as In-Progress"
-  steps for the whole feature (§1–2 below) — the dispatching pool already
-  handles feature-level bookkeeping.
+- Skip the normal "Resolve the Feature" / "Mark Tasks as In-Progress"
+  steps for the whole feature (§1 and §4.5 below) — the dispatching pool
+  already handles feature-level bookkeeping.
 - Read ONLY that task's file (`sdd/tasks/active/TASK-<NNN>-<slug>.md`),
   verify its Codebase Contract, implement it exactly as specified (every
   Cardinal Rule above still applies in full), run its acceptance criteria,
@@ -98,7 +98,7 @@ you were launched inside a linked worktree (the documented launch mode) or in
 the primary checkout:
 
 ```bash
-META=$(python -c "from pathlib import Path; from scripts.sdd.sdd_meta import parse; m = parse(Path('<spec-path>')); print(m.type, m.base_branch)")
+META=$(parrot sdd docs parse "<spec-path>")
 TYPE=$(echo "$META" | awk '{print $1}')
 BASE_BRANCH=$(echo "$META" | awk '{print $2}')
 
@@ -124,11 +124,11 @@ instead of the local `$BASE_BRANCH`.
 `base_branch` defaults to `dev` for `type: feature` and is fixed to `main`
 for `type: hotfix`. `staging` is also a valid `base_branch` for `type: feature`
 during a release freeze (FEAT-187). Features MUST NOT base on `main` — if the
-spec declares `type: feature, base_branch: main`, abort with:
+spec declares `type: feature` with the `hotfix_base` as `base_branch`, abort with:
 ```
-⚠️  type='feature' cannot base on 'main'. Features land on dev (default)
-   or staging (during a release freeze). For changes that must base on
-   main, set type='hotfix' in the document frontmatter.
+⚠️  type='feature' cannot base on the hotfix base branch. Features land on the
+   configured base_branch (default) or staging_branch (during a release freeze).
+   For changes that must base on the hotfix base, set type='hotfix' in the document frontmatter.
 ```
 If the working tree is dirty or `--ff-only` fails,
 abort with a clear message — do NOT stash.
@@ -160,25 +160,38 @@ Extract from the per-spec index header: `feature_id`, `feature` slug,
 `spec` path. Task list in dependency order is the `tasks[]` array filtered
 to status `"pending"` and topologically sorted on `depends_on`.
 
-### 2. Mark All Tasks as In-Progress (in place)
+### 1b. Brief Lane (FEAT-698)
 
-Update the per-spec index file in place. With `IN_WORKTREE=0` you are on
-`BASE_BRANCH` from §0; with `IN_WORKTREE=1` do it in the current worktree, on
-its feature branch — never switch to the primary checkout for this. For each
-task being worked on, set `status` → `"in-progress"`
-and `started_at` → now via `jq`:
+Also consider `sdd/briefs/*.index.json` after the feature indexes; a feature
+index wins a tie. A match whose header has `"type": "brief"` is a **brief**:
+it exists only inside its worktree.
 
-```bash
-INDEX="sdd/tasks/index/<feature-slug>.json"
-NOW=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+- `IN_WORKTREE=0` ⇒ STOP: `⚠️  Briefs exist only inside their worktree: cd <worktree> and re-run sdd-worker.`
+- §3 provisions with `--brief-key "${FEATURE_ID#BRIEF-}" --base-branch "<base_branch>"` instead of `--feature-id`/`--jira-key`.
+- `INDEX` (§4.5, closure) is the matched `sdd/briefs/<slug>.index.json`; task files come from `tasks[].file`.
+- Closure: NO `parrot sdd task close`. Set one entry in place, fill its Completion Note in place, then stage the index and task file:
 
-jq --arg now "$NOW" '(.tasks[] | select(.status == "pending") | .status) = "in-progress" |
-                     (.tasks[] | select(.status == "in-progress" and .started_at == null) | .started_at) = $now' \
-   "$INDEX" > "$INDEX.tmp" && mv "$INDEX.tmp" "$INDEX"
+  ```bash
+  jq --arg id "HOTFIX-<KEY>-<N>" --arg now "$NOW" \
+    '(.tasks[] | select(.id == $id) | .status) = "done" |
+     (.tasks[] | select(.id == $id) | .completed_at) = $now' \
+    "$INDEX" > "$INDEX.tmp" && mv "$INDEX.tmp" "$INDEX"
 
-git add "$INDEX"
-git commit -m "sdd: start FEAT-<ID> — <feature-slug> (<N> tasks)"
-```
+  # Fill in the Completion Note in <task file> without moving it.
+  git add "$INDEX" "<task file>"
+  ```
+- Review profile (FEAT-965): `PROFILE=$(jq -r '.review_profile // "full"' "$INDEX")`; if the index does not
+  hold exactly one task, use `full` whatever it says. `/sdd-brief` and `/sdd-fix` compute it; never derive it yourself.
+
+### 2. Never Write Task State on `BASE_BRANCH`
+
+Do NOT mark tasks `in-progress` (or commit anything under `sdd/`) on
+`BASE_BRANCH`. The start bookkeeping happens in §4.5, inside the worktree, on
+the feature branch — so it travels with the code. Committing it on the base
+branch is what stranded whole features `in-progress` in `sdd/tasks/active/`:
+when a run is abandoned, crashes, or its branch never merges, nothing ever
+reverts that base-branch commit, while the real closure only ever lands on
+the feature branch.
 
 ### 3. Ensure the Worktree
 
@@ -187,7 +200,7 @@ ref (FEAT-552). The command is idempotent: it reuses an existing worktree and
 creates one only when absent.
 
 ```bash
-WORKTREE_PATH=$(python -m scripts.sdd.ensure_worktree \
+WORKTREE_PATH=$(parrot sdd worktree ensure \
   --slug "<feature-slug>" \
   --feature-id "<FEAT-ID>" \
   --spec "<spec-path>" \
@@ -195,11 +208,20 @@ WORKTREE_PATH=$(python -m scripts.sdd.ensure_worktree \
 cd "$WORKTREE_PATH"
 ```
 
+The command also copies the declared native build artifacts into the worktree —
+the declaration lives in the root `pyproject.toml` under `[tool.parrot.worktree]`;
+`parrot.utils.types` and the other compiled extensions are gitignored, so without this
+step `import parrot.utils` fails inside the tree (FEAT-722). It builds a missing one
+automatically and prints a `warning:` line on **stderr** if it could not; only then run
+the build yourself (`cd packages/ai-parrot && python setup.py build_ext --inplace`, or
+`make -C packages/navrules build-rust-wheel`). Never hand-copy `.so` files, and never
+`maturin develop` — it rewrites the shared `.venv`.
+
 For a hotfix (`type: hotfix` in the per-spec index header) pass
 `--jira-key <KEY>` instead of `--feature-id`. This is a real behaviour change:
 the previous block always produced `feat-<FEAT-ID>-<slug>` from `HEAD`, so a
 hotfix inherited unreleased `dev` commits (FEAT-466). Naming and base ref now
-come from `scripts.sdd.sdd_meta.plan_worktree`.
+come from `parrot.sdd.scripts.sdd_meta.plan_worktree`.
 
 If the command exits non-zero, STOP and report its message. Do not implement on
 `<BASE_BRANCH>`.
@@ -213,6 +235,24 @@ yet — fetch and re-run §3 rather than working around it. With `IN_WORKTREE=1`
 §3 reuses the current worktree and will not refresh it: bring the artifacts in
 with `git merge origin/$BASE_BRANCH` *inside this worktree* (stop and report on
 a conflict), never by pulling in the primary checkout.
+
+### 4.5. Mark Tasks as In-Progress (on the feature branch)
+
+Now inside the worktree (never the primary checkout, never `BASE_BRANCH`), set
+`status` → `"in-progress"` and `started_at` → now for the pending tasks this run
+will implement, and commit on the feature branch:
+
+```bash
+INDEX="sdd/tasks/index/<feature-slug>.json"
+NOW=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+
+jq --arg now "$NOW" '(.tasks[] | select(.status == "pending") | .status) = "in-progress" |
+                     (.tasks[] | select(.status == "in-progress" and .started_at == null) | .started_at) = $now' \
+   "$INDEX" > "$INDEX.tmp" && mv "$INDEX.tmp" "$INDEX"
+
+git add "$INDEX"
+git commit -m "sdd: start FEAT-<ID> — <feature-slug> (<N> tasks)"
+```
 
 ### 5. Read the Spec
 Read the spec file referenced by the tasks.
@@ -258,7 +298,8 @@ If ANY check fails, fix or STOP.
 
 ### e) Validate (in worktree)
 - Run linting and fix issues.
-- Run the task's `## Validation Commands`, then `python -m scripts.sdd.select_tests --tier merge --base origin/<base_branch>
+- When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
+- Run the task's `## Validation Commands`, then `parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
   --task-file sdd/tasks/active/TASK-<NNN>-<slug>.md --run`
   (this lane has no attempt context, so no harness guard — never run a directory or full-suite pytest by hand).
 - If stuck after 3 attempts, mark as `"done-with-issues"`.
@@ -272,6 +313,16 @@ git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
 
 ### g) Update SDD State (in worktree, alongside code — FEAT-145)
 
+## Deterministic task inspection and closure (FEAT-584)
+Keep wiki-first and read the complete task contract through bounded references.
+Prefer task-context inspection when the engine is present; fallback keeps explicit checks.
+Use the existing declared test selector, environment protection and semantic delivery review.
+Finalize only with structured green evidence and the exact implementation HEAD; call
+parrot sdd task finalize, inspect returned staged paths and commit explicitly.
+Reject stale evidence and divergent active/completed twins; never reset unrelated staging.
+Do not compact for every task. Feature handoff uses a durable checkpoint and fresh reviewer;
+Codex/Antigravity without a verified adapter report unsupported_host, never call Claude /compact.
+
 After committing the code in step (f), update the per-spec index in the
 SAME worktree on the SAME feature branch. No `cd` to the main repo. The
 merge in `/sdd-done` will bring the index file to `base_branch` alongside
@@ -281,21 +332,17 @@ the code commit.
 INDEX="sdd/tasks/index/<feature-slug>.json"
 NOW=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
 
-# Move task file from active to completed (in-place)
-mkdir -p sdd/tasks/completed/
-mv sdd/tasks/active/TASK-<NNN>-<slug>.md sdd/tasks/completed/
-
-# Update per-spec index: status → "done", completed_at → now, file path
-jq --arg id "TASK-<NNN>" --arg now "$NOW" '
-  (.tasks[] | select(.id == $id) | .status) = "done" |
-  (.tasks[] | select(.id == $id) | .completed_at) = $now |
-  (.tasks[] | select(.id == $id) | .file) = ("sdd/tasks/completed/TASK-<NNN>-<slug>.md")
-' "$INDEX" > "$INDEX.tmp" && mv "$INDEX.tmp" "$INDEX"
+# Move active → completed with `git mv`, stamp the index (status/completed_at/
+# verification/file), stage both, and HARD-VERIFY no active/ copy survives.
+# Never hand-roll this with mv/cp + jq: a copy leaves the active/ file behind
+# and it lands on the base branch as a stalled orphan.
+parrot sdd task close TASK-<NNN> <feature-slug> verified
 
 # Fill in Completion Note in the moved task file (in completed/).
 
 # Stage and commit on the feature branch (NOT the main repo's BASE_BRANCH)
-git add "$INDEX" sdd/tasks/active/TASK-<NNN>-<slug>.md sdd/tasks/completed/TASK-<NNN>-<slug>.md
+git add sdd/tasks/completed/TASK-<NNN>-<slug>.md
+git diff --cached --name-only        # sanity-check: only the index + this task's files
 git commit -m "sdd: complete TASK-<NNN> — <title>"
 ```
 
@@ -303,6 +350,10 @@ git commit -m "sdd: complete TASK-<NNN> — <title>"
 Move to the next task. Do NOT stop between tasks unless divergence was detected.
 
 ## Completion
+
+**Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): in step 1 run exactly one
+`code-reviewer` pass and add the line `External cross-check: skip (light profile)` to its brief.
+Otherwise (`full`, or any feature) follow every step below.
 
 After all tasks are done:
 
@@ -323,7 +374,7 @@ After all tasks are done:
        <output of: git diff --stat $BASE_BRANCH...HEAD>
 
      Question: Does this implementation satisfy the acceptance criteria
-     and follow the project's conventions (from CLAUDE.md)?
+     and follow the project's conventions (from `sdd/CONVENTIONS.md`)?
    ```
 
    **Handle findings:**
@@ -345,13 +396,15 @@ After all tasks are done:
 
    ```bash
    wikitoolkit ledger open \
-     --kind bug|tech_debt|feature_gap|vulnerability \
+     --kind bug|tech_debt|feature_gap|vulnerability|lint \
      --severity critical|major|minor|low \
      --discovered-from spec:FEAT-<ID> \
      --about "sym:<repo-relative-file>#<qualname>" \
      --title "<one-line defect>" \
      --body "<what is wrong, where (file + symbol), why it matters, suggested fix>"
    ```
+
+   Use `lint` only when the repository's configured linter fixes the finding by itself.
 
    Map 🟠 → `major`, 🟡 → `minor`, 💡 → `low` (🔴 is always fixed; if you ever
    defer one, file it as `critical` — it blocks `/sdd-done`). Pass `--about` once per
@@ -380,7 +433,7 @@ After all tasks are done:
      🟡 Suggestions: <N> (deferred)
      📒 Ledger: issue:<id> [<severity>] <title>   (one line per deferred finding)
 
-   Worktree: .claude/worktrees/<worktree-name>
+   Worktree: .parrot/worktrees/<worktree-name>
    Branch: <branch-name>
    Commits: <N>
 
@@ -414,7 +467,7 @@ git status --porcelain --untracked-files=all               # not yet committed
 ```
 
 Use repo-relative paths exactly as git prints them (e.g.
-`packages/ai-parrot/tests/flows/dev_loop/test_qa.py`). `DevelopmentNode`
+`<tests>/path/test_module.py`). `DevelopmentNode`
 reconciles your list against git and appends whatever you left out, but it
 logs the omission as a warning — a run whose `files_changed` needed
 reconciling is a run that reported its work incorrectly.

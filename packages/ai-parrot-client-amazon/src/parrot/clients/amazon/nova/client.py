@@ -26,7 +26,7 @@ from typing import Dict, Optional
 
 from ....models.voice import AudioFormat, VoiceCapabilities, VoiceProvider
 from ..bedrock import BedrockConverseBase
-from ..models import AmazonModel
+from ..models import RETIRED_MODELS, AmazonModel
 from .audio import NOVA_VOICE_CATALOG, NovaAudio
 from .generation import NovaGeneration
 
@@ -69,6 +69,7 @@ class NovaClient(BedrockConverseBase, NovaAudio, NovaGeneration):
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("nova",)
     models: type[Enum] = AmazonModel
+    deprecated_models: dict = RETIRED_MODELS
     _default_model: str = "nova-2-lite"
     _fallback_model: str = "nova-lite"
 

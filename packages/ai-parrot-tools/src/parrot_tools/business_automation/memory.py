@@ -11,7 +11,7 @@ FEAT-450 merge), it does not give a namespace its own storage plane. A
 second toolkit instance is mandatory for a genuinely separate plane.
 
 Namespace **registration** (``wikitoolkit ns add``) is an explicit
-operator runbook step (see ``docs/business-automation-runbook.md``), never
+operator runbook step (see ``wiki/operations/business-automation-runbook.md``), never
 agent code (FEAT-452 TASK-2382 non-scope) — an unregistered plane silently
 accumulates knowledge nobody can retrieve via ``wikitoolkit query``.
 """
@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 from navconfig import config
 
 if TYPE_CHECKING:
-    from parrot.knowledge.wiki.toolkit import LLMWikiToolkit
+    from parrot_tools.wiki import LLMWikiToolkit
     from parrot.tools.obsidian import ObsidianToolkit
 
 logger = logging.getLogger(__name__)
@@ -107,7 +107,7 @@ async def build_gestoria_wiki(
 
         from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit
         from parrot.knowledge.wiki.models import WikiConfig
-        from parrot.knowledge.wiki.toolkit import LLMWikiToolkit
+        from parrot_tools.wiki import LLMWikiToolkit
 
         pageindex_toolkit = _build_pageindex_toolkit(storage)
         graph_toolkit = await build_graph_memory_toolkit(

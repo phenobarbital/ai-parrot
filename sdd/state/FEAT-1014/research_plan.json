@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Source asks for a 'research evaluation' of a capability ('able to work multi-repo', 'launch different instances ... per repository') — feature-shaped, no failure verb. Named entities: Git Toolkit (GitToolkit), GithubReviewer Agent (GitHubReviewer). Orientation already showed a `_RepoConnection` / `_resolve_connection` layer and a `test_gittoolkit_multirepo.py` suite, so the plan must measure how far existing multi-repo support reaches in the toolkit and where the reviewer narrows it to one repository.",
+  "queries": [
+    {"id": "Q001", "intent": "Orient: find documentation and code for GitToolkit multi-repository connections.", "type": "wiki_query", "priority": 0, "params": {"question": "GitToolkit multi-repo repository connections alias"}},
+    {"id": "Q002", "intent": "API outline of gittoolkit.py: which public tools exist and which take a repository argument.", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py"}},
+    {"id": "Q003", "intent": "Orient: how GitHubReviewer is configured with a repository and receives webhook events.", "type": "wiki_query", "priority": 0, "params": {"question": "GitHubReviewer repository configuration webhook"}},
+    {"id": "Q004", "intent": "Who else references gittoolkit.py (other consumers a multi-repo change could affect).", "type": "wiki_related", "priority": 0, "params": {"page_id": "file:packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py"}},
+    {"id": "Q005", "intent": "Prior design: the GitHub App auth spec, which is where per-repository connections were most likely introduced.", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/specs/github-app-auth-gittoolkit.spec.md"}},
+    {"id": "Q006", "intent": "Prior design: local repo wiki cache for the reviewer — is it keyed per repository?", "type": "wiki_page", "priority": 0, "params": {"page_id": "file:sdd/specs/github-reviewer-local-repo-wiki.spec.md"}},
+    {"id": "Q007", "intent": "Orient: can a ToolManager hold two instances of the same toolkit (tool-name prefix / namespace)?", "type": "wiki_query", "priority": 0, "params": {"question": "AbstractToolkit tool name prefix multiple instances same toolkit"}},
+
+    {"id": "Q010", "intent": "Read GitToolkit construction and connection resolution: _RepoConnection, __init__, _default_token, _resolve_connection.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py", "lines": "900-1320"}},
+    {"id": "Q011", "intent": "Measure coverage: which GitToolkit tools accept a per-call repository and route through _resolve_connection, and which still use the default only.", "type": "grep", "priority": 1, "params": {"pattern": "async def [a-z]|_resolve_connection\\(|_resolve_repository\\(|default_repository", "path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py", "case_sensitive": true, "max_results": 150}},
+    {"id": "Q012", "intent": "Read the multi-repo test suite to learn the supported contract (aliases, slugs, per-repo credentials).", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot-tools/tests/test_gittoolkit_multirepo.py", "lines": null}},
+    {"id": "Q013", "intent": "Read how GitHubReviewer builds and adopts its GitToolkit (post_configure, _build_git_toolkit).", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "lines": "1230-1340,1567-1640"}},
+    {"id": "Q014", "intent": "Read GitHubReviewer class attributes / __init__: the repository-related settings it holds.", "type": "read", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "lines": "748-1230"}},
+    {"id": "Q015", "intent": "Find every place the reviewer pins a single repository.", "type": "grep", "priority": 1, "params": {"pattern": "self\\.repository|self\\._repository|default_repository|GITHUB_REPOSITORY|repositories|allowed_repos", "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "case_sensitive": true, "max_results": 80}},
+    {"id": "Q016", "intent": "How the reviewer derives the repository from a webhook payload or a /review_pr link.", "type": "grep", "priority": 2, "params": {"pattern": "full_name|_parse_pr_target|def handle_hook_event|repo_slug|owner/", "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "case_sensitive": true, "max_results": 60}},
+    {"id": "Q017", "intent": "Read the webhook entrypoint and PR-target parsing to see whether a foreign repository is rejected, ignored or reviewed.", "type": "read", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "lines": "<ranges from Q016>"}},
+    {"id": "Q018", "intent": "Repository use in the scheduled reports (today_pr, weekly activity) — single-repo loops?", "type": "grep", "priority": 2, "params": {"pattern": "def today_pr|def report_weekly_activity|list_pull_requests|repo_stats|repository=", "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "case_sensitive": true, "max_results": 60}},
+    {"id": "Q019", "intent": "Settings: the env vars / conf entries that select the reviewer's repository and credentials.", "type": "grep", "priority": 2, "params": {"pattern": "GITHUB_REPOSITORY|GITHUB_REVIEWER|GITHUB_APP_|GITHUB_REPOSITORIES|REVIEWER_", "path": "packages/ai-parrot/src/parrot/conf.py", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q020", "intent": "Other GitToolkit consumers and how they instantiate it (dev-loop, wiki repo cache, examples).", "type": "grep", "priority": 2, "params": {"pattern": "GitToolkit\\(", "path": "packages/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q021", "intent": "How the reviewer's prompts instruct the LLM about the repository (what must change to teach multi-repo use).", "type": "grep", "priority": 3, "params": {"pattern": "repository|repo\\b", "path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "case_sensitive": false, "max_results": 80}},
+    {"id": "Q022", "intent": "Read the repository wiki cache: is the on-disk clone keyed per repository, and does it reuse the toolkit credentials?", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/repo_cache.py", "lines": null}},
+    {"id": "Q023", "intent": "Toolkit base machinery: tool-name generation, prefixes and collisions when the same toolkit class is registered twice.", "type": "grep", "priority": 3, "params": {"pattern": "tool_prefix|prefix_separator|def _generate_tools|def get_tools|already registered", "path": "packages/ai-parrot/src/parrot/tools/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q024", "intent": "Read the toolkit base ranges Q023 surfaces, to judge the 'one GitToolkit instance per repository' option.", "type": "read", "priority": 3, "params": {"path": "packages/ai-parrot/src/parrot/tools/toolkit.py", "lines": "<ranges from Q023>"}},
+    {"id": "Q025", "intent": "Reviewer tests: how repository fixtures are set up (signals what a multi-repo test matrix needs).", "type": "grep", "priority": 4, "params": {"pattern": "default_repository|repository=|full_name", "path": "packages/ai-parrot/tests/bots/", "case_sensitive": true, "max_results": 40}},
+    {"id": "Q026", "intent": "Agent definitions / YAML that declare the reviewer and its repository.", "type": "glob", "priority": 4, "params": {"pattern": "**/*reviewer*.{yaml,yml,py,md}", "path": "."}},
+
+    {"id": "Q030", "intent": "Recent history of GitToolkit — when multi-repo connections landed and what followed.", "type": "git_log", "priority": 1, "params": {"path": "packages/ai-parrot-tools/src/parrot_tools/gittoolkit.py", "since": "120.days.ago", "max_results": 30}},
+    {"id": "Q031", "intent": "Recent history of GitHubReviewer — active work a multi-repo change would collide with.", "type": "git_log", "priority": 1, "params": {"path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "since": "60.days.ago", "max_results": 30}},
+    {"id": "Q032", "intent": "Origin commit and feature of the multi-repo test suite.", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot-tools/tests/test_gittoolkit_multirepo.py", "since": "365.days.ago", "max_results": 10}},
+    {"id": "Q033", "intent": "Unmerged branches or open PRs already touching the reviewer or the toolkit (avoid duplicating live work).", "type": "git_log", "priority": 2, "params": {"path": "packages/ai-parrot/src/parrot/bots/github_reviewer.py", "since": "30.days.ago", "max_results": 20, "refs": "--remotes --not origin/dev"}}
+  ],
+  "expected_findings": [
+    "How far GitToolkit's existing multi-repo layer reaches (aliases, slugs, per-repo credentials, per-tool coverage)",
+    "Every point where GitHubReviewer pins one repository (config, toolkit build, webhook, commands, scheduled reports, wiki cache, prompts)",
+    "Whether a ToolManager can hold several GitToolkit instances without tool-name collisions",
+    "The settings surface that would need a multi-repo shape",
+    "Recent and in-flight work on both files"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": ["Git Toolkit", "GithubReviewer Agent"],
+      "verbs": ["evaluate", "is able to work multi-repo", "launch different instances", "instruct the agent"],
+      "polarity": "positive"
+    },
+    "estimated_budget_use": {"wiki_queries": 7, "files_read": 7, "grep_calls": 10, "git_calls": 4}
+  }
+}

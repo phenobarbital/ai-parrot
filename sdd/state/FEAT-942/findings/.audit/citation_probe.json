@@ -1,0 +1,1290 @@
+[
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "71-93",
+  "evidence": "UserKnowledge"
+ },
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "120-128",
+  "evidence": "UserKnowledge._validate_consistency"
+ },
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "131-183",
+  "evidence": "UserKnowledgeCandidate"
+ },
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "186-217",
+  "evidence": "UserKnowledgeCommand"
+ },
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "220-227",
+  "evidence": "UserMemoryReceipt"
+ },
+ {
+  "finding": "F001",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "11-16",
+  "evidence": "MAX_EVIDENCE_REFS"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "38-38",
+  "evidence": "_SCHEMA_VERSION"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "54-101",
+  "evidence": "_SCHEMA"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "33-37",
+  "evidence": "_ACTIVE_VALID_SELECT"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "757-792",
+  "evidence": "UserMemoryStore._configure_locked"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "417-507",
+  "evidence": "UserMemoryStore.upsert"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "162-227",
+  "evidence": "UserMemoryStore.profile"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "384-415",
+  "evidence": "UserMemoryStore.list"
+ },
+ {
+  "finding": "F002",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/factory.py",
+  "lines": "196-216",
+  "evidence": "create_memory_manager defined at line(s) [161]"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "20-22",
+  "evidence": "MAX_CANDIDATES"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "28-41",
+  "evidence": "_SYSTEM_PROMPT"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "64-73",
+  "evidence": "_cap_provenance"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "104-154",
+  "evidence": "extract_user_knowledge"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/mixin.py",
+  "lines": "105-127",
+  "evidence": "AgentMemoryMixin.complete_memory"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "1038-1091",
+  "evidence": "UnifiedMemoryManager._record_user_knowledge"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/mixin.py",
+  "lines": "83-103",
+  "evidence": "AgentMemoryMixin.prepare_memory"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "230-258",
+  "evidence": "UnifiedMemoryManager.prepare_context"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "984-1000",
+  "evidence": "UnifiedMemoryManager._get_user_candidates"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "1202-1213",
+  "evidence": "UnifiedMemoryManager._user_candidate"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/context.py",
+  "lines": "125-170",
+  "evidence": "ContextAssembler.assemble_candidates"
+ },
+ {
+  "finding": "F002",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/context.py",
+  "lines": "255-286",
+  "evidence": "ContextAssembler.assemble_candidates defined at line(s) [125]"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/models.py",
+  "lines": "172-254",
+  "evidence": "MemoryConfig"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "323-369",
+  "evidence": "UnifiedMemoryManager.record_event"
+ },
+ {
+  "finding": "F002",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "59-74",
+  "evidence": "_SCHEMA defined at line(s) [54]"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "23-23",
+  "evidence": "query_terms"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+  "lines": "61-68",
+  "evidence": "_utc_exact"
+ },
+ {
+  "finding": "F002",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "132-132",
+  "evidence": "extract_user_knowledge defined at line(s) [104]"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "15-15",
+  "evidence": "redact_text"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "wiki/memory/agent-memory.md",
+  "lines": "47-67",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "wiki/memory/agent-memory.md",
+  "lines": "97-108",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "wiki/memory/agent-memory.md",
+  "lines": "120-134",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F002",
+  "status": "verified",
+  "path": "wiki/memory/agent-memory.md",
+  "lines": "31-33",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F003",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "1143-1177",
+  "evidence": "UserMemoryStore._make_knowledge"
+ },
+ {
+  "finding": "F003",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "509-578",
+  "evidence": "UserMemoryStore.correct"
+ },
+ {
+  "finding": "F003",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "1179-1189",
+  "evidence": "UserMemoryStore._same_claim_context"
+ },
+ {
+  "finding": "F003",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "1217-1228",
+  "evidence": "UserMemoryStore._supersede"
+ },
+ {
+  "finding": "F003",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/toolkit.py",
+  "lines": "79-226",
+  "evidence": "AgentMemoryToolkit defined at line(s) [20]"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "580-672",
+  "evidence": "UserMemoryStore.forget"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "44-52",
+  "evidence": "_DERIVATIVE_FORGETS_COLUMNS"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "1002-1022",
+  "evidence": "UserMemoryStore._source_episode_ids"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "674-755",
+  "evidence": "UserMemoryStore.derivative_forgets"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "492-609",
+  "evidence": "UnifiedMemoryManager.forget_user_knowledge"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/service.py",
+  "lines": "174-216",
+  "evidence": "BrainService.drain_forgotten"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/tests/memory/user/test_forget.py",
+  "lines": "64-317",
+  "evidence": "test_forget_physically_erases_and_suppresses"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/tests/memory/user/test_forget.py",
+  "lines": "64-64",
+  "evidence": "test_forget_physically_erases_and_suppresses"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+  "lines": "106-151",
+  "evidence": "test_privacy_flag_skips_group"
+ },
+ {
+  "finding": "F004",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/mixin.py",
+  "lines": "372-372",
+  "evidence": "AgentMemoryMixin._configure_brain defined at line(s) [342]"
+ },
+ {
+  "finding": "F004",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/__init__.py",
+  "lines": "87-88",
+  "evidence": "__getattr__ defined at line(s) [167]"
+ },
+ {
+  "finding": "F004",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/service.py",
+  "lines": "128-128",
+  "evidence": "BrainService._make_runner"
+ },
+ {
+  "finding": "F005",
+  "status": "missing",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "1-6",
+  "evidence": "runner not found in file"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "99-114",
+  "evidence": "DreamCycleRunner.__init__"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "116-276",
+  "evidence": "DreamCycleRunner.run_cycle"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "278-303",
+  "evidence": "DreamCycleRunner._collect"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "336-367",
+  "evidence": "DreamCycleRunner._cluster_by_embedding"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "63-78",
+  "evidence": "_cosine_similarity"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "414-437",
+  "evidence": "DreamCycleRunner._llm_distill"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "26-44",
+  "evidence": "DISTILL_PROMPT"
+ },
+ {
+  "finding": "F005",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "52-60",
+  "evidence": "_COLLECT_LIMIT"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/eligibility.py",
+  "lines": "18-46",
+  "evidence": "is_eligible"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+  "lines": "64-102",
+  "evidence": "DreamConfig"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+  "lines": "35-61",
+  "evidence": "DreamState"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+  "lines": "123-154",
+  "evidence": "DreamCycleReport"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+  "lines": "157-204",
+  "evidence": "save_state"
+ },
+ {
+  "finding": "F006",
+  "status": "verified",
+  "path": "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+  "lines": "79-292",
+  "evidence": "test_unverified_turn_and_preference_not_consolidated"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/scheduler.py",
+  "lines": "27-62",
+  "evidence": "DreamScheduler.__init__"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/scheduler.py",
+  "lines": "198-207",
+  "evidence": "DreamScheduler._visit_due_scopes"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/scheduler.py",
+  "lines": "209-263",
+  "evidence": "DreamScheduler._run_scope"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/scheduler.py",
+  "lines": "176-187",
+  "evidence": "DreamScheduler._run_drain"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/lease.py",
+  "lines": "16-70",
+  "evidence": "SchedulerLease"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/service.py",
+  "lines": "83-170",
+  "evidence": "BrainService"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/scope.py",
+  "lines": "39-87",
+  "evidence": "BrainRegistry"
+ },
+ {
+  "finding": "F007",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/mixin.py",
+  "lines": "342-345",
+  "evidence": "AgentMemoryMixin._configure_brain"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "34-73",
+  "evidence": "AgentMemoryConfig"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "89-103",
+  "evidence": "MemoryRequestScope"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "122-134",
+  "evidence": "MemoryRequestScope.response_event_id"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "15-16",
+  "evidence": "CHAT_STORAGE_REF_PREFIX"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "137-170",
+  "evidence": "ChatStorageEvidenceRef"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "173-183",
+  "evidence": "MemoryEvent"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "200-211",
+  "evidence": "MemoryWriteReceipt"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/factory.py",
+  "lines": "100-133",
+  "evidence": "_manager_config"
+ },
+ {
+  "finding": "F008",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/bots/base.py",
+  "lines": "194-211",
+  "evidence": "_memory_request_scope"
+ },
+ {
+  "finding": "F009",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/routing.py",
+  "lines": "39-61",
+  "evidence": "CrossDomainRouter"
+ },
+ {
+  "finding": "F009",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/routing.py",
+  "lines": "135-202",
+  "evidence": "CrossDomainRouter.find_relevant_agents"
+ },
+ {
+  "finding": "F009",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "663-699",
+  "evidence": "UnifiedMemoryManager._get_episodic_warnings"
+ },
+ {
+  "finding": "F009",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "877-884",
+  "evidence": "UserMemoryStore._require_identity"
+ },
+ {
+  "finding": "F010",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dynamics/ranking.py",
+  "lines": "16-25",
+  "evidence": "_is_experiential"
+ },
+ {
+  "finding": "F010",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dynamics/ranking.py",
+  "lines": "73-126",
+  "evidence": "rank_candidates"
+ },
+ {
+  "finding": "F010",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dynamics/models.py",
+  "lines": "196-212",
+  "evidence": "MemoryRef"
+ },
+ {
+  "finding": "F010",
+  "status": "stale",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/context.py",
+  "lines": "172-184",
+  "evidence": "ContextAssembler.assemble_candidates defined at line(s) [125]"
+ },
+ {
+  "finding": "F010",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "260-266",
+  "evidence": "UnifiedMemoryManager.commit_memory_exposure"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot/pyproject.toml",
+  "lines": "209-209",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot/pyproject.toml",
+  "lines": "308-316",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot-embeddings/pyproject.toml",
+  "lines": "33-37",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot-embeddings/pyproject.toml",
+  "lines": "70-72",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot-advisors/pyproject.toml",
+  "lines": "33-33",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F011",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/episodic/local_embedding.py",
+  "lines": "24-35",
+  "evidence": "EpisodicEmbeddingConfig"
+ },
+ {
+  "finding": "F012",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/tools/reminder.py",
+  "lines": "1-13",
+  "evidence": "reminder"
+ },
+ {
+  "finding": "F012",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/tools/reminder.py",
+  "lines": "158-175",
+  "evidence": "ReminderToolkit"
+ },
+ {
+  "finding": "F012",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/tools/reminder.py",
+  "lines": "210-222",
+  "evidence": "ReminderToolkit.schedule_reminder"
+ },
+ {
+  "finding": "F012",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/tools/reminder.py",
+  "lines": "90-122",
+  "evidence": "deliver_reminder"
+ },
+ {
+  "finding": "F013",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F013",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F014",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F014",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/lease.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F014",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/eligibility.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F015",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F015",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F015",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F015",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F015",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dynamics",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F016",
+  "status": "verified",
+  "path": "sdd/tasks/index/agent-brain.json",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F016",
+  "status": "verified",
+  "path": "sdd/tasks/index/episodic-cache-fixes.json",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F016",
+  "status": "verified",
+  "path": "sdd/tasks/index/agent-memory-factory-fixes.json",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F016",
+  "status": "verified",
+  "path": "sdd/tasks/index/user-memory-recall-e2e.json",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F016",
+  "status": "verified",
+  "path": "sdd/proposals/memory-overlay.proposal.md",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F017",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F017",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F017",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F017",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "50-67",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "85-94",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "186-191",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "238-250",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "256-267",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F018",
+  "status": "verified",
+  "path": "wiki/memory/user-memory.md",
+  "lines": "105-120",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F019",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F019",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F019",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F019",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F019",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/dream-cycle.md",
+  "lines": "39-71",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/dream-cycle.md",
+  "lines": "73-95",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/dream-cycle.md",
+  "lines": "134-155",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/agent-brain.md",
+  "lines": "50-82",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/agent-brain.md",
+  "lines": "154-198",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/agent-brain.md",
+  "lines": "200-210",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F020",
+  "status": "verified",
+  "path": "wiki/memory/agent-brain.md",
+  "lines": "25-29",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F021",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/routing.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F021",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/unified/routing.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F021",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "130-130",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F021",
+  "status": "verified",
+  "path": "sdd/specs/dream-cycle-brain-consolidation.spec.md",
+  "lines": "75-75",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F022",
+  "status": "verified",
+  "path": "packages/ai-parrot/tests/memory/user/test_forget.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F022",
+  "status": "verified",
+  "path": "wiki/memory/agent-brain.md",
+  "lines": "168-181",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F022",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "189-189",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F022",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "177-177",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F023",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/mixin.py",
+  "lines": "",
+  "evidence": "path exists (no line range)"
+ },
+ {
+  "finding": "F023",
+  "status": "verified",
+  "path": "wiki/memory/dream-cycle.md",
+  "lines": "137-139",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F023",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "200-200",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F024",
+  "status": "verified",
+  "path": "sdd/specs/dream-cycle-brain-consolidation.spec.md",
+  "lines": "62-76",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F024",
+  "status": "verified",
+  "path": "sdd/specs/dream-cycle-brain-consolidation.spec.md",
+  "lines": "92-110",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F024",
+  "status": "verified",
+  "path": "sdd/specs/dream-cycle-brain-consolidation.spec.md",
+  "lines": "118-120",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F025",
+  "status": "verified",
+  "path": "sdd/specs/memory-dynamics.spec.md",
+  "lines": "22-29",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F025",
+  "status": "verified",
+  "path": "sdd/specs/memory-dynamics.spec.md",
+  "lines": "48-50",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F025",
+  "status": "verified",
+  "path": "sdd/specs/memory-dynamics.spec.md",
+  "lines": "97-97",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F025",
+  "status": "verified",
+  "path": "sdd/specs/memory-dynamics.spec.md",
+  "lines": "152-154",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F025",
+  "status": "verified",
+  "path": "sdd/specs/memory-dynamics.spec.md",
+  "lines": "43-43",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "48-55",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "107-118",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "139-145",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "159-162",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "185-189",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F026",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "174-176",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F027",
+  "status": "verified",
+  "path": "sdd/specs/user-memory-recall-e2e.spec.md",
+  "lines": "57-60",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F027",
+  "status": "verified",
+  "path": "sdd/specs/user-memory-recall-e2e.spec.md",
+  "lines": "72-82",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F027",
+  "status": "verified",
+  "path": "sdd/specs/user-memory-recall-e2e.spec.md",
+  "lines": "51-53",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F027",
+  "status": "verified",
+  "path": "sdd/specs/user-memory-recall-e2e.spec.md",
+  "lines": "695-696",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F027",
+  "status": "verified",
+  "path": "sdd/specs/user-memory-recall-e2e.spec.md",
+  "lines": "33-36",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F028",
+  "status": "verified",
+  "path": "sdd/specs/agent-brain.spec.md",
+  "lines": "55-58",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F028",
+  "status": "verified",
+  "path": "sdd/specs/agent-brain.spec.md",
+  "lines": "62-69",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F028",
+  "status": "verified",
+  "path": "sdd/specs/agent-brain.spec.md",
+  "lines": "76-82",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F028",
+  "status": "verified",
+  "path": "sdd/specs/agent-brain.spec.md",
+  "lines": "519-528",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F028",
+  "status": "verified",
+  "path": "sdd/specs/agent-memory-mixin.spec.md",
+  "lines": "126-126",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "sdd/tasks/index/agent-brain.json",
+  "lines": "1-20",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "sdd/specs/agent-brain.spec.md",
+  "lines": "268-273",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/scheduler/inprocess.py",
+  "lines": "49-83",
+  "evidence": "InProcessScheduler"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/security/redaction.py",
+  "lines": "44-60",
+  "evidence": "redact_secrets"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "packages/ai-parrot/src/parrot/memory/dynamics/ranking.py",
+  "lines": "13-13",
+  "evidence": "_EXPERIENTIAL_TYPES"
+ },
+ {
+  "finding": "F029",
+  "status": "verified",
+  "path": "packages/ai-parrot/pyproject.toml",
+  "lines": "242-242",
+  "evidence": "range in bounds (non-code symbol)"
+ },
+ {
+  "finding": "F029",
+  "status": "missing",
+  "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/backends.py",
+  "lines": "1-1",
+  "evidence": "backends not found in file"
+ }
+]

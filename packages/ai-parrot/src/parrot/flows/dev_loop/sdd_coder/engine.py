@@ -13,6 +13,7 @@ and filled in by TASK-3121 — the signatures below are final.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -23,7 +24,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, Literal, Optional, Set, Tuple
+
+from pydantic import ValidationError as PydanticValidationError
 
 if TYPE_CHECKING:
     from parrot.flows.dev_loop.sdd_coder.models import ExecutionPoolView
@@ -37,7 +40,15 @@ from parrot.knowledge.wiki.ledger.coder_reviews import (
     CoderReviewStore,
 )
 from parrot.knowledge.wiki.store import estimate_tokens
-from parrot.flows.dev_loop.agent_builder import build_dispatcher  # verified: agent_builder.py:135
+from parrot.knowledge.wiki.experience.service import ExperienceService
+from parrot.flows.dev_loop.procs import git_env, run_bounded
+from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.agent_builder import (
+    DEFAULT_LLM_TURNS_PER_FILE,
+    ENV_LLM_TURNS_PER_FILE,
+    build_dispatcher,
+    scaled_max_turns,
+)
 from parrot.flows.dev_loop.models import (  # verified: models/base.py:412, :763, :497, :340, :458
     DevAgentSpec,
     DevelopmentOutput,
@@ -46,14 +57,29 @@ from parrot.flows.dev_loop.models import (  # verified: models/base.py:412, :763
     TaskScopedBrief,
 )
 from parrot.flows.dev_loop.session_state import DispatchCompleted  # verified: session_state.py:476
-from parrot.flows.dev_loop.task_scheduler import TaskScheduler  # verified: task_scheduler.py:53
+from parrot.flows.dev_loop.task_scheduler import (  # verified: task_scheduler.py:53
+    BRIEF_INDEX_DIR,
+    BRIEF_INDEX_SUFFIX,
+    TaskScheduler,
+    iter_index_files,
+)
 from parrot.flows.dev_loop.worktree_manager import (  # verified: worktree_manager.py:75, :41
     SubWorktreeManager,
     SubWorktreeMergeError,
 )
-from parrot.flows.dev_loop.sdd_coder.fidelity import check_banned_imports, check_fidelity, parse_task_files
+from parrot.flows.dev_loop.sdd_coder.fidelity import (
+    check_banned_imports,
+    check_fidelity,
+    is_protected_sdd_path,
+    parse_task_files,
+)
 from parrot.flows.dev_loop.test_scope.context import write_attempt_context
-from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext
+from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext, ValidationVerdict
+from parrot.flows.dev_loop.sdd_coder.effort import (
+    apply_effort_to_profile,
+    resolve_native_effort,
+    resolve_seat_effort_with_source,
+)
 from parrot.flows.dev_loop.sdd_coder.jobs import JobTable
 from parrot.flows.dev_loop.sdd_coder.lint import run_lint_pass
 from parrot.flows.dev_loop.sdd_coder.models import (
@@ -62,6 +88,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderJob,
     CoderPlan,
     ExecutionSnapshot,
+    NativeObservation,
     NativePrep,
     OrphanBranch,
     PlannedTask,
@@ -69,6 +96,29 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     RosterSeat,
     SeatProbeResult,
     TaskResult,
+    ValidationVerdictModel,
+)
+from parrot.flows.dev_loop.test_scope.verdict import VERDICT_SCHEMA, render_for_prompt, verdict_to_json
+from parrot.flows.dev_loop.test_scope.runners.registry import load_registry
+from parrot.flows.dev_loop.sdd_coder.optimization_models import (
+    BackgroundRegistration,
+    BackgroundStatus,
+    CoderReviewReceipt,
+    EvidenceRef,
+    ReviewArtifact,
+    WorkflowEvent,
+)
+from parrot.flows.dev_loop.sdd_coder.evidence import (
+    EvidenceConflictError,
+    EvidenceCorruptionError,
+    ExecutionEvidenceStore,
+)
+from parrot.flows.dev_loop.sdd_coder.background import (
+    BackgroundBudgetExceededError,
+    BackgroundConflictError,
+    BackgroundNotFoundError,
+    BackgroundRegistry,
+    ValidationSupervisor,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
@@ -82,14 +132,26 @@ from parrot.flows.dev_loop.sdd_coder.complexity import (
     ComplexityContractError,
     evaluate_complexity,
 )
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, RosterProbe, available_seats, eligible_seats
-from parrot.flows.dev_loop.sdd_coder.pool import ExecutionPool, roster_fingerprint
+from parrot.flows.dev_loop.sdd_coder.roster import (
+    ChunkAssigner,
+    RosterProbe,
+    available_seats,
+    eligible_seats,
+    is_strong_seat,
+)
+from parrot.flows.dev_loop.sdd_coder.pool import effective_key, ExecutionPool, roster_fingerprint, SeatBusyError
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.telemetry import (
     CoderTelemetrySink,
     OutcomeRow,
     build_attempt_row,
+    resolve_durable_root,
 )
+from parrot.core.events.lifecycle import EventRegistry, get_global_registry
+from parrot.observability.attribution import UsageAttribution
+from parrot.observability.context import usage_attribution
+from parrot.observability.recorders.spec_usage import SPEC_USAGE_SUBDIR, SpecUsageRecorder, read_spec_usage
+from parrot.observability.recorders.subscriber import UsageRecordingSubscriber
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     ModelKey,
@@ -99,6 +161,19 @@ from parrot.knowledge.wiki.ledger.coder_suspensions import (
 )
 
 _ORPHANS_INDEX_NAME = "_orphans.json"
+
+#: Wall-clock cap for one engine-owned ``git`` child (worktree add/remove, merge, commit).
+GIT_TIMEOUT_S: float = 300.0
+#: How long `_consolidate` waits for `_merge_lock` before failing with ``merge_busy``
+#: instead of pinning the request handler behind another consolidation.
+MERGE_LOCK_TIMEOUT_S: float = 120.0
+#: Bounds for one `bg_wait` blocking budget, mirroring `wait()`'s own <=300s cap:
+#: a background handle is waited on in bounded slices, never indefinitely.
+BG_WAIT_MIN_TIMEOUT_S: int = 1
+BG_WAIT_MAX_TIMEOUT_S: int = 300
+#: Poll cadence `bg_wait` falls back to for a handle this engine does not
+#: supervise in-process (no settlement task to await).
+BG_WAIT_POLL_INTERVAL_S: float = 1.0
 _CONFLICT_LINE = re.compile(r"^CONFLICT \([^)]*\):.* in (.+)$", re.M)
 
 
@@ -110,13 +185,54 @@ class CoderFailure(Exception):
         self.code, self.message, self.details = code, message, details
 
 
+#: The task-tier gate's own wait expires this many seconds before the supervisor deadline, so it
+#: never reports a timeout at the very instant its children were about to settle (issue:3edabb9b953e).
+_GATE_WAIT_MARGIN_S = 5
+
+#: Error text of an attempt cancelled during dispatch (issue:41f79fb1ad56); also the TaskResult diagnostic.
+_CANCELLED_ATTEMPT_ERROR = "CancelledError: attempt cancelled during dispatch"
+
+#: Highest sub-worktree attempt number `_free_attempt` hands out for one task+execution.
+_MAX_ATTEMPT_NUMBER = 20
+
+
+def _index_slug(index_path: str) -> str:
+    """The slug ``resolve_index_path`` maps to ``index_path`` (its inverse).
+
+    A per-spec index ``sdd/tasks/index/<slug>.json`` yields its file stem; a brief index
+    ``sdd/briefs/<slug>.index.json`` yields its name minus ``.index.json``. This, not the index header's
+    ``feature``, is the slug ``finalize_task`` matches a ``ReviewArtifact`` against (issue:b9ff30bf709e).
+
+    Args:
+        index_path: Path of a per-spec or brief index.
+
+    Returns:
+        The index slug.
+    """
+    path = Path(index_path)
+    if path.parent.name == BRIEF_INDEX_DIR.name and path.name.endswith(BRIEF_INDEX_SUFFIX):
+        return path.name[: -len(BRIEF_INDEX_SUFFIX)]
+    return path.stem
+
+
 async def _git(*args: str, cwd: str) -> Tuple[int, str, str]:
-    """Run git in `cwd`; returns (rc, stdout, stderr). Shape copied from worktree_manager.py:113."""
-    proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
-    out, err = await proc.communicate()
-    return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+    """Run git in `cwd`; returns (rc, stdout, stderr). Shape copied from worktree_manager.py:113.
+
+    Bounded (`run_bounded`, `GIT_TIMEOUT_S`) and headless (`git_env`): a git child
+    that hangs — on a prompt, an editor, a hook — used to pin the MCP request
+    handler forever and, with the stdio server processing one request at a time,
+    every later call with it. On expiry the child tree is killed and rc 124 is
+    returned, which every caller already treats as a failed git command.
+    """
+    return await run_bounded(["git", *args], cwd=cwd, timeout_s=GIT_TIMEOUT_S, env=git_env())
+
+
+def _protected_note(paths: List[str]) -> str:
+    """Diagnostic prefix naming the host-applied agent configuration a delivery touched; "" when none."""
+    touched = [p for p in paths if is_protected_agent_config(p)]
+    if not touched:
+        return ""
+    return "protected_host_path: a coder may not change " + ", ".join(touched) + "; apply it from a host session.\n"
 
 
 async def _consolidate_diff_base(feature_branch: str, branch: str, *, cwd: str) -> str:
@@ -298,6 +414,22 @@ class AttemptTelemetryCollector:
             terminal = "failed"
             error_class = self.error_class
 
+        _cost, _source, _coverage = usage.get("total_cost_usd"), None, None
+        if self.telemetry is not None:
+            telemetry_cost = getattr(self.telemetry, "total_cost_usd", None)
+            _source = getattr(self.telemetry, "cost_source", None)
+            _coverage = getattr(self.telemetry, "cost_coverage", None)
+            if telemetry_cost is not None:
+                _cost = telemetry_cost
+            elif _cost is not None:
+                _source, _coverage = "provider", "unknown"
+        elif _cost is not None:
+            _source, _coverage = "provider", "unknown"
+        if _cost is not None:
+            usage["total_cost_usd"] = _cost
+        usage["cost_source"] = _source or "unavailable"
+        usage["cost_coverage"] = _coverage or "unknown"
+
         return AttemptRecord(
             attempt=self.attempt,
             seat_label=self.seat.label,
@@ -321,6 +453,46 @@ class AttemptTelemetryCollector:
             turn_series=turn_series,
             budget_report=budget_report,
         )
+
+
+class _EngineValidationCapability:
+    """Task-tier validation runner bound to one task and attempt worktree (FEAT-709)."""
+
+    def __init__(self, engine: Any, ctx: Any, task_id: str, *, path: str, attempt_uid: str, execution_id: str) -> None:
+        self.task_id = task_id
+        self._engine = engine
+        self._ctx = ctx
+        self._path = path
+        self._attempt_uid = attempt_uid
+        self._execution_id = execution_id
+
+    async def run(self, targets: typing.Sequence[str] = ()) -> Dict[str, Any]:
+        """Run the task tier on the attempt tree and return the verdict as JSON.
+
+        Args:
+            targets: Accepted for protocol compatibility; the task tier plans its own scope.
+
+        Returns:
+            The JSON-compatible validation verdict.
+        """
+        engine = self._engine
+        ctx = self._ctx
+        timeout_s = engine.roster.runners.gate_overall_timeout_s
+        registration = await engine.run_validation(
+            feature=ctx.feature,
+            worktree=str(ctx.worktree),
+            execution_id=self._execution_id,
+            task_ids=[self.task_id],
+            tier="task",
+            timeout_seconds=timeout_s,
+            request_id=f"cap-{self._attempt_uid}-{uuid.uuid4().hex[:8]}",
+            attempt_uid=self._attempt_uid,
+        )
+        verdict = await engine._validation_supervisor.wait_verdict(self._execution_id, registration.handle, timeout_s)
+        return verdict_to_json(verdict)
+
+
+_MAX_REVIEW_CHECK_IDS = 16
 
 
 class SddCoderEngine:
@@ -379,6 +551,12 @@ class SddCoderEngine:
         # blind to it); `cleanup()` must not remove these worktrees while the coder may
         # still be working inside them (FEAT-555 incident: TASK-230-a1 was deleted mid-run).
         self._native_inflight: set[str] = set()
+        # FEAT-709: attempt branch -> (attempt_uid, execution_id or "", attempt path, attempt number)
+        # for the task-tier gate and the same-seat repair.
+        self._branch_attempts: Dict[str, Tuple[str, str, str, int]] = {}
+        # FEAT-709: (execution_id or "", task_id) -> (red branch, attempt, rendered verdict)
+        # of the last attempt whose task-tier gate failed; seeds the same-seat repair.
+        self._validation_reds: Dict[Tuple[str, str], Tuple[str, int, str]] = {}
         # FEAT-559: manager key (worker id, see `_worker_id`) -> owning execution_id,
         # or "" for a legacy/no-execution call. `cleanup()`/`merge()` use this to
         # never enumerate or touch a DIFFERENT execution's managers (AC-6).
@@ -387,10 +565,19 @@ class SddCoderEngine:
         # `prepare_native` call for the same task in the same execution reuses the
         # existing reservation instead of admitting (and worktree-creating) twice.
         self._native_reservations: Dict[Tuple[str, str], str] = {}
+        # (execution_id, task_id) -> lock serialising `_reserve_native_attempt`: with the
+        # stdio server dispatching requests concurrently, a duplicate `prepare_native`
+        # could otherwise see the reservation before its sub-worktree exists and race
+        # the first call's `git worktree add` (codex review, 2026-09-24).
+        self._native_prep_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         # Attribution for feedback is checked against attempts this engine issued.
         self._feedback_sources: Dict[str, Tuple[str, str, str, str]] = {}
         self._feedback_contexts: Dict[str, str] = {}
         self._feedback_unknown_exposure: set[str] = set()
+        # A checked-pattern claim becomes usable only when this engine observed
+        # its attempt pass the task-tier gate with durable validation evidence.
+        # The caller never supplies these identifiers.
+        self._review_checks: Dict[str, Tuple[str, Tuple[str, ...]]] = {}
 
         # FEAT-559: execution pools (begin_execution/end_execution lifecycle)
         self._executions: Dict[str, ExecutionPool] = {}  # execution_id -> pool
@@ -400,17 +587,110 @@ class SddCoderEngine:
         # Telemetry setup (FEAT-554). `conf.DEV_LOOP_CODER_TELEMETRY` is the
         # master switch — mirrors the same conf-fallback pattern `redis_url`/
         # `worktree_base_path` already use above, so the documented env-var
-        # workflow (docs/dev_loop/sdd-coder-orchestrator.md) actually enables
+        # workflow (wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md) actually enables
         # the sink, not just the observational ledger in llm.py. An explicit
         # `telemetry_dir` constructor kwarg (e.g. from a test, or a future
         # toolkit YAML override) still wins over conf either way.
         self._sink: Optional[CoderTelemetrySink] = None
-        if telemetry_dir is not None or conf.DEV_LOOP_CODER_TELEMETRY:
-            from parrot.flows.dev_loop.sdd_coder.telemetry import CoderTelemetrySink, resolve_durable_root
+        # FEAT-783 M7: engine-scoped durable usage sink, lazily registered on the global
+        # registry the first time a dispatcher exposes `set_event_registry_resolver`.
+        self._usage_root: Optional[Path] = None
+        self._usage_recorder: Optional[SpecUsageRecorder] = None
+        self._usage_subscriber: Optional[UsageRecordingSubscriber] = None
+        self._usage_subscription_ids: List[str] = []
+        self._usage_sink_disabled = False
+        # Private per-engine registry: emit() has no local subscribers, and its
+        # forward_to_global() delivers each event to the global registry exactly once.
+        self._usage_registry: EventRegistry = EventRegistry(forward_to_global=False)
+        # FEAT-584 M2/R3: durable, out-of-worktree evidence store for
+        # `record_native_observation` (and, later, other M2/M4 consumers).
+        # Bound to the SAME resolved root the telemetry sink uses (spec R3:
+        # "Reutilizar resolve_durable_root") -- no collision, since the sink
+        # writes flat `<feature_id>.jsonl` files directly under that root
+        # while the store owns its own `executions/` subdirectory.
+        self._evidence_store: Optional[ExecutionEvidenceStore] = None
+        # FEAT-584 M8/R8: durable handle registry + validation supervisor, bound to
+        # the SAME evidence store/root as `_evidence_store` (spec: "Reutilizar
+        # resolve_durable_root") and this engine instance's own unique owner id --
+        # only constructed when a durable store exists, since a handle registered
+        # only in memory could never survive a restart (background.py's own
+        # contract). `_instance_id` is unique per engine PROCESS instance, never
+        # reused, so `BackgroundRegistry.status()` can tell "this engine still
+        # owns the launch" from "a different (possibly restarted) engine does".
+        self._instance_id: str = uuid.uuid4().hex
+        self._background_registry: Optional[BackgroundRegistry] = None
+        self._validation_supervisor: Optional[ValidationSupervisor] = None
+        # handle -> the execution_id it was registered under by THIS engine
+        # instance (spec R8: "Poseer un handle no evita comprobar ownership") --
+        # engine-local bookkeeping, same pattern as `_manager_execution`/
+        # `_native_reservations` above.
+        self._handle_execution: Dict[str, str] = {}
+        # execution_id -> handles of validations THIS engine admitted for it,
+        # used to gate `end_execution`/`cleanup` on real settlement (spec R8:
+        # "pending/running/unknown de validaciones admitidas bloquean checkpoint
+        # y cleanup de su worktree").
+        self._validation_handles: Dict[str, Set[str]] = {}
+        # The durable evidence store is ALWAYS bound when a durable root resolves:
+        # the FEAT-584 worker protocol unconditionally requests `compact` views,
+        # records native observations and persists review checkpoints, and spec R3
+        # makes those persistence failures block the transition that depends on
+        # them. Gating the store on the observational telemetry opt-in shipped a
+        # default install where every one of those paths failed with
+        # `evidence_persistence_failed` (FEAT-588 incident). Only the
+        # `CoderTelemetrySink` (usage rows, an analysis dataset) remains opt-in.
+        effective_dir = telemetry_dir if telemetry_dir is not None else (conf.SDD_CODER_TELEMETRY_DIR or None)
+        durable_root = self._resolve_durable_root(
+            effective_dir, strict=effective_dir is not None or bool(conf.DEV_LOOP_CODER_TELEMETRY)
+        )
+        if durable_root is not None:
+            self._evidence_store = ExecutionEvidenceStore(durable_root)
+            self._background_registry = BackgroundRegistry(
+                store=self._evidence_store, owner_instance_id=self._instance_id
+            )
+            self._validation_supervisor = ValidationSupervisor(
+                registry=self._background_registry, store=self._evidence_store
+            )
+            if telemetry_dir is not None or conf.DEV_LOOP_CODER_TELEMETRY:
+                self._sink = CoderTelemetrySink(durable_root)
+                # A subdirectory: the attempt sink writes flat `<feature_id>.jsonl` files at the root.
+                self._usage_root = durable_root / SPEC_USAGE_SUBDIR
 
-            effective_dir = telemetry_dir if telemetry_dir is not None else (conf.SDD_CODER_TELEMETRY_DIR or None)
-            telemetry_root = resolve_durable_root(effective_dir, worktree_base_path=self._base_path)
-            self._sink = CoderTelemetrySink(telemetry_root)
+    def _resolve_durable_root(self, configured: Optional[str], *, strict: bool) -> Optional[Path]:
+        """Resolve the out-of-worktree durable root, or `None` with a warning.
+
+        Explicit operator intent -- a configured root (`telemetry_dir` kwarg or
+        `SDD_CODER_TELEMETRY_DIR`) or the `DEV_LOOP_CODER_TELEMETRY` opt-in -- is
+        `strict`: an unresolvable or invalid root (relative path, root under the
+        worktree base, no git common dir) still raises `ValueError` at
+        construction exactly as before (FEAT-554 R7 guard), never silently
+        degrades. Only the implicit default (nothing configured, telemetry off,
+        main checkout located via git) degrades to "no durable store" -- every
+        consumer then reports `evidence_persistence_failed` explicitly instead of
+        the engine refusing to construct.
+
+        Args:
+            configured: Explicit absolute root, or `None` to derive it from the
+                main checkout via git.
+            strict: Re-raise instead of degrading when the root cannot be resolved.
+
+        Returns:
+            The validated root, or `None` when no root could be derived and
+            `strict` is false.
+
+        Raises:
+            ValueError: the root is invalid or unresolvable and `strict` is true.
+        """
+        try:
+            return resolve_durable_root(configured, worktree_base_path=self._base_path)
+        except ValueError as exc:
+            if strict:
+                raise
+            self.logger.warning(
+                "No durable evidence store for this engine (compact views, native observations and "
+                "review checkpoints will fail with evidence_persistence_failed): %s",
+                exc,
+            )
+            return None
 
     async def open(self) -> None:
         """Probe once; cache seats/assigner. Idempotent. Raises roster_empty when nothing is available.
@@ -548,6 +828,18 @@ class SddCoderEngine:
                 self.probe_results = await self._probe.probe(self.roster, excluded=excluded_set)
                 self.seats = available_seats(self.roster, self.probe_results)
 
+                # FEAT-599 (AC-12): attribution for the restored exclusions is
+                # display-only -- the snapshot stays the exclusion authority, so
+                # an unreadable history degrades to "no attribution", never to
+                # a failed restore.
+                inherited_records: List[SuspensionRecord] = []
+                try:
+                    inherited_records = await self._suspension_store.recent(self._roster_model_keys(), now)
+                except Exception as exc:  # noqa: BLE001 -- see comment above
+                    self.logger.warning(
+                        "suspension attribution unavailable while restoring execution %s: %s", execution_id, exc
+                    )
+
                 pool = ExecutionPool(
                     execution_id=execution_id,
                     feature_id=ctx.feature_id,
@@ -556,10 +848,11 @@ class SddCoderEngine:
                     seats=self.seats,
                     suspension_store=self._suspension_store,
                     initial_exclusions=combined_inherited,
+                    inherited_records=inherited_records,
                 )
 
                 # Restore local exclusions (from this execution's own suspensions)
-                pool._local_exclusions = set(durable_snapshot.local_exclusions)
+                pool.restore_local_exclusions(durable_snapshot.local_exclusions)
 
                 # Check for unresolved running/prepared attempts that require reconciliation
                 if (
@@ -568,13 +861,12 @@ class SddCoderEngine:
                     or durable_snapshot.outstanding_job_ids
                 ):
                     # Uncertain work requires reconciliation before dispatch
-                    pool._status = "recovery_required"
+                    await pool.mark_recovery_required()
 
                 # Check if pool has any available seats
                 view = pool.view()
                 if not any(seat.available and not seat.suspended for seat in view.seats):
-                    pool._fallback_required = True
-                    pool._fallback_reason = "all_seats_exhausted"
+                    pool.require_fallback("all_seats_exhausted")
 
                 self._executions[execution_id] = pool
                 self._execution_owners[canonical_worktree] = execution_id
@@ -597,22 +889,7 @@ class SddCoderEngine:
                     CoderSuspensionStore.from_root, Path(canonical_worktree)
                 )
             now = datetime.now(timezone.utc)
-            # Get all model keys from roster to query history
-            model_keys = []
-            for seat in self.roster.seats:
-                if seat.kind == "native":
-                    model_keys.append(ModelKey(backend="native", model=seat.model or "haiku"))
-                    continue
-                if seat.model:
-                    model_keys.append(ModelKey(backend=seat.backend or "", model=seat.model))
-                # A previously-suspended FALLBACK-only identity must also be
-                # excluded before the initial probe -- omitting it left a
-                # recently-failed fallback model eligible for a fresh smoke
-                # probe/dispatch even though its own incident is still within
-                # cooldown (AC-4: "excludes all unexpired matching records
-                # BEFORE any primary/fallback smoke probe or dispatcher call").
-                if seat.fallback_model:
-                    model_keys.append(ModelKey(backend=seat.backend or "", model=seat.fallback_model))
+            model_keys = self._roster_model_keys()
             # Query recent suspensions. `CoderSuspensionStore.recent` is itself an
             # `async def` that already offloads its file I/O via `asyncio.to_thread`
             # internally -- wrapping it in ANOTHER `asyncio.to_thread` here would call
@@ -645,12 +922,11 @@ class SddCoderEngine:
                 suspension_store=self._suspension_store,
                 initial_exclusions=[],
             )
-            pool._fallback_required = True
-            pool._fallback_reason = "suspension_history_unavailable"
+            pool.require_fallback("suspension_history_unavailable")
             # Spec §2 "Persistence failure behavior": unreadable/invalid
             # suspension history at begin "yields an EXHAUSTED pool" --
             # not just fallback_required with status left at "active".
-            pool._status = "exhausted"
+            await pool.mark_exhausted()
             self._executions[execution_id] = pool
             self._execution_owners[canonical_worktree] = execution_id
             return pool.view()
@@ -669,17 +945,96 @@ class SddCoderEngine:
             seats=self.seats,
             suspension_store=self._suspension_store,
             initial_exclusions=initial_exclusions,
+            inherited_records=recent,
         )
 
         # Check if pool has any available seats
         view = pool.view()
         if not any(seat.available and not seat.suspended for seat in view.seats):
-            pool._fallback_required = True
-            pool._fallback_reason = "all_seats_exhausted"
+            pool.require_fallback("all_seats_exhausted")
 
         self._executions[execution_id] = pool
         self._execution_owners[canonical_worktree] = execution_id
         return pool.view()
+
+    def _roster_model_keys(self) -> List[ModelKey]:
+        """Every model identity in the roster, for durable suspension-history lookups.
+
+        Native seats map to ``native/<model or haiku>``; MCP seats contribute
+        their primary model AND their ``fallback_model``: a previously-suspended
+        fallback-only identity must also be excluded before the initial probe --
+        omitting it left a recently-failed fallback model eligible for a fresh
+        smoke probe/dispatch even though its own incident is still within
+        cooldown (FEAT-559 AC-4: "excludes all unexpired matching records
+        BEFORE any primary/fallback smoke probe or dispatcher call").
+
+        Returns:
+            Keys in roster order; duplicates are harmless to
+            `CoderSuspensionStore.recent`.
+        """
+        model_keys: List[ModelKey] = []
+        for seat in self.roster.seats:
+            if seat.kind == "native":
+                model_keys.append(ModelKey(backend="native", model=seat.model or "haiku"))
+                continue
+            if seat.model:
+                model_keys.append(ModelKey(backend=seat.backend or "", model=seat.model))
+            if seat.fallback_model:
+                model_keys.append(ModelKey(backend=seat.backend or "", model=seat.fallback_model))
+        return model_keys
+
+    def _latest_attempt_number(self, task_id: str) -> int:
+        """Return the attempt number of *task_id*'s latest recorded attempt, or ``1``.
+
+        Native dispatch never records into ``_latest_attempt`` (that
+        bookkeeping lives in ``_run_task``), so a missing entry means "first
+        attempt" -- never a reason to build a placeholder ``AttemptRecord``
+        (issue:c1e28856ab0c: ``dict.get``'s default is evaluated eagerly and
+        ``AttemptRecord`` requires ``seat_label``/``started_at``, so the old
+        ``self._latest_attempt.get(task_id, AttemptRecord(...))`` raised
+        ``ValidationError`` on every call).
+
+        Args:
+            task_id: The task whose manager key is being derived.
+
+        Returns:
+            The recorded attempt number, or ``1`` when none exists.
+        """
+        record = self._latest_attempt.get(task_id)
+        return record.attempt if record is not None else 1
+
+    def _outstanding_job_ids(self, execution_id: str, worktree: str) -> List[str]:
+        """Return the job ids of *execution_id* whose JobTable state is still ``running``.
+
+        A job belongs to the execution when its ``execution_id`` matches; a
+        legacy job with an empty ``execution_id`` belongs to it when its
+        ``_job_worktrees`` entry is the execution's canonical *worktree*.
+        ``_job_worktrees`` is never pruned (``wait()`` re-journals from it),
+        so a job's presence there is NOT evidence it is outstanding -- only
+        its live state is (issue:93abecaf1152).
+
+        Args:
+            execution_id: The execution being closed or persisted.
+            worktree: The execution's canonical worktree path.
+
+        Returns:
+            Job ids in dispatch order; empty when every job has settled.
+        """
+        outstanding: List[str] = []
+        for job_id, job_wt in list(self._job_worktrees.items()):
+            try:
+                job = self._jobs.get(job_id)
+            except KeyError:
+                continue
+            if job.state != "running":
+                continue
+            if job.execution_id:
+                if job.execution_id != execution_id:
+                    continue
+            elif job_wt != worktree:
+                continue
+            outstanding.append(job_id)
+        return outstanding
 
     async def end_execution(self, execution_id: str) -> "ExecutionPoolView":
         """End an execution, releasing worktree ownership.
@@ -714,28 +1069,35 @@ class SddCoderEngine:
         # made `end_execution` fall straight through to the snapshot-enrichment
         # loop below with the in-flight reservation never having settled).
         if view.status != "closed":
+            # FEAT-584 M8/R8: pending/running/unknown admitted validations block
+            # close exactly like attempts/reservations/jobs do -- reuses the SAME
+            # execution_busy code (spec: "preservar execution_busy/recovery_required"),
+            # never a synthetic settlement.
+            await self._assert_no_pending_validations(execution_id)
             # Check admitted attempts
+            # A native reservation is admitted through the pool too, so this one
+            # gate covers MCP attempts and native reservations alike.
             snapshot = pool.snapshot()
             if snapshot.admitted_attempts:
+                in_flight = self._in_flight_attempts(execution_id, pool, snapshot.admitted_attempts)
                 raise CoderFailure(
                     "execution_busy",
-                    f"execution {execution_id} has {len(snapshot.admitted_attempts)} admitted attempts still in flight",
+                    f"execution {execution_id} has {len(in_flight)} admitted attempt(s) still in flight: "
+                    + "; ".join(self._describe_in_flight(row) for row in in_flight),
+                    in_flight=in_flight,
                 )
-            # Check native reservations
-            if snapshot.native_reservations:
+            # Check outstanding jobs -- from the JobTable, since the pool never tracks MCP jobs
+            running_jobs = self._outstanding_job_ids(execution_id, pool.worktree_path)
+            if running_jobs:
                 raise CoderFailure(
                     "execution_busy",
-                    f"execution {execution_id} has {len(snapshot.native_reservations)} native reservations still in flight",
-                )
-            # Check outstanding jobs
-            if snapshot.outstanding_job_ids:
-                raise CoderFailure(
-                    "execution_busy",
-                    f"execution {execution_id} has {len(snapshot.outstanding_job_ids)} outstanding jobs",
+                    f"execution {execution_id} has {len(running_jobs)} outstanding jobs",
                 )
 
         # Mark as closed and write durable snapshot before releasing ownership
-        pool._status = "closed"
+        await pool.close()
+        for branch in [b for b, known in self._branch_attempts.items() if known[1] == execution_id]:
+            self._branch_attempts.pop(branch, None)
         canonical_worktree = pool.worktree_path
 
         # Enrich snapshot with native reservations and outstanding job IDs from engine bookkeeping
@@ -744,29 +1106,805 @@ class SddCoderEngine:
         # Collect native reservations belonging to this execution
         for (exec_id, task_id), _attempt_uid in list(self._native_reservations.items()):
             if exec_id == execution_id:
-                manager_key = f"{task_id}.a{self._latest_attempt.get(task_id, AttemptRecord(attempt=1)).attempt}"
+                manager_key = f"{task_id}.a{self._latest_attempt_number(task_id)}"
                 if manager_key in self._manager_execution and self._manager_execution[manager_key] == execution_id:
                     snapshot.native_reservations[task_id] = manager_key
 
-        # Collect outstanding job IDs belonging to this execution (track via _job_worktrees)
-        for job_id, job_wt in list(self._job_worktrees.items()):
-            if job_wt == canonical_worktree:
+        # Outstanding = still-running jobs only (empty once the busy gate above passed)
+        for job_id in self._outstanding_job_ids(execution_id, canonical_worktree):
+            if job_id not in snapshot.outstanding_job_ids:
                 snapshot.outstanding_job_ids.append(job_id)
 
         # Write durable snapshot atomically
         persisted = await self._write_execution_snapshot(canonical_worktree, execution_id, snapshot)
         if not persisted:
-            pool._persistence_degraded = True
+            pool.set_persistence_degraded(True)
             self.logger.warning("failed to durably close execution %s; persistence status is degraded", execution_id)
+
+        # FEAT-584 M8/R8: publish a durable settlement artifact OUTSIDE the
+        # worktree, only reached once the busy gates above have already passed.
+        # This is a SEPARATE, out-of-worktree copy from the in-worktree snapshot
+        # above -- its own failure degrades the same `persistence_degraded` flag
+        # (never a new close-blocking error) so the existing close result/shape
+        # is preserved; a future checkpoint's own gate reads this artifact
+        # directly rather than trusting the flag as authority.
+        if self._evidence_store is not None:
+            try:
+                await self._evidence_store.put_artifact(execution_id, snapshot)
+            except (OSError, ValueError) as exc:
+                pool.set_persistence_degraded(True)
+                self.logger.warning(
+                    "failed to publish durable settlement artifact for execution %s: %s", execution_id, exc
+                )
 
         # Release ownership after durable close
         if self._execution_owners.get(canonical_worktree) == execution_id:
             del self._execution_owners[canonical_worktree]
 
+        await self._release_usage_sink_if_idle()
         return pool.view()
 
+    def _in_flight_attempts(
+        self, execution_id: str, pool: ExecutionPool, admitted: Dict[str, str]
+    ) -> List[Dict[str, str]]:
+        """Describe every reservation still admitted to *pool*, for an ``execution_busy`` report.
+
+        Args:
+            execution_id: The execution being closed.
+            pool: Its execution pool.
+            admitted: ``attempt_uid -> task_id``, as `ExecutionPool.snapshot()` reports it.
+
+        Returns:
+            One row per reservation, ordered by task id: ``task_id``, ``attempt_uid``,
+            ``backend``, ``model`` and ``kind`` (``native_reservation`` or ``mcp_attempt``).
+        """
+        native_uids = {uid for (owner, _task), uid in self._native_reservations.items() if owner == execution_id}
+        rows: List[Dict[str, str]] = []
+        for attempt_uid, task_id in sorted(admitted.items(), key=lambda item: (item[1], item[0])):
+            admission = pool.resolve_admission(attempt_uid)
+            key = admission[1] if admission is not None else None
+            rows.append(
+                {
+                    "task_id": task_id,
+                    "attempt_uid": attempt_uid,
+                    "backend": key.backend if key is not None else "",
+                    "model": key.model if key is not None else "",
+                    "kind": "native_reservation" if attempt_uid in native_uids else "mcp_attempt",
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _describe_in_flight(row: Dict[str, str]) -> str:
+        """One ``execution_busy`` clause naming a reservation and the call that settles it."""
+        seat = f"{row['backend']}/{row['model']}"
+        if row["kind"] == "native_reservation":
+            return f"{row['task_id']} (native reservation on {seat}; settle it with coder_merge)"
+        return f"{row['task_id']} (MCP attempt on {seat}; wait for its job with coder_wait)"
+
+    async def _assert_no_pending_validations(self, execution_id: str) -> None:
+        """Refuse while any admitted validation for *execution_id* has not settled (spec R8).
+
+        `pending`/`running`/`unknown` all block; only `finished` (regardless of
+        outcome -- never re-interpreted as acceptance here) counts as settled.
+        Reads the durable registry itself (never a cached in-memory outcome), so
+        a validation that settled after this engine restarted is still honored.
+        """
+        if self._background_registry is None:
+            return
+        handles = self._validation_handles.get(execution_id)
+        if not handles:
+            return
+        unsettled: List[str] = []
+        for handle in sorted(handles):
+            try:
+                status = await self._background_registry.status(execution_id, handle)
+            except BackgroundNotFoundError:
+                continue
+            if status.state != "finished":
+                unsettled.append(handle)
+        if unsettled:
+            raise CoderFailure(
+                "execution_busy",
+                f"execution {execution_id} has {len(unsettled)} background validation(s) not yet settled",
+                unsettled_handles=unsettled,
+            )
+
+    async def bg_status(
+        self,
+        execution_id: str,
+        handle: str,
+        since_revision: Optional[int] = None,
+        tail_bytes: int = 2048,
+    ) -> BackgroundStatus:
+        """Read known state and a bounded registered log without waiting for completion (spec R8).
+
+        `handle` is never adopted from an unregistered value -- it only
+        resolves against a launch THIS engine (or a prior instance sharing the
+        SAME durable store) actually registered. Owning a handle string alone
+        does not skip the ownership check: a handle THIS engine instance
+        registered under a different execution_id is rejected before the
+        registry is even consulted.
+
+        Args:
+            execution_id: The execution that must own this handle.
+            handle: The opaque handle emitted at registration time.
+            since_revision: When equal to the record's current revision, the
+                log tail is omitted and `changed=False`.
+            tail_bytes: Bounded registered-log tail to read, 0..4096.
+
+        Raises:
+            CoderFailure with codes:
+                - background_status_unavailable: no durable background registry is
+                  configured for this engine, or the read exceeded its 1s I/O budget
+                - execution_not_found: unknown execution_id
+                - background_scope_mismatch: handle registered under a different execution_id
+                - background_not_found: no registration exists for (execution_id, handle)
+                - background_source_unsupported: the registration is an unsupported
+                  external ("host_bridge") source with no verified receipt bridge
+        """
+        if self._background_registry is None:
+            raise CoderFailure(
+                "background_status_unavailable", "no durable background registry is configured for this engine"
+            )
+        if execution_id not in self._executions:
+            raise CoderFailure("execution_not_found", f"no execution found with id {execution_id}")
+
+        owner_execution = self._handle_execution.get(handle)
+        if owner_execution is not None and owner_execution != execution_id:
+            raise CoderFailure(
+                "background_scope_mismatch",
+                f"handle {handle!r} was registered under a different execution_id, not {execution_id!r}",
+            )
+
+        try:
+            status = await self._background_registry.status(
+                execution_id, handle, since_revision=since_revision, tail_bytes=tail_bytes
+            )
+        except BackgroundNotFoundError as exc:
+            raise CoderFailure("background_not_found", str(exc)) from exc
+        except BackgroundBudgetExceededError as exc:
+            raise CoderFailure("background_status_unavailable", str(exc)) from exc
+
+        if status.source.endswith(":host_bridge"):
+            raise CoderFailure(
+                "background_source_unsupported",
+                "no verified receipt bridge exists for an external host_bridge background source",
+            )
+        return status
+
+    async def bg_wait(
+        self,
+        execution_id: str,
+        handle: str,
+        timeout_seconds: int = 120,
+        since_revision: Optional[int] = None,
+        tail_bytes: int = 2048,
+    ) -> BackgroundStatus:
+        """Block up to *timeout_seconds* for a background handle to leave `pending`/`running`.
+
+        `bg_status` is deliberately non-blocking, and `wait()` only accepts a
+        chunk `job_id` -- so a caller holding a `coder_run_validation` handle had
+        no sanctioned way to wait at all: a background validation is a process
+        this server owns, it raises no host-level task notification, and the
+        orchestrator prompt forbids shell `sleep`/`ps` loops. That left ending
+        the turn as the only option, which stalls an unattended run until a
+        human pokes it. This method is that missing primitive, mirroring
+        `wait()`'s own bounded-blocking contract.
+
+        Ownership, scope and existence are checked BEFORE any waiting (a
+        foreign or unknown handle fails immediately, it never blocks), and the
+        returned snapshot is always `bg_status`'s own authoritative one:
+        `state="finished"` still reports a receipt, not success -- inspect
+        `outcome`/`exit_code`. Expiring the budget returns the last known
+        non-terminal snapshot; it never cancels the run, never kills the child
+        and never resurrects a state from an absent process or an empty log.
+
+        Args:
+            execution_id: The execution that must own this handle.
+            handle: The opaque handle emitted at registration time.
+            timeout_seconds: Blocking budget, 1..300.
+            since_revision: Forwarded to `bg_status` for the returned snapshot.
+            tail_bytes: Forwarded to `bg_status`, 0..4096.
+
+        Raises:
+            CoderFailure: every code `bg_status` itself raises, plus
+                invalid_arguments when `timeout_seconds` is out of range.
+        """
+        if not (BG_WAIT_MIN_TIMEOUT_S <= timeout_seconds <= BG_WAIT_MAX_TIMEOUT_S):
+            raise CoderFailure(
+                "invalid_arguments",
+                f"timeout_seconds must be within {BG_WAIT_MIN_TIMEOUT_S}..{BG_WAIT_MAX_TIMEOUT_S},"
+                f" got {timeout_seconds!r}",
+            )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        status = await self.bg_status(execution_id, handle, since_revision=since_revision, tail_bytes=tail_bytes)
+        while status.state in ("pending", "running"):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            awaited = False
+            if self._validation_supervisor is not None:
+                awaited = await self._validation_supervisor.wait(execution_id, handle, remaining)
+            if not awaited:
+                # A handle this engine did not supervise in-process (a chunk or
+                # native launch, or a record recovered from the durable store):
+                # poll its authoritative record instead of inventing a receipt.
+                await asyncio.sleep(min(BG_WAIT_POLL_INTERVAL_S, max(remaining, 0.0)))
+            status = await self.bg_status(execution_id, handle, since_revision=since_revision, tail_bytes=tail_bytes)
+        return status
+
+    async def run_validation(
+        self,
+        feature: str,
+        worktree: str,
+        execution_id: str,
+        task_ids: List[str],
+        tier: Literal["task", "merge", "feature"],
+        timeout_seconds: int,
+        request_id: str,
+        *,
+        attempt_uid: Optional[str] = None,
+        base_ref: Optional[str] = None,
+    ) -> BackgroundRegistration:
+        """Admit only a declared, protected, idempotent validation selection (spec R8).
+
+        Delegates process ownership entirely to `ValidationSupervisor.start()`
+        (protected argv, bounded log, deadline, terminal receipt); this method
+        only establishes feature/execution ownership and validates that
+        `task_ids` are actually declared in the current per-spec index before
+        anything is admitted.
+
+        Args:
+            feature: Feature identifier (matches per-spec index header).
+            worktree: Absolute path to the feature worktree.
+            execution_id: The execution that must own this worktree.
+            task_ids: Declared TASK ids this validation covers.
+            tier: 'task' (one task, its attempt worktree, FEAT-709), 'merge'
+                (changed-scope) or 'feature' (full applicable set).
+            timeout_seconds: Explicit deadline, 1..7200.
+            request_id: Stable id providing idempotency for a repeated call.
+            attempt_uid: Required for tier='task': the attempt being validated.
+            base_ref: Diff base for tier='task' (the fork SHA); resolved from the
+                attempt branch when omitted.
+
+        Raises:
+            CoderFailure with codes:
+                - worktree_outside_base / feature_not_found: from `_resolve_feature`
+                - execution_not_found / execution_scope_mismatch: foreign/unknown execution
+                - background_status_unavailable: no durable validation supervisor configured
+                - validation_scope_invalid: a task_id is not declared in the index, or
+                  tier='feature' was called without the full applicable task set
+                - validation_request_conflict: request_id reused with a different payload
+                - invalid_arguments: a malformed request the supervisor itself rejected
+        """
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        if self._validation_supervisor is None:
+            raise CoderFailure(
+                "background_status_unavailable", "no durable validation supervisor is configured for this engine"
+            )
+
+        sched = await self._scheduler_for(ctx)
+        known_ids = {t.id for t in sched.all_tasks()}
+        for task_id in task_ids:
+            if task_id not in known_ids:
+                raise CoderFailure(
+                    "validation_scope_invalid", f"{task_id} is not declared in the per-spec index for {feature!r}"
+                )
+        validation_tree = ctx.worktree
+        if tier == "task":
+            validation_tree, base_ref = await self._task_tier_scope(ctx, task_ids, execution_id, attempt_uid, base_ref)
+        if tier == "feature" and set(task_ids) != known_ids:
+            raise CoderFailure(
+                "validation_scope_invalid",
+                "tier='feature' requires the full applicable task set from the per-spec index",
+            )
+
+        # A merge-tier check is scoped to what THIS chunk's merges introduced;
+        # the feature tier keeps the cumulative base on purpose -- it is the
+        # whole-feature gate, not a per-merge one.
+        if tier != "task":
+            base_ref = None
+        if tier == "merge":
+            base_ref = await self._merge_scope_base(ctx, task_ids, execution_id)
+            if base_ref is None:
+                self.logger.warning(
+                    "run_validation: no merged attempt branch resolved for %s; falling back to the cumulative"
+                    " diff base for this merge-tier selection",
+                    ",".join(task_ids),
+                )
+
+        try:
+            registration = await self._validation_supervisor.start(
+                feature=feature,
+                worktree=Path(validation_tree),
+                execution_id=execution_id,
+                task_ids=task_ids,
+                tier=tier,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id,
+                base_ref=base_ref,
+                index_path=Path(ctx.index_path),
+                attempt_uid=attempt_uid,
+            )
+        except BackgroundConflictError as exc:
+            raise CoderFailure("validation_request_conflict", str(exc)) from exc
+        except ValueError as exc:
+            raise CoderFailure("invalid_arguments", str(exc)) from exc
+
+        self._handle_execution[registration.handle] = execution_id
+        self._validation_handles.setdefault(execution_id, set()).add(registration.handle)
+        return registration
+
+    async def _task_tier_scope(
+        self,
+        ctx: _FeatureCtx,
+        task_ids: List[str],
+        execution_id: str,
+        attempt_uid: Optional[str],
+        base_ref: Optional[str],
+    ) -> Tuple[str, str]:
+        """Resolve (attempt worktree, base_ref) for an admitted tier='task' request (FEAT-709).
+
+        Raises:
+            CoderFailure: ``validation_scope_invalid`` when the request is not one
+                task id with an ``attempt_uid`` this engine issued for that execution.
+        """
+        if len(task_ids) != 1 or not attempt_uid:
+            raise CoderFailure("validation_scope_invalid", "tier='task' requires exactly one task id and attempt_uid")
+        match = next(
+            (
+                (branch, path)
+                for branch, (uid, exec_id, path, _attempt) in self._branch_attempts.items()
+                if uid == attempt_uid and exec_id == execution_id
+            ),
+            None,
+        )
+        if match is None:
+            raise CoderFailure(
+                "validation_scope_invalid", f"attempt {attempt_uid!r} was not issued by execution {execution_id!r}"
+            )
+        branch, path = match
+        if not base_ref:
+            base_ref = await _consolidate_diff_base(ctx.feature_branch, branch, cwd=ctx.worktree)
+        return path, base_ref
+
+    def _attempt_uid_for(self, task_id: str, branch: str) -> str:
+        """Attempt uid owning *branch*, falling back to the latest record, then a fresh uuid4 hex."""
+        known = self._branch_attempts.get(branch)
+        if known is not None and known[0]:
+            return known[0]
+        latest = self._latest_attempt.get(task_id)
+        if latest is not None and latest.attempt_uid:
+            return latest.attempt_uid
+        return uuid.uuid4().hex
+
+    def _execution_for(self, branch: str) -> Optional[str]:
+        """Execution that issued the attempt on *branch*, or None (legacy/no-execution scope)."""
+        known = self._branch_attempts.get(branch)
+        return (known[1] or None) if known is not None else None
+
+    @staticmethod
+    def _profile_with_scaled_turns(profile: Any, declared_files: Optional[int]) -> Any:
+        """Scale an in-process seat's ``max_turns`` with the task's declared file count.
+
+        Only profiles with an integer ``max_turns`` (the in-process chat loops) are
+        touched — agentic CLI profiles have none or ``None``. The configured budget is
+        the floor, so a scaled value is never lower than what the profile already had.
+        """
+        current = getattr(profile, "max_turns", None)
+        if not isinstance(current, int) or isinstance(current, bool):
+            return profile
+        try:
+            per_file = int(conf.config.get(ENV_LLM_TURNS_PER_FILE, fallback=DEFAULT_LLM_TURNS_PER_FILE))
+        except (TypeError, ValueError):
+            per_file = DEFAULT_LLM_TURNS_PER_FILE
+        scaled = max(current, scaled_max_turns(current, declared_files, per_file=per_file))
+        if scaled == current:
+            return profile
+        return profile.model_copy(update={"max_turns": scaled})
+
+    def _profile_with_runner_binaries(self, profile: Any, path: str, *, ref: Optional[str] = None) -> Any:
+        """Extend the attempt profile's ``allowed_commands`` with the registry's runner binaries (FEAT-709).
+
+        A registry that cannot be loaded leaves the profile unchanged.
+
+        Args:
+            profile: The attempt dispatch profile.
+            path: The attempt sub-worktree.
+            ref: Git ref the runner TOML is read from (the attempt base). The working tree is
+                seat-writable, so the engine never reads it there (issue:29e8e7ad138f).
+        """
+        allowed = getattr(profile, "allowed_commands", None)
+        if allowed is None:
+            return profile
+        try:
+            binaries = load_registry(Path(path), ref=ref).binaries
+        except Exception:  # noqa: BLE001 -- a broken runners TOML must not fail the attempt
+            self.logger.warning("runner registry unavailable for %s; allowed_commands unchanged", path, exc_info=True)
+            return profile
+        merged = list(dict.fromkeys([*allowed, *binaries]))
+        return profile.model_copy(update={"allowed_commands": merged})
+
+    def _validation_capability(
+        self, ctx: _FeatureCtx, task: PlannedTask, *, path: str, attempt_uid: str, execution_id: str
+    ) -> "_EngineValidationCapability":
+        """Build the validation capability bound to one task attempt (FEAT-709)."""
+        return _EngineValidationCapability(
+            self, ctx, task.task_id, path=path, attempt_uid=attempt_uid, execution_id=execution_id
+        )
+
+    async def _task_tier_gate(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        *,
+        path: str,
+        branch: str,
+        diff_base: str,
+        attempt_uid: str,
+        execution_id: Optional[str],
+    ) -> ValidationVerdict:
+        """Run the task tier on the attempt tree after all engine mutations, before the merge lock (S2).
+
+        Fail closed (spec S13): ALWAYS returns a verdict, never ``None``. When the gate cannot run at
+        all -- no validation supervisor bound, or the attempt carries no ``execution_id`` (a plain
+        ``run_chunk``) -- it returns a synthetic ``status="unavailable"`` verdict naming the cause, which
+        the caller treats like any other non-``passed`` status. The gate's whole purpose is that nothing
+        merges unvalidated, so a misconfigured gate blocks the merge instead of waving it through.
+        """
+        if self._validation_supervisor is None:
+            self.logger.warning(
+                "task-tier gate unavailable for %s: no validation supervisor configured; refusing to merge",
+                task.task_id,
+            )
+            return self._gate_unavailable("no validation supervisor configured")
+        if execution_id is None:
+            self.logger.warning(
+                "task-tier gate unavailable for %s: attempt %s has no execution; refusing to merge",
+                task.task_id,
+                branch,
+            )
+            return self._gate_unavailable(f"attempt {branch} has no execution_id")
+        timeout_s = self.roster.runners.gate_overall_timeout_s
+        # The request id must change when the attempt's content changes: a re-run after new commits
+        # with the same `attempt_uid` would otherwise be served the first run's verdict
+        # (issue:3edabb9b953e). A failed rev-parse degrades to the uid-only id rather than the gate.
+        _rc, _head, _err = await _git("rev-parse", "HEAD", cwd=path)
+        _sha = _head.strip()[:12] if _rc == 0 else ""
+        request_id = f"gate-{attempt_uid}-{_sha}" if _sha else f"gate-{attempt_uid}"
+        try:
+            registration = await self._validation_supervisor.start(
+                feature=ctx.feature,
+                worktree=Path(path),
+                execution_id=execution_id,
+                task_ids=[task.task_id],
+                tier="task",
+                timeout_seconds=timeout_s,
+                request_id=request_id,
+                base_ref=diff_base,
+                index_path=Path(ctx.index_path),
+                attempt_uid=attempt_uid,
+            )
+            self._handle_execution[registration.handle] = execution_id
+            self._validation_handles.setdefault(execution_id, set()).add(registration.handle)
+            # Strictly inside the supervisor's own deadline, so the wait cannot expire at the same
+            # instant as the children it is waiting on and report a timeout they were about to beat
+            # (issue:3edabb9b953e).
+            wait_s = max(1, timeout_s - _GATE_WAIT_MARGIN_S)
+            return await self._validation_supervisor.wait_verdict(execution_id, registration.handle, wait_s)
+        except asyncio.TimeoutError as exc:
+            status, note = "timed_out", str(exc) or f"gate exceeded {timeout_s}s"
+        except Exception as exc:  # noqa: BLE001 -- a broken gate fails closed, never merges unvalidated
+            self.logger.exception("task-tier gate errored for %s on %s", task.task_id, branch)
+            status, note = "unavailable", f"{type(exc).__name__}: {exc}"
+        return ValidationVerdict(
+            schema=VERDICT_SCHEMA, status=status, tier="task", runners=(), failures=(), notes=(note,)
+        )
+
+    def _forget_task_state(self, task_id: str, execution_id: Optional[str]) -> None:
+        """Drop the per-attempt bookkeeping a settled task leaves behind (issue:3edabb9b953e).
+
+        An execution-scoped task keeps its `_branch_attempts` entries until `end_execution`:
+        `merge()` and `run_validation(tier='task')` resolve the attempt and its execution
+        from them after the job settled (issue:4056b4453d18).
+
+        `_branch_attempts` and `_validation_reds` were only ever written and read, so both grew for
+        the whole life of the engine. Called once per task from `_run_task`, after every attempt and
+        the same-seat repair have consumed what they need, so this only discards what is already
+        spent. Written as "discard if present" -- never an assert -- because the repair path pops its
+        own red first and a task may settle before any branch is registered.
+        """
+        self._validation_reds.pop((execution_id or "", task_id), None)
+        if execution_id:
+            return
+        stale = [
+            branch for branch in self._branch_attempts if branch.endswith(f"--{task_id}") or f"--{task_id}-" in branch
+        ]
+        for branch in stale:
+            self._branch_attempts.pop(branch, None)
+
+    @staticmethod
+    def _gate_unavailable(note: str) -> ValidationVerdict:
+        """A verdict for a gate that could not run at all (S13); the caller treats it as a red."""
+        return ValidationVerdict(
+            schema=VERDICT_SCHEMA, status="unavailable", tier="task", runners=(), failures=(), notes=(note,)
+        )
+
+    @staticmethod
+    def _gate_diagnostics(verdict: ValidationVerdict) -> str:
+        """Explain a non-passed task-tier verdict: notes, else runner summaries, else the failure count.
+
+        A verdict without failures used to read "0 failure(s)" whenever it also carried no notes
+        (issue:df61dfc19c1e); the per-runner status, exit code and passed count say what actually happened.
+
+        Args:
+            verdict: The non-passed verdict returned by `_task_tier_gate`.
+
+        Returns:
+            The ``TaskResult.diagnostics`` text.
+        """
+        prefix = f"task-tier validation {verdict.status}: "
+        if not verdict.failures and verdict.notes:
+            return prefix + "; ".join(verdict.notes)
+        if not verdict.failures and verdict.runners:
+            return prefix + "; ".join(
+                f"{runner.suite}: {runner.status}, exit {runner.exit_code}, {runner.passed} passed"
+                for runner in verdict.runners
+            )
+        return prefix + f"{len(verdict.failures)} failure(s)"
+
+    async def record_native_observation(
+        self,
+        feature: str,
+        worktree: str,
+        execution_id: str,
+        observation: dict[str, object],
+    ) -> EvidenceRef:
+        """Validate an issued native attempt and persist an observation, not acceptance.
+
+        Persists a `delivery.observed` `WorkflowEvent` (source="worker_observation")
+        keyed to the attempt's own `task_id`/`attempt_uid`, once identity has been
+        checked against THIS engine's own bookkeeping. A foreign execution, an
+        attempt this execution never issued for that task, or a repeated
+        `event_id` reported with different content are all rejected BEFORE
+        anything is written (spec R3: "Rechaza identidades ajenas y payloads
+        incompatibles repetidos"). Never releases the attempt's pool reservation
+        and never calls `merge()`/`_consolidate` -- an observation is evidence,
+        not acceptance (spec: "no libera reservas ... no sustituye coder_merge").
+
+        Args:
+            feature: Feature identifier (matches per-spec index header).
+            worktree: Absolute path to the feature worktree.
+            execution_id: The execution that must own both the worktree and the
+                referenced native reservation.
+            observation: Raw MCP payload; validated here against
+                `NativeObservation` independently of any upstream toolkit-level
+                schema check (this method is also called directly by tests).
+
+        Returns:
+            The durable `EvidenceRef` for the appended (or already-idempotent)
+            event.
+
+        Raises:
+            CoderFailure with codes:
+                - evidence_invalid: `observation` fails schema validation
+                - execution_not_found: unknown execution_id
+                - execution_scope_mismatch: execution bound to a different feature/worktree
+                - attempt_not_found: attempt_uid is not an issued native reservation for task_id
+                - observation_conflict: event_id already recorded with different content
+                - evidence_persistence_failed: durable evidence store unavailable or write failed
+        """
+        ctx = await self._resolve_feature(feature, worktree)
+
+        try:
+            obs = NativeObservation.model_validate(observation)
+        except PydanticValidationError as exc:
+            raise CoderFailure("evidence_invalid", "observation failed schema validation", errors=exc.errors()) from exc
+
+        if execution_id not in self._executions:
+            raise CoderFailure("execution_not_found", f"no execution found with id {execution_id}")
+        pool = self._executions[execution_id]
+        if pool.worktree_path != ctx.worktree or pool.feature_id != ctx.feature_id:
+            raise CoderFailure(
+                "execution_scope_mismatch",
+                f"execution {execution_id} is bound to feature {pool.feature_id!r} / worktree "
+                f"{pool.worktree_path!r}, not {ctx.feature_id!r} / {ctx.worktree!r}",
+            )
+
+        reservation_key = (execution_id, obs.task_id)
+        reserved_uid = self._native_reservations.get(reservation_key)
+        if reserved_uid is None or reserved_uid != obs.attempt_uid:
+            raise CoderFailure(
+                "attempt_not_found",
+                f"attempt {obs.attempt_uid} is not an issued native reservation for {obs.task_id} "
+                f"in execution {execution_id}",
+            )
+
+        if self._evidence_store is None:
+            raise CoderFailure("evidence_persistence_failed", "no durable evidence store is configured for this engine")
+
+        try:
+            event = WorkflowEvent(
+                event_id=obs.event_id,
+                kind="delivery.observed",
+                execution_id=execution_id,
+                task_id=obs.task_id,
+                attempt_uid=obs.attempt_uid,
+                timestamp=obs.observed_at,
+                source="worker_observation",
+                payload={
+                    "agent_id": obs.agent_id,
+                    "observed_kind": obs.kind,
+                    "started_at": obs.started_at.isoformat() if obs.started_at else None,
+                    "ended_at": obs.ended_at.isoformat() if obs.ended_at else None,
+                    "terminal": obs.terminal,
+                    "evidence_ref": obs.evidence_ref.model_dump(),
+                },
+            )
+        except PydanticValidationError as exc:
+            raise CoderFailure(
+                "evidence_invalid", "observation could not be recorded as a valid event", errors=exc.errors()
+            ) from exc
+
+        try:
+            ref = await self._evidence_store.append_event(event)
+        except EvidenceConflictError as exc:
+            raise CoderFailure("observation_conflict", str(exc)) from exc
+        except EvidenceCorruptionError as exc:
+            raise CoderFailure("evidence_persistence_failed", str(exc)) from exc
+        except ValueError as exc:
+            raise CoderFailure("evidence_invalid", str(exc)) from exc
+        except OSError as exc:
+            raise CoderFailure("evidence_persistence_failed", str(exc)) from exc
+
+        # FEAT-584 M8/R8: best-effort link this observation to its registered
+        # `native_agent` handle -- native_observation is the ONLY authority that
+        # transitions it (host_observation authority: never an independent proof
+        # of a live process or a POSIX exit code). A registry hiccup here never
+        # invalidates the durable observation already persisted above.
+        if self._background_registry is not None:
+            try:
+                if obs.kind == "dispatched":
+                    await self._background_registry._record_transition(  # noqa: SLF001
+                        execution_id, obs.attempt_uid, state="running"
+                    )
+                elif obs.kind == "finished" and obs.terminal is not None:
+                    outcome = "completed" if obs.terminal in ("completed", "salvaged") else "failed"
+                    await self._background_registry._record_transition(  # noqa: SLF001
+                        execution_id, obs.attempt_uid, state="finished", outcome=outcome
+                    )
+            except BackgroundNotFoundError:
+                pass  # no registration exists (e.g. a legacy/no-execution attempt)
+            except Exception:  # noqa: BLE001 -- background linkage must never break the durable observation
+                self.logger.exception(
+                    "failed to link background handle for native observation attempt=%s", obs.attempt_uid
+                )
+
+        return ref
+
+    def _require_execution_owns(self, ctx: _FeatureCtx, execution_id: str) -> None:
+        """Same ownership check `record_native_observation` applies: reject a foreign/unknown execution.
+
+        Raises:
+            CoderFailure with codes:
+                - execution_not_found: unknown execution_id
+                - execution_scope_mismatch: execution bound to a different feature/worktree
+        """
+        if execution_id not in self._executions:
+            raise CoderFailure("execution_not_found", f"no execution found with id {execution_id}")
+        pool = self._executions[execution_id]
+        if pool.worktree_path != ctx.worktree or pool.feature_id != ctx.feature_id:
+            raise CoderFailure(
+                "execution_scope_mismatch",
+                f"execution {execution_id} is bound to feature {pool.feature_id!r} / worktree "
+                f"{pool.worktree_path!r}, not {ctx.feature_id!r} / {ctx.worktree!r}",
+            )
+
+    async def task_context(self, feature: str, worktree: str, task_id: str, execution_id: str) -> Dict[str, Any]:
+        """Read-only snapshot of task/index/dependency/contract state (spec §3 M1b/R1b).
+
+        Delegates the actual projection to `inspection.task_context` once feature
+        resolution and execution ownership are established here -- never modifies
+        the per-spec index, never marks a task ready on trust, never duplicates
+        `check_fidelity`'s policy.
+
+        Args:
+            feature: Feature identifier (matches per-spec index header).
+            worktree: Absolute path to the feature worktree.
+            task_id: The TASK id to inspect.
+            execution_id: The execution that must own this worktree.
+
+        Returns:
+            A bounded snapshot dict (spec AC4/AC5: "16KiB"); see
+            `inspection.task_context` for its exact shape.
+
+        Raises:
+            CoderFailure with codes:
+                - worktree_outside_base / feature_not_found: from `_resolve_feature`
+                - execution_not_found / execution_scope_mismatch: foreign/unknown execution
+                - evidence_persistence_failed: no durable evidence store is configured
+                - index_unreadable: the per-spec index is missing or unreadable
+                - task_not_in_plan: task_id is not declared in the per-spec index
+        """
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        if self._evidence_store is None:
+            raise CoderFailure("evidence_persistence_failed", "no durable evidence store is configured for this engine")
+
+        from parrot.flows.dev_loop.sdd_coder import inspection  # local: avoid a module-level import cycle
+
+        try:
+            return await inspection.task_context(
+                feature=_index_slug(ctx.index_path),
+                worktree=Path(ctx.worktree),
+                task_id=task_id,
+                execution_id=execution_id,
+                store=self._evidence_store,
+            )
+        except FileNotFoundError as exc:
+            raise CoderFailure("index_unreadable", str(exc)) from exc
+        except LookupError as exc:
+            raise CoderFailure("task_not_in_plan", str(exc)) from exc
+        except ValueError as exc:
+            raise CoderFailure("internal_error", str(exc)) from exc
+
+    async def delivery_report(self, feature: str, worktree: str, task_id: str, execution_id: str) -> Dict[str, Any]:
+        """Read-only projection of a task's latest execution-owned attempt (spec §3 M1b/R1b).
+
+        Delegates the actual projection to `inspection.delivery_report` once
+        feature resolution and execution ownership are established here.
+        Never runs `git merge`, autofix, lint, tests or a fresh validation, and
+        never approves a delivery -- absent evidence is reported as
+        `"unknown"`, never fabricated as a pass.
+
+        Args:
+            feature: Feature identifier (matches per-spec index header).
+            worktree: Absolute path to the feature worktree.
+            task_id: The TASK id to inspect.
+            execution_id: The execution that must own this worktree AND the
+                attempt branch being reported on (a foreign execution's
+                attempt is never adopted -- see `inspection._discover_attempt_branch`).
+
+        Returns:
+            A bounded snapshot dict (spec AC4/AC5: "16KiB"); see
+            `inspection.delivery_report` for its exact shape.
+
+        Raises:
+            CoderFailure with codes:
+                - worktree_outside_base / feature_not_found: from `_resolve_feature`
+                - execution_not_found / execution_scope_mismatch: foreign/unknown execution
+                - evidence_persistence_failed: no durable evidence store is configured
+                - index_unreadable: the per-spec index is missing or unreadable
+                - task_not_in_plan: task_id is not declared in the per-spec index
+                - branch_not_found: no execution-owned attempt branch exists for task_id
+        """
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        if self._evidence_store is None:
+            raise CoderFailure("evidence_persistence_failed", "no durable evidence store is configured for this engine")
+
+        from parrot.flows.dev_loop.sdd_coder import inspection  # local: avoid a module-level import cycle
+
+        try:
+            return await inspection.delivery_report(
+                feature=_index_slug(ctx.index_path),
+                worktree=Path(ctx.worktree),
+                task_id=task_id,
+                execution_id=execution_id,
+                store=self._evidence_store,
+            )
+        except FileNotFoundError as exc:
+            raise CoderFailure("index_unreadable", str(exc)) from exc
+        except LookupError as exc:
+            raise CoderFailure("branch_not_found", str(exc)) from exc
+        except ValueError as exc:
+            raise CoderFailure("internal_error", str(exc)) from exc
+
     async def _resolve_feature(self, feature: str, worktree: str) -> _FeatureCtx:
-        """Match sdd/tasks/index/*.json headers in the sdd-worker.md §1 order.
+        """Match per-spec and brief index headers in the sdd-worker.md §1 order.
 
         Order (first match wins): feature_id exact -> feature exact ->
         feature_id numeric/any suffix -> feature substring -> spec filename.
@@ -775,15 +1913,9 @@ class SddCoderEngine:
         if not (wt == self._base_path or wt.startswith(self._base_path + os.sep)):
             raise CoderFailure("worktree_outside_base", f"{worktree} is not under {self._base_path}")
 
-        index_dir = Path(wt) / "sdd" / "tasks" / "index"
-
         def _read_headers() -> List[Tuple[Path, Dict[str, Any]]]:
             headers: List[Tuple[Path, Dict[str, Any]]] = []
-            if not index_dir.is_dir():
-                return headers
-            for p in sorted(index_dir.glob("*.json")):
-                if p.name == _ORPHANS_INDEX_NAME:
-                    continue
+            for p in iter_index_files(wt):
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
                 except (json.JSONDecodeError, OSError):
@@ -864,6 +1996,7 @@ class SddCoderEngine:
         """
         # If execution_id provided, use the execution pool's assigner
         pool_generation = 0
+        suspension_summary = ""
         if execution_id is not None:
             if execution_id not in self._executions:
                 raise CoderFailure(
@@ -872,9 +2005,10 @@ class SddCoderEngine:
                 )
             pool = self._executions[execution_id]
             pool_generation = pool.generation
+            suspension_summary = pool.view().suspension_summary
             # Use the pool's own eligibility-filtered assigner -- `pool.assigner()`
             # excludes suspended/busy/probe-failed seats (its own documented
-            # contract); constructing a bare `ChunkAssigner(pool._seats)` here
+            # contract); constructing a bare `ChunkAssigner(pool.seats)` here
             # bypassed that filtering entirely, so a replan right after a
             # mid-execution suspension could still assign a task to the
             # just-suspended seat (caught later by `pool.admit()`, but wasting
@@ -898,8 +2032,9 @@ class SddCoderEngine:
                     orphan_branches=[],
                     execution_id=execution_id,
                     pool_generation=pool_generation,
+                    suspension_summary=suspension_summary,
                 )
-            seats = pool._seats
+            seats = pool.seats
             probe_results = [
                 SeatProbeResult(
                     label=s.label,
@@ -959,23 +2094,33 @@ class SddCoderEngine:
                         ComplexityBlock(
                             task_id=task_ref.id,
                             assessment_id=assessment.assessment_id,
-                            code="complex_model_unavailable",
-                            message=f"No eligible seats available for {assessment.classification} task {task_ref.id}",
+                            code=(
+                                "standard_seat_unavailable"
+                                if assessment.classification == "standard"
+                                else "complex_model_unavailable"
+                            ),
+                            message=(
+                                f"No eligible plain seats available for standard task {task_ref.id}"
+                                if assessment.classification == "standard"
+                                else f"No eligible seats available for {assessment.classification} task {task_ref.id}"
+                            ),
                             details={
                                 "classification": assessment.classification,
-                                "required_models": [sm.canonical_model for sm in self.roster.complexity.strong_models],
+                                "required_models": (
+                                    []
+                                    if assessment.classification == "standard"
+                                    else [sm.canonical_model for sm in self.roster.complexity.strong_models]
+                                ),
                             },
                         )
                     )
 
             except CoderFailure as exc:
-                if exc.code == "complexity_plan_stale":
-                    # Stale assessment - need to replan
-                    raise
-                # Any other complexity-routing failure blocks only this task;
-                # `exc.code` is already the specific code `_assessment_for`
-                # raised (`complexity_contract_invalid` or
-                # `complexity_audit_failed`) -- never relabel it.
+                # A complexity-routing failure blocks only this task; `exc.code`
+                # is already the specific code `_compute_assessment` raised
+                # (`complexity_contract_invalid` or `complexity_audit_failed`
+                # -- it never raises `complexity_plan_stale`, which only
+                # `_assessment_for` does) -- never relabel it.
                 blocked_task_ids.add(task_ref.id)
                 routing_blocks.append(
                     ComplexityBlock(
@@ -1013,6 +2158,7 @@ class SddCoderEngine:
             routing_blocks=routing_blocks,
             execution_id=execution_id or "",
             pool_generation=pool_generation,
+            suspension_summary=suspension_summary,
         )
         # Cache the computed plan, keyed by feature_id (and execution_id when present).
         # For execution pools, also store against execution_id for private cache.
@@ -1170,11 +2316,12 @@ class SddCoderEngine:
     ) -> Optional[Set[str]]:
         """Current eligible seat labels for `task`'s retry, or `None` when unrestricted.
 
-        `None` means "standard classification, no restriction" and must be passed
-        straight through to `ChunkAssigner.retry_seat`'s `eligible_labels` (which
-        applies no filter for `None`) -- an empty `set()` would instead mean
-        "no seat is eligible," which is only correct once we know the task IS
-        restricted.
+        `None` means "standard task and `complexity.strong_models` is empty" and
+        must be passed straight through to `ChunkAssigner.retry_seat`'s
+        `eligible_labels` (which applies no filter for `None`) -- an empty `set()`
+        would instead mean "no seat is eligible." Every other case returns the
+        labels of `eligible_seats()`: plain seats for a standard task, strong
+        seats for a complex/unknown one (FEAT-987).
 
         `execution_id` (FEAT-559), when given, must match `_cached_plan`'s and
         looks the seats up from that execution's own pool (not the legacy
@@ -1182,7 +2329,15 @@ class SddCoderEngine:
         """
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task.task_id)
-        if assessment is None or assessment.classification not in ("complex", "unknown"):
+        if assessment is None:
+            # A task reaching retry was, by definition, just dispatched under SOME
+            # cached plan/assessment (`_run_attempt`'s own admission check just used
+            # one to fail attempt 1). A missing assessment here is an anomaly, never
+            # evidence this task is unrestricted -- fail closed rather than letting
+            # `_select_retry_seat` search the full, unrestricted roster
+            # (issue:e01c03baf493).
+            return set()
+        if assessment.classification not in ("complex", "unknown") and not self.roster.complexity.strong_models:
             return None
         seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
         return {s.label for s in eligible_seats(assessment, seats, self.roster.complexity)}
@@ -1212,6 +2367,128 @@ class SddCoderEngine:
         return str(
             Path(self._base_path) / f"{ctx.feature_branch}--pool" / SubWorktreeManager._branch_suffix(worker_id)
         )  # noqa: SLF001
+
+    async def _free_attempt(self, ctx: _FeatureCtx, task_id: str, requested: int, execution_id: Optional[str]) -> int:
+        """First attempt number >= *requested* whose branch and sub-worktree are both free.
+
+        A failed attempt keeps its branch and sub-worktree (the orchestrator may inspect or
+        repair from it) and `_run_task` restarts numbering at 1, so re-dispatching a task in the
+        same execution used to collide on `git worktree add` (issue:3b913ffd77cd). When the
+        requested slot is taken the result is also above every slot already used, so numbers
+        stay monotonic per task+execution. Names come from `_branch_for`/`_path_for` (exact
+        matches, so `-a1` never matches `-a10`). Returns *requested* unchanged when nothing up
+        to `_MAX_ATTEMPT_NUMBER` is free -- the attempt then fails exactly as it did before.
+
+        Args:
+            ctx: The resolved feature context.
+            task_id: The task being dispatched.
+            requested: The attempt number the caller asked for.
+            execution_id: The calling execution, if any.
+
+        Returns:
+            The attempt number to use.
+        """
+        prefix = f"{ctx.feature_branch}--{task_id}-a"
+        rc, out, _err = await _git("branch", "--list", f"{prefix}*", "--format=%(refname:short)", cwd=ctx.worktree)
+        # Only what would make `git worktree add -b` fail counts: a live branch or directory.
+        # `_branch_attempts` is deliberately ignored -- it still lists merged attempts whose
+        # branch and sub-worktree were already reclaimed, and reusing those slots is safe.
+        existing = {line.strip() for line in out.splitlines()} if rc == 0 else set()
+
+        async def taken(n: int) -> bool:
+            if self._branch_for(ctx, task_id, n, execution_id) in existing:
+                return True
+            return await asyncio.to_thread(os.path.isdir, self._path_for(ctx, task_id, n, execution_id))
+
+        if requested > _MAX_ATTEMPT_NUMBER or not await taken(requested):
+            return requested
+        # `requested` is taken, so `used` is never empty.
+        used = [n for n in range(1, _MAX_ATTEMPT_NUMBER + 1) if await taken(n)]
+        free = max(used) + 1
+        if free <= _MAX_ATTEMPT_NUMBER:
+            self.logger.info(
+                "attempt %d of %s is still held by a kept sub-worktree; using attempt %d", requested, task_id, free
+            )
+            return free
+        self.logger.warning("no free attempt slot up to %d for %s", _MAX_ATTEMPT_NUMBER, task_id)
+        return requested
+
+    async def _merged_attempt_branch(
+        self, ctx: _FeatureCtx, task_id: str, execution_id: Optional[str]
+    ) -> Optional[str]:
+        """The newest attempt branch of *task_id* that is already contained in `ctx.feature_branch`.
+
+        Discovered from git refs by the `_branch_for` naming convention rather
+        than from `self._managers`, so it still resolves after `cleanup()` has
+        reclaimed the sub-worktrees (the orchestrator validates a merge only
+        once the merge itself is done) and across an engine restart.
+        `execution_id` narrows the candidates to THIS execution's own branches,
+        never a previous execution's leftovers for the same task+attempt.
+
+        Returns None when no such merged branch exists -- the caller must then
+        fall back to the cumulative base, never to a narrower guess.
+        """
+        prefix = f"{ctx.feature_branch}--{task_id}-a"
+        rc, out, _err = await _git("branch", "--list", f"{prefix}*", "--format=%(refname:short)", cwd=ctx.worktree)
+        if rc != 0:
+            return None
+        exec_hex = execution_id.replace("-", "") if execution_id else ""
+        candidates: List[Tuple[int, str]] = []
+        for line in out.splitlines():
+            name = line.strip()
+            if not name.startswith(prefix):
+                continue
+            attempt_part = name[len(prefix) :].split("-", 1)[0]
+            if not attempt_part.isdigit():
+                continue
+            if exec_hex and not name.endswith(exec_hex):
+                continue
+            candidates.append((int(attempt_part), name))
+        for _attempt, name in sorted(candidates, reverse=True):
+            rc, _out, _err = await _git("merge-base", "--is-ancestor", name, ctx.feature_branch, cwd=ctx.worktree)
+            if rc == 0:
+                return name
+        return None
+
+    async def _merge_scope_base(
+        self, ctx: _FeatureCtx, task_ids: List[str], execution_id: Optional[str]
+    ) -> Optional[str]:
+        """Diff base covering exactly what merging *task_ids* introduced on the feature branch.
+
+        A merge-tier validation used to be planned from `origin/dev...HEAD`,
+        i.e. the feature branch's WHOLE cumulative diff, so every merge
+        re-validated every task merged before it; past a few dozen changed
+        files the impact cap and the core-path list escalate whole package
+        suites and the "changed scope" check degenerates into a serial
+        monorepo-wide sweep.
+
+        The base returned here is the common fork point of these tasks' own
+        attempt branches (`_consolidate_diff_base` resolves each one, including
+        the already-merged and manually-resolved cases). Diffing from there to
+        HEAD therefore also covers whatever the orchestrator itself committed
+        on the feature branch alongside those merges -- review fixes, a manual
+        conflict resolution -- which a per-branch union would miss.
+
+        Returns None when any task's merged branch cannot be resolved, so the
+        caller keeps the cumulative base: slower, never less covered.
+        """
+        bases: List[str] = []
+        for task_id in task_ids:
+            branch = await self._merged_attempt_branch(ctx, task_id, execution_id)
+            if branch is None:
+                return None
+            base = await _consolidate_diff_base(ctx.feature_branch, branch, cwd=ctx.worktree)
+            if not base:
+                return None
+            bases.append(base)
+        if not bases:
+            return None
+        if len(bases) == 1:
+            return bases[0]
+        rc, out, _err = await _git("merge-base", *bases, cwd=ctx.worktree)
+        if rc != 0 or not out.strip():
+            return None
+        return out.strip()
 
     async def _write_attempt_scope(self, worktree_path: str, task_id: str, task_file: str, base_ref: str) -> None:
         """Write the task-tier test-scope context into an attempt sub-worktree (FEAT-563).
@@ -1288,40 +2565,175 @@ class SddCoderEngine:
                 )
             model = seat.model
         else:
+            if is_strong_seat(seat, self.roster.complexity):
+                raise CoderFailure(
+                    "standard_seat_unavailable",
+                    f"native seat {seat.label!r} is a strong seat and cannot serve standard task {task_id}",
+                    task_id=task_id,
+                    assessment_id=assessment_id,
+                )
             model = seat.model or "haiku"
 
-        if pool is not None:
-            reservation_key = (execution_id, task_id)
-            existing_uid = self._native_reservations.get(reservation_key)
-            if existing_uid is not None:
-                attempt_uid = existing_uid
-            else:
-                attempt_uid = await pool.admit(task_id, ModelKey(backend="native", model=model))
-                self._native_reservations[reservation_key] = attempt_uid
-        else:
-            attempt_uid = uuid.uuid4().hex
-
-        worker_id = self._worker_id(task_id, 1, execution_id)
-        manager = self._manager_for(ctx, task_id, 1, execution_id)
-        path = await manager.create(worker_id)
-        await self._write_attempt_scope(path, task_id, planned.task_file, ctx.feature_branch)
-        self._native_inflight.add(worker_id)
-        branch = self._branch_for(ctx, task_id, 1, execution_id)
-        self._feedback_sources[attempt_uid] = (ctx.worktree, task_id, "native", model)
-        feedback_context = await self._feedback_for(ctx, planned, "native", model)
-        self._feedback_contexts[attempt_uid] = feedback_context
-        return NativePrep(
-            task_id=task_id,
-            task_file=planned.task_file,
-            branch=branch,
-            worktree_path=path,
-            seat_label=planned.seat_label,
+        # FEAT-709 parity: a prior native attempt whose task-tier gate went red seeds this one --
+        # next attempt number, forked from the red branch, verdict carried in NativePrep.
+        attempt, repair_from, verdict = 1, None, ""
+        red = self._validation_reds.get((execution_id or "", task_id))
+        if red is not None and red[1] < 3:
+            repair_from, attempt, verdict = red[0], red[1] + 1, red[2]
+        prep = await self._reserve_native_attempt(
+            ctx,
+            planned,
+            seat,
             model=model,
-            attempt_uid=attempt_uid,
-            coder_feedback=feedback_context,
             assessment_id=assessment_id,
-            execution_id=execution_id or "",
+            execution_id=execution_id,
+            pool=pool,
+            attempt=attempt,
+            repair_from=repair_from,
         )
+        if red is not None:
+            self._validation_reds.pop((execution_id or "", task_id), None)
+            prep = prep.model_copy(update={"validation_verdict": verdict})
+        effort = resolve_native_effort(
+            seat, assessment.classification, self.roster.complexity.strong_models, logger=self.logger
+        )
+        if effort is not None:
+            self.logger.info("native seat %r: Agent effort=%s for %s", seat.label, effort, task_id)
+            prep = prep.model_copy(update={"effort": effort})
+        return prep
+
+    async def _reserve_native_attempt(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        model: str,
+        assessment_id: str,
+        execution_id: Optional[str],
+        pool: Optional[ExecutionPool],
+        attempt: int,
+        repair_from: Optional[str] = None,
+    ) -> NativePrep:
+        """Admit and allocate one native attempt, reusing its execution reservation.
+
+        ``repair_from`` (FEAT-709) forks the sub-worktree from a red attempt branch.
+        """
+        lock = self._native_prep_locks.setdefault((execution_id or "", task.task_id), asyncio.Lock())
+        async with lock:
+            reused_reservation = False
+            if pool is not None:
+                assert execution_id is not None
+                reservation_key = (execution_id, task.task_id)
+                existing_uid = self._native_reservations.get(reservation_key)
+                if existing_uid is not None:
+                    attempt_uid = existing_uid
+                    reused_reservation = True
+                else:
+                    # `wait=False`: a native reservation is released only by a LATER
+                    # `coder_merge` for the task holding it. Waiting here would park
+                    # this request on a request the orchestrator has not issued yet
+                    # (2026-09-24 FEAT-581 wedge) -- report `seat_busy` so it can merge
+                    # the holder first and retry.
+                    try:
+                        attempt_uid = await pool.admit(
+                            task.task_id, ModelKey(backend="native", model=model), wait=False
+                        )
+                    except SeatBusyError as exc:
+                        raise CoderFailure(
+                            "seat_busy",
+                            f"native model {model!r} is still reserved by {exc.held_by_task_id}; call coder_merge for "
+                            f"{exc.held_by_task_id} (or wait for its attempt to settle) before preparing {task.task_id}",
+                            task_id=task.task_id,
+                            model=model,
+                            seat_label=seat.label,
+                            held_by_task_id=exc.held_by_task_id,
+                            execution_id=execution_id,
+                        ) from exc
+                    self._native_reservations[reservation_key] = attempt_uid
+            else:
+                attempt_uid = uuid.uuid4().hex
+
+            worker_id = self._worker_id(task.task_id, attempt, execution_id)
+            manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
+            path = self._path_for(ctx, task.task_id, attempt, execution_id)
+            try:
+                if reused_reservation and await asyncio.to_thread(os.path.isdir, path):
+                    # Duplicate `prepare_native` for a task that already holds its reservation:
+                    # the sub-worktree (and its branch) exist from the first call, so a second
+                    # `git worktree add -b` would fail on the existing branch. Reuse them.
+                    self.logger.info("prepare_native: reusing existing sub-worktree %s for %s", path, task.task_id)
+                elif repair_from:
+                    path = await manager.create(worker_id, base=repair_from)
+                else:
+                    path = await manager.create(worker_id)
+            except BaseException:
+                # No sub-worktree means no coder was handed anything, so no later
+                # `coder_merge` can settle a reservation admitted just above: give
+                # the seat back now instead of holding the execution open forever.
+                if pool is not None and not reused_reservation:
+                    self._native_reservations.pop(reservation_key, None)
+                    await pool.release(attempt_uid)
+                raise
+            await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
+            self._native_inflight.add(worker_id)
+            branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
+            self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
+            self._feedback_sources[attempt_uid] = (ctx.worktree, task.task_id, "native", model)
+            feedback_context = await self._feedback_for(ctx, task, "native", model)
+            self._feedback_contexts[attempt_uid] = feedback_context
+            experience_briefing = "\n\n".join(
+                block
+                for block in (
+                    await self._experience_briefing_for(ctx, task),
+                    await self._procedure_briefing_for(ctx, task),
+                )
+                if block
+            )
+
+            # FEAT-584 M8/R8: register a `pending` handle for this native reservation --
+            # `native_observation` (below) is the ONLY authority that later links it to
+            # an agent_id/transitions its state (host_observation authority: "no son
+            # prueba independiente de proceso vivo ni código POSIX"). Idempotent by
+            # construction: a duplicate `prepare_native` call reuses the SAME
+            # `attempt_uid` above, so `BackgroundRegistry.register` just replays.
+            bg_handle: Optional[str] = None
+            if self._background_registry is not None and execution_id is not None:
+                try:
+                    registration = BackgroundRegistration(
+                        handle=attempt_uid,
+                        execution_id=execution_id,
+                        task_id=task.task_id,
+                        attempt_uid=attempt_uid,
+                        launch_id=attempt_uid,
+                        owner_instance_id=self._instance_id,
+                        kind="native_agent",
+                        authority="host_observation",
+                        worktree=ctx.worktree,
+                        backend="native-agent",
+                        started_at=datetime.now(timezone.utc),
+                    )
+                    await self._background_registry.register(registration)
+                except Exception:  # noqa: BLE001 -- background registration must never break prepare_native
+                    self.logger.exception("failed to register background handle for native attempt %s", attempt_uid)
+                else:
+                    self._handle_execution[attempt_uid] = execution_id
+                    bg_handle = attempt_uid
+
+            return NativePrep(
+                task_id=task.task_id,
+                task_file=task.task_file,
+                branch=branch,
+                worktree_path=path,
+                seat_label=seat.label,
+                model=model,
+                attempt_uid=attempt_uid,
+                coder_feedback=feedback_context,
+                experience_briefing=experience_briefing,
+                assessment_id=assessment_id,
+                execution_id=execution_id or "",
+                bg_handle=bg_handle,
+            )
 
     async def suspend_model(
         self,
@@ -1360,7 +2772,7 @@ class SddCoderEngine:
             raise CoderFailure("execution_not_found", f"no execution found with id {execution_id}")
         pool = self._executions[execution_id]
 
-        entry = pool._admitted.get(attempt_uid)  # noqa: SLF001 — engine already reaches into pool internals elsewhere
+        entry = pool.resolve_admission(attempt_uid)
         if entry is None:
             raise CoderFailure(
                 "attempt_not_found", f"attempt {attempt_uid} is not an admitted reservation in execution {execution_id}"
@@ -1444,9 +2856,9 @@ class SddCoderEngine:
                 raise ValueError("task path is outside the worktree")
             task_md = await asyncio.to_thread(task_path.read_text, encoding="utf-8")
             store = await asyncio.to_thread(CoderFeedbackStore.from_root, root)
-            return await store.context(
-                backend, model, list(parse_task_files(task_md)), policy.max_tokens, policy.max_age_days
-            )
+            # Pass the deprecated age bound only when the roster set it explicitly: the default warns on nothing.
+            max_age_days = policy.max_age_days if "max_age_days" in policy.model_fields_set else None
+            return await store.context(backend, model, list(parse_task_files(task_md)), policy.max_tokens, max_age_days)
         except Exception:  # feedback outages are visible but do not invalidate code delivery
             self.logger.warning(
                 "Coder feedback unavailable for %s (%s/%s)", task.task_id, backend, model, exc_info=True
@@ -1455,7 +2867,7 @@ class SddCoderEngine:
 
     async def record_review(
         self, feature: str, worktree: str, review: CoderReview, execution_id: Optional[str] = None
-    ) -> CoderFeedbackReceipt:
+    ) -> CoderReviewReceipt:
         """Measure a reviewed delivery and validate its review-fix commits.
 
         FEAT-559: when `execution_id` is given, it is attached to `review` (rejecting a
@@ -1471,6 +2883,7 @@ class SddCoderEngine:
             if review.execution_id and review.execution_id != execution_id:
                 raise CoderFailure("invalid_arguments", "review execution_id does not match the calling execution")
             review = review.model_copy(update={"execution_id": execution_id})
+        passed_check_ids = self._verified_review_checks(review, execution_id)
         for sha in set(review.fix_commits):
             rc, subject, _err = await _git("show", "-s", "--format=%s", sha, cwd=ctx.worktree)
             ancestor_rc, _out, _err = await _git("merge-base", "--is-ancestor", sha, "HEAD", cwd=ctx.worktree)
@@ -1484,6 +2897,39 @@ class SddCoderEngine:
                 raise CoderFailure(
                     "invalid_arguments", f"{sha} must be a reachable fix(...) {review.task_id} review fixes commit"
                 )
+        review_ref = None
+        if execution_id is not None:
+            if self._evidence_store is None:
+                raise CoderFailure(
+                    "evidence_persistence_failed", "durable evidence store is unavailable; review was not recorded"
+                )
+            rc, head_sha, error = await _git("rev-parse", "HEAD", cwd=ctx.worktree)
+            if rc:
+                raise CoderFailure(
+                    "evidence_persistence_failed", f"could not read feature worktree HEAD: {error.strip()}"
+                )
+            try:
+                artifact = ReviewArtifact(
+                    source="coder_review",
+                    feature_slug=_index_slug(ctx.index_path),
+                    task_id=review.task_id,
+                    execution_id=execution_id,
+                    summary=review.review_evidence,
+                    fix_commits=review.fix_commits,
+                    head_sha=head_sha.strip(),
+                    recorded_at=datetime.now(timezone.utc),
+                    attempt_uid=review.attempt_uid,
+                    backend=review.backend,
+                    model=review.model,
+                )
+            except PydanticValidationError as exc:
+                raise CoderFailure(
+                    "invalid_arguments", f"review cannot be recorded as durable evidence: {exc}"
+                ) from exc
+            try:
+                review_ref = await self._evidence_store.put_artifact(execution_id, artifact)
+            except (ValueError, OSError, EvidenceCorruptionError) as exc:
+                raise CoderFailure("evidence_persistence_failed", str(exc)) from exc
         context = self._feedback_contexts.get(review.attempt_uid, "Feedback unavailable")
         exposure = (
             "unavailable"
@@ -1491,10 +2937,61 @@ class SddCoderEngine:
             else "with_feedback" if "[coder-feedback:" in context else "without_feedback"
         )
         measurement = CoderReviewMeasurement(
-            **review.model_dump(), exposure=exposure, feedback_tokens=estimate_tokens(context)
+            **review.model_dump(),
+            exposure=exposure,
+            feedback_tokens=estimate_tokens(context),
+            review_ref=(
+                f"coder-review/v1/{review.execution_id}/{review.task_id}/{review.attempt_uid}"
+                if review.execution_id
+                else ""
+            ),
+            passed_check_ids=passed_check_ids,
         )
         store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
-        return await CoderReviewStore(store.log).record(measurement)
+        ledger_receipt = await CoderReviewStore(store.log).record(measurement)
+        return CoderReviewReceipt(feedback_id=ledger_receipt.feedback_id, review_ref=review_ref)
+
+    def _verified_review_checks(self, review: CoderReview, execution_id: Optional[str]) -> Tuple[str, ...]:
+        """Return engine-owned checks after validating checked-pattern claims.
+
+        Claims without patterns retain historical review behavior. A claim is
+        eligible only when the engine-issued attempt, its execution, and its
+        final exposure all match, and the claim names a passed check from the
+        task-tier validation receipt. This deliberately keeps caller-provided
+        checks, grades, and prose out of the trusted outcome path.
+
+        Known limit: ``claim.ref`` / ``claim.ref.content_version`` are NOT checked
+        against what was delivered to the attempt. The engine keeps no per-attempt
+        record of delivered memory versions (that exposure data lives in the dynamics
+        layer and is never handed to the engine), so a claim can cite a version the
+        attempt never received. The worker prompts say to cite delivered versions only;
+        that is guidance, not enforcement.
+        """
+        if not review.checked_patterns:
+            return ()
+        if execution_id is None or review.execution_id != execution_id:
+            raise CoderFailure("invalid_arguments", "checked patterns require the calling execution identity")
+        verified = self._review_checks.get(review.attempt_uid)
+        if verified is None:
+            raise CoderFailure(
+                "invalid_arguments", "checked patterns require a passed engine validation receipt for this attempt"
+            )
+        verified_execution_id, passed_check_ids = verified
+        if verified_execution_id != execution_id:
+            raise CoderFailure("invalid_arguments", "checked patterns do not belong to the calling execution")
+        passed = set(passed_check_ids)
+        cited: list[str] = []
+        for claim in review.checked_patterns:
+            if claim.exposure_id != review.attempt_uid:
+                raise CoderFailure("invalid_arguments", "checked pattern exposure must match the engine-issued attempt")
+            claim_checks = [reference for reference in claim.evidence_refs if reference in passed]
+            if not claim_checks:
+                raise CoderFailure("invalid_arguments", "checked pattern must cite an engine-owned passed check")
+            cited.extend(claim_checks)
+        # Record only the engine-owned checks the claims cite, bounded like CoderReviewMeasurement.passed_check_ids
+        # (max 16): a verdict may carry more evidence ids, and the measurement must never fail after the durable
+        # review artifact was written.
+        return tuple(dict.fromkeys(cited))[:_MAX_REVIEW_CHECK_IDS]
 
     async def feedback_report(self, feature: str, worktree: str) -> CoderReviewReport:
         """Return repository-wide review-fix rates by model and exposure cohort."""
@@ -1502,29 +2999,292 @@ class SddCoderEngine:
         store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
         return await CoderReviewStore(store.log).report()
 
-    async def _consolidate(
-        self, ctx: _FeatureCtx, manager: SubWorktreeManager, task: PlannedTask, *, branch: str, path: str
-    ) -> TaskResult:
-        """clean status -> fidelity (committed diff only) -> locked merge. Never raises for domain outcomes."""
-        _rc, status, _err = await _git("status", "--porcelain", "--untracked-files=all", cwd=path)
-        if status.strip():
+    @staticmethod
+    def _dirty_paths(porcelain_z: str) -> List[str]:
+        """Every path named by `git status --porcelain -z --untracked-files=all` output.
+
+        `-z` (rather than the plain porcelain used elsewhere in this module) is
+        deliberate: a path containing a space or a quote is emitted verbatim between
+        NULs instead of being C-quoted, so what is parsed here round-trips into
+        `git add -- <path>` unchanged. Rename/copy entries carry their source path in
+        the FOLLOWING NUL-terminated field; both ends are returned, since a renamed
+        declared file is dirty at both and both must be staged for the extraction
+        commit to be complete.
+
+        Args:
+            porcelain_z: Raw stdout of the `-z` status call.
+
+        Returns:
+            Affected repo-relative paths, in the order git reported them.
+        """
+        fields = porcelain_z.split("\0")
+        paths: List[str] = []
+        i = 0
+        while i < len(fields):
+            entry = fields[i]
+            i += 1
+            if len(entry) < 4:  # trailing empty field, or a truncated entry
+                continue
+            xy, dest = entry[:2], entry[3:]
+            paths.append(dest)
+            if "R" in xy or "C" in xy:
+                if i < len(fields) and fields[i]:
+                    paths.append(fields[i])
+                i += 1
+        return paths
+
+    async def _delivered_paths(self, ctx: _FeatureCtx, task: PlannedTask, *, branch: str, path: str) -> List[str]:
+        """Every path one attempt delivered, or ``[]`` when the seat produced nothing.
+
+        Union of: files committed on ``branch`` past its fork from ``ctx.feature_branch``
+        (``git merge-base``), paths dirty in the sub-worktree ``path`` (same status call
+        as ``_commit_declared_changes``), and declared files hidden by ``.gitignore``.
+        An empty result is an empty delivery (FEAT-597 AC2): nothing to extract, nothing
+        that could pass fidelity except vacuously -- FEAT-581's TASK-3534 was reported
+        ``merged`` with zero commits and zero changed files exactly this way.
+
+        Args:
+            ctx: Resolved feature context (feature branch + worktree).
+            task: The planned task; its markdown supplies the declared files.
+            branch: The attempt branch.
+            path: The attempt sub-worktree.
+
+        Returns:
+            Repo-relative paths in first-seen order, de-duplicated.
+        """
+        _rc, fork, _err = await _git("merge-base", ctx.feature_branch, branch, cwd=ctx.worktree)
+        _rc, diff, _err = await _git("diff", "--name-only", f"{fork.strip()}..{branch}", cwd=ctx.worktree)
+        committed = [p for p in diff.splitlines() if p.strip()]
+        _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        dirty = self._dirty_paths(status)
+        task_md = await asyncio.to_thread(Path(ctx.worktree, task.task_file).read_text, "utf-8")
+        declared = sorted(p for p in parse_task_files(task_md) if not is_protected_sdd_path(p))
+        ignored: List[str] = []
+        if declared:
+            _rc, out, _err = await _git(
+                "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *declared, cwd=path
+            )
+            ignored = [p for p in out.split("\0") if p]
+        return list(dict.fromkeys(committed + dirty + ignored))
+
+    async def _merged_by_hand(self, ctx: _FeatureCtx, branch: str) -> bool:
+        """True when `branch`'s tip was already brought into `ctx.feature_branch` by a merge commit.
+
+        A zero-commit attempt branch still points at the feature tip it forked from, so
+        `git merge-base --is-ancestor` cannot separate "nothing delivered" from "merged
+        manually after a conflict" (the FEAT-553 re-merge case) -- both are ancestors. A
+        manual merge, however, records the branch tip as a NON-first parent of a merge
+        commit on the feature branch; an empty attempt branch never is (it is, at most, a
+        first parent of a sibling's merge). A fast-forward manual merge leaves no such
+        commit and is reported as an empty delivery -- a conflicted merge (the only
+        documented manual path) can never fast-forward.
+        """
+        _rc, tip, _err = await _git("rev-parse", branch, cwd=ctx.worktree)
+        tip = tip.strip()
+        _rc, merges, _err = await _git("log", "--merges", "--format=%P", ctx.feature_branch, cwd=ctx.worktree)
+        return any(tip in line.split()[1:] for line in merges.splitlines())
+
+    async def _check_delivery(
+        self, ctx: _FeatureCtx, task: PlannedTask, seat: RosterSeat, rec: AttemptRecord, *, branch: str, path: str
+    ) -> Tuple[AttemptRecord, str]:
+        """Turn a successful-looking attempt that changed nothing into a failed one (FEAT-597 AC2).
+
+        Called by `_run_task` after every `_run_attempt` that returned no error. A seat
+        that produced no commit, no dirty file and no declared-but-ignored file has not
+        delivered; marking the attempt failed here lets the existing retry ladder try
+        another eligible seat instead of `_consolidate` merging an empty branch.
+
+        Returns:
+            `(rec, "")` when something was delivered, otherwise the record updated with
+            `error`/`terminal`/`error_class` and that same `error` string.
+        """
+        if await self._delivered_paths(ctx, task, branch=branch, path=path):
+            return rec, ""
+        err = (
+            f"empty_delivery: seat {seat.label} ({seat.backend}/{rec.resolved_model or rec.model or seat.model}) "
+            f"delivered no file change for {task.task_id}"
+        )
+        if rec.development_output is not None:
+            # A successful CLI exit can carry an explicit task-contract blocker.
+            # Keep the full response on the attempt; bound only the diagnostic
+            # excerpt and label it as the coder's report, not an engine verdict.
+            reported = rec.development_output
+            if reported.summary.strip():
+                err += f"\nCoder-reported summary: {reported.summary[:4000]}"
+            if reported.incomplete_tasks:
+                err += f"\nCoder-reported incomplete_tasks: {str(reported.incomplete_tasks)[:1000]}"
+        self.logger.warning("%s: %s", task.task_id, err)
+        return rec.model_copy(update={"error": err, "terminal": "failed", "error_class": "EmptyDelivery"}), err
+
+    async def _commit_declared_changes(
+        self, task: PlannedTask, expected: List[str], *, branch: str, path: str, feature: str
+    ) -> Optional[TaskResult]:
+        """Stage and commit the task's DECLARED files, then report anything left dirty.
+
+        A coder seat runs sandboxed with `.git` read-only by design: it delivers its
+        work in the tree and cannot commit it (verified for `codex exec --sandbox
+        workspace-write`, which protects `.git` specifically — neither `--add-dir`
+        nor `sandbox_workspace_write.writable_roots` lifts it, and widening a seat's
+        write scope to make it commit is explicitly rejected). Producing the commit
+        is the orchestrator's job, so the engine — which runs outside that sandbox
+        and already commits here for the lint pass — extracts the deliverable itself
+        instead of failing the attempt as `dirty_task_worktree` and discarding work
+        the coder produced correctly.
+
+        Only `expected` — the task markdown's declared files, the same list
+        `check_fidelity` gates on — is ever staged, never the coder-reported
+        `DevelopmentOutput.files_changed`: a seat must not be able to widen its own
+        scope by naming extra files in its output. Paths under `sdd/tasks/` and
+        `sdd/ledger/` (`fidelity.PROTECTED_SDD_PREFIXES`) are never staged even when
+        declared, so a coder cannot reach orchestrator-owned SDD state through this
+        path; any other declared `sdd/` path (`sdd/WORKFLOW.md`, `sdd/templates/*.md`)
+        is an ordinary deliverable (FEAT-597).
+
+        Declared files that live under a git-ignored path (`artifacts/` in this repo,
+        `.gitignore:279`) never show up in `git status`, so they are asked for by name
+        with `git ls-files --others --ignored` and staged with `--force`. Without this,
+        a sandboxed seat's CREATE under `artifacts/` was invisible here, the attempt
+        diff came back empty, fidelity passed vacuously and the delivery was reported
+        `merged` while nothing had landed (FEAT-589: four codex deliveries, each
+        misattributed to the model as a "forgot `git add -f`" defect). Ignored files
+        the task does NOT declare (runtime state, caches) are neither staged nor
+        reported as leftovers — they are not part of the delivery.
+
+        Args:
+            task: The task being consolidated.
+            expected: Declared files from the task markdown (`parse_task_files`).
+            branch: The attempt branch, for the returned `TaskResult`.
+            path: The attempt sub-worktree to operate in.
+            feature: Feature slug, used in the commit message.
+
+        Returns:
+            `None` when the tree is clean or became clean (consolidation proceeds),
+            otherwise a terminal `TaskResult`: undeclared leftovers are a fidelity
+            violation, never a silently-dropped file.
+        """
+        _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        dirty = self._dirty_paths(status)
+        declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}
+        # Declared-but-ignored deliverables: a pathspec-limited `ls-files` names exactly
+        # the declared paths git would otherwise hide. Missing or tracked declared paths
+        # simply produce no entry (verified: rc 0, no stderr).
+        ignored_declared: List[str] = []
+        if declared:
+            _rc, ignored, _err = await _git(
+                "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *sorted(declared), cwd=path
+            )
+            ignored_declared = [p for p in ignored.split("\0") if p]
+        if not dirty and not ignored_declared:
+            return None
+
+        # dict.fromkeys: preserve git's order while dropping the duplicate a rename
+        # produces when both of its ends are declared.
+        to_stage = list(dict.fromkeys([p for p in dirty if p in declared] + ignored_declared))
+        if to_stage:
+            # `--force` is what lets an ignored declared path in; it is safe because
+            # `to_stage` is already restricted to the task's own declared files.
+            rc, _out, err = await _git("add", "--force", "--", *to_stage, cwd=path)
+            if rc != 0:
+                await _git("reset", "--quiet", "--", *to_stage, cwd=path)
+                return TaskResult(
+                    task_id=task.task_id,
+                    outcome="failed",
+                    branch=branch,
+                    worktree_path=path,
+                    diagnostics=f"extract_stage_failed: {err.strip()}",
+                )
+            rc, _out, err = await _git(
+                "commit",
+                "--no-verify",
+                "-m",
+                f"feat({feature}): {task.task_id} — engine-committed coder deliverable",
+                cwd=path,
+            )
+            if rc != 0:
+                # Roll the index back so the attempt branch is left exactly as the
+                # coder produced it (same recovery shape as the lint pass's failed
+                # autofix commit), rather than half-staged.
+                await _git("reset", "--quiet", "--", *to_stage, cwd=path)
+                return TaskResult(
+                    task_id=task.task_id,
+                    outcome="failed",
+                    branch=branch,
+                    worktree_path=path,
+                    diagnostics=f"extract_commit_failed: {err.strip()}",
+                )
+
+        _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
+        leftover = sorted(set(self._dirty_paths(status)))
+        if leftover:
             return TaskResult(
                 task_id=task.task_id,
-                outcome="failed",
+                outcome="fidelity_violation",
                 branch=branch,
                 worktree_path=path,
-                diagnostics="dirty_task_worktree: uncommitted/untracked changes:\n" + status,
+                unexpected_files=leftover,
+                diagnostics=_protected_note(leftover)
+                + (
+                    "undeclared_files_left_uncommitted: the coder produced files the task does not "
+                    "declare under '## Files to Create / Modify'; they were left uncommitted:\n" + "\n".join(leftover)
+                ),
             )
-        # Triple-dot semantics (merge-base-relative), NOT double-dot (direct tree comparison):
-        # `git diff A..B` is a literal two-tree diff, so if `ctx.feature_branch` has advanced
-        # since `branch` was created (e.g. a sibling task's attempt merged first, under the SAME
-        # `_merge_lock` but in an EARLIER `_consolidate` call), a two-dot diff would list every
-        # file the other merge introduced too — this branch would then fail fidelity for files
-        # it never touched. `_consolidate_diff_base` resolves the equivalent of `A...B`'s merge
-        # base, but ALSO covers the re-merge case (`branch` already an ancestor of
-        # `ctx.feature_branch` — see its docstring) that a plain `git merge-base` gets wrong.
-        diff_base = await _consolidate_diff_base(ctx.feature_branch, branch, cwd=ctx.worktree)
-        _rc, diff, _err = await _git("diff", "--name-only", f"{diff_base}..{branch}", cwd=ctx.worktree)
+        return None
+
+    @contextlib.asynccontextmanager
+    async def _acquire_merge_lock(self, timeout_s: Optional[float] = None) -> AsyncIterator[None]:
+        """Hold `_merge_lock` for one consolidation; with *timeout_s*, fail fast with ``merge_busy``.
+
+        A background `_run_task` consolidation that stalls inside git while holding
+        the lock used to make a foreground `coder_merge` wait forever — and, with the
+        stdio server processing one request at a time, every later call with it.
+        The foreground path (`merge()`) now waits at most `MERGE_LOCK_TIMEOUT_S`;
+        background job consolidations keep waiting (they pin no request handler,
+        and a `merge_busy` there would be misreported as a plain `failed` outcome).
+        The lock is always released on the way out, including on cancellation.
+        """
+        if timeout_s is None:
+            await self._merge_lock.acquire()
+        else:
+            try:
+                await asyncio.wait_for(self._merge_lock.acquire(), timeout=timeout_s)
+            except asyncio.TimeoutError as exc:
+                raise CoderFailure(
+                    "merge_busy",
+                    f"another consolidation has held the feature-worktree merge lock for more than "
+                    f"{timeout_s:g}s; retry coder_merge once it settles",
+                ) from exc
+        try:
+            yield
+        finally:
+            self._merge_lock.release()
+
+    def _record_validation_red(self, task_id: str, branch: str, rendered: str) -> None:
+        """Remember a red gate so the next attempt (MCP repair or native re-prep) carries its verdict."""
+        known = self._branch_attempts.get(branch)
+        exec_scope, attempt = (known[1], known[3]) if known is not None else ("", 1)
+        self._validation_reds[(exec_scope, task_id)] = (branch, attempt, rendered)
+
+    async def _consolidate(
+        self,
+        ctx: _FeatureCtx,
+        manager: SubWorktreeManager,
+        task: PlannedTask,
+        *,
+        branch: str,
+        path: str,
+        lock_timeout_s: Optional[float] = None,
+        execution_id: Optional[str] = None,
+    ) -> TaskResult:
+        """extract+commit declared work -> fidelity (committed diff only) -> locked merge.
+
+        Never raises for domain outcomes — except ``merge_busy`` when *lock_timeout_s*
+        is given (the foreground `merge()` path) and the merge lock stays held past it.
+        """
+        # The task markdown is resolved and read FIRST (it used to be read after the
+        # clean-tree check below): its declared-file list now drives BOTH the
+        # extraction commit and the fidelity gate, so it has to be in hand before
+        # anything is staged.
+        #
         # Code-review fix (FEAT-549, IMPORTANT): resolve + verify containment before reading.
         # `os.path.join(ctx.worktree, task.task_file)` silently discards `ctx.worktree` if
         # `task.task_file` were ever absolute (`os.path.join` semantics), reading an arbitrary
@@ -1542,15 +3302,50 @@ class SddCoderEngine:
                 diagnostics=f"task_file {task.task_file!r} resolves outside the feature worktree",
             )
         task_md = await asyncio.to_thread(task_md_path.read_text, "utf-8")
+        expected = parse_task_files(task_md)
+
+        blocked = await self._commit_declared_changes(task, expected, branch=branch, path=path, feature=ctx.feature)
+        if blocked is not None:
+            return blocked
+        # Triple-dot semantics (merge-base-relative), NOT double-dot (direct tree comparison):
+        # `git diff A..B` is a literal two-tree diff, so if `ctx.feature_branch` has advanced
+        # since `branch` was created (e.g. a sibling task's attempt merged first, under the SAME
+        # `_merge_lock` but in an EARLIER `_consolidate` call), a two-dot diff would list every
+        # file the other merge introduced too — this branch would then fail fidelity for files
+        # it never touched. `_consolidate_diff_base` resolves the equivalent of `A...B`'s merge
+        # base, but ALSO covers the re-merge case (`branch` already an ancestor of
+        # `ctx.feature_branch` — see its docstring) that a plain `git merge-base` gets wrong.
+        diff_base = await _consolidate_diff_base(ctx.feature_branch, branch, cwd=ctx.worktree)
+        _rc, diff, _err = await _git("diff", "--name-only", f"{diff_base}..{branch}", cwd=ctx.worktree)
         changed = [p for p in diff.splitlines() if p.strip()]
-        report = check_fidelity(parse_task_files(task_md), changed)
+        if not changed and not await self._merged_by_hand(ctx, branch):
+            # `[] ⊆ expected` would pass fidelity vacuously and the no-op merge would be
+            # reported `merged` with zero commits (FEAT-597 AC1). The one legitimate empty
+            # diff is a branch the orchestrator already merged by hand after a conflict
+            # (`_consolidate_diff_base`'s fallback) -- `_merged_by_hand` tells them apart.
+            shown = ", ".join(expected[:8]) + (" …" if len(expected) > 8 else "")
+            return TaskResult(
+                task_id=task.task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                diagnostics=(
+                    f"empty_delivery: {branch} changes no file relative to {diff_base[:12]} "
+                    f"(declared {len(expected)} file(s): {shown}); nothing was merged"
+                ),
+            )
+        # `--no-renames`: rename detection would hide the removed side of a moved agent definition.
+        _rc, sides, _err = await _git("diff", "--name-only", "--no-renames", f"{diff_base}..{branch}", cwd=ctx.worktree)
+        moved_away = [p for p in sides.splitlines() if is_protected_agent_config(p) and p not in changed]
+        report = check_fidelity(expected, changed + moved_away)
         if not report.ok:
             return TaskResult(
                 task_id=task.task_id,
                 outcome="fidelity_violation",
                 branch=branch,
                 worktree_path=path,
-                unexpected_files=report.unexpected + report.sdd_touched,
+                unexpected_files=list(dict.fromkeys(report.unexpected + report.sdd_touched + report.host_protected)),
+                diagnostics=_protected_note(report.host_protected),
             )
         # Engine-owned lint pass: ruff --fix + formatter on the task's own files, committed on the
         # attempt branch so the merge carries it. Runs for every entry point (MCP seats, native
@@ -1560,6 +3355,7 @@ class SddCoderEngine:
             changed,
             config=self.roster.lint,
             commit_message=f"style({ctx.feature}): {task.task_id} — engine lint autofix",
+            diff_base=diff_base,
         )
         # FEAT-553 (spec §10 R1): the shared merge boundary — `merge()` reaches here directly
         # for native tasks and re-merges, so the banned-import gate lives HERE, not only in
@@ -1575,7 +3371,28 @@ class SddCoderEngine:
                 diagnostics="BannedImport: " + "; ".join(violations),
                 lint=lint_report,
             )
-        async with self._merge_lock:
+        resolved_execution_id = self._execution_for(branch) or execution_id
+        verdict = await self._task_tier_gate(
+            ctx,
+            task,
+            path=path,
+            branch=branch,
+            diff_base=diff_base,
+            attempt_uid=self._attempt_uid_for(task.task_id, branch),
+            execution_id=resolved_execution_id,
+        )
+        if verdict.status != "passed":
+            self._record_validation_red(task.task_id, branch, render_for_prompt(verdict))
+            return TaskResult(
+                task_id=task.task_id,
+                outcome="validation_failed",
+                branch=branch,
+                worktree_path=path,
+                lint=lint_report,
+                validation=ValidationVerdictModel.from_kernel(verdict),
+                diagnostics=self._gate_diagnostics(verdict),
+            )
+        async with self._acquire_merge_lock(lock_timeout_s):
             try:
                 await manager.merge_sequential(resolver=None)
             except SubWorktreeMergeError as exc:
@@ -1616,6 +3433,19 @@ class SddCoderEngine:
                 ),
                 lint=lint_report,
             )
+        passed_check_ids = tuple(
+            dict.fromkeys(
+                evidence
+                for evidence in verdict.evidence
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,255}", evidence)
+            )
+        )
+        review_execution_id = resolved_execution_id
+        if review_execution_id is not None and passed_check_ids:
+            if len(self._review_checks) >= 1024:
+                # Bounded: only recent attempts are ever reviewed, so drop the oldest entry.
+                self._review_checks.pop(next(iter(self._review_checks)))
+            self._review_checks[self._attempt_uid_for(task.task_id, branch)] = (review_execution_id, passed_check_ids)
         return TaskResult(task_id=task.task_id, outcome="merged", branch=branch, worktree_path=path, lint=lint_report)
 
     @staticmethod
@@ -1664,7 +3494,15 @@ class SddCoderEngine:
         planned = PlannedTask(
             task_id=task_id, task_file=task_ref.file, title=task_ref.title, seat_label="", native=True
         )
-        result = await self._consolidate(ctx, manager, planned, branch=branch, path=path)
+        result = await self._consolidate(
+            ctx,
+            manager,
+            planned,
+            branch=branch,
+            path=path,
+            lock_timeout_s=MERGE_LOCK_TIMEOUT_S,
+            execution_id=execution_id,
+        )
         # The orchestrator calls `merge()` only after the native `Agent` returned, so
         # whatever the outcome the sub-worktree is no longer in use and `cleanup()` may
         # reclaim it (conflicts are still protected by `keep_conflicted`).
@@ -1713,8 +3551,15 @@ class SddCoderEngine:
         exact execution scope are enumerated -- another execution's (or the legacy/
         no-execution scope's) managers, native reservations and jobs are untouched,
         even if they belong to the same engine instance/worktree.
+
+        FEAT-584 M8/R8: also refuses (`execution_busy`) while THIS execution has
+        an admitted validation that has not settled -- same gate `end_execution`
+        applies, so a worktree a background validation is still reading is never
+        removed out from under it.
         """
         await self._resolve_feature(feature, worktree)
+        if execution_id:
+            await self._assert_no_pending_validations(execution_id)
         scope = execution_id or ""
         removed: List[str] = []
         kept: List[str] = []
@@ -1865,28 +3710,26 @@ class SddCoderEngine:
 
         # Flush any pending execution snapshots (retry persistence if degraded)
         for execution_id, pool in list(self._executions.items()):
-            if pool._persistence_degraded:
+            if pool.persistence_degraded:
                 # Try to persist current state atomically
                 snapshot = pool.snapshot()
                 # Enrich with engine bookkeeping (native_reservations and outstanding_job_ids)
                 for (exec_id, task_id), _attempt_uid in list(self._native_reservations.items()):
                     if exec_id == execution_id:
-                        manager_key = (
-                            f"{task_id}.a{self._latest_attempt.get(task_id, AttemptRecord(attempt=1)).attempt}"
-                        )
+                        manager_key = f"{task_id}.a{self._latest_attempt_number(task_id)}"
                         if (
                             manager_key in self._manager_execution
                             and self._manager_execution[manager_key] == execution_id
                         ):
                             snapshot.native_reservations[task_id] = manager_key
 
-                for job_id_iter, job_wt in list(self._job_worktrees.items()):
-                    if job_wt == pool.worktree_path and job_id_iter not in snapshot.outstanding_job_ids:
+                for job_id_iter in self._outstanding_job_ids(execution_id, pool.worktree_path):
+                    if job_id_iter not in snapshot.outstanding_job_ids:
                         snapshot.outstanding_job_ids.append(job_id_iter)
 
                 persisted = await self._write_execution_snapshot(pool.worktree_path, execution_id, snapshot)
                 if persisted:
-                    pool._persistence_degraded = False
+                    pool.set_persistence_degraded(False)
                     self.logger.info("recovered persistence for execution %s", execution_id)
 
         return job
@@ -1916,6 +3759,94 @@ class SddCoderEngine:
             attempt=attempt,
         )
 
+    def _usage_attribution_for(
+        self, ctx: Any, task: PlannedTask, seat: RosterSeat, *, attempt_uid: str, execution_id: str
+    ) -> UsageAttribution:
+        """FEAT-783 M7: the one place an attempt's SDD attribution is built (never inferred from cwd)."""
+        backend = (seat.backend or "").lower()
+        # RosterSeat.backend spells the Claude SDK seat "claude-code".
+        if backend in ("claude", "claude-code", "google_antigravity"):
+            dispatch_kind = "sdk"
+        elif backend in ("codex", "google_coding", "gemini"):
+            dispatch_kind = "cli"
+        else:
+            dispatch_kind = "in-process"
+        return UsageAttribution(
+            feat_id=ctx.feature_id,
+            task_id=task.task_id,
+            attempt_uid=attempt_uid or None,
+            execution_id=execution_id or None,
+            dispatch_kind=dispatch_kind,
+            roster_seat=seat.label,
+            accounting_seat=f"development.sdd-coder-{seat.label}",
+        )
+
+    def _ensure_usage_sink(self) -> bool:
+        """Lazily register ONE engine-scoped durable usage subscriber (FEAT-783 M7).
+
+        Gated by the same switch as `CoderTelemetrySink`; idempotent; fail-open.
+
+        Returns:
+            True when the sink is registered on the global registry.
+        """
+        if self._usage_subscriber is not None:
+            return True
+        if self._usage_root is None or self._usage_sink_disabled:
+            return False
+        try:
+            recorder = SpecUsageRecorder(self._usage_root, worktree_base_path=self._base_path)
+        except ValueError as exc:
+            self._usage_sink_disabled = True
+            self.logger.warning("spec usage sink disabled: %s", exc)
+            return False
+        try:
+            subscriber = UsageRecordingSubscriber(recorders=[recorder])
+            self._usage_subscription_ids = list(get_global_registry().add_provider(subscriber))
+        except Exception:  # noqa: BLE001 - telemetry must never change a dispatch outcome
+            self._usage_sink_disabled = True
+            self.logger.warning("spec usage sink registration failed", exc_info=True)
+            return False
+        self._usage_recorder = recorder
+        self._usage_subscriber = subscriber
+        return True
+
+    async def _spec_rows_for(self, feature_id: str) -> Optional[list]:
+        """Flush pending durable usage writes and read the feature's rows off the loop."""
+        if self._usage_recorder is None:
+            return None
+        try:
+            await self._usage_recorder.aclose()  # awaits in-flight writes; the recorder stays usable
+            return await asyncio.to_thread(read_spec_usage, self._usage_recorder.root, feature_id)
+        except Exception:  # noqa: BLE001 - fail-open
+            self.logger.warning("spec usage read failed for %s", feature_id, exc_info=True)
+            return None
+
+    async def _release_usage_sink_if_idle(self) -> None:
+        """Unregister the usage sink once no execution owns a worktree (FEAT-783 M7).
+
+        The sink is re-registered lazily by ``_ensure_usage_sink`` on the next attempt, so a long-lived
+        server does not keep a process-wide global-registry subscription between features.
+        """
+        if self._usage_subscriber is not None and not self._execution_owners:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        """Unregister and flush the engine-scoped usage sink (FEAT-783 M7). Fail-open, idempotent."""
+        subscriber, self._usage_subscriber = self._usage_subscriber, None
+        self._usage_recorder = None
+        ids, self._usage_subscription_ids = self._usage_subscription_ids, []
+        registry = get_global_registry()
+        for sub_id in ids:
+            try:
+                registry.unsubscribe(sub_id)
+            except Exception:  # noqa: BLE001
+                self.logger.warning("failed to unsubscribe usage sink %s", sub_id, exc_info=True)
+        if subscriber is not None:
+            try:
+                await subscriber.aclose()
+            except Exception:  # noqa: BLE001
+                self.logger.warning("usage sink aclose failed", exc_info=True)
+
     async def _run_attempt(
         self,
         ctx: _FeatureCtx,
@@ -1926,14 +3857,21 @@ class SddCoderEngine:
         job_id: str,
         execution_id: Optional[str] = None,
         pool: Optional["ExecutionPool"] = None,
+        repair_from: Optional[str] = None,
+        verdict: Optional[str] = None,
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str]:
         """ONE dispatch in ONE fresh sub-worktree. Returns (record, output|None, error, manager, branch, path).
+
+        FEAT-709 same-seat repair: ``repair_from`` seeds the sub-worktree from the failed
+        attempt branch, and ``verdict`` (already rendered with ``render_for_prompt``) rides
+        in ``TaskScopedBrief.validation_verdict``.
 
         FEAT-559: When execution_id/pool are provided, performs admission gating
         before dispatch. If the seat is no longer eligible (suspended, busy),
         returns immediately with a not_dispatched error without creating a worktree.
         """
         assert seat.backend is not None, "_run_attempt is only called for mcp seats; native tasks use prepare_native"
+        attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
         manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
         # `_branch_for`/`_path_for` derive from the SAME `_worker_id` passed to
         # `manager.create()` below (spec: "centralize derived names; remove
@@ -1950,9 +3888,7 @@ class SddCoderEngine:
 
         # FEAT-559: Admission gating - check pool admission before dispatch
         if pool is not None and execution_id is not None:
-            from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
-
-            key = _effective_key(seat)
+            key = effective_key(seat)
             if key is None:
                 # No model identity - cannot admit
                 return (
@@ -2004,6 +3940,7 @@ class SddCoderEngine:
                     "",
                 )
 
+        self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
         collector = AttemptTelemetryCollector(
             attempt=attempt, seat=seat, attempt_uid=attempt_uid, job_id=job_id, execution_id=execution_id
         )
@@ -2046,6 +3983,17 @@ class SddCoderEngine:
                         f"eligible for {assessment.classification} task {task.task_id}",
                         task_id=task.task_id,
                     )
+            if (
+                assessment is not None
+                and assessment.classification == "standard"
+                and is_strong_seat(seat, self.roster.complexity)
+            ):
+                raise CoderFailure(
+                    "standard_seat_unavailable",
+                    f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is a strong seat "
+                    f"and cannot serve standard task {task.task_id}",
+                    task_id=task.task_id,
+                )
 
             # Code-review fix (FEAT-549, IMPORTANT): sub-worktree creation and dispatcher
             # construction used to happen BEFORE this try block — a `git worktree add`
@@ -2055,7 +4003,11 @@ class SddCoderEngine:
             # with an EMPTY `attempts` list, bypassing the attempt-2-on-a-different-seat
             # retry ladder entirely. Moved inside so every failure mode becomes a proper
             # attempt error the ladder can act on.
-            await manager.create(self._worker_id(task.task_id, attempt, execution_id))
+            worker_id = self._worker_id(task.task_id, attempt, execution_id)
+            if repair_from:
+                await manager.create(worker_id, base=repair_from)
+            else:
+                await manager.create(worker_id)
             await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
             dispatcher, profile = self._dispatcher_builder(
                 DevAgentSpec(agent=seat.backend, model=seat.model),
@@ -2064,36 +4016,87 @@ class SddCoderEngine:
                 stream_ttl_seconds=self._stream_ttl,
             )
             profile = profile.model_copy(update={"subagent": "sdd-coder"})  # S7 — every profile defaults to sdd-worker
+            effort, effort_source = resolve_seat_effort_with_source(
+                seat,
+                assessment.classification if assessment is not None else None,
+                self.roster.complexity.strong_models,
+            )
+            profile = apply_effort_to_profile(
+                profile, seat.backend or "", effort, seat_label=seat.label, logger=self.logger
+            )
+            if effort is not None:
+                self.logger.info(
+                    "seat %r backend %r effort=%r source=%s", seat.label, seat.backend, effort, effort_source
+                )
+            profile = self._profile_with_runner_binaries(profile, path, ref=ctx.feature_branch)
+            profile = self._profile_with_scaled_turns(
+                profile, collector.declared_files if collector.declared_files_known else None
+            )
             feedback_context = await self._feedback_for(ctx, task, seat.backend, seat.model)
             self._feedback_contexts[attempt_uid] = feedback_context
-            output = await dispatcher.dispatch(
-                brief=TaskScopedBrief(
-                    research=self._research_for(ctx, worktree_path=path),
-                    task_id=task.task_id,
-                    task_file=task.task_file,
-                    coder_feedback=feedback_context,
-                ),
-                profile=profile,
-                output_model=DevelopmentOutput,
-                run_id=job_id,
-                # NOT f"sdd-coder.{seat.label}" (spec's literal wording): `_publish_event` rolls
-                # `node_id` up via `_owning_node_id` (splits on the first '.') and hands it to
-                # `action_from_dispatch_event`, which constructs a `DevLoopAction` typed with the
-                # CLOSED `NodeId` Literal (session_state.py:140-158) — "sdd-coder" is not a member,
-                # so that construction would raise and `_apply_to_session_host` silently swallows
-                # it (by design — "the shim must never break a dispatch"), meaning
-                # `AttemptTelemetryCollector.apply()` would NEVER fire and AC-10's usage capture
-                # would silently no-op for every real dispatch. "development" IS a valid NodeId
-                # (the same one the interactive DevAgentPool dispatches under) and is not touched
-                # by this feature; per-seat identity for downstream consumers still flows through
-                # `labels.seat` ("sdd-coder.<label>"), which `action_from_dispatch_event` reads
-                # from `payload["seat"]` (stamped by `DispatchLabels.as_payload()`) in preference to
-                # `node_id` — verified: dispatchers/_shared.py:92-117, session_state.py:1457-1489.
-                node_id=f"development.sdd-coder-{seat.label}",
-                cwd=path,
-                session_host=collector,
-                labels=self._labels_for(task, seat, attempt),
+            experience_briefing = "\n\n".join(
+                block
+                for block in (
+                    await self._experience_briefing_for(ctx, task),
+                    await self._procedure_briefing_for(ctx, task),
+                )
+                if block
             )
+            capability = self._validation_capability(
+                ctx, task, path=path, attempt_uid=attempt_uid, execution_id=execution_id or ""
+            )
+            binder = getattr(dispatcher, "set_validation_runner", None)
+            if callable(binder):
+                binder(capability)
+            resolver_setter = getattr(dispatcher, "set_event_registry_resolver", None)
+            if callable(resolver_setter):
+                try:
+                    if self._ensure_usage_sink():
+                        usage_registry = self._usage_registry
+                        resolver_setter(lambda _run_id: usage_registry)
+                except Exception:  # noqa: BLE001 - telemetry wiring is fail-open
+                    self.logger.warning("usage resolver wiring failed", exc_info=True)
+            try:
+                with usage_attribution(
+                    job_id,
+                    seat=f"development.sdd-coder-{seat.label}",
+                    attribution=self._usage_attribution_for(
+                        ctx, task, seat, attempt_uid=attempt_uid, execution_id=execution_id or ""
+                    ),
+                ):
+                    output = await dispatcher.dispatch(
+                        brief=TaskScopedBrief(
+                            research=self._research_for(ctx, worktree_path=path),
+                            task_id=task.task_id,
+                            task_file=task.task_file,
+                            coder_feedback=feedback_context,
+                            validation_verdict=verdict or "",
+                            experience_briefing=experience_briefing,
+                        ),
+                        profile=profile,
+                        output_model=DevelopmentOutput,
+                        run_id=job_id,
+                        # NOT f"sdd-coder.{seat.label}" (spec's literal wording): `_publish_event` rolls
+                        # `node_id` up via `_owning_node_id` (splits on the first '.') and hands it to
+                        # `action_from_dispatch_event`, which constructs a `DevLoopAction` typed with the
+                        # CLOSED `NodeId` Literal (session_state.py:140-158) — "sdd-coder" is not a member,
+                        # so that construction would raise and `_apply_to_session_host` silently swallows
+                        # it (by design — "the shim must never break a dispatch"), meaning
+                        # `AttemptTelemetryCollector.apply()` would NEVER fire and AC-10's usage capture
+                        # would silently no-op for every real dispatch. "development" IS a valid NodeId
+                        # (the same one the interactive DevAgentPool dispatches under) and is not touched
+                        # by this feature; per-seat identity for downstream consumers still flows through
+                        # `labels.seat` ("sdd-coder.<label>"), which `action_from_dispatch_event` reads
+                        # from `payload["seat"]` (stamped by `DispatchLabels.as_payload()`) in preference to
+                        # `node_id` — verified: dispatchers/_shared.py:92-117, session_state.py:1457-1489.
+                        node_id=f"development.sdd-coder-{seat.label}",
+                        cwd=path,
+                        session_host=collector,
+                        labels=self._labels_for(task, seat, attempt),
+                    )
+            finally:
+                if callable(binder):
+                    binder(None)
             # FEAT-553: a banned import is an attempt error (not a fidelity outcome) so the
             # retry ladder below gives a different seat a shot at the same task.
             _rc, diff, _err = await _git("diff", "--name-only", f"{ctx.feature_branch}...HEAD", cwd=path)
@@ -2102,6 +4105,35 @@ class SddCoderEngine:
                 error = "BannedImport: " + "; ".join(violations)
                 collector.error = error
                 output = None
+        except asyncio.CancelledError:
+            # issue:41f79fb1ad56: CancelledError is a BaseException, so `except Exception` below never sees it.
+            # Record the attempt (usage collected so far included), release its pool reservation and write its
+            # telemetry row -- shielded from the cancellation in progress -- then let the cancellation propagate.
+            collector.error = _CANCELLED_ATTEMPT_ERROR
+            collector.error_class = "CancelledError"
+            self.logger.warning("attempt %d of %s on %s cancelled during dispatch", attempt, task.task_id, seat.label)
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(
+                        self._settle_cancelled_attempt(
+                            ctx,
+                            task,
+                            collector,
+                            assessment=assessment,
+                            attempt=attempt,
+                            attempt_uid=attempt_uid,
+                            job_id=job_id,
+                            pool=pool,
+                        )
+                    )
+            except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
+                self.logger.warning("settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True)
+            raise
+        except CoderFailure as exc:
+            error = f"{exc.code}: {exc.message}"
+            collector.error = error
+            collector.error_class = exc.code
+            self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
         except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
             # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
             # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
@@ -2110,7 +4142,7 @@ class SddCoderEngine:
             collector.error_class = type(exc).__name__
             self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
 
-        record = collector.record()
+        record = collector.record().model_copy(update={"development_output": output})
         if record.resolved_model and record.resolved_model != seat.model:
             self._feedback_unknown_exposure.add(attempt_uid)
 
@@ -2168,6 +4200,7 @@ class SddCoderEngine:
                         job_id=job_id,
                         task_id=task.task_id,
                         declared_files=record.declared_files,
+                        spec_rows=await self._spec_rows_for(ctx.feature_id),
                     )
                 )
             except Exception:
@@ -2177,7 +4210,149 @@ class SddCoderEngine:
                 self.logger.warning(
                     "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
                 )
+        if output is not None and not error:
+            await self._record_lessons(ctx, task, output, session=attempt_uid, seat=seat.label)
         return record, output, error, manager, branch, path
+
+    async def _settle_cancelled_attempt(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        collector: AttemptTelemetryCollector,
+        *,
+        assessment: Optional[ComplexityAssessment],
+        attempt: int,
+        attempt_uid: str,
+        job_id: str,
+        pool: Optional["ExecutionPool"],
+    ) -> AttemptRecord:
+        """Record a cancelled attempt: pool release, ``AttemptRecord``, telemetry row (issue:41f79fb1ad56).
+
+        Mirrors the success path of `_run_attempt` (record, pool release, sink row) without lessons or the
+        model-mismatch check. Runs under ``asyncio.shield``; a failing step is logged, never raised.
+
+        Args:
+            ctx: The feature context of the attempt.
+            task: The task the attempt dispatched.
+            collector: The attempt's collector, its ``error``/``error_class`` already set.
+            assessment: The complexity assessment the attempt ran under, if any.
+            attempt: The attempt number (for logs).
+            attempt_uid: The attempt's reservation / telemetry id.
+            job_id: The job that owns the attempt.
+            pool: The execution pool holding the attempt's reservation, if any.
+
+        Returns:
+            The cancelled attempt's record, also stored in ``self._latest_attempt[task.task_id]``.
+        """
+        if pool is not None:
+            try:
+                await pool.release(attempt_uid)
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
+
+        # The dispatcher may have delivered "completed" telemetry before the cancel landed (post-dispatch
+        # awaits are inside the same try), and `record()` prefers telemetry -- force the cancelled outcome.
+        record = collector.record().model_copy(
+            update={
+                "error_class": "CancelledError",
+                "terminal": "failed",
+                "development_output": None,
+                "assessment_id": assessment.assessment_id if assessment is not None else "",
+            }
+        )
+        self._latest_attempt[task.task_id] = record
+        if self._sink is not None:
+            try:
+                await self._sink.write_attempt(
+                    build_attempt_row(
+                        record,
+                        feature_id=ctx.feature_id,
+                        job_id=job_id,
+                        task_id=task.task_id,
+                        declared_files=record.declared_files,
+                        spec_rows=await self._spec_rows_for(ctx.feature_id),
+                    )
+                )
+            except Exception:  # noqa: BLE001 -- settlement must never raise
+                self.logger.warning(
+                    "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
+                )
+        return record
+
+    async def _experience_briefing_for(self, ctx: _FeatureCtx, task: PlannedTask) -> str:
+        """Return task-scoped known pitfalls, or empty text on disabled/error paths."""
+        try:
+            root = await asyncio.to_thread(Path(ctx.worktree).resolve)
+            files: List[str] = []
+            try:
+                task_path = await asyncio.to_thread((root / task.task_file).resolve)
+                if task_path.is_relative_to(root):
+                    task_md = await asyncio.to_thread(task_path.read_text, encoding="utf-8")
+                    files = list(parse_task_files(task_md))
+            except Exception:  # noqa: BLE001 - unreadable task file only narrows the query
+                self.logger.debug("experience briefing could not read %s", task.task_file, exc_info=True)
+            service = await asyncio.to_thread(ExperienceService.from_root, root)
+            await service.refresh()
+            return await service.brief(task.title or task.task_id, files)
+        except Exception:  # noqa: BLE001 - experience is advisory and must never break dispatch
+            self.logger.warning("experience briefing unavailable for %s", task.task_id, exc_info=True)
+            return ""
+
+    async def _procedure_briefing_for(self, ctx: _FeatureCtx, task: PlannedTask) -> str:
+        """Return local procedure guidance; absent, stale, disabled or failed planes are silent."""
+        try:
+            from parrot.knowledge.wiki.procedure.index import is_stale, read_index
+            from parrot.knowledge.wiki.procedure.plane import ProcedurePlane
+            from parrot.knowledge.wiki.procedure.resolver import resolve
+            from parrot.sdd.config import ProcedureSettings, load_sdd_config
+            from parrot.sdd.scripts.procedure import render_brief
+            from parrot.sdd.scripts.procedure_probes import SddProbeRunner, scope_for
+
+            root = Path(ctx.worktree)
+            config = await asyncio.to_thread(load_sdd_config, root)
+            settings = config.procedure or ProcedureSettings()
+            if not settings.enabled:
+                return ""
+            plane = await asyncio.to_thread(ProcedurePlane.for_root, root)
+            if plane is None:
+                return ""
+            document = await asyncio.to_thread(read_index, plane.plane_dir)
+            shared = plane.plane_dir.parent.parent
+            if await asyncio.to_thread(is_stale, document, root=shared):
+                return ""
+            specs = await plane.specs()
+
+            def local_brief() -> str:
+                """Read task-worktree state off the event loop, without remote probes."""
+                scope = scope_for(root, feature=ctx.feature, task=task.task_id)
+                resolution = resolve(specs, scope, SddProbeRunner(root), allow_remote=False)
+                return render_brief(resolution, max_lines=settings.brief_max_lines)
+
+            return await asyncio.to_thread(local_brief)
+        except Exception:  # noqa: BLE001 — advisory context must never break dispatch
+            self.logger.debug("procedure briefing skipped for %s", task.task_id, exc_info=True)
+            return ""
+
+    async def _record_lessons(
+        self, ctx: _FeatureCtx, task: PlannedTask, output: DevelopmentOutput, *, session: str, seat: str
+    ) -> int:
+        """Persist authored candidate drafts from an attempt; return stored count."""
+        try:
+            drafts = list(getattr(output, "lessons", None) or [])
+            if not drafts:
+                return 0
+            service = await asyncio.to_thread(ExperienceService.from_root, Path(ctx.worktree))
+            stored = 0
+            for draft in drafts:
+                try:
+                    if await service.record(draft, session=session, source="authored", seat=seat):
+                        stored += 1
+                except Exception:  # noqa: BLE001 - one bad draft must not drop the others
+                    self.logger.warning("experience lesson record failed for %s", task.task_id, exc_info=True)
+            return stored
+        except Exception:  # noqa: BLE001 - never mask the attempt's own result
+            self.logger.warning("experience lesson capture failed for %s", task.task_id, exc_info=True)
+            return 0
 
     async def _emit_outcome(
         self,
@@ -2246,13 +4421,27 @@ class SddCoderEngine:
         Returns:
             Suspension reason string or None if not suspendable.
         """
+        if error.startswith("empty_delivery:"):
+            return None  # FEAT-597 AC3: an empty delivery never suspends a model
+
         # Check for fidelity violation from consolidation
         if outcome == "fidelity_violation":
             return "fidelity_violation"
 
-        # Check for dirty delivery
-        if error_class == "dirty_task_worktree" or (error and error.startswith("dirty_task_worktree:")):
-            return "dirty_delivery"
+        # A dispatch that merely burns its turn budget is a task-size/budget
+        # problem, not a seat fault (`issue:d88684064bdb`). `dispatchers/llm.py`
+        # raises `DispatchExecutionError("LLM code dispatch exceeded
+        # max_turns=<N>; the forced final_output turn did not recover a
+        # result ...")` once the loop is exhausted and the forced final turn
+        # fails to salvage one -- that message reaches the branch below and used
+        # to classify as a plain `dispatch_error`, suspending an otherwise
+        # healthy seat for the whole cooldown. During FEAT-709 one oversized
+        # task took the glm seat out of the roster for every other task that
+        # way, and the retry then burned a second seat on the same cap. The
+        # retry itself is unaffected: `_run_task` picks another seat from
+        # `_select_retry_seat` whether or not this returns a reason.
+        if "exceeded max_turns=" in error:
+            return None
 
         # Check for dispatch timeout - traverse cause chain for wrapped TimeoutError.
         # The real production wrap (`dispatchers/llm.py`'s `except TimeoutError as
@@ -2328,11 +4517,6 @@ class SddCoderEngine:
         - Poll timeout
         - Git conflicts
         """
-        from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
-        from parrot.knowledge.wiki.ledger.coder_suspensions import (
-            SuspensionRecord,
-        )
-
         reason = self._classify_failure_reason(error, attempt_rec.error_class)
         if reason is None:
             self.logger.info(
@@ -2343,7 +4527,7 @@ class SddCoderEngine:
             )
             return
 
-        key = _effective_key(seat)
+        key = effective_key(seat)
         if key is None:
             self.logger.warning("Cannot suspend seat %s - no model identity", seat.label)
             return
@@ -2402,6 +4586,36 @@ class SddCoderEngine:
                 "failed to persist execution snapshot for %s after suspending %s", execution_id, seat.model
             )
 
+    async def _select_native_retry_seat(
+        self,
+        pool: Optional["ExecutionPool"],
+        tried_seats: set[str],
+        *,
+        eligible_labels: Optional[Set[str]] = None,
+    ) -> Optional[RosterSeat]:
+        """Return an untried, healthy eligible native seat, or ``None`` (FEAT-588).
+
+        Unlike `_select_retry_seat`, this never waits on a busy seat: a native
+        seat is released only by the orchestrator's `merge()` of its
+        reservation, which may itself be sequenced after this job's
+        `coder_wait`, so waiting here could park the job until the wait
+        timeout. A busy native seat is treated as unavailable and the caller
+        emits the explicit `complex_model_unavailable` block instead.
+
+        Args:
+            pool: The execution pool; None (legacy path) always yields None.
+            tried_seats: Seat labels already attempted for this task.
+            eligible_labels: Optional restriction to the task's eligible label set.
+
+        Returns:
+            A free, healthy native RosterSeat, or None when none qualifies.
+        """
+        if pool is None:
+            return None
+        return await pool.select_free_seat(
+            kind="native", tried_seats=tried_seats, eligible_labels=eligible_labels, wait=False
+        )
+
     async def _select_retry_seat(
         self,
         pool: Optional["ExecutionPool"],
@@ -2436,57 +4650,64 @@ class SddCoderEngine:
                 return None
             return self._assigner.retry_seat(failed_label, tried_seats, eligible_labels=eligible_labels)
 
-        # Pool-based selection: find healthy, not-yet-tried seats
-        async with pool._condition:
-            while True:
-                # Check pool status
-                if pool._status in ("closed", "recovery_required"):
-                    return None
+        # Pool-based selection (FEAT-599: behind `ExecutionPool`'s own condition):
+        # a healthy, free, not-yet-tried MCP seat; waits while a busy-but-healthy
+        # candidate could still free up, returns None once the pool is exhausted
+        # for this request. Native seats are never retry targets here: `_run_attempt`
+        # asserts `seat.backend is not None` and `_run_task` never routes a retry
+        # through `coder_prepare_native` (issue:e01c03baf493).
+        return await pool.select_free_seat(
+            kind="mcp", tried_seats=tried_seats, eligible_labels=eligible_labels, wait=True
+        )
 
-                # Find eligible seats
-                for seat in pool._seats:
-                    from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
+    @staticmethod
+    def _with_validation_status(rec: AttemptRecord, result: TaskResult) -> AttemptRecord:
+        """Stamp the gate's verdict status onto the attempt record (FEAT-709)."""
+        status = result.validation.status if result.validation is not None else "failed"
+        return rec.model_copy(update={"validation_status": status})
 
-                    key = _effective_key(seat)
-                    if key is None:
-                        continue
-                    if seat.label in tried_seats:
-                        continue
-                    if eligible_labels is not None and seat.label not in eligible_labels:
-                        continue
-                    if key in pool._busy_seats:
-                        continue
-                    if key in pool._initial_exclusions or key in pool._local_exclusions:
-                        continue
-                    view = pool._seat_views.get(key)
-                    if view is None or not view.available or view.suspended or view.probe_unavailable:
-                        continue
-                    # Found a healthy, free seat
-                    return seat
+    async def _repair_on_same_seat(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        red: TaskResult,
+        attempt: int,
+        job_id: str,
+        execution_id: Optional[str],
+        pool: Optional["ExecutionPool"],
+    ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str, Optional[TaskResult]]:
+        """Run the FEAT-709 repair attempt on *seat* from the red branch and consolidate it.
 
-                # No healthy free seat available - check if we should wait
-                # Check if any healthy seat is busy (worth waiting for)
-                has_busy_healthy = False
-                for seat in pool._seats:
-                    from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
-
-                    key = _effective_key(seat)
-                    if key is None or seat.label in tried_seats:
-                        continue
-                    if eligible_labels is not None and seat.label not in eligible_labels:
-                        continue
-                    if key in pool._busy_seats:
-                        view = pool._seat_views.get(key)
-                        if view and view.available and not view.suspended and not view.probe_unavailable:
-                            has_busy_healthy = True
-                            break
-
-                if not has_busy_healthy:
-                    # Pool exhausted - no point waiting
-                    return None
-
-                # Wait for a seat to be released or suspended
-                await pool._condition.wait()
+        Returns the attempt tuple plus the consolidation result, or ``None`` when the repair
+        attempt itself errored (dispatch/delivery). A second red comes back with ``err`` set
+        so the caller hands it to the retry ladder.
+        """
+        red_key = (execution_id or "", task.task_id)
+        rendered = self._validation_reds.pop(red_key, (red.branch, attempt - 1, red.diagnostics))[2]
+        rec, out, err, manager, branch, path = await self._run_attempt(
+            ctx,
+            task,
+            seat,
+            attempt=attempt,
+            job_id=job_id,
+            execution_id=execution_id,
+            pool=pool,
+            repair_from=red.branch,
+            verdict=rendered,
+        )
+        if not err:
+            rec, err = await self._check_delivery(ctx, task, seat, rec, branch=branch, path=path)
+        if err:
+            return rec, out, err, manager, branch, path, None
+        result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
+        if result.outcome == "validation_failed":
+            self._validation_reds.pop(red_key, None)
+            rec = self._with_validation_status(rec, result)
+            err = f"validation_failed after same-seat repair: {result.diagnostics}"
+            rec = rec.model_copy(update={"error": f"{rec.error}\n{err}" if rec.error else err})
+        return rec, out, err, manager, branch, path, result
 
     async def _run_task(
         self,
@@ -2498,19 +4719,43 @@ class SddCoderEngine:
         execution_id: Optional[str] = None,
         pool: Optional["ExecutionPool"] = None,
     ) -> TaskResult:
-        """Run up to two attempts, retrying dispatch and dirty-worktree failures on another MCP seat.
+        """Run the task's attempt ladder, then drop its per-attempt bookkeeping.
 
-        A clean dispatcher response is not sufficient for success: an agent can
-        return ``DevelopmentOutput`` after exhausting its turn budget while
-        leaving its changes uncommitted. Treat that first-attempt
-        ``dirty_task_worktree`` outcome as retryable, but preserve fidelity
-        violations and merge conflicts for the orchestrator to handle.
+        Thin wrapper around `_run_task_attempts` so that every one of its exits -- the four returns
+        and any exception -- prunes the task's `_branch_attempts` / `_validation_reds` entries
+        exactly once (issue:3edabb9b953e).
+        """
+        try:
+            return await self._run_task_attempts(ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool)
+        finally:
+            self._forget_task_state(task.task_id, execution_id)
+
+    async def _run_task_attempts(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        job_id: str,
+        execution_id: Optional[str] = None,
+        pool: Optional["ExecutionPool"] = None,
+    ) -> TaskResult:
+        """Run up to two attempts, retrying DISPATCH failures on another MCP seat.
+
+        A seat that delivers its declared files without committing them is not a
+        failure: ``.git`` is read-only to a sandboxed seat by design, and
+        ``_consolidate`` extracts and commits the deliverable itself via
+        ``_commit_declared_changes`` (ed267c217 / FEAT-587). Only dispatch errors
+        are retried on a fresh seat; fidelity violations and merge conflicts are
+        preserved for the orchestrator to handle.
 
         FEAT-559: When execution_id/pool are provided, uses pool-based admission
         gating, failure classification, and healthy-model retry selection.
         """
         attempts: List[AttemptRecord] = []
         tried_seats: set[str] = {seat.label}  # Track seats we've already tried
+        validation_red = False  # FEAT-709: the pending `err` is a repaired attempt's red gate
+        last_red_validation = None  # verdict of the repaired attempt's red gate, kept for the final outcome
 
         rec, out, err, manager, branch, path = await self._run_attempt(
             ctx, task, seat, attempt=1, job_id=job_id, execution_id=execution_id, pool=pool
@@ -2518,8 +4763,34 @@ class SddCoderEngine:
         attempts.append(rec)
 
         if not err:
+            # FEAT-597 AC2: a seat that changed nothing has not delivered -- fail the attempt
+            # here so the ladder below retries on another eligible seat.
+            rec, err = await self._check_delivery(ctx, task, seat, rec, branch=branch, path=path)
+            attempts[-1] = rec
+
+        if not err:
+            # A consolidation result is always terminal (merged, fidelity_violation,
+            # merge_conflict or failed) and belongs to the orchestrator -- never a
+            # reason to burn the second attempt on another seat. FEAT-587 retired the
+            # `dirty_task_worktree` branch that used to sit here: `_consolidate` now
+            # extracts and commits an uncommitted-but-declared delivery itself.
             result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
-            if not (result.outcome == "failed" and result.diagnostics.startswith("dirty_task_worktree:")):
+            if result.outcome == "validation_failed" and self.roster.runners.same_seat_repair:
+                # FEAT-709 S8: one fresh conversation on the SAME seat, seeded from the red
+                # branch with the verdict in its brief. It counts as an attempt; a second red
+                # joins the ladder below as `err` (never `_classify_and_suspend`).
+                rec = self._with_validation_status(rec, result)
+                attempts[-1] = rec
+                await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=result.outcome)
+                rec, out, err, manager, branch, path, result = await self._repair_on_same_seat(
+                    ctx, task, seat, red=result, attempt=2, job_id=job_id, execution_id=execution_id, pool=pool
+                )
+                attempts.append(rec)
+                validation_red = result is not None and result.outcome == "validation_failed"
+                if validation_red:
+                    last_red_validation = result.validation
+                    result = None
+            if result is not None:
                 final_result = result.model_copy(update={"attempts": attempts, "development_output": out})
                 self._latest_attempt[task.task_id] = rec
                 await self._emit_outcome(
@@ -2532,13 +4803,10 @@ class SddCoderEngine:
                 )
                 return final_result
 
-            err = result.diagnostics
-            rec = rec.model_copy(update={"error": err, "error_class": "dirty_task_worktree"})
-            attempts[-1] = rec
-
         if err:
-            # FEAT-559: Classify failure and suspend model if qualifying
-            if pool is not None and execution_id is not None:
+            # FEAT-559: Classify failure and suspend model if qualifying. A validation red
+            # (FEAT-709) is the code's failure, not the model's: never suspend for it.
+            if pool is not None and execution_id is not None and not validation_red:
                 await self._classify_and_suspend(
                     ctx=ctx,
                     pool=pool,
@@ -2550,23 +4818,74 @@ class SddCoderEngine:
                     job_id=job_id,
                 )
 
-            # FEAT-561: a restricted (complex/unknown) task's retry must stay
-            # within the same strong-model eligible set as attempt 1 (spec:
-            # "a failed strong-model attempt cannot retry through a weak
-            # seat"). `None` means unrestricted (standard classification).
+            # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
+            # strong seats for complex/unknown, plain seats for standard. `None`
+            # means unrestricted (standard task with no strong models configured).
             eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
 
             # FEAT-559: Select retry from healthy not-yet-tried seats,
             # additionally restricted to `eligible_labels` when given.
             retry = await self._select_retry_seat(pool, seat.label, tried_seats, eligible_labels=eligible_labels)
             if retry is None and eligible_labels is not None:
-                # Restricted task, no eligible retry seat left: make the block
+                cached_plan = self._plan_cache.get(
+                    f"{ctx.feature_id}:{execution_id}" if execution_id else ctx.feature_id
+                )
+                cached_assessment = cached_plan.assessments.get(task.task_id) if cached_plan is not None else None
+                is_standard = cached_assessment is not None and cached_assessment.classification == "standard"
+                # FEAT-987: the native handoff is for restricted tasks only. A standard task has none:
+                # `_assessment_for` below raises once a sibling merge moves HEAD, losing the attempt record.
+                native_retry_seat = (
+                    None
+                    if is_standard
+                    else await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels)
+                )
+                if native_retry_seat is not None:
+                    assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
+                    model = native_retry_seat.model or "haiku"
+                    native_retry = await self._reserve_native_attempt(
+                        ctx,
+                        task,
+                        native_retry_seat,
+                        model=model,
+                        assessment_id=assessment.assessment_id,
+                        execution_id=execution_id,
+                        pool=pool,
+                        attempt=len(attempts) + 1,
+                    )
+                    await self._emit_outcome(
+                        ctx,
+                        attempt_rec=rec,
+                        task_id=task.task_id,
+                        outcome="validation_failed" if validation_red else "failed",
+                    )
+                    self._latest_attempt[task.task_id] = rec
+                    return TaskResult(
+                        task_id=task.task_id,
+                        outcome="retry_native",
+                        branch=native_retry.branch,
+                        worktree_path=native_retry.worktree_path,
+                        attempts=attempts,
+                        native_retry=native_retry,
+                        diagnostics=rec.error,
+                        development_output=out,
+                    )
+                # No eligible retry seat left: make the block
                 # explicit rather than silently falling through with attempt
                 # 1's unrelated dispatch error as the only diagnostic (spec:
                 # "if none exists return a visible blocked/failed result with
                 # complex_model_unavailable diagnostic, preserving previous
                 # attempts").
-                no_retry_error = f"complex_model_unavailable: no eligible retry seat for {task.task_id}"
+                remaining = eligible_labels - tried_seats
+                # Materialized first: `all()` over an empty candidate set is
+                # vacuously True and would mislabel the diagnostic as MCP-only.
+                remaining_seats = (
+                    [candidate for candidate in pool.seats if candidate.label in remaining] if pool is not None else []
+                )
+                no_retry_code = "standard_seat_unavailable" if is_standard else "complex_model_unavailable"
+                if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
+                    no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
+                else:
+                    no_retry_error = f"{no_retry_code}: no eligible retry seat for {task.task_id}"
                 rec = rec.model_copy(
                     update={"error": f"{rec.error}\n{no_retry_error}" if rec.error else no_retry_error}
                 )
@@ -2583,11 +4902,20 @@ class SddCoderEngine:
                 # per attempt, never to both". (If no retry seat is
                 # available, `rec` — still attempt 1 — falls through to the
                 # single emission below instead, avoiding a double-emit.)
-                await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome="failed")
+                await self._emit_outcome(
+                    ctx,
+                    attempt_rec=rec,
+                    task_id=task.task_id,
+                    outcome="validation_failed" if validation_red else "failed",
+                )
+                validation_red = False
                 rec, out, err, manager, branch, path = await self._run_attempt(
-                    ctx, task, retry, attempt=2, job_id=job_id, execution_id=execution_id, pool=pool
+                    ctx, task, retry, attempt=len(attempts) + 1, job_id=job_id, execution_id=execution_id, pool=pool
                 )
                 attempts.append(rec)
+                if not err:
+                    rec, err = await self._check_delivery(ctx, task, retry, rec, branch=branch, path=path)
+                    attempts[-1] = rec
 
         if err:
             # FEAT-559: Classify failure for attempt 2 if it also failed. `retry`
@@ -2595,10 +4923,10 @@ class SddCoderEngine:
             # only runs when `len(attempts) > 1`, which only happens after the
             # `if retry is not None:` branch above appended attempt 2 -- passing
             # `attempts[-1].seat_label` (a str, not a RosterSeat) here raised
-            # AttributeError inside `_classify_and_suspend`/`_effective_key` on
+            # AttributeError inside `_classify_and_suspend`/`effective_key` on
             # every second-attempt failure, silently swallowed by run_chunk's
             # `return_exceptions=True` gather into an opaque "failed" outcome.
-            if pool is not None and execution_id is not None and len(attempts) > 1:
+            if pool is not None and execution_id is not None and retry is not None and not validation_red:
                 await self._classify_and_suspend(
                     ctx=ctx,
                     pool=pool,
@@ -2613,15 +4941,22 @@ class SddCoderEngine:
             # Both attempts failed, or no retry seat was ever available:
             # `rec` is the one attempt whose outcome has NOT been emitted
             # yet (attempt 1 already got its row above if a retry ran).
-            await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome="failed")
+            await self._emit_outcome(
+                ctx,
+                attempt_rec=rec,
+                task_id=task.task_id,
+                outcome="validation_failed" if validation_red else "failed",
+            )
             self._latest_attempt[task.task_id] = rec
             return TaskResult(
                 task_id=task.task_id,
-                outcome="failed",
+                outcome="validation_failed" if validation_red else "failed",
                 branch=branch,
                 worktree_path=path,
                 attempts=attempts,
                 diagnostics="\n".join(a.error for a in attempts if a.error),
+                development_output=out,
+                validation=last_red_validation if validation_red else None,
             )
 
         result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
@@ -2710,9 +5045,15 @@ class SddCoderEngine:
 
         # FEAT-559: Use execution pool's seats when available
         if pool is not None:
-            seats = {s.label: s for s in pool._seats}
+            seats = {s.label: s for s in pool.seats}
         else:
             seats = {s.label: s for s in self.seats}
+
+        # The job table schedules `runner` as soon as `create()` returns, BEFORE the
+        # background handle below is registered. Settlement waits on this event so a
+        # fast runner can neither skip settling (handle not yet in `_handle_execution`)
+        # nor be overwritten by a late `running` transition.
+        handle_registered = asyncio.Event()
 
         async def runner() -> List[TaskResult]:
             raw_results = await asyncio.gather(
@@ -2733,15 +5074,85 @@ class SddCoderEngine:
             for tid, raw in zip(task_ids, raw_results, strict=True):
                 if isinstance(raw, TaskResult):
                     results.append(raw)
+                elif isinstance(raw, asyncio.CancelledError):
+                    cancelled = self._latest_attempt.get(tid)
+                    if (
+                        cancelled is not None
+                        and cancelled.error_class == "CancelledError"
+                        and cancelled.job_id == job.job_id
+                    ):
+                        results.append(
+                            TaskResult(
+                                task_id=tid,
+                                outcome="failed",
+                                diagnostics=_CANCELLED_ATTEMPT_ERROR,
+                                attempts=[cancelled],
+                            )
+                        )
+                    else:
+                        results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
                 elif isinstance(raw, BaseException):
-                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw)))
+                    results.append(
+                        TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)
+                    )
             snapshot = self._jobs.snapshot(job.job_id)
             await self._journal(ctx.worktree, snapshot.model_copy(update={"tasks": results}))
+            # FEAT-584 M8/R8: settle the SAME registered handle with the real
+            # logical outcome from this dispatch -- never a fabricated POSIX
+            # exit_code (background.py itself rejects one for kind='mcp_job').
+            await handle_registered.wait()
+            if job.job_id in self._handle_execution:
+                outcome = "failed" if any(isinstance(raw, BaseException) for raw in raw_results) else "completed"
+                try:
+                    await self._background_registry._record_transition(  # noqa: SLF001 -- same-package internal API
+                        execution_id, job.job_id, state="finished", outcome=outcome
+                    )
+                except Exception:  # noqa: BLE001 -- background settlement must never break dispatch
+                    self.logger.exception("failed to settle background handle for job %s", job.job_id)
             return results
 
         job = self._jobs.create(ctx.feature_id, list(task_ids), runner, execution_id=execution_id or "")
-        self._job_worktrees[job.job_id] = ctx.worktree
+        try:
+            job = await self._register_job_handle(ctx, job, execution_id)
+        finally:
+            handle_registered.set()
         await self._journal(ctx.worktree, job)
+        return job
+
+    async def _register_job_handle(self, ctx: _FeatureCtx, job: CoderJob, execution_id: Optional[str]) -> CoderJob:
+        """Register the background handle for a freshly created job; never raises on registry errors.
+
+        Returns:
+            The job snapshot, carrying ``bg_handle`` when registration succeeded.
+        """
+        self._job_worktrees[job.job_id] = ctx.worktree
+        # FEAT-584 M8/R8: register a real background handle for this dispatch --
+        # `bg_handle` is `job_id` itself (never a second invented id), added
+        # WITHOUT changing `job_id` (spec: "coder_run_chunk añade bg_handle sin
+        # cambiar job_id"). Only possible with a durable registry AND a real
+        # execution_id -- `BackgroundRegistration.execution_id` requires a UUID.
+        if self._background_registry is not None and execution_id:
+            try:
+                registration = BackgroundRegistration(
+                    handle=job.job_id,
+                    execution_id=execution_id,
+                    launch_id=job.job_id,
+                    owner_instance_id=self._instance_id,
+                    kind="mcp_job",
+                    authority="engine",
+                    worktree=ctx.worktree,
+                    backend="engine-job-table",
+                    started_at=datetime.now(timezone.utc),
+                )
+                await self._background_registry.register(registration)
+                await self._background_registry._record_transition(  # noqa: SLF001 -- same-package internal API
+                    execution_id, job.job_id, state="running"
+                )
+            except Exception:  # noqa: BLE001 -- background registration must never break dispatch
+                self.logger.exception("failed to register background handle for job %s", job.job_id)
+            else:
+                self._handle_execution[job.job_id] = execution_id
+                job = job.model_copy(update={"bg_handle": job.job_id})
         return job
 
     async def wait(self, job_id: str, timeout_seconds: int) -> CoderJob:

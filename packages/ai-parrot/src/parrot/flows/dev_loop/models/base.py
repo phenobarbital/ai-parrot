@@ -38,6 +38,8 @@ from parrot.flows.dev_loop.session_state import (  # noqa: F401 - re-exported
     ChangeSet,
     SeatUsageSummary,
 )
+from parrot.knowledge.wiki.experience.models import LessonDraft
+from parrot.memory.dynamics.models import CheckedPattern
 
 # ─────────────────────────────────────────────────────────────────────
 # Acceptance criteria (discriminated union)
@@ -408,6 +410,16 @@ class ResearchOutput(BaseModel):
         ),
         validation_alias=AliasChoices("base_branch", "base"),
     )
+    index_path: str = Field(
+        default="",
+        description=(
+            "Explicit task-index path inside the worktree, e.g. "
+            "'sdd/briefs/<slug>.index.json' for a FEAT-698 brief run. '' means "
+            "no explicit index: DevelopmentNode falls back to the per-spec index "
+            "scan keyed by feat_id."
+        ),
+        validation_alias=AliasChoices("index_path", "index"),
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -415,7 +427,17 @@ class ResearchOutput(BaseModel):
 # ─────────────────────────────────────────────────────────────────────
 
 DevAgentBackend = Literal[
-    "claude-code", "codex", "gemini", "nvidia", "grok", "zai", "moonshot", "google_coding", "nova", "google-compat"
+    "claude-code",
+    "codex",
+    "gemini",
+    "nvidia",
+    "grok",
+    "zai",
+    "moonshot",
+    "google_coding",
+    "google_antigravity",
+    "nova",
+    "google-compat",
 ]
 
 
@@ -478,6 +500,14 @@ class TaskScopedBrief(BaseModel):
     coder_feedback: str = Field(
         default="", description="Confirmed corrections from this coder model's prior deliveries."
     )
+    validation_verdict: str = Field(
+        default="",
+        description=(
+            "Rendered engine validation verdict of the failed previous attempt (FEAT-709 same-seat "
+            "repair); empty on a first attempt."
+        ),
+    )
+    experience_briefing: str = Field("", description="Known pitfalls for this task.")
     task_file: str = Field(
         default="",
         description=(
@@ -526,6 +556,14 @@ class DevelopmentOutput(BaseModel):
     )
     commit_shas: List[str]
     summary: str
+    checked_patterns: list[CheckedPattern] = Field(
+        default_factory=list,
+        description=(
+            "Untrusted checked-pattern claims from this delivery. The coder engine "
+            "must match them to its own attempt, exposure, and validation evidence "
+            "before using them for a memory review."
+        ),
+    )
     incomplete_tasks: List[str] = Field(
         default_factory=list,
         description=(
@@ -555,6 +593,10 @@ class DevelopmentOutput(BaseModel):
             "``SynthesisNode`` to decide whether post-merge reconciliation "
             "has anything to reconcile at all."
         ),
+    )
+    lessons: List[LessonDraft] = Field(
+        default_factory=list,
+        description="Candidate lessons learned during this attempt.",
     )
 
 

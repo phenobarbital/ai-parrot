@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { extractServerMessage } from "./http";
+import apiClient, {
+  createApiClient,
+  DEFAULT_API_TIMEOUT_MS,
+  extractServerMessage,
+} from "./http";
 
 // Adapted verbatim from navigator-frontend-next's src/lib/api/http.test.ts
 // (TASK-2527) — extractServerMessage's logic is unchanged from the source.
@@ -37,5 +41,14 @@ describe("extractServerMessage", () => {
   });
   it("falls back for empty detail array", () => {
     expect(extractServerMessage({ detail: [] }, 422)).toBe("HTTP 422");
+  });
+});
+
+describe("apiClient timeout", () => {
+  it("defaults to 8 minutes (480,000 ms) on both singleton and scoped clients", () => {
+    expect(DEFAULT_API_TIMEOUT_MS).toBe(480_000);
+    expect(apiClient.defaults.timeout).toBe(480_000);
+    const scoped = createApiClient("https://example.invalid");
+    expect(scoped.defaults.timeout).toBe(480_000);
   });
 });

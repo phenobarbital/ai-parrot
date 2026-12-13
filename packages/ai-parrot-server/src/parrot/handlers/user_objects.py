@@ -6,20 +6,40 @@ Manages session-scoped ToolManager and DatasetManager instances for users.
 Extracted from AgentTalk to reduce complexity and centralize user object
 configuration logic.
 """
+
 from __future__ import annotations
-from typing import Dict, Any, List, Optional, Union, TYPE_CHECKING
-from pydantic import ValidationError
+import hashlib
+import json
+from typing import Callable, Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
+
+from aiohttp import web
+from navigator_auth.conf import AUTH_SESSION_OBJECT
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from navconfig.logging import logging
 from ..tools.manager import ToolManager
-from ..tools.dataset_manager import DatasetManager
+from ..tools.dataset_manager import DatasetEntry, DatasetManager
+from ..tools.dataset_manager.config import DatasourceSpec
+from ..tools.dataset_manager.sources import request_scoped_copy
+from ..tools.dataset_manager.sources.composite import find_composite
 from ..models import ToolConfig
 from ..mcp.integration import MCPServerConfig
+from parrot.auth.context import _pctx_var
 from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
-from parrot.auth.oauth2.persistence import list_user_agent_toolkits
+from parrot.auth.oauth2.persistence import list_users_integrations
+from parrot.auth.permission import PermissionContext, UserSession
+from parrot.datacatalog.caller import CallerScope
+from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.models import CatalogGrant
+from parrot.handlers.scope import EMPTY_SCOPE, RequestScope, get_scope_resolver
 from ..auth.credentials import OAuthCredentialResolver
 
 if TYPE_CHECKING:
     from ..bots.data import PandasAgent
+    from ..models.datasets import ExtraQuerySlug
+
+
+class UnknownDatasetContextError(LookupError):
+    """The agent declares no dataset context with the requested name (FEAT-949)."""
 
 
 class UserObjectsHandler:
@@ -64,11 +84,130 @@ class UserObjectsHandler:
         prefix = f"{agent_name}_" if agent_name else ""
         return f"{prefix}{manager_type}"
 
-    async def _add_mcp_servers_to_tool_manager(
+    def get_dataset_session_key(self, agent_name: str, context: Optional[str] = None) -> str:
+        """Return the default DatasetManager key, suffixed for a dataset context when given."""
+        key = self.get_session_key(agent_name, "dataset_manager")
+        return f"{key}:{context}" if context else key
+
+    def get_active_dataset_context(self, request_session: Any, agent_name: str) -> Optional[str]:
+        """Return the session's last activated dataset context for an agent, if present."""
+        if request_session is None:
+            return None
+        value = request_session.get(self.get_session_key(agent_name, "dataset_context"))
+        return value if isinstance(value, str) and value else None
+
+    def set_active_dataset_context(self, request_session: Any, agent_name: str, context: Optional[str]) -> None:
+        """Set an agent's active dataset context, removing the pointer when context is None."""
+        if request_session is None:
+            return
+        key = self.get_session_key(agent_name, "dataset_context")
+        if context is None:
+            request_session.pop(key, None)
+        else:
+            request_session[key] = context
+
+    @staticmethod
+    def _resolve_data_catalog(agent_dm: Any) -> Optional[DataCatalog]:
+        """Return the normalized ``DataCatalog`` configured on ``agent_dm``, if any."""
+        if agent_dm is None:
+            return None
+        raw_catalog = getattr(agent_dm, "data_catalog", None)
+        if raw_catalog is None:
+            return None
+        if isinstance(raw_catalog, DataCatalog):
+            return raw_catalog
+        if isinstance(raw_catalog, (CatalogGrant, dict)):
+            return DataCatalog.from_config(raw_catalog)
+        return None
+
+    @staticmethod
+    def new_session_dataset_manager(agent_dm: Any) -> DatasetManager:
+        """Build an empty session DatasetManager that keeps the agent manager's settings and guards.
+
+        Dataset tool calls of a request are served by the session manager (FEAT-949), so it must enforce the
+        same policy, data-plane guards, catalog configuration, and query slug loader as the agent's manager.
+
+        Args:
+            agent_dm: The agent's DatasetManager, or ``None``.
+
+        Returns:
+            A new DatasetManager with an empty dataset registry.
+        """
+        catalog = UserObjectsHandler._resolve_data_catalog(agent_dm)
+        session_dm = DatasetManager(
+            df_prefix=getattr(agent_dm, "df_prefix", "df"),
+            generate_guide=getattr(agent_dm, "generate_guide", False),
+            include_summary_stats=getattr(agent_dm, "include_summary_stats", False),
+            auto_detect_types=getattr(agent_dm, "auto_detect_types", True),
+            policy_guard=getattr(agent_dm, "_policy_guard", None),
+            dataplane_guard=getattr(agent_dm, "_dataplane_guard", None),
+            usage_rules=getattr(agent_dm, "_usage_rules", None),
+            expose_admin_tools=getattr(agent_dm, "expose_admin_tools", False),
+            data_catalog=catalog,
+        )
+        query_loader = getattr(agent_dm, "_query_loader", None)
+        if query_loader is not None:
+            session_dm.set_query_loader(query_loader)
+        if isinstance(agent_dm, DatasetManager):
+            session_dm._redis_owner = agent_dm
+        return session_dm
+
+    def _query_slugs_key(self, agent_name: str, context: Optional[str]) -> str:
+        """Return the session key of the user-added query slugs of one catalog."""
+        return f"{self.get_dataset_session_key(agent_name, context)}_query_slugs"
+
+    def remember_query_slug(
         self,
-        tool_manager: ToolManager,
-        mcp_configs: list
+        request_session: Any,
+        agent_name: str,
+        context: Optional[str],
+        name: str,
+        slug: str,
+        description: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """Record a user-added query slug as plain session data.
+
+        Session DatasetManagers are in-memory objects the session storage does not persist; this record is
+        what lets a rebuilt catalog get the slug back on a later request.
+        """
+        if request_session is None:
+            return
+        key = self._query_slugs_key(agent_name, context)
+        records = dict(request_session.get(key) or {})
+        records[name] = {"slug": slug, "description": description or "", "metadata": dict(metadata or {})}
+        request_session[key] = records  # reassigned so the session is marked changed
+
+    def forget_query_slug(self, request_session: Any, agent_name: str, context: Optional[str], name: str) -> None:
+        """Drop the record of a user-added query slug, if any."""
+        if request_session is None:
+            return
+        key = self._query_slugs_key(agent_name, context)
+        records = dict(request_session.get(key) or {})
+        if records.pop(name, None) is not None:
+            request_session[key] = records
+
+    def restore_query_slugs(
+        self, dataset_manager: DatasetManager, request_session: Any, agent_name: str, context: Optional[str] = None
+    ) -> None:
+        """Re-register the recorded user-added query slugs on a freshly built catalog."""
+        if request_session is None:
+            return
+        records = request_session.get(self._query_slugs_key(agent_name, context)) or {}
+        for name, record in records.items():
+            if dataset_manager.get_dataset_entry(name) is not None:
+                continue
+            try:
+                dataset_manager.add_query(
+                    name,
+                    record["slug"],
+                    description=record.get("description", ""),
+                    metadata=dict(record.get("metadata") or {}),
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad record must not lose the rest of the catalog.
+                self.logger.warning("Could not restore query slug dataset '%s' (%s)", name, type(exc).__name__)
+
+    async def _add_mcp_servers_to_tool_manager(self, tool_manager: ToolManager, mcp_configs: list) -> None:
         """
         Add MCP servers directly to a ToolManager instance.
 
@@ -79,20 +218,16 @@ class UserObjectsHandler:
         for config_dict in mcp_configs:
             try:
                 config = MCPServerConfig(
-                    name=config_dict.get('name'),
-                    url=config_dict.get('url'),
-                    auth_type=config_dict.get('auth_type'),
-                    auth_config=config_dict.get('auth_config', {}),
-                    headers=config_dict.get('headers', {}),
-                    allowed_tools=config_dict.get('allowed_tools'),
-                    blocked_tools=config_dict.get('blocked_tools'),
+                    name=config_dict.get("name"),
+                    url=config_dict.get("url"),
+                    auth_type=config_dict.get("auth_type"),
+                    auth_config=config_dict.get("auth_config", {}),
+                    headers=config_dict.get("headers", {}),
+                    allowed_tools=config_dict.get("allowed_tools"),
+                    blocked_tools=config_dict.get("blocked_tools"),
                 )
                 tools = await tool_manager.add_mcp_server(config)
-                self.logger.info(
-                    "Added MCP server '%s' with %s tools to ToolManager",
-                    config.name,
-                    len(tools)
-                )
+                self.logger.info("Added MCP server '%s' with %s tools to ToolManager", config.name, len(tools))
             except Exception as e:
                 self.logger.error("Failed to add MCP server to ToolManager: %s", e)
 
@@ -122,7 +257,7 @@ class UserObjectsHandler:
             agent_name: Agent name used to namespace the session key
             user_id: Authenticated user identifier used for cold-session
                 hydration (optional; hydration skipped when absent).
-            agent_id: Agent identifier used to query ``user_agent_toolkits``
+            agent_id: Agent identifier retained for caller compatibility
                 (optional; hydration skipped when absent).
 
         Returns:
@@ -134,9 +269,9 @@ class UserObjectsHandler:
         session_key = self.get_session_key(agent_name, "tool_manager")
         config_key = self.get_session_key(agent_name, "tool_config")
 
-        tool_config_payload = data.pop('tool_config', None)
-        tools_payload = data.pop('tools', None)
-        mcp_servers = data.pop('mcp_servers', [])
+        tool_config_payload = data.pop("tool_config", None)
+        tools_payload = data.pop("tools", None)
+        mcp_servers = data.pop("mcp_servers", [])
         tool_manager = None
 
         if tool_config_payload is not None or tools_payload is not None:
@@ -147,9 +282,9 @@ class UserObjectsHandler:
             if isinstance(tool_config_payload, dict):
                 config_payload.update(tool_config_payload)
             if tools_payload is not None:
-                config_payload['tools'] = tools_payload
+                config_payload["tools"] = tools_payload
             if mcp_servers:
-                config_payload.setdefault('mcp_servers', mcp_servers)
+                config_payload.setdefault("mcp_servers", mcp_servers)
 
             try:
                 tool_config = ToolConfig(**config_payload)
@@ -171,9 +306,7 @@ class UserObjectsHandler:
             if tool_config.tools:
                 tool_manager.register_tools(tool_config.tools)
             if tool_config.mcp_servers:
-                await self._add_mcp_servers_to_tool_manager(
-                    tool_manager, tool_config.mcp_servers
-                )
+                await self._add_mcp_servers_to_tool_manager(tool_manager, tool_config.mcp_servers)
 
             if request_session is not None:
                 request_session[session_key] = tool_manager
@@ -187,8 +320,12 @@ class UserObjectsHandler:
         # Cold-session hydration: re-add OAuth toolkits that were persisted in
         # DocumentDB but are missing from the (empty/new) session.
         if tool_manager is None and user_id and agent_id:
-            tool_manager = await self._hydrate_oauth_toolkits(
-                user_id, agent_id, session_key, request_session
+            tool_manager = await self._hydrate_oauth_toolkits(user_id, agent_id, session_key, request_session)
+
+        if tool_manager is None and not (user_id and agent_id):
+            self.logger.warning(
+                "Skipping OAuth toolkit hydration: missing %s",
+                "user_id" if not user_id else "agent_id",
             )
 
         return tool_manager, mcp_servers
@@ -202,8 +339,8 @@ class UserObjectsHandler:
     ) -> Optional[ToolManager]:
         """Re-populate OAuth toolkits from DocumentDB on a cold session.
 
-        Reads ``user_agent_toolkits`` rows for the given ``(user_id, agent_id)``
-        pair and registers each enabled toolkit via the provider's
+        Reads active principal connection rows for *user_id* and registers each
+        provider toolkit via the provider's
         :meth:`~parrot.integrations.oauth2.registry.OAuth2Provider.toolkit_factory`.
 
         The resulting :class:`~parrot.tools.manager.ToolManager` is persisted
@@ -212,33 +349,53 @@ class UserObjectsHandler:
 
         Returns:
             A populated :class:`~parrot.tools.manager.ToolManager`, or ``None``
-            if DocumentDB returned no enablements or an error occurred.
+            if DocumentDB returned no active connections or an error occurred.
         """
         try:
-            enablements = await list_user_agent_toolkits(user_id, agent_id)
-            if not enablements:
+            connections = [row for row in await list_users_integrations(user_id) if row.status == "active"]
+            if not connections:
                 return None
 
             tool_manager = ToolManager(debug=True)
             registry = OAuth2ProviderRegistry()
-            for row in enablements:
+            for row in connections:
                 provider = registry.get(row.provider)
                 if provider is None:
                     self.logger.warning(
-                        "Unknown OAuth provider %r in user_agent_toolkits "
-                        "(user=%s agent=%s) — skipping",
-                        row.provider, user_id, agent_id,
+                        "Unknown OAuth provider %r in principal connections " "(user=%s agent=%s) — skipping",
+                        row.provider,
+                        user_id,
+                        agent_id,
                     )
                     continue
-                # Skip if toolkit already registered (idempotency guard).
-                if tool_manager.get_tool(row.toolkit_id) is not None:
+                toolkit_factory = provider.toolkit_factory
+                if toolkit_factory is None:
+                    self.logger.warning(
+                        "OAuth provider %r has no toolkit factory (user=%s agent=%s) — skipping",
+                        row.provider,
+                        user_id,
+                        agent_id,
+                    )
+                    continue
+                # The connection provider is the toolkit name for hydration.
+                if tool_manager.get_tool(row.provider) is not None:
                     continue
                 resolver = OAuthCredentialResolver(provider.manager)
-                toolkit = provider.toolkit_factory(resolver)
+                toolkit = toolkit_factory(resolver)
+                if toolkit is None:
+                    self.logger.warning(
+                        "OAuth provider %r toolkit factory returned None (user=%s agent=%s) — skipping",
+                        row.provider,
+                        user_id,
+                        agent_id,
+                    )
+                    continue
                 tool_manager.register_toolkit(toolkit)
                 self.logger.debug(
                     "Hydrated toolkit %r for user=%s agent=%s",
-                    row.toolkit_id, user_id, agent_id,
+                    row.provider,
+                    user_id,
+                    agent_id,
                 )
 
             if request_session is not None:
@@ -247,9 +404,9 @@ class UserObjectsHandler:
             return tool_manager
         except Exception:  # noqa: BLE001
             self.logger.exception(
-                "Failed to hydrate OAuth toolkits for user=%s agent=%s — "
-                "proceeding without hydration",
-                user_id, agent_id,
+                "Failed to hydrate OAuth toolkits for user=%s agent=%s — " "proceeding without hydration",
+                user_id,
+                agent_id,
             )
             return None
 
@@ -257,15 +414,27 @@ class UserObjectsHandler:
         self,
         request_session: Any,
         agent: "PandasAgent",
-        agent_name: str = None
+        agent_name: str = None,
+        context: Optional[str] = None,
+        *,
+        request: Optional[Any] = None,
+        scope: Optional[RequestScope] = None,
+        permission_context: Optional[Any] = None,
     ) -> DatasetManager:
         """
         Get or create a session-scoped DatasetManager for the user.
 
-        This method handles:
-        1. Checking for existing DatasetManager in session
-        2. Creating a new DatasetManager if not found
-        3. Copying datasets from agent's DatasetManager to user's instance
+        When the agent's DatasetManager configures ``data_catalog``, this resolves the trusted
+        server :class:`RequestScope` (via ``scope``, ``get_scope_resolver(request.app)``; anonymous
+        without either), builds a per-caller :class:`CallerScope`, and hydrates a
+        session-owned DatasetManager from ``view.datasources()`` via
+        ``_register_context_datasources`` before any context-profile rejection. The shared
+        agent manager is never mutated.
+
+        Otherwise, this method handles:
+        1. Delegating declared dataset contexts to ``_configure_context_dataset_manager``
+        2. Checking for an existing DatasetManager in session
+        3. Creating a new DatasetManager and copying agent entries if not found
         4. Persisting the DatasetManager to session
 
         Args:
@@ -273,32 +442,52 @@ class UserObjectsHandler:
             agent: PandasAgent instance that may have a DatasetManager with datasets
             agent_name: Agent name used to namespace the session key.
                         If not provided, uses agent.name
+            context: Optional dataset context name. Builds or returns that context's
+                DatasetManager when supplied (or partitions a catalog-hydrated session key).
+            request: Optional aiohttp request used to resolve ``RequestScope`` via
+                ``get_scope_resolver(request.app)``.
+            scope: Optional already-resolved trusted server ``RequestScope``.
+            permission_context: Optional ``PermissionContext`` forwarded to
+                ``CallerScope.from_request_scope`` for PBAC clearance resolution.
 
         Returns:
             DatasetManager instance (either existing from session or newly created)
+
+        Raises:
+            UnknownDatasetContextError: If the agent has no ``data_catalog`` and does not
+                declare the requested context.
         """
-        session_key = self.get_session_key(
-            agent_name or getattr(agent, 'name', None),
-            "dataset_manager"
-        )
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        catalog = self._resolve_data_catalog(agent_dm)
+        if catalog is not None:
+            return await self._configure_catalog_dataset_manager(
+                request_session,
+                agent,
+                agent_name,
+                context,
+                catalog,
+                request=request,
+                scope=scope,
+                permission_context=permission_context,
+            )
+
+        if context is not None:
+            return await self._configure_context_dataset_manager(request_session, agent, agent_name, context)
+
+        session_key = self.get_session_key(agent_name or getattr(agent, "name", None), "dataset_manager")
 
         # Check for existing DatasetManager in session
         if request_session is not None:
             existing_dm = request_session.get(session_key)
             if existing_dm and isinstance(existing_dm, DatasetManager):
-                self.logger.debug(
-                    "Using existing DatasetManager from session: %s",
-                    session_key
-                )
+                # Offer datasets the agent gained since this catalog was built; removed ones stay removed.
+                self.inherit_agent_state(existing_dm, getattr(agent, "_dataset_manager", None), self._share_entry)
+                self.logger.debug("Using existing DatasetManager from session: %s", session_key)
                 return existing_dm
 
         # Create new DatasetManager inheriting config from the agent's DM
-        agent_dm = getattr(agent, '_dataset_manager', None)
-        user_dm = DatasetManager(
-            df_prefix=getattr(agent_dm, 'df_prefix', 'df') if agent_dm else 'df',
-            generate_guide=getattr(agent_dm, 'generate_guide', False) if agent_dm else False,
-            auto_detect_types=getattr(agent_dm, 'auto_detect_types', True) if agent_dm else True,
-        )
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        user_dm = self.new_session_dataset_manager(agent_dm)
         self.logger.debug("Created new DatasetManager for session: %s", session_key)
 
         # Copy ALL dataset entries from agent's DatasetManager — including
@@ -306,25 +495,9 @@ class UserObjectsHandler:
         # behaviour) caused fetch_dataset on table sources to operate on the
         # original DM while the sync callback read from the user DM, leading
         # to missing variables in the REPL namespace.
-        if agent_dm:
-            try:
-                for name, entry in agent_dm._datasets.items():
-                    # Share the same DatasetEntry reference — the entry
-                    # holds a source object (TableSource, InMemorySource, …)
-                    # and optionally a loaded DataFrame.  Sharing the entry
-                    # means fetches in the user DM see the same cache/source.
-                    user_dm._datasets[name] = entry
-                    self.logger.debug(
-                        "Copied dataset entry '%s' (%s, loaded=%s) "
-                        "from agent to user DatasetManager",
-                        name,
-                        type(entry.source).__name__,
-                        entry.loaded,
-                    )
-            except Exception as e:
-                self.logger.warning(
-                    "Failed to copy datasets from agent DatasetManager: %s", e
-                )
+        self.inherit_agent_state(user_dm, agent_dm, self._share_entry)
+
+        self.restore_query_slugs(user_dm, request_session, agent_name or getattr(agent, "name", None))
 
         # Save to session
         if request_session is not None:
@@ -332,3 +505,380 @@ class UserObjectsHandler:
             self.logger.debug("Saved DatasetManager to session: %s", session_key)
 
         return user_dm
+
+    @staticmethod
+    def _share_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
+        """Return the entry a default chat catalog holds for one of the agent's datasets."""
+        # Share the same DatasetEntry reference — the entry holds a source object (TableSource,
+        # InMemorySource, …) and optionally a loaded DataFrame, so fetches see the same cache/source.
+        if not getattr(entry.source, "self_governed", False):
+            return entry
+        # FEAT-880: never share a governed entry or its rows across sessions.
+        return UserObjectsHandler._copy_without_frame(name, entry, request_scoped_copy(entry.source))
+
+    @staticmethod
+    def _copy_without_frame(name: str, entry: DatasetEntry, source: Any) -> DatasetEntry:
+        """Return a session-owned copy of ``entry`` that reads ``source`` and holds no rows yet."""
+        return DatasetEntry(
+            name=name,
+            description=entry.description,
+            source=source,
+            metadata=dict(entry.metadata or {}),
+            is_active=entry.is_active,
+            auto_detect_types=entry.auto_detect_types,
+            cache_ttl=entry.cache_ttl,
+            no_cache=entry.no_cache,
+            computed_columns=list(entry._computed_columns),
+            usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
+            protected=entry.protected,
+        )
+
+    def inherit_agent_state(
+        self,
+        dataset_manager: DatasetManager,
+        agent_dm: Optional[DatasetManager],
+        copy_entry: Callable[[str, DatasetEntry], DatasetEntry],
+    ) -> None:
+        """Give a default session catalog the agent's datasets, filter definitions and files.
+
+        Context catalogs never call this: they hold only what their profile and the user add.
+
+        Args:
+            dataset_manager: The default session catalog.
+            agent_dm: The agent's DatasetManager, if any.
+            copy_entry: Builds the session entry for one agent dataset.
+        """
+        if agent_dm is None:
+            return
+        for name, entry in list((getattr(agent_dm, "_datasets", None) or {}).items()):
+            if name in dataset_manager._inherited_names:
+                continue
+            dataset_manager._inherited_names.add(name)
+            if name in dataset_manager._datasets:
+                continue
+            try:
+                composite = find_composite(entry.source)
+                if composite is not None:
+                    # Components (and any joined rows) must come from this catalog, after its policy.
+                    source = dataset_manager._make_source(composite.rebind(dataset_manager))
+                    dataset_manager._datasets[name] = self._copy_without_frame(name, entry, source)
+                else:
+                    dataset_manager._datasets[name] = copy_entry(name, entry)
+                self.logger.debug("Copied dataset entry '%s' from agent to user DatasetManager", name)
+            except Exception as exc:  # noqa: BLE001 - one uncopyable entry must not drop the others.
+                self.logger.warning("Failed to clone dataset '%s' from agent: %s", name, exc)
+        for attribute in ("_filter_defs", "_file_entries"):
+            own = getattr(dataset_manager, attribute)
+            for key, value in dict(getattr(agent_dm, attribute, None) or {}).items():
+                own.setdefault(key, value)
+
+    async def _resolve_request_scope(
+        self,
+        request_session: Any,
+        *,
+        request: Optional[Any] = None,
+        scope: Optional[RequestScope] = None,
+    ) -> RequestScope:
+        """Resolve a trusted server ``RequestScope`` for session catalog hydration."""
+        if scope is not None:
+            return scope
+        if request is not None:
+            try:
+                return await get_scope_resolver(getattr(request, "app", None)).resolve(request)
+            except web.HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fail closed to anonymous scope on resolver error
+                self.logger.warning(
+                    "Could not resolve request scope for catalog hydration (%s); defaulting to anonymous",
+                    type(exc).__name__,
+                )
+                return EMPTY_SCOPE
+        # Only the host's resolver decides who the caller is; without a request, public entries only.
+        return EMPTY_SCOPE
+
+    @staticmethod
+    def _extract_roles_from_mapping(mapping: Any) -> set[str]:
+        """Extract non-empty string role names from a session-like mapping."""
+        roles: set[str] = set()
+        if mapping is None or not hasattr(mapping, "get"):
+            return roles
+        try:
+            raw_roles = mapping.get("roles")
+            if isinstance(raw_roles, (list, tuple, set, frozenset)):
+                roles.update(r for r in raw_roles if isinstance(r, str) and r)
+            userinfo = mapping.get(AUTH_SESSION_OBJECT)
+            if isinstance(userinfo, dict):
+                nested_roles = userinfo.get("roles")
+                if isinstance(nested_roles, (list, tuple, set, frozenset)):
+                    roles.update(r for r in nested_roles if isinstance(r, str) and r)
+        except Exception:  # noqa: BLE001 - fail closed without leaking session backend errors
+            pass
+        return roles
+
+    @classmethod
+    def _build_permission_context(
+        cls,
+        resolved_scope: RequestScope,
+        request_session: Any,
+        *,
+        request: Optional[Any] = None,
+        permission_context: Optional[Any] = None,
+    ) -> Optional[PermissionContext]:
+        """Build or reuse a ``PermissionContext`` aligned with ``resolved_scope``."""
+        if permission_context is not None:
+            return permission_context
+        if not resolved_scope.user_id:
+            return None
+
+        roles: set[str] = set()
+        user = getattr(request, "user", None) if request is not None else None
+        if user is not None:
+            raw_user_roles = getattr(user, "roles", None)
+            if isinstance(raw_user_roles, (list, tuple, set, frozenset)):
+                roles.update(r for r in raw_user_roles if isinstance(r, str) and r)
+
+        if request is not None and hasattr(request, "get"):
+            try:
+                roles.update(cls._extract_roles_from_mapping(request.get("NAV_SESSION")))
+            except Exception:  # noqa: BLE001 - fail closed on non-mapping request doubles
+                pass
+
+        roles.update(cls._extract_roles_from_mapping(request_session))
+
+        if not roles:
+            ambient = _pctx_var.get()
+            if ambient is not None:
+                ambient_session = getattr(ambient, "session", None)
+                if ambient_session is not None and getattr(ambient_session, "user_id", None) == resolved_scope.user_id:
+                    return ambient
+
+        tenant_id = resolved_scope.tenant or (
+            next(iter(sorted(resolved_scope.tenants))) if resolved_scope.tenants else resolved_scope.user_id
+        )
+        return PermissionContext(
+            session=UserSession(
+                user_id=resolved_scope.user_id,
+                tenant_id=tenant_id,
+                roles=frozenset(roles),
+                metadata={
+                    "groups": sorted(resolved_scope.groups),
+                    "programs": sorted(resolved_scope.tenants),
+                },
+            ),
+            channel="http",
+        )
+
+    def _catalog_session_key(
+        self,
+        agent_name: Optional[str],
+        context: Optional[str],
+        caller: CallerScope,
+        effective_tenants: frozenset[str],
+    ) -> str:
+        """Return a session key partitioned by agent, context, caller identity, roles and tenants."""
+        base_key = self.get_dataset_session_key(agent_name, context)
+        pctx = caller.permission_context
+        pctx_session = getattr(pctx, "session", None) if pctx is not None else None
+        pctx_roles = getattr(pctx_session, "roles", ()) if pctx_session is not None else ()
+        roles = sorted(set(caller.roles) | {r for r in pctx_roles if isinstance(r, str) and r})
+        payload = json.dumps(
+            [
+                caller.user_id,
+                caller.active_tenant,
+                sorted(effective_tenants),
+                sorted(caller.groups),
+                roles,
+                caller.is_superuser,
+            ],
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+        return f"{base_key}:catalog:{digest}"
+
+    async def _configure_catalog_dataset_manager(
+        self,
+        request_session: Any,
+        agent: "PandasAgent",
+        agent_name: Optional[str],
+        context: Optional[str],
+        catalog: DataCatalog,
+        *,
+        request: Optional[Any] = None,
+        scope: Optional[RequestScope] = None,
+        permission_context: Optional[Any] = None,
+    ) -> DatasetManager:
+        """Build or reuse a session DatasetManager hydrated from a configured DataCatalog.
+
+        Resolves the trusted server ``RequestScope``, adapts it via
+        ``CallerScope.from_request_scope``, and registers ``view.datasources()`` on a
+        session-owned manager using ``_register_context_datasources`` so query slugs stay lazy
+        and failing descriptors are isolated and retried on subsequent calls.
+        """
+        name = agent_name or getattr(agent, "name", None)
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        resolved_scope = await self._resolve_request_scope(request_session, request=request, scope=scope)
+        pctx = self._build_permission_context(
+            resolved_scope,
+            request_session,
+            request=request,
+            permission_context=permission_context,
+        )
+        caller = CallerScope.from_request_scope(resolved_scope, pctx=pctx)
+        grant_tenant = catalog.grant.tenant if catalog.grant is not None else None
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        context_label = context or "data_catalog"
+        session_key = self._catalog_session_key(name, context, caller, effective_tenants)
+
+        view = await catalog.resolve(caller)
+        descriptors = view.datasources()
+
+        user_dm = request_session.get(session_key) if request_session is not None else None
+        if not isinstance(user_dm, DatasetManager):
+            user_dm = self.new_session_dataset_manager(agent_dm)
+        await self._sync_catalog_datasources(user_dm, descriptors, context_label)
+        if request_session is not None:
+            request_session[session_key] = user_dm
+        return user_dm
+
+    async def _sync_catalog_datasources(
+        self, dataset_manager: DatasetManager, descriptors: Sequence[Any], context: str
+    ) -> None:
+        """Make a session manager match the caller's current catalog view.
+
+        Datasets whose entry was revoked or changed are dropped, new and previously failed ones are
+        registered, and a dataset the user removed or added under the same name is left alone.
+        """
+        current = {descriptor.name: descriptor.model_dump_json() for descriptor in descriptors}
+        applied: Dict[str, str] = getattr(dataset_manager, "_catalog_applied", {})
+        for name, fingerprint in list(applied.items()):
+            if current.get(name) != fingerprint:
+                dataset_manager._datasets.pop(name, None)
+                dataset_manager._policy_hidden.pop(name, None)
+                del applied[name]
+
+        pending = [d for d in descriptors if d.name not in applied and d.name not in dataset_manager._datasets]
+        failed: List[Any] = []
+        if pending:
+            registered = await self._register_context_datasources(dataset_manager, pending, context, failed)
+            applied.update({name: current[name] for name in registered if name in current})
+            self.logger.debug("Catalog datasets registered for '%s': %s", context, registered)
+        dataset_manager._catalog_applied = applied
+        dataset_manager._pending_descriptors = failed
+
+    async def _configure_context_dataset_manager(
+        self, request_session: Any, agent: "PandasAgent", agent_name: Optional[str], context: str
+    ) -> DatasetManager:
+        """Return a context's session DatasetManager, creating it from its profile once.
+
+        Raises:
+            UnknownDatasetContextError: If the agent does not declare the requested context.
+        """
+        name = agent_name or getattr(agent, "name", None)
+        agent_dm = getattr(agent, "_dataset_manager", None)
+        profiles = getattr(agent_dm, "contexts", None) or {}
+        if context not in profiles:
+            raise UnknownDatasetContextError(f"Agent '{name}' declares no dataset context '{context}'.")
+
+        session_key = self.get_dataset_session_key(name, context)
+        if request_session is not None:
+            existing = request_session.get(session_key)
+            if isinstance(existing, DatasetManager):
+                if existing._pending_descriptors:
+                    # Retry only what failed, keeping whatever the user changed in this catalog.
+                    pending = [d for d in existing._pending_descriptors if d.name not in existing._datasets]
+                    failed: List[Any] = []
+                    await self._register_context_datasources(existing, pending, context, failed)
+                    existing._pending_descriptors = failed
+                return existing
+
+        user_dm = self.new_session_dataset_manager(agent_dm)
+        registered = await self._register_context_datasources(
+            user_dm, profiles[context], context, user_dm._pending_descriptors
+        )
+        self.restore_query_slugs(user_dm, request_session, name, context)
+        self.logger.debug(
+            "Built DatasetManager for context '%s' (%d datasets): %s", context, len(registered), session_key
+        )
+        if request_session is not None:
+            request_session[session_key] = user_dm
+        return user_dm
+
+    async def _register_context_datasources(
+        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str, failed: Optional[List[Any]] = None
+    ) -> List[str]:
+        """Register a context profile, retaining query slugs as lazy DatasetManager entries.
+
+        Args:
+            dataset_manager: The context catalog being built.
+            profile: Datasource descriptors of the context.
+            context: Context name, for logging.
+            failed: When supplied, receives every valid descriptor that did not register, to retry later.
+                Invalid descriptors are permanent failures and are not collected.
+
+        Returns:
+            The names registered.
+        """
+        adapter = TypeAdapter(DatasourceSpec)
+        registered: List[str] = []
+        for raw in profile:
+            descriptor_name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", None)
+            descriptor = None
+            try:
+                descriptor = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
+                descriptor_name = descriptor.name
+                if descriptor.kind == "query_slug":
+                    dataset_manager.add_query(
+                        descriptor.name,
+                        descriptor.slug,
+                        description=descriptor.description,
+                        metadata=descriptor.metadata,
+                        is_active=descriptor.is_active,
+                        permanent_filter=descriptor.permanent_filter,
+                    )
+                    dataset_manager.bind_catalog_source(descriptor.name, descriptor.metadata)
+                    registered.append(descriptor.name)
+                else:
+                    replayed = await dataset_manager.replay_datasources([descriptor])
+                    registered.extend(replayed)
+                    # replay_datasources reports an isolated failure by leaving the name out.
+                    if not replayed and failed is not None:
+                        failed.append(descriptor)
+            except Exception as exc:  # noqa: BLE001 - malformed individual descriptors are isolated by design.
+                self.logger.warning(
+                    "Dataset context '%s': skipped '%s' (%s)", context, descriptor_name, type(exc).__name__
+                )
+                if failed is not None and descriptor is not None:
+                    failed.append(descriptor)
+        return registered
+
+    def add_query_slugs(
+        self,
+        dataset_manager: DatasetManager,
+        query_slugs: Sequence["ExtraQuerySlug"],
+        request_session: Any = None,
+        agent_name: str = "",
+        context: Optional[str] = None,
+    ) -> tuple[List[str], List[str]]:
+        """Add query slugs without replacing existing dataset entries.
+
+        Args:
+            dataset_manager: The catalog receiving the slugs.
+            query_slugs: Validated slugs to add.
+            request_session: When supplied, added slugs are recorded so a rebuilt catalog keeps them.
+            agent_name: Agent that owns the catalog.
+            context: Dataset context of the catalog, ``None`` for the default one.
+
+        Returns:
+            A pair of the added and skipped dataset names, respectively.
+        """
+        added: List[str] = []
+        skipped: List[str] = []
+        for item in query_slugs:
+            name = item.dataset_name
+            if dataset_manager.get_dataset_entry(name) is not None:
+                skipped.append(name)
+                continue
+            dataset_manager.add_query(name, item.slug, description=item.description)
+            self.remember_query_slug(request_session, agent_name, context, name, item.slug, item.description)
+            added.append(name)
+        return added, skipped

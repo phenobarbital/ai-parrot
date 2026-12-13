@@ -75,6 +75,29 @@ describe("ChatService (Dexie local store)", () => {
     expect(stored?.agent_name).toBe("agent-a");
   });
 
+  it("preserves both live messages when hydration returns their shared turn ID", async () => {
+    await ChatService.createConversation("agent-a", "s1");
+    const metadata = { session_id: "s1", model: "", provider: "", turn_id: "t1", response_time: 0 };
+    const user: AgentMessage = {
+      id: "u_t1", role: "user", content: "What can you do?", timestamp: new Date(), metadata,
+    };
+    const assistant: AgentMessage = {
+      id: "t1", role: "assistant", content: "Triage CVEs.", timestamp: new Date(), metadata,
+    };
+    await ChatService.saveMessage(user);
+    await ChatService.saveMessage(assistant);
+    expect(await ChatService.getMessages("s1", "agent-a")).toHaveLength(2);
+
+    vi.mocked(chatInteraction.loadMessages).mockResolvedValue([user, assistant].map((message) => ({
+      message_id: "t1", turn_id: "t1", session_id: "s1", user_id: "u1", agent_id: "agent-a",
+      role: message.role, content: message.content, timestamp: message.timestamp.toISOString(),
+    })));
+    const hydrated = await ChatService.getMessages("s1", "agent-a");
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated.find((message) => message.role === "user")?.id).toBe("u_t1");
+    expect(hydrated.find((message) => message.role === "assistant")?.id).toBe("t1");
+  });
+
   it("degrades to an empty result when the local IndexedDB read fails", async () => {
     const spy = vi
       .spyOn(db.conversations, "orderBy")

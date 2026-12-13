@@ -1,6 +1,7 @@
 import asyncio
 import pytest
 import pandas as pd
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.querysource.errors import (
@@ -29,7 +30,7 @@ def fake_mq(fake_registry, monkeypatch):
 
 
 async def test_policy_blocks_before_multiqs(fake_mq):
-    tk = QuerysourceToolkit(dsn="postgres://fake", programs=["pokemon"])
+    tk = QuerysourceToolkit(dsn="postgres://fake", programs=["pokemon"], data_catalog=TRUSTED_INTERNAL)
     raw = {"queries": {"n": {"query": "select 1", "driver": "pg"}}}
     with pytest.raises(RawSqlForbiddenError):
         await tk.run_multiquery(pipeline=raw)
@@ -45,19 +46,21 @@ async def test_nested_foreign_slug_raises_tenant_denied(fake_mq, patched_qs):
     type as a top-level `slug=` denial (spec §5 AC5) — not a generic QuerysourceToolkitError, from both
     run_multiquery(pipeline=...) and save_multiquery(pipeline=...). Regression test for the review finding
     that _raise_for_issues previously collapsed this into a generic error."""
-    tk = QuerysourceToolkit(dsn="postgres://fake", programs=["pokemon"])
+    tk = QuerysourceToolkit(dsn="postgres://fake", programs=["pokemon"], data_catalog=TRUSTED_INTERNAL)
     with pytest.raises(TenantDeniedError):
         await tk.run_multiquery(pipeline={"queries": {"a": {"slug": "epson_field_activity"}}})
     assert fake_mq["init"] is None
 
-    tw = QuerysourceToolkit(dsn="postgres://fake", allow_write=True, programs=["pokemon"])
+    tw = QuerysourceToolkit(
+        dsn="postgres://fake", allow_write=True, programs=["pokemon"], data_catalog=TRUSTED_INTERNAL
+    )
     with pytest.raises(TenantDeniedError):
         await tw.save_multiquery("mq1", {"queries": {"a": {"slug": "epson_field_activity"}}}, "d")
     assert not patched_qs["insert"] and not patched_qs["update"]
 
 
 async def test_inline_run_deepcopies_and_shapes(fake_mq):
-    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, allow_write=True)
+    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, allow_write=True, data_catalog=TRUSTED_INTERNAL)
     p = {"queries": {"a": {"slug": "epson_field_activity"}}, "Join": []}
     r = await tk.run_multiquery(pipeline=p, conditions={"refresh": True})
     assert "queries" in p and fake_mq["init"]["query"] is not p and fake_mq["init"]["conditions"] == {"refresh": True}
@@ -66,17 +69,21 @@ async def test_inline_run_deepcopies_and_shapes(fake_mq):
 
 async def test_timeout(fake_mq):
     fake_mq["delay"] = 0.2
-    tk = QuerysourceToolkit(dsn="postgres://fake", allow_raw_sql=True, multiquery_timeout=0.01)
+    tk = QuerysourceToolkit(
+        dsn="postgres://fake", allow_raw_sql=True, multiquery_timeout=0.01, data_catalog=TRUSTED_INTERNAL
+    )
     with pytest.raises(QuerysourceToolkitError, match="timed out"):
         await tk.run_multiquery(pipeline={"queries": {"a": {"slug": "epson_field_activity"}}})
 
 
 async def test_save_gated_and_confirming(fake_mq, patched_qs):
-    tk = QuerysourceToolkit(dsn="postgres://fake")
+    tk = QuerysourceToolkit(dsn="postgres://fake", data_catalog=TRUSTED_INTERNAL)
     assert "qs_save_multiquery" not in tk.list_tool_names()
     with pytest.raises(WriteDisabledError):
         await tk.save_multiquery("mq1", {"queries": {"a": {"slug": "epson_field_activity"}}}, "d")
-    tw = QuerysourceToolkit(dsn="postgres://fake", allow_write=True, programs=["pokemon"])
+    tw = QuerysourceToolkit(
+        dsn="postgres://fake", allow_write=True, programs=["pokemon"], data_catalog=TRUSTED_INTERNAL
+    )
     saved = await tw.save_multiquery("mq1", {"queries": {"a": {"slug": "pokemon_all_fso_odoo_new"}}}, "d")
     assert saved.program_slug == "pokemon" and patched_qs["insert"]
     assert tw.get_tool("qs_save_multiquery").routing_meta["requires_confirmation"] is True

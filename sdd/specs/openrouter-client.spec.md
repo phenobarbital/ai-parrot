@@ -3,7 +3,7 @@
 **Feature ID**: FEAT-005
 **Date**: 2026-02-18
 **Author**: Jesus
-**Status**: approved
+**Status**: implemented (marked 2026-12-02 — built before per-spec task indexes; no SDD tasks)
 **Target version**: 0.9.x
 
 ---

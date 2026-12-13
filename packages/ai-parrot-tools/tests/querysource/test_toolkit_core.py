@@ -1,4 +1,5 @@
 import pytest
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 from parrot_tools.querysource import _qs
 from parrot_tools.querysource.toolkit import QuerysourceToolkit
 from parrot_tools.querysource.errors import TenantDeniedError
@@ -7,6 +8,7 @@ from parrot_tools.querysource.errors import TenantDeniedError
 @pytest.fixture
 def tk(patched_qs):
     def make(**kw):
+        kw.setdefault("data_catalog", TRUSTED_INTERNAL)
         return QuerysourceToolkit(dsn="postgres://fake", **kw)
 
     return make
@@ -15,6 +17,8 @@ def tk(patched_qs):
 def test_tool_names_and_write_gate(tk):
     # Final tool set (spec §5 AC): 7 without write; qs_save_multiquery only when allow_write=True (added TASK-3254).
     assert sorted(tk().list_tool_names()) == [
+        "qs_build_linked_dashboard",
+        "qs_build_linked_surface",
         "qs_describe_slug",
         "qs_execute_slug",
         "qs_get_dialect_reference",
@@ -24,6 +28,8 @@ def test_tool_names_and_write_gate(tk):
         "qs_validate_pipeline",
     ]
     assert sorted(tk(allow_write=True).list_tool_names()) == [
+        "qs_build_linked_dashboard",
+        "qs_build_linked_surface",
         "qs_describe_slug",
         "qs_execute_slug",
         "qs_get_dialect_reference",
@@ -74,4 +80,4 @@ async def test_dry_run_closes(tk, monkeypatch):
 
 async def test_dialect_reference_has_variables_field(tk):
     ref = await tk().get_dialect_reference()
-    assert ref.verified_against == "4.5.11" and isinstance(ref.variables, dict)
+    assert ref.verified_against == "5.1.2" and isinstance(ref.variables, dict)

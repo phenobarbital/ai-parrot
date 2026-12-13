@@ -5,6 +5,15 @@ description: Export an SDD Specification to a Jira Story (and optionally subtask
 
 # SDD To Jira
 
+## Full procedure and host adaptations
+
+Before executing, read the [full sdd-tojira procedure](../../../.claude/commands/sdd-tojira.md)
+and your host's adaptation contract: the [Codex adaptation contract](../../../docs/sdd/CODEX.md#codex-adaptation-contract)
+on Codex, or the [Antigravity adaptation contract](../../../docs/sdd/AGY.md#antigravity-adaptation-contract) on Google Antigravity (`agy`).
+Follow the full procedure for details omitted from this summary. The adaptation
+contract and the Codex-specific instructions below override Claude runtime syntax
+and legacy shell examples; retain all workflow gates and evidence requirements.
+
 Use this skill when the user asks to export an SDD spec to Jira, sync tasks as subtasks, or run `sdd-tojira`.
 
 Invocation: `sdd-tojira <spec-path-or-FEAT-ID> [--ticket KEY] [--with-subtasks] [--project KEY]`.
@@ -17,6 +26,12 @@ Export an approved specification (`sdd/specs/*.spec.md`) to Jira as a Story, opt
 
 - Spec should be `status: approved` (confirm if draft).
 - Check for existing ticket linkage to run in idempotent UPDATE mode.
+- Resolve the target in order: `--ticket`, spec metadata/linkage, then search
+  by Feature ID. For a search match, ask whether to UPDATE, link only (SKIP),
+  or CREATE separately; wait for the choice. CREATE directly only with no match.
+  Default project/component/type are `NAV` / `Nav-AI` / `Story`; honor `--project`.
+  Update an existing ticket only when explicitly requested or resolved through
+  `--ticket` or spec metadata; never guess a matching ticket to overwrite.
 - Map acceptance criteria into Jira custom fields (`customfield_10021`, etc.).
 - Commit only the modified spec and task index files.
 
@@ -30,8 +45,13 @@ Export an approved specification (`sdd/specs/*.spec.md`) to Jira as a Story, opt
    - Fallback to curl with `JIRA_INSTANCE`, `JIRA_USERNAME`, `JIRA_API_TOKEN`.
 3. Create or update Story:
    - Set summary, description, component, and AC.
+   - Add labels = frontmatter `projects` ∪ `tags` (FEAT-576); on update only add, never remove.
 4. Create Subtasks (if `--with-subtasks`):
-   - For each task in `sdd/tasks/index/<feature>.json`, create Jira subtask with original estimate.
+   - Fetch existing subtasks before creating any. Match each TASK-ID against
+     the stored Jira key and the existing subtask's `[TASK-NNN]` summary.
+   - Create only missing subtasks with the original estimate; reuse existing
+     keys, including when a previous run created the subtask but did not save
+     the index. Stop on ambiguous matches instead of creating duplicates.
    - Record created Jira keys in the task index.
 5. Update spec with Jira link:
    - Add `jira: <KEY>` to frontmatter and link in markdown body.

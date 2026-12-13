@@ -1,0 +1,1063 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-942",
+ "mode": "enrichment",
+ "summary_oneline": "Memoria evolutiva en el plano de usuario: confirmación de lo inferido, Intention Store tipado, gate determinista con recibos y Schema Ledger, corrigiendo seis supuestos del brainstorm sobre el código actual.",
+ "localization": [
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+   "symbol": "UserKnowledge",
+   "lines": "71-93",
+   "role": "átomo de usuario; ya tiene status, provenance, revision, supersedes_id, valid_from, expires_at, evidence_refs y confirmed_at; clave (tenant_id, agent_id, user_id)",
+   "evidence": [
+    "F001",
+    "F018"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+   "symbol": "UserKnowledgeCommand",
+   "lines": "186-217",
+   "role": "operaciones upsert|correct|forget; aquí falta confirm",
+   "evidence": [
+    "F001",
+    "F003"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+   "symbol": "UserMemoryReceipt",
+   "lines": "220-227",
+   "role": "recibo del plano de usuario con los cinco estados que el brainstorm atribuye a MemoryWriteReceipt",
+   "evidence": [
+    "F001",
+    "F026"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+   "symbol": "_SCHEMA",
+   "lines": "54-101",
+   "role": "DDL SQLite en línea (cuatro tablas + versión de esquema 3); las tablas nuevas se añaden aquí",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+   "symbol": "UserMemoryStore._configure_locked",
+   "lines": "757-792",
+   "role": "migración escrita a mano; paso 3 → 4 para las tablas nuevas",
+   "evidence": [
+    "F002",
+    "F017"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+   "symbol": "UserMemoryStore.forget",
+   "lines": "580-672",
+   "role": "borrado físico + supresión + cola de derivados en una transacción; punto de enganche de la cascada átomo → esquema/intención",
+   "evidence": [
+    "F004",
+    "F022"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+   "symbol": "UserMemoryStore._make_knowledge",
+   "lines": "1143-1177",
+   "role": "único sitio que fija confirmed_at (solo candidatos explícitos)",
+   "evidence": [
+    "F003"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+   "symbol": "UserMemoryStore.profile",
+   "lines": "162-227",
+   "role": "entrega léxica de hasta 20 átomos activos en cada petición",
+   "evidence": [
+    "F002",
+    "F027"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+   "symbol": "_SYSTEM_PROMPT",
+   "lines": "28-41",
+   "role": "prompt de extracción; hoy descarta peticiones de tarea (recordatorios incluidos)",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/user/extraction.py",
+   "symbol": "_cap_provenance",
+   "lines": "64-73",
+   "role": "explicit solo si el valor aparece literal en el texto del usuario",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/agent_memory/toolkit.py",
+   "symbol": "AgentMemoryToolkit",
+   "lines": "79-226",
+   "role": "herramientas de memoria del agente; ruta de escritura síncrona para intenciones y confirmaciones",
+   "evidence": [
+    "F003"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+   "symbol": "AgentMemoryConfig",
+   "lines": "34-73",
+   "role": "flags y presupuestos de cara al agente (extra=forbid)",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+   "symbol": "MemoryRequestScope",
+   "lines": "89-103",
+   "role": "scope inmutable; sin campo de zona horaria",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+   "symbol": "MemoryEvent",
+   "lines": "173-183",
+   "role": "kind cerrado: tool|response|user_knowledge",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/agent_memory/factory.py",
+   "symbol": "_manager_config",
+   "lines": "100-133",
+   "role": "traduce AgentMemoryConfig a MemoryConfig; cada flag nuevo pasa por aquí",
+   "evidence": [
+    "F008"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/unified/models.py",
+   "symbol": "MemoryConfig",
+   "lines": "172-254",
+   "role": "configuración interna del manager (segundo modelo donde viven los flags)",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+   "symbol": "UnifiedMemoryManager.prepare_context",
+   "lines": "230-258",
+   "role": "reúne candidatos (episodic, skills, user, brain); aquí entran los candidatos de intenciones y esquemas",
+   "evidence": [
+    "F002"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+   "symbol": "UnifiedMemoryManager.forget_user_knowledge",
+   "lines": "492-609",
+   "role": "orquesta el olvido entre el store de usuario y los episodios",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/unified/context.py",
+   "symbol": "ContextAssembler.assemble_candidates",
+   "lines": "125-170",
+   "role": "empaquetado en cuatro secciones fijas; hay que añadir secciones y pesos",
+   "evidence": [
+    "F002",
+    "F010"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+   "symbol": "DreamCycleRunner._cluster_by_embedding",
+   "lines": "336-367",
+   "role": "clustering voraz dependiente del orden sobre episodios; lo que el gate sustituiría en el lado brain",
+   "evidence": [
+    "F005",
+    "F019"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/eligibility.py",
+   "symbol": "is_eligible",
+   "lines": "18-46",
+   "role": "filtro determinista por episodio ya existente",
+   "evidence": [
+    "F006",
+    "F020"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+   "symbol": "DreamCycleReport",
+   "lines": "123-154",
+   "role": "informe agregado que solo se registra en log; no hay recibos por etapa",
+   "evidence": [
+    "F006"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/scheduler.py",
+   "symbol": "DreamScheduler.__init__",
+   "lines": "27-62",
+   "role": "planificador tipado a DreamCycleRunner y a tenants del brain; no es un host genérico",
+   "evidence": [
+    "F007"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/lease.py",
+   "symbol": "SchedulerLease",
+   "lines": "16-70",
+   "role": "lease flock de un solo host bajo brain_root",
+   "evidence": [
+    "F007",
+    "F014"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/scheduler/inprocess.py",
+   "symbol": "InProcessScheduler",
+   "lines": "49-83",
+   "role": "planificador genérico en proceso, disponible sin brain",
+   "evidence": [
+    "F029"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dynamics/ranking.py",
+   "symbol": "_EXPERIENTIAL_TYPES",
+   "lines": "13-13",
+   "role": "conjunto que decide qué entra en FSRS (episodic, brain)",
+   "evidence": [
+    "F029",
+    "F010"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/tools/reminder.py",
+   "symbol": "ReminderToolkit",
+   "lines": "158-175",
+   "role": "recordatorios push ya existentes (APScheduler + Redis); solapa con las intenciones por tiempo",
+   "evidence": [
+    "F012"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/tests/memory/user/test_forget.py",
+   "symbol": "test_forget_physically_erases_and_suppresses",
+   "lines": "64-317",
+   "role": "patrón de test de olvido a extender a esquemas e intenciones",
+   "evidence": [
+    "F004"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+   "symbol": "test_privacy_flag_skips_group",
+   "lines": "106-151",
+   "role": "guardia existente de que lo personal no llega al wiki",
+   "evidence": [
+    "F004",
+    "F006"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/episodic/local_embedding.py",
+   "symbol": "EpisodicEmbeddingConfig",
+   "lines": "24-35",
+   "role": "única fuente de embeddings dentro de memory/ (opt-in, episodios); base para embeber átomos de usuario",
+   "evidence": [
+    "F011",
+    "F023"
+   ]
+  },
+  {
+   "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+   "symbol": "DreamConfig",
+   "lines": "64-102",
+   "role": "configuración del ciclo dream; hogar del flag y umbrales del adaptador brain",
+   "evidence": [
+    "F006"
+   ]
+  }
+ ],
+ "constraints": [
+  {
+   "statement": "El conocimiento de usuario se identifica por (tenant_id, agent_id, user_id) y agent_id es obligatorio en todas las tablas; el brainstorm asume (tenant_id, user_id).",
+   "evidence": [
+    "F001",
+    "F009",
+    "F018",
+    "F021"
+   ],
+   "implication": "Esquemas e intenciones heredan la terna. Compartir entre agentes del mismo tenant es un no-objetivo de FEAT-892 y exigiría una enmienda de política; queda fuera."
+  },
+  {
+   "statement": "El ciclo dream consolida episodios por (tenant, agent) en páginas del brain, no ve UserMemoryStore y excluye por defecto la categoría user_preference.",
+   "evidence": [
+    "F005",
+    "F006",
+    "F019",
+    "F020",
+    "F028"
+   ],
+   "implication": "La inducción de esquemas es un pipeline nuevo por usuario, fuera de memory/dream. El gate se parte en un núcleo puro y dos adaptadores (usuario, brain)."
+  },
+  {
+   "statement": "FEAT-889 es dueño único de memory/dream y su Fase 2 (Módulos 8 y 9) está especificada, sin descomponer, sobre runner.py.",
+   "evidence": [
+    "F028",
+    "F029",
+    "F026"
+   ],
+   "implication": "Decisión del usuario (U5): el adaptador brain entra en FEAT-942 detrás de un flag que conserva el comportamiento actual; la spec debe registrar la enmienda sobre FEAT-889 y no bloquear su Fase 2."
+  },
+  {
+   "statement": "No existe operación confirm: los comandos son upsert|correct|forget, lo inferido queda pending para siempre, ninguna herramienta lista lo pendiente e invalidated no se escribe nunca.",
+   "evidence": [
+    "F003",
+    "F017",
+    "F018"
+   ],
+   "implication": "La confirmación es un prerrequisito a construir, compartido por átomos, intenciones inferidas y esquemas."
+  },
+  {
+   "statement": "expires_at es solo un filtro de lectura; ningún job caduca, degrada ni borra registros de usuario.",
+   "evidence": [
+    "F003"
+   ],
+   "implication": "La caducidad de intenciones necesita un runner propio o evaluación perezosa en prepare_context."
+  },
+  {
+   "statement": "El plano de usuario no tiene embeddings, ni columna de sesión, ni zona horaria; el recall es léxico y FEAT-904 descartó embeddings ahí.",
+   "evidence": [
+    "F002",
+    "F023",
+    "F027",
+    "F008"
+   ],
+   "implication": "Decisión del usuario (U3, U4): la herramienta exige fecha-hora absoluta con offset; el coseno es opt-in con embeddings nuevos para átomos, y se conserva un camino sin embeddings. El soporte por sesiones se deriva de evidence_refs."
+  },
+  {
+   "statement": "No hay clasificador de categorías especiales (art. 9) en memory/; security/redaction solo detecta secretos.",
+   "evidence": [
+    "F002",
+    "F029"
+   ],
+   "implication": "El filtro previo al LLM es código nuevo, sin precedente que reutilizar."
+  },
+  {
+   "statement": "La extracción corre en segundo plano tras la respuesta, descarta peticiones de tarea, limita a 8 candidatos y solo marca explicit un valor que aparece literal.",
+   "evidence": [
+    "F002",
+    "F018",
+    "F026"
+   ],
+   "implication": "Una intención estructurada extraída nacería inferred y sin confirmación en el turno. La ruta primaria de escritura debe ser una herramienta síncrona en AgentMemoryToolkit."
+  },
+  {
+   "statement": "forget borra físicamente toda la cadena del claim, deja marcadores de supresión con hash y debe impedir la resurrección desde evidencia retenida.",
+   "evidence": [
+    "F004",
+    "F018",
+    "F022"
+   ],
+   "implication": "La cascada a esquemas e intenciones va dentro de la misma transacción SQLite. El hecho degradado de una intención y la re-inducción de un esquema deben pasar por la supresión."
+  },
+  {
+   "statement": "ContextAssembler empaqueta cuatro secciones fijas con un total de 2000 tokens, 10% de margen y hasta 20 átomos activos inyectados en cada petición; el ranking es por la consulta.",
+   "evidence": [
+    "F002",
+    "F008",
+    "F016",
+    "F027"
+   ],
+   "implication": "Hacen falta secciones nuevas con presupuesto propio. Una intención due se inyecta aunque no solape léxicamente con la consulta. Un esquema debe sustituir o preceder a sus átomos miembro, no sumarse a ellos."
+  },
+  {
+   "statement": "Un plano bitemporal de perfil y un cuarto subsistema de memoria son no-objetivos de FEAT-571 y FEAT-892.",
+   "evidence": [
+    "F025",
+    "F026"
+   ],
+   "implication": "FEAT-942 debe declarar que amplía ese límite o limitarse a valid_from/expires_at más la cadena de revisiones, dentro de memory/user."
+  },
+  {
+   "statement": "context es un límite de primera clase en UserKnowledge y una preferencia explícita vale hasta que se corrige, caduca o se olvida.",
+   "evidence": [
+    "F001",
+    "F026"
+   ],
+   "implication": "Un esquema basic no agrega átomos de valores de context distintos, y su caducidad por falta de refuerzo nunca toca los átomos de origen."
+  },
+  {
+   "statement": "Flags y presupuestos viven en dos modelos (AgentMemoryConfig y MemoryConfig) unidos por _manager_config; MemoryEvent.kind es cerrado y MemoryWriteReceipt no tiene campo de motivo.",
+   "evidence": [
+    "F008"
+   ],
+   "implication": "Cada flag nuevo se añade en ambos modelos y en el mapeo. Los motivos nuevos van en UserMemoryReceipt o en recibos propios."
+  },
+  {
+   "statement": "numpy, scikit-learn, datasketch y hdbscan no son dependencias del core; el clustering actual es coseno en Python puro.",
+   "evidence": [
+    "F011",
+    "F026"
+   ],
+   "implication": "Componentes conexas con union-find no añade dependencias. DBSCAN añadiría scikit-learn al core, lo que FEAT-892 clasifica como dependencia sin aprobar."
+  },
+  {
+   "statement": "ReminderToolkit ya ofrece recordatorios por tiempo con entrega push fuera de turno.",
+   "evidence": [
+    "F012"
+   ],
+   "implication": "La propuesta debe fijar la frontera con las intenciones para que recuérdame… no tenga dos dueños."
+  },
+  {
+   "statement": "CrossDomainRouter solo enruta avisos episódicos en la ruta heredada y FSRS solo puntúa candidatos episodic y brain.",
+   "evidence": [
+    "F009",
+    "F010",
+    "F021",
+    "F025",
+    "F029"
+   ],
+   "implication": "Ninguno de los dos se modifica; bastan tests de guardia."
+  },
+  {
+   "statement": "Los tests de memoria son funciones pytest-asyncio sobre un SQLite real en tmp_path; no hay golden files ni tests de propiedades.",
+   "evidence": [
+    "F004"
+   ],
+   "implication": "Los golden files del gate y los tests de propiedades de la cascada introducen convenciones nuevas."
+  }
+ ],
+ "investigation": null,
+ "enrichment": {
+  "new": [
+   {
+    "item": "Operación confirm/reject para registros pending en el store de usuario, con herramienta para listar y resolver pendientes",
+    "if_not_built": "Lo inferido (átomos, intenciones, esquemas) no puede activarse nunca; el requisito de confirmación obligatoria del brainstorm no tiene transición.",
+    "evidence": [
+     "F003"
+    ]
+   },
+   {
+    "item": "memory/user/intentions: ProspectiveIntention, IntentionStore (tablas en el mismo SQLite), IntentionFilter determinista",
+    "if_not_built": "Los compromisos futuros siguen como goal + expires_at, sin trigger, sin estados y sin semántica de caducidad.",
+    "evidence": [
+     "F001",
+     "F002",
+     "F003"
+    ]
+   },
+   {
+    "item": "Herramientas create/list/reschedule/cancel de intención en AgentMemoryToolkit",
+    "if_not_built": "El agente no puede confirmar el registro en el mismo turno y la intención nace inferred por la regla de procedencia.",
+    "evidence": [
+     "F002",
+     "F003",
+     "F012"
+    ]
+   },
+   {
+    "item": "Caducidad de intenciones con degradación a UserKnowledge con linaje y respeto de la supresión",
+    "if_not_built": "Intenciones zombis en contexto o pérdida del histórico; la degradación podría resucitar contenido olvidado.",
+    "evidence": [
+     "F003",
+     "F004",
+     "F022"
+    ]
+   },
+   {
+    "item": "Sección pending_intentions en el contexto, con inyección de las due independiente de la consulta",
+    "if_not_built": "La intención vencida solo aparece si la consulta coincide léxicamente con ella.",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "item": "Núcleo puro ConsolidationGate (triage, dedup, clustering por componentes conexas, admisión, presupuesto) con GateReceipt persistido",
+    "if_not_built": "No hay contrato auditable de cuándo no llamar al LLM ni datos para calibrar umbrales.",
+    "evidence": [
+     "F005",
+     "F006",
+     "F020"
+    ]
+   },
+   {
+    "item": "memory/user/schemas: UserSchema, SchemaEvidence, SchemaStore y SchemaInductionRunner por usuario sobre átomos activos",
+    "if_not_built": "Las regularidades del usuario no se representan como objeto auditable con evidencia enlazada.",
+    "evidence": [
+     "F005",
+     "F002",
+     "F027"
+    ]
+   },
+   {
+    "item": "Filtro determinista de categorías especiales previo al LLM",
+    "if_not_built": "Un cluster con datos del art. 9 puede llegar al LLM de inducción.",
+    "evidence": [
+     "F002",
+     "F029"
+    ]
+   },
+   {
+    "item": "Cascada de olvido átomo → esquema e intención → hecho degradado dentro de la transacción de forget",
+    "if_not_built": "Quedan derivados con ids colgantes tras un olvido (art. 17).",
+    "evidence": [
+     "F004",
+     "F022"
+    ]
+   },
+   {
+    "item": "Sección user_schemas en el contexto, que sustituye a los átomos miembro",
+    "if_not_built": "El esquema confirmado no llega al prompt, o llega duplicando tokens de sus átomos.",
+    "evidence": [
+     "F002",
+     "F027"
+    ]
+   },
+   {
+    "item": "Adaptador brain del gate: clustering determinista en DreamCycleRunner detrás de un flag en DreamConfig cuyo valor por defecto conserva el comportamiento actual",
+    "if_not_built": "El ciclo dream sigue con clustering dependiente del orden y sin recibos; el hueco de control de coste del brainstorm queda abierto en el lado brain.",
+    "evidence": [
+     "F005",
+     "F006",
+     "F028"
+    ]
+   },
+   {
+    "item": "Embeddings opt-in de átomos de usuario (columna + migración) reutilizando el worker MiniLM de episodios, para las etapas de coseno del gate",
+    "if_not_built": "El gate solo puede deduplicar por hash exacto; las etapas τ_dup, τ_link y τ_attach del brainstorm no tienen entrada.",
+    "evidence": [
+     "F011",
+     "F023"
+    ]
+   }
+  ],
+  "deferred": [
+   {
+    "item": "Sweeper core entre dominios",
+    "justification": "Ya diferido en el brainstorm; depende de medir cuántos basic confirmados acumula un usuario."
+   },
+   {
+    "item": "EventTrigger y ChannelTrigger",
+    "justification": "No hay fuente de eventos tipada: MemoryEvent.kind es cerrado. Se justifican cuando exista un consumidor concreto."
+   },
+   {
+    "item": "Puente intención → ReminderToolkit (push fuera de turno)",
+    "justification": "Ya diferido en el brainstorm como intention-push-notifications."
+   },
+   {
+    "item": "Intenciones o esquemas visibles para otros agentes del tenant",
+    "justification": "No-objetivo de FEAT-892; necesita enmienda de política."
+   },
+   {
+    "item": "Proyección a GraphIndex y escritor entrenado",
+    "justification": "Ya diferidos en el brainstorm; GraphMemoryMixin no está acoplado a parrot.memory."
+   }
+  ],
+  "modified": [
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/user/models.py",
+    "symbol": "UserKnowledgeCommand",
+    "change": "añadir la operación confirm (y reject)",
+    "evidence": [
+     "F001",
+     "F003"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+    "symbol": "_SCHEMA",
+    "change": "tablas de intenciones, esquemas, evidencia y recibos; versión 3 → 4",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/user/store.py",
+    "symbol": "UserMemoryStore.forget",
+    "change": "cascada transaccional a esquemas, intenciones y hechos degradados",
+    "evidence": [
+     "F004"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/agent_memory/toolkit.py",
+    "symbol": "AgentMemoryToolkit",
+    "change": "herramientas de intención y de pendientes",
+    "evidence": [
+     "F003"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/agent_memory/models.py",
+    "symbol": "AgentMemoryConfig",
+    "change": "flags enable_intentions y enable_user_schemas, presupuestos y umbrales",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/agent_memory/factory.py",
+    "symbol": "_manager_config",
+    "change": "mapeo de los flags nuevos",
+    "evidence": [
+     "F008"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/unified/models.py",
+    "symbol": "MemoryConfig",
+    "change": "mismos flags y presupuestos en el modelo interno",
+    "evidence": [
+     "F002",
+     "F008"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/unified/manager.py",
+    "symbol": "UnifiedMemoryManager.prepare_context",
+    "change": "tareas de candidatos de intenciones y esquemas",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/unified/context.py",
+    "symbol": "ContextAssembler.assemble_candidates",
+    "change": "secciones pending_intentions y user_schemas con sus pesos",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/dream/runner.py",
+    "symbol": "DreamCycleRunner._cluster_by_embedding",
+    "change": "delegar en el núcleo del gate cuando el flag está activo",
+    "evidence": [
+     "F005"
+    ]
+   },
+   {
+    "path": "packages/ai-parrot/src/parrot/memory/dream/models.py",
+    "symbol": "DreamConfig",
+    "change": "flag y umbrales del gate; valor por defecto = comportamiento actual",
+    "evidence": [
+     "F006"
+    ]
+   }
+  ],
+  "untouched": [
+   "memory/dynamics (FSRS): solo un test de guardia sobre _EXPERIENTIAL_TYPES",
+   "CrossDomainRouter: solo un test de guardia",
+   "BrainStore / wiki: ningún esquema ni intención se promueve",
+   "ReminderToolkit: sin cambios",
+   "Extracción en segundo plano: sin kind nuevo en el Literal de UserKnowledge",
+   "GraphIndex / ArangoDB",
+   "Backends: SQLite sigue siendo el único",
+   "memory/dream salvo el paso de clustering: scheduler, lease, eligibility, brain y la regla del watermark no cambian"
+  ],
+  "patterns": [
+   {
+    "pattern": "Mutación BEGIN IMMEDIATE con replay idempotente por event_id y recibo de cinco estados",
+    "evidence": [
+     "F002",
+     "F001"
+    ]
+   },
+   {
+    "pattern": "DDL en línea con versión de esquema y migración escrita a mano en _configure_locked",
+    "evidence": [
+     "F002"
+    ]
+   },
+   {
+    "pattern": "Olvido como borrado físico + marcador de supresión; test_stale_replay como patrón contra la resurrección",
+    "evidence": [
+     "F004"
+    ]
+   },
+   {
+    "pattern": "Creación explícita por herramienta síncrona con propiedad comprobada en servidor, como ReminderToolkit",
+    "evidence": [
+     "F012"
+    ]
+   },
+   {
+    "pattern": "Filtro puro y determinista previo al LLM, como is_eligible",
+    "evidence": [
+     "F006"
+    ]
+   },
+   {
+    "pattern": "La evidencia de un derivado cita knowledge_id; no se revalidan refs de chatstorage fuera de sesión",
+    "evidence": [
+     "F008"
+    ]
+   }
+  ],
+  "risks": [
+   {
+    "risk": "Volumen insuficiente para esquemas: se observaron 4–5 átomos activos tras una sesión y ya se inyectan hasta 20 en cada petición",
+    "impact": "con k=3, s=2, d=7 la mayoría de usuarios no tendrá esquemas; el Schema Ledger puede no aportar información sobre los átomos",
+    "evidence": [
+     "F027"
+    ]
+   },
+   {
+    "risk": "El ejemplo guía (informes en tabla los lunes) exige coocurrencia temporal que los átomos no registran",
+    "impact": "la inducción no puede derivarlo sin enriquecer la evidencia con sesión y fecha",
+    "evidence": [
+     "F002",
+     "F027"
+    ]
+   },
+   {
+    "risk": "La etiqueta explicit/inferred la elige el modelo de extracción",
+    "impact": "el gating por átomos activos hereda esa debilidad",
+    "evidence": [
+     "F018"
+    ]
+   },
+   {
+    "risk": "El código de olvido derivado tiene dos días y el plano de usuario cambió 18 veces en tres semanas",
+    "impact": "riesgo de conflicto y de contrato aún inestable al ampliar forget",
+    "evidence": [
+     "F013",
+     "F015"
+    ]
+   },
+   {
+    "risk": "Sin lease multi-host en el plano de usuario",
+    "impact": "la caducidad debe ser idempotente en SQL",
+    "evidence": [
+     "F007",
+     "F029"
+    ]
+   },
+   {
+    "risk": "Dos dueños para recuérdame… en agentes con ReminderToolkit",
+    "impact": "el modelo elige herramienta de forma inconsistente",
+    "evidence": [
+     "F012"
+    ]
+   },
+   {
+    "risk": "FEAT-942 edita runner.py, propiedad de FEAT-889 y objetivo de su Fase 2 (Módulos 8 y 9)",
+    "impact": "conflicto de propiedad y de fusión; la spec debe registrar la enmienda en FEAT-889 y mantener el flag desactivado por defecto",
+    "evidence": [
+     "F028",
+     "F029"
+    ]
+   },
+   {
+    "risk": "Embeddings de átomos de usuario contradicen un no-objetivo de FEAT-904 y el worker MiniLM solo existe para episodios",
+    "impact": "la spec debe declararlo como enmienda, mantenerlo opt-in y conservar un camino sin embeddings",
+    "evidence": [
+     "F023",
+     "F027",
+     "F011"
+    ]
+   }
+  ],
+  "scope_confidence": "medium"
+ },
+ "confidence_map": [
+  {
+   "id": "C1",
+   "statement": "UserKnowledge ya tiene status, provenance, revision, supersedes_id, valid_from, expires_at, evidence_refs y confirmed_at.",
+   "evidence": [
+    "F001",
+    "F018"
+   ],
+   "confidence": "high",
+   "reasoning": "Lectura directa del modelo y de la página del wiki."
+  },
+  {
+   "id": "C2",
+   "statement": "La clave de identidad del plano de usuario es (tenant_id, agent_id, user_id), no (tenant_id, user_id).",
+   "evidence": [
+    "F001",
+    "F009",
+    "F018"
+   ],
+   "confidence": "high",
+   "reasoning": "Modelo, _require_identity y wiki coinciden."
+  },
+  {
+   "id": "C3",
+   "statement": "No hay ninguna ruta que confirme un registro pending.",
+   "evidence": [
+    "F003",
+    "F017"
+   ],
+   "confidence": "high",
+   "reasoning": "Lectura de store.py y del toolkit más grep sin resultados; es una afirmación de ausencia sobre un paquete acotado."
+  },
+  {
+   "id": "C4",
+   "statement": "El ciclo dream no consume memoria de usuario.",
+   "evidence": [
+    "F005",
+    "F019",
+    "F028"
+   ],
+   "confidence": "high",
+   "reasoning": "Constructor y pipeline leídos; la spec de FEAT-889 lo declara no-objetivo."
+  },
+  {
+   "id": "C5",
+   "statement": "Ya existe un filtro determinista por episodio y un tope de grupos; faltan admisión por cluster, presupuesto diario y recibos persistidos.",
+   "evidence": [
+    "F006",
+    "F020"
+   ],
+   "confidence": "high",
+   "reasoning": "is_eligible, DreamConfig y DreamCycleReport leídos."
+  },
+  {
+   "id": "C6",
+   "statement": "DreamScheduler no sirve como host de runners por usuario.",
+   "evidence": [
+    "F007"
+   ],
+   "confidence": "high",
+   "reasoning": "Tipado a DreamCycleRunner, iterado por tenants y creado solo con enable_brain."
+  },
+  {
+   "id": "C7",
+   "statement": "El store de usuario es solo SQLite y las tablas nuevas pueden unirse a la transacción de forget.",
+   "evidence": [
+    "F002",
+    "F004"
+   ],
+   "confidence": "high",
+   "reasoning": "DDL y forget leídos; mismo fichero."
+  },
+  {
+   "id": "C8",
+   "statement": "El plano de usuario no tiene embeddings, sesión como columna ni zona horaria.",
+   "evidence": [
+    "F002",
+    "F008",
+    "F023"
+   ],
+   "confidence": "high",
+   "reasoning": "DDL, scope y greps sin resultados."
+  },
+  {
+   "id": "C9",
+   "statement": "La ruta correcta para crear intenciones explícitas es una herramienta, no la extracción.",
+   "evidence": [
+    "F002",
+    "F012"
+   ],
+   "confidence": "medium",
+   "reasoning": "Se infiere de las reglas de extracción y del precedente de ReminderToolkit; es una decisión de diseño."
+  },
+  {
+   "id": "C10",
+   "statement": "CrossDomainRouter y FSRS no necesitan cambios, solo tests de guardia.",
+   "evidence": [
+    "F009",
+    "F010",
+    "F029"
+   ],
+   "confidence": "high",
+   "reasoning": "Consumidores y conjunto _EXPERIENTIAL_TYPES verificados."
+  },
+  {
+   "id": "C11",
+   "statement": "Un gate sin embeddings (hash exacto más agrupación por kind, clave y context) basta para la primera versión de la inducción.",
+   "evidence": [
+    "F023",
+    "F027"
+   ],
+   "confidence": "low",
+   "reasoning": "No hay datos de calidad de agrupación; se deduce de que no existen embeddings y del bajo volumen."
+  },
+  {
+   "id": "C12",
+   "statement": "El Schema Ledger aportará valor sobre los 20 átomos que ya se inyectan.",
+   "evidence": [
+    "F027"
+   ],
+   "confidence": "low",
+   "reasoning": "El volumen observado es bajo y el ejemplo guía requiere evidencia temporal que no existe."
+  },
+  {
+   "id": "C13",
+   "statement": "No hay trabajo en curso que choque en memory/user, agent_memory ni unified.",
+   "evidence": [
+    "F016",
+    "F029"
+   ],
+   "confidence": "medium",
+   "reasoning": "Índices completos y refs ya descargadas; no se consultó la red."
+  },
+  {
+   "id": "C14",
+   "statement": "El adaptador brain del gate chocaría con la Fase 2 de FEAT-889.",
+   "evidence": [
+    "F028",
+    "F029"
+   ],
+   "confidence": "medium",
+   "reasoning": "La Fase 2 edita runner.py según la spec, pero no está descompuesta."
+  },
+  {
+   "id": "C15",
+   "statement": "InProcessScheduler puede alojar la caducidad de intenciones sin el brain.",
+   "evidence": [
+    "F029"
+   ],
+   "confidence": "medium",
+   "reasoning": "Solo se leyó el esquema de la clase; no se comprobó su ciclo de vida en el agente."
+  },
+  {
+   "id": "C16",
+   "statement": "FEAT-942 amplía dos no-objetivos de specs aprobadas (plano bitemporal, cuarto subsistema).",
+   "evidence": [
+    "F025",
+    "F026"
+   ],
+   "confidence": "high",
+   "reasoning": "Texto literal de ambas specs."
+  }
+ ],
+ "unknowns": [
+  {
+   "id": "U1",
+   "question": "¿FEAT-942 cubre las tres piezas en una sola spec o solo el primer corte (confirmación + intenciones), dejando gate/esquemas para features posteriores?",
+   "blocks_claims": [
+    "C11",
+    "C12"
+   ],
+   "plausible_answers": [
+    "Solo confirmación + intenciones; gate y esquemas en features posteriores",
+    "Confirmación + intenciones + gate de usuario con recibos; esquemas después",
+    "Las tres piezas en una spec por fases"
+   ],
+   "ask_user": true,
+   "user_answer": "Las tres piezas en una spec por fases: confirmación + intenciones, después el gate, después el Schema Ledger.",
+   "resolved": true
+  },
+  {
+   "id": "U2",
+   "question": "¿Qué relación tienen las intenciones con ReminderToolkit?",
+   "blocks_claims": [
+    "C9"
+   ],
+   "plausible_answers": [
+    "Coexisten: recordatorio = push fuera de turno, intención = contexto en turno",
+    "Puente: una intención con TimeTrigger arma opcionalmente un recordatorio",
+    "Las intenciones sustituyen a ReminderToolkit"
+   ],
+   "ask_user": true,
+   "user_answer": "Coexisten: recordatorio = push fuera de turno; intención = contexto en el siguiente turno pertinente. Las descripciones de las herramientas fijan la frontera; sin enlace de código.",
+   "resolved": true
+  },
+  {
+   "id": "U3",
+   "question": "¿De dónde sale la zona horaria para validar triggers de tiempo?",
+   "blocks_claims": [
+    "C8"
+   ],
+   "plausible_answers": [
+    "La herramienta exige fecha-hora absoluta con offset y el modelo la resuelve",
+    "Campo timezone nuevo en MemoryRequestScope",
+    "Preferencia de usuario almacenada como UserKnowledge"
+   ],
+   "ask_user": true,
+   "user_answer": "Fecha-hora absoluta: la herramienta exige ISO con offset, el modelo resuelve la expresión relativa y el código solo valida. Sin cambio de contrato.",
+   "resolved": true
+  },
+  {
+   "id": "U4",
+   "question": "¿El gate de usuario arranca sin embeddings (respetando FEAT-904) o reutiliza el worker MiniLM opt-in de episodios?",
+   "blocks_claims": [
+    "C11"
+   ],
+   "plausible_answers": [
+    "Sin embeddings por defecto; coseno diferido",
+    "Coseno opt-in desde el principio reutilizando el worker de episodios"
+   ],
+   "ask_user": true,
+   "user_answer": "Coseno opt-in desde el principio, reutilizando el worker MiniLM de episodios; añade columna de embedding y migración para átomos de usuario.",
+   "resolved": true
+  },
+  {
+   "id": "U5",
+   "question": "¿El lado brain del gate (sustituir el clustering de DreamCycleRunner) entra en FEAT-942 o se lleva a la Fase 2 de FEAT-889?",
+   "blocks_claims": [
+    "C14"
+   ],
+   "plausible_answers": [
+    "Fuera: enmienda de FEAT-889 Fase 2",
+    "Dentro: FEAT-942 modifica runner.py detrás de un flag que conserva el comportamiento actual"
+   ],
+   "ask_user": true,
+   "user_answer": "Dentro de FEAT-942: se modifica runner.py detrás de un flag cuyo valor por defecto conserva el comportamiento actual.",
+   "resolved": true
+  }
+ ],
+ "recommended_next_command": {
+  "command": "sdd-spec",
+  "rationale": "El brainstorm ya exploró las alternativas, la localización es de confianza alta y las cinco bifurcaciones quedaron resueltas por el usuario; el alcance por fases es especificable."
+ },
+ "overall_confidence": "medium",
+ "meta": {
+  "findings_used": [
+   "F001",
+   "F002",
+   "F003",
+   "F004",
+   "F005",
+   "F006",
+   "F007",
+   "F008",
+   "F009",
+   "F010",
+   "F011",
+   "F012",
+   "F013",
+   "F014",
+   "F015",
+   "F016",
+   "F017",
+   "F018",
+   "F019",
+   "F020",
+   "F021",
+   "F022",
+   "F023",
+   "F025",
+   "F026",
+   "F027",
+   "F028",
+   "F029"
+  ],
+  "findings_unused": [
+   "F024"
+  ],
+  "notes": "Citation probe inline (determinista): 184 citas, 174 verificadas; las 10 restantes son rangos dentro del cuerpo de una función o pseudo-símbolos de módulo, ninguna cita rota. No se determinó si GraphIndex exige un servidor ArangoDB 3.12+ (fuera de alcance). No se leyó la Completion Note de TASK-5732. Las cinco incógnitas se resolvieron en Q&A; U4 y U5 se resolvieron en contra de la opción recomendada y amplían el alcance."
+ }
+}

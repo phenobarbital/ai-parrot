@@ -4,6 +4,7 @@ Inherits from ``AbstractToolkit`` (auto-generates tools from public async
 methods) and adds the database-specific lifecycle: connect, search schema,
 execute queries, cache integration.
 """
+
 from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
@@ -14,19 +15,21 @@ from ....tools.toolkit import AbstractToolkit
 from ..cache import CachePartition
 from ..models import (
     QueryExecutionResponse,
-    SchemaMetadata,
     TableMetadata,
 )
 from ..retries import QueryRetryConfig
-
+from parrot.datacatalog.caller import bind_caller
+from parrot.datacatalog.catalog import CatalogView, DataCatalog, view_for_gate
+from parrot.datacatalog.models import TRUSTED_INTERNAL
 
 #: Regex for safe SQL identifiers (letters, digits, underscores).
-_SAFE_IDENTIFIER = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+_SAFE_IDENTIFIER = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
 # ---------------------------------------------------------------------------
 # Configuration model
 # ---------------------------------------------------------------------------
+
 
 class DatabaseToolkitConfig(BaseModel):
     """Configuration passed to toolkit constructors."""
@@ -53,6 +56,9 @@ class DatabaseToolkitConfig(BaseModel):
         ),
     )
     database_type: str = Field(default="postgresql")
+    origin: Optional[str] = Field(
+        default=None, description="Schema-plane origin alias (FEAT-600); defaults to database_type"
+    )
     use_pool: bool = Field(
         default=False,
         description=(
@@ -74,6 +80,7 @@ class DatabaseToolkitConfig(BaseModel):
 # ---------------------------------------------------------------------------
 # DatabaseToolkit base
 # ---------------------------------------------------------------------------
+
 
 class DatabaseToolkit(AbstractToolkit, ABC):
     """Abstract base class for all database toolkits.
@@ -110,11 +117,35 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         read_only: bool = True,
         cache_partition: Optional[CachePartition] = None,
         retry_config: Optional[QueryRetryConfig] = None,
+        origin: Optional[str] = None,
         database_type: str = "postgresql",
         use_pool: bool = False,
         pool_params: Optional[Dict[str, Any]] = None,
+        data_catalog: Any = None,
+        catalog_connection: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
+        """Initialize connection configuration and data catalog binding.
+
+        Args:
+            dsn: Database connection string.
+            allowed_schemas: Schemas visible for discovery.
+            primary_schema: Default schema used for unqualified table names.
+            tables: Optional list of tables to pre-warm in the metadata cache.
+            read_only: When True, disallow non-read statements.
+            cache_partition: Optional shared metadata cache partition.
+            retry_config: Optional query retry configuration.
+            origin: Schema-plane origin alias; defaults to ``database_type``.
+            database_type: Logical database type (e.g. ``"postgresql"``).
+            use_pool: Whether to use ``asyncdb.AsyncPool``.
+            pool_params: Extra pool constructor kwargs.
+            data_catalog: A ``DataCatalog``, ``CatalogGrant`` (or dict),
+                ``TRUSTED_INTERNAL``, or ``None`` (default deny).
+            catalog_connection: The ``connection_env`` name this toolkit's DSN
+                corresponds to; ``table`` entries match only when their
+                ``connection_env`` equals it (both ``None`` = the default DSN).
+            **kwargs: Forwarded to ``AbstractToolkit.__init__``.
+        """
         # Hard-fail if caller passes the removed `backend=` kwarg.
         # (FEAT-118: SQLAlchemy backend was deleted; zero production callers.)
         if "backend" in kwargs:
@@ -123,17 +154,21 @@ class DatabaseToolkit(AbstractToolkit, ABC):
                 "argument 'backend'. The 'backend' parameter was removed in "
                 "FEAT-118. All connections now use asyncdb exclusively."
             )
+        # Normalize catalog binding before super().__init__ exposes any tool.
+        self.data_catalog: Any = (
+            TRUSTED_INTERNAL if data_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(data_catalog)
+        )
+        self.catalog_connection: Optional[str] = catalog_connection
         super().__init__(**kwargs)
 
         # Connection config (lazy — no I/O in __init__)
         self.dsn = dsn
         self.allowed_schemas = allowed_schemas or ["public"]
-        self.primary_schema = primary_schema or (
-            self.allowed_schemas[0] if self.allowed_schemas else "public"
-        )
+        self.primary_schema = primary_schema or (self.allowed_schemas[0] if self.allowed_schemas else "public")
         self.tables = tables
         self.read_only = read_only
         self.database_type = database_type
+        self.origin = origin or database_type  # FEAT-600: plane alias; tk_id (agent.py:206) is NOT derived from this
         self.use_pool = use_pool
         self.pool_params = pool_params or {}
 
@@ -144,6 +179,22 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         # Connection state (populated by start())
         self._connection: Any = None
         self._connected: bool = False
+
+    # ------------------------------------------------------------------
+    # Data catalog caller binding & view resolution
+    # ------------------------------------------------------------------
+
+    async def _pre_execute(self, tool_name: str, /, **kwargs: Any) -> None:
+        """Bind the current caller on every wrapped tool call."""
+        bind_caller(kwargs.get("_permission_context"))
+
+    async def _catalog_view(self) -> Optional[CatalogView]:
+        """Return None when trusted; the caller's view otherwise.
+
+        Raises ``CatalogAccessDenied`` when ``data_catalog`` is ``None``.
+        Subclasses call it at every data entry point.
+        """
+        return await view_for_gate(getattr(self, "data_catalog", None), type(self).__name__)
 
     # ------------------------------------------------------------------
     # Identifier safety
@@ -339,12 +390,12 @@ class DatabaseToolkit(AbstractToolkit, ABC):
         params: Dict[str, Any] = {}
         if self.use_pool:
             from asyncdb import AsyncPool
-            self._connection = AsyncPool(
-                driver, dsn=self.dsn, params=params, **self.pool_params
-            )
+
+            self._connection = AsyncPool(driver, dsn=self.dsn, params=params, **self.pool_params)
             await self._connection.connect()
         else:
             from asyncdb import AsyncDB
+
             self._connection = AsyncDB(driver, dsn=self.dsn, params=params)
             await self._connection.connection()  # pylint: disable=no-member
 
@@ -374,9 +425,7 @@ class DatabaseToolkit(AbstractToolkit, ABC):
                 try:
                     await self._connection.release(wrapper)  # release the WRAPPER
                 except Exception as exc:  # pylint: disable=broad-except
-                    self.logger.warning(
-                        "Pool release failed — possible connection leak: %s", exc
-                    )
+                    self.logger.warning("Pool release failed — possible connection leak: %s", exc)
         else:
             async with await self._connection.connection() as wrapper:
                 yield wrapper.engine()  # raw asyncpg.Connection (or dialect equiv.)

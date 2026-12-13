@@ -118,6 +118,52 @@ class TestMergeWithOverlayNewContent:
         assert "Employee" in result.entities  # base preserved
 
 
+class TestMergeWithOverlayPlanes:
+    def test_empty_overlay_equivalent_including_planes(
+        self, merger: OntologyMerger, base_yaml_paths: list[Path]
+    ) -> None:
+        """merge(p) and merge_with_overlay(p, []) agree on every field except merge_timestamp."""
+        from_merge = merger.merge(base_yaml_paths)
+        from_overlay = merger.merge_with_overlay(base_yaml_paths, [])
+        assert from_merge.model_dump(exclude={"merge_timestamp"}) == from_overlay.model_dump(
+            exclude={"merge_timestamp"}
+        )
+
+    def test_guard_runs_before_overlay_and_only_for_overlays(
+        self, merger: OntologyMerger, base_yaml_paths: list[Path], tmp_path: Path
+    ) -> None:
+        """The framework guard runs BEFORE applying an overlay, and only for overlays."""
+        overlay = OntologyDefinition(
+            name="pg_overlay",
+            entities={
+                "Employee": EntityDef(collection="employees_v2"),
+                "Project": EntityDef(collection="projects"),
+            },
+        )
+        with pytest.raises(FrameworkOverrideError):
+            merger.merge_with_overlay(base_yaml_paths, [overlay])
+
+        # Nothing of the rejected overlay was applied: a clean retry has no trace of it.
+        clean = merger.merge_with_overlay(base_yaml_paths, [])
+        assert "Project" not in clean.entities
+        assert clean.entities["Employee"].collection == "employees"
+
+        # A second YAML layer extending the same entity (extend: true) is still accepted by merge().
+        extension_yaml = tmp_path / "domain.ontology.yaml"
+        extension_yaml.write_text(textwrap.dedent("""
+            name: domain
+            version: "1.0"
+            entities:
+              Employee:
+                extend: true
+                properties:
+                  - title:
+                      type: string
+            """))
+        merged = merger.merge([*base_yaml_paths, extension_yaml])
+        assert "title" in merged.entities["Employee"].get_property_names()
+
+
 class TestMergeWithOverlayFrameworkGuard:
     def test_framework_entity_override_blocked(
         self, merger: OntologyMerger, base_yaml_paths: list[Path]

@@ -1,0 +1,56 @@
+{
+  "version": "v1.0",
+  "createSurface": {
+    "surfaceId": "example-adaptive-cards-summary",
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": ["title", "metric-card", "note"]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Weekly delivery summary",
+        "variant": "body"
+      },
+      {"id": "metric-card", "component": "Card", "child": "metric"},
+      {
+        "id": "metric",
+        "component": "Column",
+        "children": ["metric-label", "metric-value", "metric-period"]
+      },
+      {
+        "id": "metric-label",
+        "component": "Text",
+        "text": "Completed deliveries",
+        "variant": "body"
+      },
+      {
+        "id": "metric-value",
+        "component": "Text",
+        "text": {"path": "/delivery/formattedCompleted"},
+        "variant": "body"
+      },
+      {
+        "id": "metric-period",
+        "component": "Text",
+        "text": "This week",
+        "variant": "caption"
+      },
+      {
+        "id": "note",
+        "component": "Text",
+        "text": {"path": "/delivery/note"},
+        "variant": "body"
+      }
+    ],
+    "dataModel": {
+      "delivery": {
+        "formattedCompleted": "42 deliveries",
+        "note": "Synthetic example with no actions or external links."
+      }
+    }
+  }
+}

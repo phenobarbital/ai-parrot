@@ -1,0 +1,36 @@
+{
+  "version": "v1.0",
+  "createSurface": {
+    "surfaceId": "example-kpi-widget",
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {"id": "root", "component": "Card", "child": "content"},
+      {
+        "id": "content",
+        "component": "Column",
+        "children": ["label", "value", "period"]
+      },
+      {
+        "id": "label",
+        "component": "Text",
+        "text": "Orders delivered on time",
+        "variant": "body"
+      },
+      {
+        "id": "value",
+        "component": "Text",
+        "text": {"path": "/metric/formattedValue"},
+        "variant": "body"
+      },
+      {
+        "id": "period",
+        "component": "Text",
+        "text": "Last 30 days",
+        "variant": "caption"
+      }
+    ],
+    "dataModel": {
+      "metric": {"formattedValue": "94.2%"}
+    }
+  }
+}

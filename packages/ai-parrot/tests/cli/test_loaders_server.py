@@ -174,8 +174,32 @@ class TestServerProxyRoutes:
         await server.start_server()
         try:
             proxy = ServerAgentProxy(str(server.make_url("")))
-            bot = _ServerBotProxy("alpha", str(server.make_url("")), proxy._get_session())
+            bot = _ServerBotProxy("alpha", str(server.make_url("")), proxy)
             with pytest.raises(AgentLoadError):
+                async for _ in bot.ask_stream("hi"):
+                    pass
+            await proxy.close()
+        finally:
+            await server.close()
+
+    async def test_error_frame_raises_with_server_message(self):
+        seen: Dict[str, Any] = {}
+        server = TestServer(
+            _make_app(
+                [
+                    {
+                        "type": "error",
+                        "data": {"message": "stream unavailable", "session_id": "s-1", "turn_id": "t-1"},
+                    }
+                ],
+                seen,
+            )
+        )
+        await server.start_server()
+        try:
+            proxy = ServerAgentProxy(str(server.make_url("")))
+            bot = await proxy.load("alpha")
+            with pytest.raises(AgentLoadError, match="stream unavailable"):
                 async for _ in bot.ask_stream("hi"):
                     pass
             await proxy.close()

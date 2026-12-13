@@ -328,23 +328,49 @@ async def test_single_writer() -> None:
 
 
 async def test_single_writer_only_save_conversation_turn_persists() -> None:
-    """Nothing in the turn-context seams writes history itself."""
-    src = BASE_PY.read_text()
-    tree = ast.parse(src)
+    """Nothing in the turn-context seams writes history itself.
 
-    writers = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            fn = node.func
-            name = getattr(fn, "attr", None) or getattr(fn, "id", None)
-            if name in {"add_turn", "_store_turn", "save_conversation_turn"}:
-                writers.add(name)
-    # The bot remains the sole writer and reaches memory only through
-    # save_conversation_turn — FEAT-524's invariant, which FEAT-538 must
-    # not quietly break by persisting invocations on its own.
-    assert "save_conversation_turn" in writers
-    assert "add_turn" not in writers
-    assert "_store_turn" not in writers
+    The bot remains the sole writer and reaches memory only through ``save_conversation_turn`` — FEAT-524's
+    invariant, which FEAT-538 must not quietly break by persisting invocations on its own. Since FEAT-886,
+    ``base.py`` persists through ``AbstractBot._persist_finalized_turn`` / ``_persist_turn_unit``
+    (``abstract.py``), which reach ``save_conversation_turn`` through ``_save_or_snapshot_turn``
+    (issue:d55f57be4ae6). Both files are checked.
+    """
+    persist_entry_points = {"save_conversation_turn", "_persist_finalized_turn", "_persist_turn_unit"}
+    raw_writers = {"add_turn", "_store_turn"}
+
+    def _called_names(node: ast.AST) -> set:
+        names = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                fn = sub.func
+                names.add(getattr(fn, "attr", None) or getattr(fn, "id", None))
+        return names
+
+    base_calls = _called_names(ast.parse(BASE_PY.read_text()))
+    assert base_calls & persist_entry_points, "base.py no longer persists through save_conversation_turn"
+    assert not base_calls & raw_writers, f"base.py writes history directly: {base_calls & raw_writers}"
+
+    abstract_tree = ast.parse(pathlib.Path(inspect.getfile(AbstractBot)).read_text())
+    methods = {
+        node.name: node
+        for node in ast.walk(abstract_tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    # The only raw history write in abstract.py lives inside save_conversation_turn ...
+    for name, node in methods.items():
+        if name != "save_conversation_turn":
+            direct = {
+                sub.func.attr
+                for sub in ast.walk(node)
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in raw_writers
+            }
+            assert not direct, f"AbstractBot.{name} writes history directly: {direct}"
+    assert _called_names(methods["save_conversation_turn"]) & raw_writers
+    # ... and the persist helpers base.py calls reach it.
+    assert "_persist_turn_unit" in _called_names(methods["_persist_finalized_turn"])
+    assert "_save_or_snapshot_turn" in _called_names(methods["_persist_turn_unit"])
+    assert "save_conversation_turn" in _called_names(methods["_save_or_snapshot_turn"])
 
     # And the observer seam is a pure read: it must not append anything.
     seam = inspect.getsource(AbstractBot.observed_tool_invocations)

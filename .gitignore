@@ -11,6 +11,7 @@ __pycache__/
 etc/config/
 static/*
 plugins/*
+planogram_backups/*
 
 # data from examples:
 /outputs/**/*.html
@@ -18,6 +19,7 @@ plugins/*
 /outputs/**/*.png
 /outputs/dev_loop_runs/
 examples/**/*.py
+examples/**/*.html
 !examples/autonomous_analyst/**/*.py
 !examples/data/whatif_scenario_e2e.py
 # AWS Bedrock sample agents are documentation — they ship with the repo, so
@@ -29,12 +31,17 @@ examples/**/*.py
 # The A2UI dashboard walkthrough is documentation as well — it runs offline on
 # seeded data and doubles as a smoke test for the v1.0 wire (FEAT-470).
 !examples/agents/a2ui/**/*.py
+# FEAT-610 A2UI linked-surfaces E2E example (server + static renderer) ships with the repo.
+!examples/a2ui/**/*.py
+!examples/a2ui/**/*.html
+# The finance twin of that example (definition-only surface, DatasetManager-backed check) ships too.
+!examples/a2ui_finance/**/*.py
+!examples/a2ui_finance/**/*.html
 examples/**/*.csv
 examples/**/*.mp4
 examples/**/*.mkv
 examples/**/*.webm
 examples/**/*.wav
-examples/**/*.html
 examples/**/*.jp*
 examples/**/*.png
 examples/zoom/*
@@ -287,7 +294,39 @@ plugins/agents/
 # restored 2026-06-18 after FEAT-240 (odoo-pageindex-documentation-agent) landed.
 # Odoo agent files committed during the feature stay tracked (gitignore does not
 # untrack); only NEW agent files are ignored again.
-/agents/
+/agents/*
+!/agents/fireflies_insights/
+/agents/fireflies_insights/*
+!/agents/fireflies_insights/skills/
+!/agents/fireflies_insights/skills/**
+!/agents/fireflies_insights/templates/
+!/agents/fireflies_insights/templates/**
+!/agents/pokemon_finance.py
+!/agents/pokemon_finance/
+/agents/pokemon_finance/*
+!/agents/pokemon_finance/identity/
+!/agents/pokemon_finance/identity/**
+!/agents/pokemon_finance/skills/
+!/agents/pokemon_finance/skills/**
+/agents/pokemon_finance/skills/learned/
+!/agents/pokemon_finance/glossary/
+/agents/pokemon_finance/glossary/*
+!/agents/pokemon_finance/glossary/terms/
+!/agents/pokemon_finance/glossary/terms/**
+!/agents/pokemon_finance/glossary/bank.json
+!/agents/ontology_agent.py
+!/agents/ontology_agent/
+/agents/ontology_agent/*
+!/agents/ontology_agent/identity/
+!/agents/ontology_agent/identity/**
+!/agents/ontology_agent/skills/
+!/agents/ontology_agent/skills/**
+!/agents/ontology_agent/*.yaml
+!/agents/ontology_agent/*.json
+!/agents/ontology_agent/*.sql
+!/agents/ontology_agent_support/
+/agents/ontology_agent_support/*
+!/agents/ontology_agent_support/*.py
 # FEAT-240: generated Odoo doc PageIndex trees are large (tens of MB) and
 # regenerable via scripts/odoo_agent/build_rst_pageindex.py — never commit them.
 # Keep the directory placeholder; ignore the generated trees + content stores.
@@ -384,6 +423,9 @@ corpus/compliance_soc2_hipaa/trees/
 
 #MCP Custom Local configs
 .mcp.json
+# Antigravity workspace MCP config: written by `parrot sdd install --host google` with this machine's
+# absolute venv paths (like .mcp.json and .codex/config.toml) — never commit it
+.agents/plugins/parrot/mcp_config.json
 .sdd-coder/
 
 # Matrix dev stack — generated secrets / homeserver state (FEAT-463)
@@ -405,6 +447,13 @@ packages/ai-parrot-server/ui/node_modules/
 .parrot/
 # FEAT-545: id-independent staging for /sdd-spec §3b; committed copies live under sdd/state/<FEAT-ID>/design_research/
 sdd/state/.design_research/
+# FEAT-581: target-agnostic E2E supervisor bookkeeping (parrot.e2e.state); never
+# feature-scoped, so it is not covered by sdd/state/<FEAT-ID>/e2e/ evidence dirs.
+sdd/state/e2e/
+# FEAT-577: id-less /sdd-spec intake staging; promoted to sdd/state/<FEAT-ID>/intake/ on commit, pruned after 10 days by a daily git hook (scripts/sdd/install_hooks.py)
+sdd/state/.intake/
+# FEAT-698: /sdd-brief draft staging; the committed brief lives only inside the worktree
+sdd/state/.brief/
 
 # Local Claude Code config: machine-specific settings and local-only skills
 .claude/settings.json
@@ -423,3 +472,54 @@ examples/planogram/*
 !examples/planogram/white_label_detector/
 examples/planogram/white_label_detector/*
 !examples/planogram/white_label_detector/detect_price_labels.py
+# FEAT-574: perception spike harness (code only — photos/annotations dropped here stay ignored)
+!examples/planogram/perception_spike/
+examples/planogram/perception_spike/*
+!examples/planogram/perception_spike/*.py
+!examples/planogram/perception_spike/README.md
+# FEAT-574: example scripts added by later tasks of the same feature
+!examples/planogram/descriptor_assistant.py
+!examples/planogram/backend_benchmark.py
+# FEAT-574: ink-wall pipeline example (code only — generated definitions,
+# renders, reports and the vision cache are retailer-derived and stay ignored)
+!examples/planogram/pipelines/
+examples/planogram/pipelines/*
+!examples/planogram/pipelines/*.py
+!examples/planogram/pipelines/README.md
+# FEAT-592: Nova 2 Lite planogram identification example (code only — photos,
+# results and the vision cache are retailer-derived and stay ignored)
+!examples/planogram/aws/
+examples/planogram/aws/*
+!examples/planogram/aws/*.py
+!examples/planogram/aws/README.md
+# FEAT-612: live planogram E2E harness — code + README only.
+!examples/planogram/e2e/
+examples/planogram/e2e/*
+!examples/planogram/e2e/conftest.py
+!examples/planogram/e2e/models.py
+!examples/planogram/e2e/runner.py
+!examples/planogram/e2e/test_compliance.py
+!examples/planogram/e2e/README.md
+
+# Local/untracked work
+examples/clients/bestbuy_catalog/
+examples/planogram/pipelines/
+sdd/state/FEAT-585/
+sdd/state/FEAT-1015/
+benchmarks/gemini_flash_ttft/
+benchmarks/google_roundtrip_verify/
+# >>> parrot sdd (managed) >>>
+# SDD feature worktrees (parrot sdd worktree ensure)
+/.parrot/worktrees/
+# parrot's local state (ledger index, wiki store), ignored as parrot claude|codex|google install do
+.parrot/
+# Claude Code per-user settings (personal permissions written by parrot claude install)
+.claude/settings.local.json
+# navconfig environment files hold credentials (env/.env, env/<ENV>/.env); env/.env.example stays tracked
+/.env
+env/**/.env
+# navconfig runtime log directory (LOG_DIR at the project root only)
+/logs/
+# parrot runtime output (OUTPUT_DIR at the project root: generated charts, files)
+/outputs/
+# <<< parrot sdd (managed) <<<

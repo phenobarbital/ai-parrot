@@ -125,8 +125,13 @@ async def test_engine_native_prepare_then_merge(git_sandbox_feature, noop_probe)
     assert status.strip() == ""
 
 
-async def test_engine_rejects_dirty_task_worktree(git_sandbox_feature, noop_probe):
-    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+async def test_engine_reports_undeclared_leftovers_as_fidelity_violation(git_sandbox_feature, noop_probe):
+    """A file the task does not declare is a scope violation, not salvageable work.
+
+    The engine stages only declared files, so an undeclared leftover stays
+    uncommitted and is surfaced -- never silently dropped, never committed.
+    """
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
     engine = SddCoderEngine(
         roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
         probe=noop_probe,
@@ -139,8 +144,64 @@ async def test_engine_rejects_dirty_task_worktree(git_sandbox_feature, noop_prob
     (path / "stray.txt").write_text("untracked\n")
 
     result = await engine.merge("demo", str(worktree), "TASK-0002")
-    assert result.outcome == "failed"
-    assert "dirty_task_worktree" in result.diagnostics
+    assert result.outcome == "fidelity_violation"
+    assert result.unexpected_files == ["stray.txt"]
+    assert "undeclared_files_left_uncommitted" in result.diagnostics
+    _rc, log, _err = await _git("log", "--oneline", "TASK-0002.a1", cwd=path)
+    assert "engine-committed coder deliverable" not in log
+
+
+async def test_engine_commits_uncommitted_declared_work(git_sandbox_feature, noop_probe):
+    """A sandboxed coder cannot commit (`.git` is read-only by design) -- the engine extracts.
+
+    The declared file is delivered in the tree and left uncommitted; consolidation
+    must stage and commit it rather than discarding the attempt.
+    """
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "pkg" / "t2.py").write_text("# t2 delivered but not committed\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+    assert result.outcome == "merged"
+
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" in log
+    assert (worktree / "pkg" / "t2.py").read_text() == "# t2 delivered but not committed\n"
+    _rc, status, _err = await _git("status", "--porcelain", cwd=worktree)
+    assert status.strip() == ""
+
+
+async def test_engine_refuses_moved_agent_configuration(git_sandbox_feature, noop_probe):
+    """Renaming a `.claude/` command into a declared file is still a protected change (issue:5c75ea61aceb)."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    await _write_and_commit(worktree, ".claude/commands/demo.md", "# demo command\n" * 20, "add command")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "pkg").mkdir(exist_ok=True)
+    rc, _out, err = await _git("mv", ".claude/commands/demo.md", "pkg/t2.py", cwd=path)
+    assert rc == 0, err
+    rc, _out, err = await _git("commit", "-m", "move command", cwd=path)
+    assert rc == 0, err
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert ".claude/commands/demo.md" in result.unexpected_files
+    assert result.diagnostics.startswith("protected_host_path:")
+    assert (worktree / ".claude" / "commands" / "demo.md").exists()
 
 
 async def test_engine_fidelity_violation_keeps_branch(git_sandbox_feature, noop_probe):
@@ -838,3 +899,203 @@ async def test_cleanup_cannot_cross_execution(git_sandbox_feature, noop_probe, t
     with pytest.raises(CoderFailure) as excinfo:
         await engine.end_execution(exec_b)
     assert excinfo.value.code == "execution_busy"
+
+
+async def test_engine_commits_gitignored_declared_work(git_sandbox_feature, noop_probe):
+    """A declared CREATE file under a git-ignored directory is still the deliverable.
+
+    Real tasks declare files under `artifacts/` (ignored by the repo-root
+    `.gitignore`). A sandboxed coder cannot commit, so the engine's extraction
+    must see the ignored-but-declared file and stage it with `-f`; an ignored file
+    the task does NOT declare (runtime state, caches) is neither staged nor reported.
+    """
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    task_md = worktree / "sdd/tasks/active/TASK-0002-demo.md"
+    task_md.write_text(task_md.read_text().replace("pkg/t2.py", "artifacts/demo/t2.py"))
+    rc, _out, err = await _git("commit", "-am", "TASK-0002 targets artifacts/", cwd=worktree)
+    assert rc == 0, err
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "artifacts" / "demo").mkdir(parents=True)
+    (path / "artifacts" / "demo" / "t2.py").write_text("# ignored dir, declared file\n")
+    (path / "artifacts" / "runtime-state.json").write_text("{}\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+    assert result.outcome == "merged", result.diagnostics
+
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" in log
+    assert (worktree / "artifacts" / "demo" / "t2.py").read_text() == "# ignored dir, declared file\n"
+    _rc, tracked, _err = await _git("ls-files", "artifacts", cwd=worktree)
+    assert tracked.split() == ["artifacts/demo/t2.py"]
+
+
+async def test_engine_merge_refuses_empty_delivery(git_sandbox_feature, noop_probe):
+    """`merge()` on an attempt branch with no work is `failed`/`empty_delivery:` -- never `merged` (FEAT-597 AC1)."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    _rc, before, _err = await _git("rev-parse", feature_branch, cwd=worktree)
+
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+    result = await engine.merge("demo", str(worktree), "TASK-0001")
+
+    assert result.outcome == "failed", (result.outcome, result.diagnostics, result.unexpected_files)
+    assert result.diagnostics.startswith("empty_delivery:")
+    assert "pkg/t1.py" in result.diagnostics  # the declared file the seat never produced
+    # Nothing was merged: the feature branch is exactly where it was, and the attempt branch
+    # still points at that same commit (a zero-commit branch is trivially an ancestor, which is
+    # why the engine cannot use `merge-base --is-ancestor` to tell this case apart).
+    _rc, after, _err = await _git("rev-parse", feature_branch, cwd=worktree)
+    assert before == after
+    _rc, tip, _err = await _git("rev-parse", prep.branch, cwd=worktree)
+    assert tip == before
+    _rc, log, _err = await _git("log", "--oneline", prep.branch, cwd=worktree)
+    assert "engine-committed coder deliverable" not in log
+
+
+async def _declare_for_task_0002(worktree, *rows: str) -> None:
+    """Rewrite TASK-0002's declared-files table to `rows` and commit it (pattern: gitignored-declared test)."""
+    task_md = worktree / "sdd/tasks/active/TASK-0002-demo.md"
+    old = "| `pkg/t2.py` | CREATE | demo file for TASK-0002 |"
+    text = task_md.read_text()
+    assert old in text
+    task_md.write_text(text.replace(old, "\n".join(rows)))
+    rc, _out, err = await _git("commit", "-am", "TASK-0002 retargeted", cwd=worktree)
+    assert rc == 0, err
+
+
+async def test_engine_commits_declared_sdd_doc_targets(git_sandbox_feature, noop_probe):
+    """FEAT-576 TASK-3460/3468 shape: declared `sdd/WORKFLOW.md` + a tracked `sdd/templates/task.md` under an
+    ignored `templates/` pattern are staged and merged (FEAT-597 AC4)."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    await _write_and_commit(worktree, "sdd/WORKFLOW.md", "# workflow\n", "add workflow doc")
+    await _write_and_commit(worktree, "sdd/templates/task.md", "# template\n", "add tracked template")
+    (worktree / ".gitignore").write_text("artifacts/\ntemplates/\n")
+    await _declare_for_task_0002(
+        worktree, "| `sdd/WORKFLOW.md` | MODIFY | doc |", "| `sdd/templates/task.md` | MODIFY | template |"
+    )
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "sdd" / "WORKFLOW.md").write_text("# workflow\n\n## New section\n")
+    (path / "sdd" / "templates" / "task.md").write_text("# template\ntaxonomy: []\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+    assert result.outcome == "merged", (result.diagnostics, result.unexpected_files)
+
+    assert (worktree / "sdd" / "WORKFLOW.md").read_text() == "# workflow\n\n## New section\n"
+    assert (worktree / "sdd" / "templates" / "task.md").read_text() == "# template\ntaxonomy: []\n"
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" in log
+    _rc, status, _err = await _git("status", "--porcelain", cwd=worktree)
+    assert status.strip() == ""
+
+
+async def test_engine_never_stages_protected_sdd_state_even_if_declared(git_sandbox_feature, noop_probe):
+    """A declared `sdd/tasks/**` target is still orchestrator-owned state: never staged, always a violation (AC5)."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    await _declare_for_task_0002(worktree, "| `sdd/tasks/index/demo.json` | MODIFY | index |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    index = path / "sdd" / "tasks" / "index" / "demo.json"
+    index.write_text(index.read_text() + "\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+    assert result.outcome == "fidelity_violation"
+    assert result.unexpected_files == ["sdd/tasks/index/demo.json"]
+    assert "undeclared_files_left_uncommitted" in result.diagnostics
+    _rc, log, _err = await _git("log", "--oneline", "TASK-0002.a1", cwd=path)
+    assert "engine-committed coder deliverable" not in log
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" not in log
+
+
+async def test_failed_native_prepare_does_not_hold_the_execution(git_sandbox_feature, noop_probe):
+    """A `prepare_native` that cannot create its sub-worktree leaves nothing admitted.
+
+    Nothing was handed to a coder, so there is nothing a later `coder_merge` could
+    settle: the seat must be free again and the execution must still be closable.
+    """
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-0000-0000-000000000071"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+
+    # A leftover branch with the attempt's name makes `git worktree add -b` fail.
+    stale = f"{feature_branch}--{engine._worker_id('TASK-0001', 1, execution_id).replace('.', '-')}"
+    proc = await asyncio.create_subprocess_exec("git", "branch", stale, cwd=str(worktree))
+    assert await proc.wait() == 0
+
+    with pytest.raises(Exception, match="git worktree add failed"):
+        await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    pool = engine._executions[execution_id]
+    assert pool.snapshot().admitted_attempts == {}
+    assert (execution_id, "TASK-0001") not in engine._native_reservations
+    view = await engine.end_execution(execution_id)
+    assert view.status == "closed"
+
+
+async def test_execution_busy_names_what_is_still_in_flight(git_sandbox_feature, noop_probe):
+    """`execution_busy` says which task holds the execution and how to settle it."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-0000-0000-000000000072"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    with pytest.raises(CoderFailure) as excinfo:
+        await engine.end_execution(execution_id)
+
+    failure = excinfo.value
+    assert failure.code == "execution_busy"
+    assert "TASK-0001" in failure.message
+    assert "coder_merge" in failure.message
+    assert failure.details["in_flight"] == [
+        {
+            "task_id": "TASK-0001",
+            "attempt_uid": prep.attempt_uid,
+            "backend": "native",
+            "model": prep.model,
+            "kind": "native_reservation",
+        }
+    ]
+
+
+async def test_engine_merge_forwards_execution_id_after_forget_task_state(git_sandbox_feature, noop_probe):
+    """`merge(..., execution_id=...)` still passes execution_id to `_task_tier_gate` after `_forget_task_state`."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-0000-0000-000000000073"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    await _write_and_commit(Path(prep.worktree_path), "pkg/t1.py", "# t1\n", "implement TASK-0001")
+
+    # Simulate `_run_task`'s finally pruning `_branch_attempts` before an idempotent or re-merge `coder_merge`.
+    engine._forget_task_state("TASK-0001", execution_id)
+    assert engine._execution_for(prep.branch) is None
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001", execution_id)
+    assert merged.outcome == "merged", merged.diagnostics
+    await engine.end_execution(execution_id)

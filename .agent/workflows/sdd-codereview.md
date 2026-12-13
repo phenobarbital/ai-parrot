@@ -26,6 +26,16 @@ If nothing is provided, list the files in `sdd/tasks/completed/` and ask the use
 
 ## Steps
 
+## Durable review boundary (FEAT-584)
+Before feature review, settle owned attempts and supervised validations and close execution.
+Unknown activity is a blocker, never evidence of an idle worktree. Persist the checkpoint,
+record actual supported compaction outcome once per checkpoint/context, revalidate and start
+a fresh reviewer. Unsupported contexts continue from checkpoint with an explicit reason.
+Keep review criteria, adversarial checks, full lint, integration validation and ledger gates.
+Changes after checkpoint require new hashes/evidence and invalidate old review coverage.
+For sdd-done, preserve existing verification stamping, approval and push/merge policy;
+do not run task closure again on base_branch and do not clean worktrees with unknown activity.
+
 ### 1. Resolve the Task File
 1. If the user passes a full path, use it directly.
 2. Otherwise, scan `sdd/tasks/completed/` for a filename matching `TASK-<NNN>*` or `*<slug>*`.
@@ -76,7 +86,7 @@ Evaluate the implementation across these dimensions:
 ### 4. Run Adversarial Cross-Check
 
 Use an external CLI agent or an independent subagent as a second-opinion reviewer.
-When available, use **`codex` (OpenAI)** or a dedicated read-only subagent.
+Use the external `codex` CLI only when `reviewer` in `sdd/config.json` is `codex` and the `second-opinion` skill is installed; otherwise rely on a dedicated read-only subagent.
 
 Rules:
 - Never feed the reviewer your reasoning, draft review, justification, or
@@ -103,13 +113,14 @@ codex commands:
 codex exec review --uncommitted
 
 # If reviewing a task branch against the integration branch
-codex exec review --base dev
+codex exec review --base <base_branch>
 
 # If reviewing a specific task commit
 codex exec review --commit <sha>
 
 # If a design opinion or cross-check is needed
-codex exec --sandbox read-only -o artifacts/reviews/<task>-codex.txt \
+mkdir -p "${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/reviews"   # outside the worktree
+codex exec --sandbox read-only -o "${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/reviews/<task>-codex.txt" \
   "<neutral brief with task, acceptance criteria, changed files, and question>"
 
 # Follow-up in the same Codex session

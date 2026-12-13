@@ -44,6 +44,8 @@ class GrokClient(AbstractClient):
 
     client_type: str = "xai"
     client_name: str = "grok"
+    # env vars holding the server-side API key (read by ``has_server_credentials``; never returned to callers)
+    credential_env = ('XAI_API_KEY',)
 
     # FEAT-523 folder-convention attributes (read by LLMFactory).
     provider_keys: tuple[str, ...] = ("grok", "xai")
@@ -225,6 +227,11 @@ class GrokClient(AbstractClient):
         _lc_t0_grok2 = _lc_time_grok2.perf_counter()
 
         # 3. Initialize Chat
+        chat_kwargs: Dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
         if response_format is not None:
             chat_kwargs["response_format"] = response_format
 
@@ -403,6 +410,7 @@ class GrokClient(AbstractClient):
             input_tokens=getattr(_lc_grok2_usage, "prompt_tokens", None) if _lc_grok2_usage else None,
             output_tokens=getattr(_lc_grok2_usage, "completion_tokens", None) if _lc_grok2_usage else None,
             finish_reason=None,
+            usage=_lc_grok2_usage,
         )
         return ai_message
 
@@ -540,6 +548,7 @@ class GrokClient(AbstractClient):
             input_tokens=getattr(usage, "prompt_tokens", None),
             output_tokens=getattr(usage, "completion_tokens", None),
             finish_reason=None,
+            usage=usage,
         )
         yield ai_message
 
@@ -634,6 +643,11 @@ class GrokClient(AbstractClient):
                     chat.append(tool_result_fn(str(tool_exec_result), tool_call_id=tc.id))
                 except Exception as exc:
                     from parrot.core.exceptions import HumanInteractionInterrupt
+
+                    from parrot.human.journal import HitlAuditUnavailable
+
+                    if isinstance(exc, HitlAuditUnavailable):
+                        raise
 
                     if isinstance(exc, HumanInteractionInterrupt):
                         exc.session_id = session_id

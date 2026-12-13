@@ -9,6 +9,7 @@ Provides vector similarity search with:
 - Document CRUD operations
 """
 from typing import Any, Dict, List, Optional, Union, Callable
+import math
 import uuid
 import numpy as np
 from navconfig.logging import logging
@@ -604,7 +605,9 @@ class MilvusStore(AbstractStore):
         total_deleted = 0
         try:
             for val in delete_values:
-                filter_expr = f'{self._metadata_column}["{pk}"] == "{val}"'
+                filter_expr = (
+                    f"{self._metadata_column}[{self._quote_string(pk)}] == {self._quote_string(val)}"
+                )
                 # Query to count
                 matches = self._connection.query(
                     collection_name=collection,
@@ -899,29 +902,54 @@ class MilvusStore(AbstractStore):
         """
         conditions: List[str] = []
         for key, value in filter_dict.items():
+            field = f"{self._metadata_column}[{self._quote_string(key)}]"
             if isinstance(value, (list, tuple)):
                 or_parts = []
                 for v in value:
-                    or_parts.append(
-                        f'{self._metadata_column}["{key}"] == {self._quote_value(v)}'
-                    )
+                    or_parts.append(f"{field} == {self._quote_value(v)}")
                 conditions.append(f"({' or '.join(or_parts)})")
             elif isinstance(value, bool):
                 bool_str = "true" if value else "false"
-                conditions.append(
-                    f'{self._metadata_column}["{key}"] == {bool_str}'
-                )
+                conditions.append(f"{field} == {bool_str}")
             else:
-                conditions.append(
-                    f'{self._metadata_column}["{key}"] == {self._quote_value(value)}'
-                )
+                conditions.append(f"{field} == {self._quote_value(value)}")
         return " and ".join(conditions)
 
     @staticmethod
+    def _quote_string(value: Any) -> str:
+        """Render a value as an escaped, double-quoted Milvus string literal.
+
+        Args:
+            value: Key or value; non-strings are converted with ``str()``.
+
+        Returns:
+            The literal, with backslashes and double quotes escaped.
+        """
+        text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{text}"'
+
+    @staticmethod
     def _quote_value(value: Any) -> str:
-        """Quote a filter value for Milvus expression syntax."""
+        """Quote a filter value for Milvus expression syntax.
+
+        Args:
+            value: Filter value.
+
+        Returns:
+            ``true`` / ``false`` for a bool, a numeric literal for an int or a
+            finite float, an escaped string literal otherwise.
+
+        Raises:
+            ValueError: If ``value`` is a non-finite float (nan, inf, -inf),
+                which has no Milvus literal.
+        """
         if isinstance(value, bool):
             return "true" if value else "false"
-        if isinstance(value, (int, float)):
-            return str(value)
-        return f'"{value}"'
+        if isinstance(value, int):
+            return str(int(value))
+        if isinstance(value, float):
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError("Non-finite float is not a valid filter value")
+            return repr(number)
+        return MilvusStore._quote_string(value)

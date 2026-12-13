@@ -12,6 +12,7 @@ from pkgutil import extend_path
 __path__ = extend_path(__path__, __name__)
 
 from .base import LLM_PRESETS, AbstractClient, StreamingRetryConfig  # noqa: E402
+from .tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig  # noqa: E402
 from .openai_base import OpenAIBaseClient  # noqa: E402
 
 __all__ = (
@@ -19,4 +20,6 @@ __all__ = (
     "AbstractClient",
     "OpenAIBaseClient",
     "StreamingRetryConfig",
+    "ToolLoopGuard",
+    "ToolLoopGuardConfig",
 )

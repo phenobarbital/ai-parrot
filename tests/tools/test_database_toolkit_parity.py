@@ -11,6 +11,7 @@ Tests:
 
 Part of FEAT-136 — database-toolkit-parity, TASK-934.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -27,7 +28,6 @@ from parrot.tools.databasequery.base import (
     ValidationResult,
 )
 from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -64,6 +64,7 @@ class TestValidateQueryRenamed:
 
     def test_validate_query_has_no_credentials_param(self, toolkit: DatabaseQueryToolkit) -> None:
         import inspect
+
         sig = inspect.signature(toolkit.validate_query)
         assert "credentials" not in sig.parameters
 
@@ -77,9 +78,7 @@ class TestValidateQueryRenamed:
     async def test_validate_query_safe_query(self, toolkit: DatabaseQueryToolkit) -> None:
         """A safe SELECT delegates to source.validate_query()."""
         mock_source = MagicMock()
-        mock_source.validate_query = AsyncMock(
-            return_value=ValidationResult(valid=True, dialect="sql")
-        )
+        mock_source.validate_query = AsyncMock(return_value=ValidationResult(valid=True, dialect="sql"))
         with patch.object(toolkit, "get_source", return_value=mock_source):
             result = await toolkit.validate_query("pg", "SELECT 1")
         assert isinstance(result, ValidationResult)
@@ -156,9 +155,7 @@ class TestGetTableMetadata:
         with patch.object(toolkit, "get_source", return_value=mock_source):
             result = await toolkit.get_table_metadata("pg", "users")
 
-        mock_source.get_metadata.assert_awaited_once_with(
-            {"host": "localhost"}, tables=["users"]
-        )
+        mock_source.get_metadata.assert_awaited_once_with({"host": "localhost"}, tables=["users"])
         assert isinstance(result, MetadataResult)
         assert result.tables[0].name == "users"
 
@@ -435,3 +432,19 @@ class TestToolkitInit:
     def test_save_result_not_excluded_with_output_dir(self, tmp_path: Path) -> None:
         tk = DatabaseQueryToolkit(output_dir=str(tmp_path))
         assert "save_result" not in tk.exclude_tools
+
+
+@pytest.fixture(autouse=True)
+def _unrestricted_catalog(monkeypatch):
+    """These tests cover behaviour other than access control; FEAT-988 default-deny has its own suite."""
+    from parrot.datacatalog.models import TRUSTED_INTERNAL
+    from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
+
+    original = DatabaseQueryToolkit.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        if self.data_catalog is None:
+            self.data_catalog = TRUSTED_INTERNAL
+
+    monkeypatch.setattr(DatabaseQueryToolkit, "__init__", init)

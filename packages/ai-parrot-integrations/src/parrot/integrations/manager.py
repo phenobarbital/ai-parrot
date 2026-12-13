@@ -4,6 +4,7 @@ Integration Bot Manager.
 Manages lifecycle of bots (Telegram, MS Teams, WhatsApp) exposing AI-Parrot agents.
 Loads configuration from {ENV_DIR}/integrations_bots.yaml (or telegram_bots.yaml fallback).
 """
+
 # ``annotations`` future-import keeps every annotation a string, so the
 # aiogram symbols (``Bot``/``Dispatcher``) referenced in instance-attribute
 # and method annotations are never evaluated at import time. Combined with the
@@ -11,13 +12,17 @@ Loads configuration from {ENV_DIR}/integrations_bots.yaml (or telegram_bots.yaml
 # be imported without the optional ``aiogram`` (Telegram) dependency installed.
 from __future__ import annotations
 import asyncio
+import inspect
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 import yaml
 from aiohttp import web
 
 from navconfig import BASE_DIR
 from navconfig.logging import logging
+from parrot.auth.oauth2.events import ChannelNotifierRegistry, ConnectionEventPublisher, setup_connection_fanout
+from parrot.security.audit_ledger import AuditLedger
+from parrot.auth.principal import set_principal_resolver
 from parrot.conf import AGENTS_DIR, REDIS_URL
 from parrot.human import (
     HumanInteractionManager,
@@ -33,6 +38,7 @@ from .models import (
     MSAgentIntegrationConfig,
     A2AAgentConfig,
 )
+
 if TYPE_CHECKING:
     from aiogram import Bot, Dispatcher
     from .telegram.wrapper import TelegramAgentWrapper
@@ -44,7 +50,7 @@ if TYPE_CHECKING:
     from parrot.bots.abstract import AbstractBot
 
 
-ENV_DIR = BASE_DIR.joinpath('env')
+ENV_DIR = BASE_DIR.joinpath("env")
 
 
 def _build_jira_toolkit() -> Any:
@@ -75,6 +81,159 @@ def _build_jira_toolkit() -> Any:
         return None
 
 
+def _build_credential_store(app: Any) -> Any:
+    """Build the Identity Vault store for a ``JiraOAuthManager``, else ``None``.
+
+    The durable owner of a Jira grant is navigator-auth's Identity Vault
+    (FEAT-773); the store is the durable owner before Redis is updated. It
+    needs the ``authdb`` pool, so a deployment without one uses the core
+    vault-utils store.
+
+    Returns:
+        An ``IdentityVaultCredentialStore``, or ``None`` when ``app['authdb']``
+        is absent or the server package is not installed.
+    """
+    db_pool = app.get("authdb") if app is not None else None
+    if db_pool is None:
+        return None
+    try:
+        from parrot.services.identity_credential_sink import (  # noqa: PLC0415
+            IdentityVaultCredentialStore,
+        )
+
+        return IdentityVaultCredentialStore(db_pool=db_pool)
+    except Exception:  # noqa: BLE001 - the durable copy is optional, never fatal
+        logging.getLogger(__name__).warning(
+            "IdentityVaultCredentialStore unavailable; Jira will use the default credential store."
+        )
+        return None
+
+
+def _build_principal_resolver(app: Any) -> Any:
+    """Build and register the server principal resolver, else return ``None``."""
+    db_pool = app.get("authdb") if app is not None else None
+    if db_pool is None:
+        return None
+
+    try:
+        from parrot.services.identity_principal import IdentityPrincipalResolver  # noqa: PLC0415
+
+        resolver = IdentityPrincipalResolver(db_pool)
+        set_principal_resolver(resolver)
+        return resolver
+    except Exception:  # noqa: BLE001 - server package is optional for integrations
+        logging.getLogger(__name__).warning("IdentityPrincipalResolver unavailable; non-web channels will fail closed.")
+        return None
+
+
+def _identity_mapping_service(app: Any) -> Any:
+    """Build an identity mapping service when an auth database is available."""
+    db_pool = app.get("authdb") or app.get("database")
+    if db_pool is None:
+        return None
+    try:
+        from parrot.services.identity_mapping import IdentityMappingService  # noqa: PLC0415
+
+        return IdentityMappingService(db_pool)
+    except ImportError:
+        return None
+
+
+def _channel_service_factory(app: Any) -> Callable[[], Any]:
+    """Build IntegrationsService instances for channel callers with the shared connection authorizer.
+
+    Teams uses the same ``app["connection_authorizer"]`` (``NavigatorConnectionAuthorizer``) as Slack and the CLI,
+    so one set of ``integration`` resource policies — with trusted roles and groups — covers every channel. It is
+    read per call because the server installs it at startup; without it every call is denied (fail closed).
+    """
+    from parrot.auth.oauth2.service import IntegrationsService
+
+    def _factory() -> Any:
+        vault = None
+        if app.get("authdb"):
+            try:
+                from parrot.services.vault_token_sync import VaultTokenSync
+
+                vault = VaultTokenSync(db_pool=app["authdb"], redis=app.get("redis"))
+            except ImportError:  # pragma: no cover - server package is optional
+                pass
+        return IntegrationsService(vault, authorizer=app.get("connection_authorizer"))
+
+    return _factory
+
+
+def _register_teams_notifier(app: Any) -> None:
+    """Register the app's single Teams connection notifier for channel "msteams" (idempotent)."""
+    from parrot.integrations.msteams.connections import (
+        MSTeamsConversationRefStore,
+        get_or_create_connection_notifier,
+    )
+
+    redis = app.get("redis")
+    ref_store = MSTeamsConversationRefStore(redis) if redis is not None else None
+    ChannelNotifierRegistry().register(get_or_create_connection_notifier(app, ref_store))
+
+
+def _register_channel_notifiers(app: Any) -> ChannelNotifierRegistry:
+    """Register the Telegram and Teams connection notifiers; Slack registers SlackConnectionNotifier from SlackAgentWrapper."""
+    registry = ChannelNotifierRegistry()
+    if app.get("connection_channel_notifiers_registered"):
+        return registry
+    from parrot.integrations.telegram.connection_notifier import get_or_create_telegram_notifier
+
+    get_or_create_telegram_notifier(app, identity_service=_identity_mapping_service(app))
+    _register_teams_notifier(app)
+    app["connection_channel_notifiers_registered"] = True
+    return registry
+
+
+def attach_telegram_wrapper(app: Any, wrapper: Any, bot: Any) -> None:
+    """Bind a Telegram wrapper to the app's shared connection publisher and notifier (idempotent).
+
+    Creates the publisher/notifier on first use, attaches the bot for deliveries, and re-registers the wrapper's
+    session hook and staged-login coordinator, which the wrapper could not do while the notifier did not exist yet.
+    Both Telegram startup paths (``IntegrationBotManager`` and ``TelegramBotManager``) call this.
+    """
+    _connection_publisher(app)
+    notifier = app.get("telegram_connection_notifier")
+    if notifier is not None and wrapper._bot_id:
+        notifier.attach(wrapper._bot_id, bot)
+    wrapper._register_jira_session_hook()
+    wrapper._attach_login_coordinator()
+    # FEAT-854: browser-mode bots need the completion endpoint in this same app.
+    if getattr(getattr(wrapper, "config", None), "auth_open_mode", "webview") == "browser":
+        from parrot.integrations.telegram.browser_login import setup_browser_auth_routes
+
+        setup_browser_auth_routes(app)
+
+
+def _connection_publisher(app: Any) -> ConnectionEventPublisher:
+    """Return the app's shared publisher with all channel notifiers registered."""
+    registry = _register_channel_notifiers(app)
+    publisher = app.get("connection_event_publisher")
+    if publisher is None:
+        audit_ledger = app.get("connection_audit_ledger")
+        if audit_ledger is None:
+            audit_ledger = AuditLedger()
+            app["connection_audit_ledger"] = audit_ledger
+        publisher = ConnectionEventPublisher(notifiers=registry, audit_ledger=audit_ledger)
+        _attach_fanout_bus(publisher)
+        app["connection_event_publisher"] = publisher
+    return publisher
+
+
+def _attach_fanout_bus(publisher: ConnectionEventPublisher) -> None:
+    """Attach the shared publish-only fan-out bus when observability fan-out is enabled (additive)."""
+    try:
+        from parrot.observability.fanout import get_event_fanout_bus
+
+        bus = get_event_fanout_bus()
+        if bus is not None:
+            setup_connection_fanout(bus, publisher)
+    except Exception:  # noqa: BLE001 — the bus is additive; never block integration startup
+        logging.getLogger(__name__).warning("Connection event fan-out bus not attached", exc_info=True)
+
+
 async def handle_a2a_directory(request: web.Request) -> web.Response:
     """GET /a2a/directory — returns JSON array of all registered AgentCards.
 
@@ -99,19 +258,19 @@ class IntegrationBotManager:
     - MS Agent SDK
     """
 
-    def __init__(self, bot_manager: 'BotManager'):
+    def __init__(self, bot_manager: "BotManager"):
         self.bot_manager = bot_manager
         self.logger = logging.getLogger("IntegrationBotManager")
 
         # Active bots
-        self.telegram_bots: Dict[str, Tuple[Bot, Dispatcher, 'TelegramAgentWrapper']] = {}
-        self.msteams_bots: Dict[str, 'MSTeamsAgentWrapper'] = {}
-        self.whatsapp_bots: Dict[str, 'WhatsAppAgentWrapper'] = {}
-        self.slack_bots: Dict[str, 'SlackAgentWrapper'] = {}
+        self.telegram_bots: Dict[str, Tuple[Bot, Dispatcher, "TelegramAgentWrapper"]] = {}
+        self.msteams_bots: Dict[str, "MSTeamsAgentWrapper"] = {}
+        self.whatsapp_bots: Dict[str, "WhatsAppAgentWrapper"] = {}
+        self.slack_bots: Dict[str, "SlackAgentWrapper"] = {}
         # FEAT-555: dev-loop dispatch services, one per Slack bot with `devloop.enabled` (+ their redis clients).
         self._devloop_services: Dict[str, Any] = {}
         self._devloop_redis: Dict[str, Any] = {}
-        self.msagentsdk_bots: Dict[str, 'MSAgentSDKWrapper'] = {}
+        self.msagentsdk_bots: Dict[str, "MSAgentSDKWrapper"] = {}
         self.a2a_bots: Dict[str, Any] = {}
         self.msagent_bots: Dict[str, Any] = {}
 
@@ -140,44 +299,46 @@ class IntegrationBotManager:
     async def load_config(self) -> Optional[IntegrationBotConfig]:
         """Load configuration."""
         config_path = self._get_config_path()
-        
+
         if not config_path.exists():
             self.logger.debug("No integration config found.")
             return None
-            
+
         try:
-            with open(config_path, 'r', encoding='utf-8') as f:
-                data = yaml.safe_load(f)
-                
+            raw = await asyncio.to_thread(config_path.read_text, encoding="utf-8")
+            data = yaml.safe_load(raw)
+
             if not data:
                 return None
-                
+
             # Use the unified config parser
             config = IntegrationBotConfig.from_dict(data)
-            
+
             errors = config.validate()
             if errors:
                 for error in errors:
                     self.logger.error("Config Error: %s", error)
                 return None
-                
+
             self._config = config
             return config
-            
+
         except Exception as e:
             self.logger.error("Error loading integration config: %s", e, exc_info=True)
             return None
 
-    async def _get_agent(self, chatbot_id: str, system_prompt_override: Optional[str] = None) -> Optional['AbstractBot']:
+    async def _get_agent(
+        self, chatbot_id: str, system_prompt_override: Optional[str] = None
+    ) -> Optional["AbstractBot"]:
         """Get agent instance from BotManager."""
         agent = await self.bot_manager.get_bot(chatbot_id)
         if not agent:
             self.logger.error("Agent '%s' not found.", chatbot_id)
             return None
-            
-        if system_prompt_override and hasattr(agent, 'system_prompt'):
+
+        if system_prompt_override and hasattr(agent, "system_prompt"):
             agent.system_prompt = system_prompt_override
-            
+
         return agent
 
     async def startup(self, extra_config: Optional[dict] = None) -> None:
@@ -222,9 +383,7 @@ class IntegrationBotManager:
         if self.human_manager is None:
             import redis.asyncio as aioredis
 
-            self._human_redis = aioredis.from_url(
-                REDIS_URL, decode_responses=True
-            )
+            self._human_redis = aioredis.from_url(REDIS_URL, decode_responses=True)
             self.human_manager = HumanInteractionManager(
                 redis_url=REDIS_URL,
             )
@@ -248,6 +407,7 @@ class IntegrationBotManager:
         bot = Bot(token=config.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN))
         dp = Dispatcher()
         from .telegram.wrapper import TelegramAgentWrapper
+
         # Resolve the aiohttp app so the wrapper can pull shared services
         # (``jira_oauth_manager``, ``authdb``/``database``, ``redis``) for
         # the FEAT-108 combined auth flow and /connect_jira. If the bot
@@ -257,6 +417,8 @@ class IntegrationBotManager:
         except RuntimeError:
             app = None
         wrapper = TelegramAgentWrapper(agent, bot, config, app=app)
+        if app is not None:
+            attach_telegram_wrapper(app, wrapper, bot)
 
         # Publish the Telegram command menu (setMyCommands + chat menu button)
         # so platform/agent commands (e.g. /connect_jira from JiraSpecialist)
@@ -286,38 +448,26 @@ class IntegrationBotManager:
             voice_config=config.voice_config,
         )
         human_manager.register_channel(name, human_channel)
-        await human_channel.register_response_handler(
-            human_manager.receive_response
-        )
-        await human_channel.register_cancel_handler(
-            human_manager.cancel_pending
-        )
+        await human_channel.register_response_handler(human_manager.receive_response)
+        await human_channel.register_cancel_handler(human_manager.cancel_pending)
         dp.include_router(human_channel.router)
         dp.include_router(wrapper.router)
 
         # Expose manager + channel key on the agent so tools can find them
         if agent is not None:
-            setattr(agent, "_human_manager", human_manager)
-            setattr(agent, "_human_channel_key", name)
+            agent._human_manager = human_manager
+            agent._human_channel_key = name
 
         self.telegram_bots[name] = (bot, dp, wrapper)
 
-        task = asyncio.create_task(
-            self._run_polling(name, dp, bot),
-            name=f"telegram_polling_{name}"
-        )
+        task = asyncio.create_task(self._run_polling(name, dp, bot), name=f"telegram_polling_{name}")
         self._polling_tasks.append(task)
-        self.logger.info(
-            "Started Telegram bot '%s' (HITL channel registered as '%s')", name, name
-        )
+        self.logger.info("Started Telegram bot '%s' (HITL channel registered as '%s')", name, name)
 
     async def _run_polling(self, name: str, dp: Dispatcher, bot: Bot):
         try:
             await dp.start_polling(
-                bot,
-                allowed_updates=["message", "callback_query"],
-                handle_signals=False,
-                close_bot_session=True
+                bot, allowed_updates=["message", "callback_query"], handle_signals=False, close_bot_session=True
             )
         except asyncio.CancelledError:
             pass
@@ -331,6 +481,8 @@ class IntegrationBotManager:
 
         # Wire JiraOAuthManager if Jira OAuth is configured (FEAT-225).
         app = self.bot_manager.get_app()
+        _build_principal_resolver(app)
+        _register_teams_notifier(app)
         jira_oauth_manager = None
         if getattr(config, "jira_client_id", None):
             existing = app.get("jira_oauth_manager")
@@ -349,10 +501,10 @@ class IntegrationBotManager:
                         client_secret=config.jira_client_secret,
                         redirect_uri=config.jira_redirect_uri,
                         app=app,
+                        credential_store=_build_credential_store(app),
+                        event_publisher=_connection_publisher(app),
                     )
-                    self.logger.info(
-                        "MS Teams bot '%s': initialized JiraOAuthManager", name
-                    )
+                    self.logger.info("MS Teams bot '%s': initialized JiraOAuthManager", name)
                 except Exception as exc:  # noqa: BLE001
                     self.logger.warning(
                         "MS Teams bot '%s': failed to initialize JiraOAuthManager: %s",
@@ -362,12 +514,14 @@ class IntegrationBotManager:
 
         # Initialize Wrapper (which registers the route)
         from .msteams.wrapper import MSTeamsAgentWrapper
+
         wrapper = MSTeamsAgentWrapper(
             agent=agent,
             config=config,
             app=app,
             forms_directory=config.forms_directory or AGENTS_DIR / "forms",
             oauth_manager=jira_oauth_manager,
+            connection_service_factory=_channel_service_factory(app),
         )
         self.msteams_bots[name] = wrapper
         self.logger.info("Started MS Teams bot '%s'", name)
@@ -379,6 +533,7 @@ class IntegrationBotManager:
 
         # Initialize Wrapper (which registers the webhook routes)
         from .whatsapp.wrapper import WhatsAppAgentWrapper
+
         wrapper = WhatsAppAgentWrapper(
             agent=agent,
             config=config,
@@ -386,7 +541,6 @@ class IntegrationBotManager:
         )
         self.whatsapp_bots[name] = wrapper
         self.logger.info("Started WhatsApp bot '%s'", name)
-
 
     async def _start_msagentsdk_bot(self, name: str, config: MSAgentSDKConfig) -> None:
         """Start a Microsoft 365 Agents SDK bot.
@@ -422,9 +576,7 @@ class IntegrationBotManager:
     # authenticated routes of the agent it belongs to — see ``_wire_a2a_security``.
     _A2A_PROTECTED_SEGMENTS: Tuple[str, ...] = ("message", "tasks", "rpc")
 
-    def _wire_a2a_security(
-        self, app: web.Application, config: Any, base_path: str
-    ) -> None:
+    def _wire_a2a_security(self, app: web.Application, config: Any, base_path: str) -> None:
         """Build and attach a path-scoped ``A2ASecurityMiddleware`` for an A2A agent.
 
         Wires whichever authenticators correspond to the security fields set
@@ -520,9 +672,7 @@ class IntegrationBotManager:
         # keeps agents isolated even when their base paths nest — e.g. agent 1
         # at ``/a2a`` must NOT catch agent 2's ``/a2a/<name>/...`` routes, and
         # the public ``/a2a/directory`` listing must stay unauthenticated.
-        protected_prefixes = tuple(
-            f"{base_path}/{segment}" for segment in self._A2A_PROTECTED_SEGMENTS
-        )
+        protected_prefixes = tuple(f"{base_path}/{segment}" for segment in self._A2A_PROTECTED_SEGMENTS)
         inner_middleware = middleware.middleware
 
         @web.middleware
@@ -533,15 +683,12 @@ class IntegrationBotManager:
 
         app.middlewares.append(scoped_a2a_security)
         self.logger.info(
-            "Wired scoped A2ASecurityMiddleware for agent config '%s' "
-            "(guarding paths under %s)",
+            "Wired scoped A2ASecurityMiddleware for agent config '%s' " "(guarding paths under %s)",
             config.name,
             base_path,
         )
 
-    def _parse_credential_configs(
-        self, raw_configs: List[Dict[str, Any]], bot_name: str
-    ) -> List[Any]:
+    def _parse_credential_configs(self, raw_configs: List[Dict[str, Any]], bot_name: str) -> List[Any]:
         """Parse raw credential dicts into ``ProviderCredentialConfig`` objects.
 
         Each entry is validated independently: a malformed dict is skipped with
@@ -637,6 +784,7 @@ class IntegrationBotManager:
         # ABAC chain. Covers any base_path, including non-default values
         # and collision-avoidance suffixes.
         from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY  # noqa: E402
+
         exclude_list: list = app.setdefault(AUTH_EXCLUDE_LIST_KEY, [])
         for pattern in (base_path, f"{base_path}/*"):
             if pattern not in exclude_list:
@@ -651,8 +799,7 @@ class IntegrationBotManager:
         )
 
         has_security = bool(
-            config.jwt_secret or config.api_key or config.mtls_ca_cert
-            or config.hmac_secret or config.basic_credentials
+            config.jwt_secret or config.api_key or config.mtls_ca_cert or config.hmac_secret or config.basic_credentials
         )
 
         if config.port:
@@ -848,6 +995,7 @@ class IntegrationBotManager:
             # Exclude this companion's A2A surface from the navigator
             # auth/ABAC chain — same rationale as _start_a2a_bot().
             from navigator_auth.conf import AUTH_EXCLUDE_LIST_KEY  # noqa: E402
+
             exclude_list: list = app.setdefault(AUTH_EXCLUDE_LIST_KEY, [])
             for pattern in (companion_path, f"{companion_path}/*"):
                 if pattern not in exclude_list:
@@ -871,9 +1019,7 @@ class IntegrationBotManager:
             # Register the single ``/.well-known/agent.json`` route only if no
             # earlier A2A agent (or companion) already claimed it on this app.
             register_well_known = not app.get("a2a_well_known_registered", False)
-            a2a_server.setup(
-                app, url=config.url, register_well_known=register_well_known
-            )
+            a2a_server.setup(app, url=config.url, register_well_known=register_well_known)
             app["a2a_well_known_registered"] = True
             card = a2a_server.get_agent_card()
             app["a2a_discovery_registry"][name] = card
@@ -891,7 +1037,9 @@ class IntegrationBotManager:
         # (heartbeats, raw WebSocket frames, HTTP request dumps, etc.)
         logging.getLogger("slack_sdk").setLevel(logging.WARNING)
 
-        agent = await self._get_agent(config.chatbot_id, config.system_prompt_override if hasattr(config, "system_prompt_override") else None)
+        agent = await self._get_agent(
+            config.chatbot_id, config.system_prompt_override if hasattr(config, "system_prompt_override") else None
+        )
         if not agent:
             return
 
@@ -899,14 +1047,13 @@ class IntegrationBotManager:
         # Reuse an existing manager on the app if one was already set up by
         # another integration (same Atlassian app registration, single callback).
         app = self.bot_manager.get_app()
+        _build_principal_resolver(app)
         jira_oauth_manager = None
         if getattr(config, "jira_client_id", None):
             existing = app.get("jira_oauth_manager")
             if existing is not None:
                 jira_oauth_manager = existing
-                self.logger.info(
-                    "Slack bot '%s': reusing existing JiraOAuthManager from app", name
-                )
+                self.logger.info("Slack bot '%s': reusing existing JiraOAuthManager from app", name)
             else:
                 try:
                     from parrot.auth.jira_oauth import JiraOAuthManager
@@ -916,10 +1063,10 @@ class IntegrationBotManager:
                         client_secret=config.jira_client_secret,
                         redirect_uri=config.jira_redirect_uri,
                         app=app,
+                        credential_store=_build_credential_store(app),
+                        event_publisher=_connection_publisher(app),
                     )
-                    self.logger.info(
-                        "Slack bot '%s': initialized JiraOAuthManager", name
-                    )
+                    self.logger.info("Slack bot '%s': initialized JiraOAuthManager", name)
                 except Exception as exc:  # noqa: BLE001
                     self.logger.warning(
                         "Slack bot '%s': failed to initialize JiraOAuthManager: %s",
@@ -928,6 +1075,7 @@ class IntegrationBotManager:
                     )
 
         from .slack.wrapper import SlackAgentWrapper
+
         wrapper = SlackAgentWrapper(
             agent=agent,
             config=config,
@@ -987,6 +1135,7 @@ class IntegrationBotManager:
             self.logger.info("Started Slack bot '%s' (Socket Mode)", name)
         else:
             self.logger.info("Started Slack bot '%s' (Webhook Mode)", name)
+
     async def _start_matrix_crew(self, config_path: str) -> None:
         """Start a Matrix multi-agent crew from a YAML config file.
 
@@ -1001,34 +1150,33 @@ class IntegrationBotManager:
             self.matrix_crew = transport
             self.logger.info("✅ Started Matrix crew transport from %s", config_path)
         except Exception as exc:
-            self.logger.error(
-                "Failed to start Matrix crew transport: %s", exc, exc_info=True
-            )
+            self.logger.error("Failed to start Matrix crew transport: %s", exc, exc_info=True)
 
     async def shutdown(self) -> None:
         """Shutdown bots."""
         self.logger.info("Shutting down Integration Manager...")
-        
+
         # First, cancel all polling tasks to stop the polling loops
         for task in self._polling_tasks:
             if not task.done():
                 task.cancel()
-        
+
         # Wait for all polling tasks to complete (with timeout)
         if self._polling_tasks:
             try:
-                await asyncio.wait_for(
-                    asyncio.gather(*self._polling_tasks, return_exceptions=True),
-                    timeout=5.0
-                )
+                await asyncio.wait_for(asyncio.gather(*self._polling_tasks, return_exceptions=True), timeout=5.0)
                 self.logger.info("All polling tasks cancelled successfully")
             except asyncio.TimeoutError:
                 self.logger.warning("Timeout waiting for polling tasks to cancel")
             except Exception as e:
                 self.logger.error("Error while cancelling polling tasks: %s", e)
-        
+
         # Now close bot sessions
-        for name, (bot, dp, _) in self.telegram_bots.items():
+        for name, (bot, _dp, wrapper) in self.telegram_bots.items():
+            try:
+                await wrapper.close()
+            except Exception as exc:
+                self.logger.error("Error closing Telegram wrapper '%s': %s", name, exc)
             try:
                 self.logger.debug("Closing session for bot '%s'", name)
                 await bot.session.close()
@@ -1050,6 +1198,36 @@ class IntegrationBotManager:
                 await wrapper.stop()
             except Exception as e:
                 self.logger.error("Error stopping MSAgent bot '%s': %s", name, e)
+
+        # Release MS Teams wrapper resources (FormDesigner aiohttp session,
+        # voice transcriber); each close is isolated so one failure never
+        # skips the other.
+        for name, wrapper in self.msteams_bots.items():
+            try:
+                self.logger.debug("Closing queued commands for MS Teams bot '%s'", name)
+                await wrapper.close_queued_commands()
+            except Exception as exc:
+                self.logger.error("Error closing queued commands for MS Teams bot '%s': %s", name, exc)
+            try:
+                self.logger.debug("Closing FormDesigner client for MS Teams bot '%s'", name)
+                await wrapper.close_formdesigner_client()
+            except Exception as e:
+                self.logger.error("Error closing FormDesigner client for MS Teams bot '%s': %s", name, e)
+            try:
+                self.logger.debug("Closing voice transcriber for MS Teams bot '%s'", name)
+                await wrapper.close_voice_transcriber()
+            except Exception as e:
+                self.logger.error("Error closing voice transcriber for MS Teams bot '%s': %s", name, e)
+            # FEAT-734: the agent's own FormDesigner client (TeamsFormDesignerMixin.aclose)
+            try:
+                closer = getattr(getattr(wrapper, "agent", None), "aclose", None)
+                if closer is not None:
+                    result = closer()
+                    if inspect.isawaitable(result):
+                        self.logger.debug("Closing agent FormDesigner client for MS Teams bot '%s'", name)
+                        await result
+            except Exception as e:
+                self.logger.error("Error closing agent resources for MS Teams bot '%s': %s", name, e)
 
         # FEAT-555: stop dev-loop services first (cancels state tails only — children keep running by decision).
         for name, service in self._devloop_services.items():
@@ -1078,7 +1256,7 @@ class IntegrationBotManager:
                 await wrapper.stop()
             except Exception as e:
                 self.logger.error("Error stopping Slack bot '%s': %s", name, e)
-        
+
         # Stop dedicated-port A2A runners (shared-app A2A bots are torn down
         # with the shared app itself and need no explicit cleanup here).
         for runner in self._a2a_runners:
@@ -1094,9 +1272,7 @@ class IntegrationBotManager:
                 await self.matrix_crew.stop()
                 self.logger.info("Matrix crew transport stopped")
             except Exception as exc:
-                self.logger.error(
-                    "Error stopping Matrix crew transport: %s", exc
-                )
+                self.logger.error("Error stopping Matrix crew transport: %s", exc)
             self.matrix_crew = None
 
         # Close HITL manager (cancels pending futures + closes its Redis)

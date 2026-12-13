@@ -1,8 +1,36 @@
 from __future__ import annotations
-from typing import AsyncIterator, Dict, List, Optional, Sequence, Union, TypedDict, Any, Callable, FrozenSet
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
+from typing import (
+    AsyncIterator,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Union,
+    TypedDict,
+    Any,
+    Awaitable,
+    Callable,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    Tuple,
+    TYPE_CHECKING,
+)
 from parrot._imports import lazy_import
+
+if TYPE_CHECKING:  # pragma: no cover - import-time cost, not behaviour
+    from .models import LLMRetryPolicy
+
+    # Annotation-only. Importing PythonREPLTool for real pulls
+    # parrot.security.redaction -> memory.episodic -> vault_utils ->
+    # interfaces.documentdb into EVERY module that touches a client. The two
+    # factories below import it when they actually build one.
+    from ..tools.pythonrepl import PythonREPLTool
 from datetime import datetime
 import inspect
+import functools
 import json
 import random
 import time
@@ -20,7 +48,6 @@ import yaml
 from pydantic import BaseModel, ValidationError, TypeAdapter
 from datamodel.exceptions import ParserError  # pylint: disable=E0611 # noqa
 from datamodel.parsers.json import json_decoder, JSONContent  # pylint: disable=E0611 # noqa
-import pandas as pd
 import aiohttp
 from navconfig import config
 from navconfig.logging import logging
@@ -29,17 +56,18 @@ from navconfig.logging import logging
 # imported, from ``parrot.memory.render`` — a leaf module that never pulls in a
 # storage backend, so no LLM client inherits a Redis/aiofiles dependency.
 from ..memory.render import HistoryMessage
-from ..tools.pythonrepl import PythonREPLTool
 from ..models import AIMessage, StructuredOutputConfig, OutputFormat
 from ..models.responses import InvokeResult
 from ..models.basic import CompletionUsage
 from ..exceptions import InvokeError, TruncatedResponseError
 from ..tools.abstract import AbstractTool, ToolResult
+from ..tools.context_bound import ContextBoundAttribute
 from ..tools.manager import ToolManager, ToolFormat, ToolDefinition
 
 # FEAT-550: Core Entry Guards
-from ..core.exceptions import BudgetUnsupported
+from ..core.exceptions import BudgetUnsupported, HumanInteractionInterrupt
 from .budget_scope import BudgetDefaults, BudgetRequest, budget_entry
+from .tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig, tool_loop_guard_entry
 
 # FEAT-176: Lifecycle Events System
 import hashlib
@@ -65,11 +93,31 @@ from navigator_eventbus.lifecycle.global_registry import get_global_registry
 from parrot.observability.context import (
     current_agent_name,
     current_session_id,
+    current_tenant,
     current_user_id,
 )
+from parrot.observability.cost import ensure_shared_cost_calculator, get_shared_cost_calculator, last_call_cost
 
 # FEAT-550: the four public text methods __init_subclass__ wraps with the budget entry adapter.
 _BUDGETED_METHODS: tuple[str, ...] = ("ask", "ask_stream", "resume", "invoke")
+
+# FEAT-1013: public text methods that get one ToolLoopGuard per call (inside the budget scope).
+_GUARDED_METHODS: tuple[str, ...] = ("ask", "ask_stream")
+
+_PROVIDER_LABEL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _safe_provider_label(value: Any) -> str:
+    """Return a tool-supplied provider id only when it is a short plain identifier, else a generic label."""
+    if isinstance(value, str) and _PROVIDER_LABEL_RE.match(value):
+        return value
+    return "the required service"
+
+
+_NEEDS_AUTH_TOOL_MESSAGE = (
+    "The user must connect their {provider} account before this tool can run. "
+    "Do not retry this tool in this turn; tell the user a connection is required."
+)
 
 LLM_PRESETS = {
     "analytical": {"temperature": 0.1, "max_tokens": 4000},
@@ -99,6 +147,8 @@ def register_python_tool(
     Returns:
         The PythonREPLTool instance
     """
+    from ..tools.pythonrepl import PythonREPLTool
+
     tool = PythonREPLTool(
         report_dir=report_dir,
     )
@@ -232,6 +282,77 @@ class _LoopClientEntry:
     metadata: dict = field(default_factory=dict)
 
 
+_CACHE_READ_NAMES = ("cache_read_tokens", "cache_read_input_tokens", "cached_input_tokens", "cached_tokens")
+_CACHE_CREATION_NAMES = ("cache_creation_tokens", "cache_creation_input_tokens", "cache_write_input_tokens")
+_REASONING_NAMES = ("reasoning_output_tokens", "reasoning_tokens")
+
+
+def _first_count(usage: Any, names: "tuple[str, ...]") -> "Optional[int]":
+    """Return the first non-negative int attribute or key of *usage* among *names*."""
+    for name in names:
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _usage_counters(usage: Any) -> "dict[str, Optional[int]]":
+    """Extract FEAT-783 cache/reasoning counters from a usage object (``None`` when absent)."""
+    if usage is None:
+        return {"cache_read_tokens": None, "cache_creation_tokens": None, "reasoning_output_tokens": None}
+    return {
+        "cache_read_tokens": _first_count(usage, _CACHE_READ_NAMES),
+        "cache_creation_tokens": _first_count(usage, _CACHE_CREATION_NAMES),
+        "reasoning_output_tokens": _first_count(usage, _REASONING_NAMES),
+    }
+
+
+def request_scoped_tools(method: Callable) -> Callable:
+    """Bind a method's ``tools=`` argument as a request-only overlay for the duration of the call.
+
+    For ``ask()`` / ``ask_stream()`` / ``invoke()`` of a client that declares
+    ``supports_enforced_request_tools``: the tools are listed and dispatched through the
+    overlay (see :meth:`AbstractClient.bind_request_tools`) and are never registered in the
+    ``ToolManager``, which the client may share with an agent serving other callers.
+    """
+    signature = inspect.signature(method)
+
+    def _tools_for(client: "AbstractClient", args: tuple, kwargs: dict) -> List[Any]:
+        arguments = signature.bind_partial(client, *args, **kwargs).arguments
+        return client._normalize_request_tools(arguments.get("tools"))
+
+    if inspect.isasyncgenfunction(method):
+
+        @functools.wraps(method)
+        async def stream_wrapper(self: "AbstractClient", *args: Any, **kwargs: Any) -> Any:
+            tools = _tools_for(self, args, kwargs)
+            stream = method(self, *args, **kwargs)
+            try:
+                while True:
+                    # Bound around each step, not across the yield: a ContextVar set inside a generator
+                    # belongs to whichever task pulled the chunk, and interleaved streams would share it.
+                    with self.request_tools_scope(tools):
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            return
+                    yield item
+            finally:
+                with self.request_tools_scope(tools):
+                    await stream.aclose()
+
+        stream_wrapper.__request_scoped_tools__ = True
+        return stream_wrapper
+
+    @functools.wraps(method)
+    async def wrapper(self: "AbstractClient", *args: Any, **kwargs: Any) -> Any:
+        with self.request_tools_scope(_tools_for(self, args, kwargs)):
+            return await method(self, *args, **kwargs)
+
+    wrapper.__request_scoped_tools__ = True
+    return wrapper
+
+
 class AbstractClient(EventEmitterMixin, ABC):
     """Abstract base Class for LLM models."""
 
@@ -243,18 +364,48 @@ class AbstractClient(EventEmitterMixin, ABC):
     client_name: str = "generic"
     use_session: bool = False
 
+    # Names of the config/environment variables (resolved through navconfig) that hold this provider's SERVER-side
+    # API key. ``None`` = unknown (the class cannot say whether a server key is configured): such a client is never
+    # reported as having server credentials unless it overrides :meth:`has_server_credentials` (ambient
+    # credentials, e.g. an IAM role). Names are declarative; the values are never exposed.
+    credential_env: Optional[Tuple[str, ...]] = None
+
+    @classmethod
+    def has_server_credentials(cls) -> bool:
+        """Whether the server itself holds a usable credential for this provider (any ``credential_env`` resolves)."""
+        return any(config.get(name) for name in (cls.credential_env or ()))
+
     # FEAT-550: providers that can honour a cumulative question budget list the
     # public text methods they cover. Empty means "unsupported": any requested or
     # inherited budget fails with BudgetUnsupported BEFORE the implementation runs.
     budget_supported_methods: FrozenSet[str] = frozenset()
 
+    # FEAT-848: whether text ask() executes enabled, registered tools and feeds results back
+    # before returning (in-process or through an agent bridge, subject to existing limits).
+    # No claim about ask_stream() or inline tools registration. AgenticRetriever fails fast
+    # on False instead of reading tool_calls == 0 after a wasted call.
+    supports_tool_loop: bool = True
+
+    # FEAT-931: True only on clients whose ask()/ask_stream()/invoke() bind
+    # per-call tools in the client-owned ContextVar and dispatch them through
+    # ToolManager enforcement. Bots that inject request-only tools refuse
+    # clients that leave this False.
+    supports_enforced_request_tools: bool = False
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Install the budget entry adapter once on each concrete public text method (FEAT-550 §2.1)."""
+        """Install the budget entry adapter once on each concrete public text method (FEAT-550 §2.1).
+
+        Also installs the FEAT-1013 ``tool_loop_guard_entry`` adapter on concrete ``ask`` / ``ask_stream``
+        definitions, inside the budget adapter (``budget_entry(tool_loop_guard_entry(fn))``): the budget
+        layer may refuse a call before it starts, and a guard must not exist for a call that never runs.
+        """
         super().__init_subclass__(**kwargs)
         for _name in _BUDGETED_METHODS:
             _fn = cls.__dict__.get(_name)
             if _fn is None or getattr(_fn, "__isabstractmethod__", False):
                 continue  # inherited or still abstract: nothing to wrap here
+            if _name in _GUARDED_METHODS and not getattr(_fn, "__parrot_budget_wrapped__", False):
+                _fn = tool_loop_guard_entry(_fn)  # FEAT-1013: per-call ToolLoopGuard, budget_entry stays outermost
             setattr(cls, _name, budget_entry(_fn, method_name=_name))
 
     # Wire format used for tool schemas. ``None`` means "derive it from
@@ -318,6 +469,8 @@ class AbstractClient(EventEmitterMixin, ABC):
     # value is visible even when __init__ does not create an instance
     # attribute (no explicit `fallback_model=` kwarg was passed).
     _fallback_model: Optional[str] = None
+    # FEAT-968: common retry model handed down by the bot; None = the client keeps its own retries.
+    retry_policy: Optional["LLMRetryPolicy"] = None
 
     # FEAT-181: minimum token count for provider-side prompt caching.
     # Subclasses override this (e.g., AnthropicClient sets 1024, GoogleGenAIClient 4096).
@@ -385,9 +538,14 @@ $backstory
         use_tools: bool = False,
         debug: bool = True,
         tool_manager: Optional[ToolManager] = None,
+        tool_loop_guard: Optional[ToolLoopGuardConfig] = None,
         **kwargs,
     ):
         self.__name__ = self.__class__.__name__
+        if tool_loop_guard is not None and not isinstance(tool_loop_guard, ToolLoopGuardConfig):
+            raise TypeError(f"tool_loop_guard must be a ToolLoopGuardConfig, got {type(tool_loop_guard).__name__}")
+        # FEAT-1013: settings for the ToolLoopGuard bound per ask()/ask_stream() call; the guard is never stored here.
+        self._tool_loop_guard_config: ToolLoopGuardConfig = tool_loop_guard or ToolLoopGuardConfig()
         self.model: str = kwargs.get("model", None)
         # Per-loop client cache: keyed by id(asyncio.get_running_loop()).
         # Each entry holds the SDK client instance and a weakref to the loop.
@@ -469,6 +627,11 @@ $backstory
         # instance attribute is created).
         if "fallback_model" in kwargs:
             self._fallback_model = kwargs.pop("fallback_model")
+        if "retry_policy" in kwargs:
+            from .models import LLMRetryPolicy  # lazy: clients/models.py imports this module
+
+            policy = kwargs.pop("retry_policy")
+            self.retry_policy = LLMRetryPolicy.model_validate(policy) if isinstance(policy, dict) else policy
         # Initialize tools if provided
         if use_tools and tools:
             self._tool_manager.default_tools(tools)
@@ -606,6 +769,7 @@ $backstory
             agent_name=current_agent_name.get(),
             user_id=current_user_id.get(),
             session_id=current_session_id.get(),
+            tenant=current_tenant.get(),
         )
         self.events.emit_nowait(event)
         # Client registries are isolated (forward_to_global=False). Forward the
@@ -685,6 +849,7 @@ $backstory
             agent_name=current_agent_name.get(),
             user_id=current_user_id.get(),
             session_id=current_session_id.get(),
+            tenant=current_tenant.get(),
         )
         self.events.emit_nowait(event)
         # Client registries are isolated (forward_to_global=False). Forward the
@@ -703,7 +868,8 @@ $backstory
         input_tokens: "Optional[int]" = None,
         output_tokens: "Optional[int]" = None,
         finish_reason: "Optional[str]" = None,
-    ) -> None:
+        usage: "Any" = None,
+    ) -> "Optional[float]":
         """Emit ``AfterClientCallEvent`` for a successful call.
 
         Must NOT be called when :meth:`_emit_failed_call` was called.
@@ -716,7 +882,23 @@ $backstory
             input_tokens: Input token count (provider-dependent; may be ``None``).
             output_tokens: Output token count (provider-dependent; may be ``None``).
             finish_reason: Stop reason from the provider.
+            usage: Optional usage object (``CompletionUsage`` or a provider usage
+                object). Its prompt-cache and reasoning counters are copied onto
+                the event and cached tokens are priced at the cache tier (FEAT-783).
+
+        Returns:
+            The call cost in USD computed once for the event (FEAT-710), or
+            ``None`` when pricing is unavailable.
         """
+        counters = _usage_counters(usage)
+        cost_usd = self._compute_call_cost(
+            client_name,
+            model,
+            input_tokens,
+            output_tokens,
+            cached_input_tokens=counters["cache_read_tokens"],
+            cache_creation_tokens=counters["cache_creation_tokens"],
+        )
         event = AfterClientCallEvent(
             trace_context=tc,
             client_name=client_name,
@@ -733,6 +915,10 @@ $backstory
             agent_name=current_agent_name.get(),
             user_id=current_user_id.get(),
             session_id=current_session_id.get(),
+            tenant=current_tenant.get(),
+            cost_usd=cost_usd,
+            **counters,
+            **self._price_revision_fields(client_name, model, cost_usd),
         )
         await self.events.emit(event)
         # Forward to global so cost/token recorders and OTel subscribers
@@ -746,6 +932,55 @@ $backstory
         # the event reaches MetricsSubscriber before the next line of the caller
         # executes.
         await self._forward_to_global_awaited(event)
+        last_call_cost.set(cost_usd)
+        return cost_usd
+
+    def _compute_call_cost(
+        self,
+        client_name: str,
+        model: "Optional[str]",
+        input_tokens: "Optional[int]",
+        output_tokens: "Optional[int]",
+        *,
+        cached_input_tokens: "Optional[int]" = None,
+        cache_creation_tokens: "Optional[int]" = None,
+    ) -> "Optional[float]":
+        """FEAT-710: one cost computation per call, with the shared calculator. Never raises."""
+        calc = get_shared_cost_calculator()
+        try:
+            if calc is None:
+                calc = ensure_shared_cost_calculator()
+
+            from parrot.observability.attributes import resolve_gen_ai_system  # noqa: PLC0415
+
+            return calc.cost_usd(
+                provider=resolve_gen_ai_system(client_name),
+                model=model or "",
+                input_tokens=input_tokens or 0,
+                output_tokens=output_tokens or 0,
+                cached_input_tokens=cached_input_tokens or 0,
+                cache_creation_tokens=cache_creation_tokens or 0,
+            )
+        except Exception:  # noqa: BLE001 — telemetry must never break the call path
+            self.logger.debug("cost computation failed for %s/%s", client_name, model, exc_info=True)
+            return None
+
+    def _price_revision_fields(
+        self, client_name: str, model: "Optional[str]", cost_usd: "Optional[float]"
+    ) -> "dict[str, Optional[str]]":
+        """Return the revision that priced this call without a second computation."""
+        if cost_usd is None:
+            return {}
+        calc = get_shared_cost_calculator()
+        if calc is None or not hasattr(calc, "revision_for"):
+            return {}
+        try:
+            from parrot.observability.attributes import resolve_gen_ai_system  # noqa: PLC0415
+
+            revision, valid_from = calc.revision_for(resolve_gen_ai_system(client_name), model or "")
+            return {"price_revision": revision, "price_valid_from": valid_from}
+        except Exception:  # noqa: BLE001 — telemetry must never break the call path
+            return {}
 
     async def _emit_failed_call(
         self,
@@ -782,6 +1017,7 @@ $backstory
             agent_name=current_agent_name.get(),
             user_id=current_user_id.get(),
             session_id=current_session_id.get(),
+            tenant=current_tenant.get(),
         )
         await self.events.emit(event)
         # AWAITED — same FEAT-548 Finding #2 rationale as _emit_after_call.
@@ -855,15 +1091,10 @@ $backstory
                 exc_info=True,
             )
 
-    @property
-    def tool_manager(self) -> ToolManager:
-        """Get the tool manager."""
-        return self._tool_manager
-
-    @tool_manager.setter
-    def tool_manager(self, manager: ToolManager) -> None:
-        """Set the tool manager (allows reference swapping at runtime)."""
-        self._tool_manager = manager
+    #: The tool manager, swappable at runtime; a request can bind its own context-locally (``local_attributes``).
+    tool_manager = ContextBoundAttribute("_tool_manager")
+    #: Whether tool calling is on; bound together with ``tool_manager``.
+    enable_tools = ContextBoundAttribute("_enable_tools")
 
     @property
     def client(self) -> Optional[Any]:
@@ -1358,6 +1589,8 @@ $backstory
         if "python_repl" in self.tools:
             return self.tools["python_repl"]
 
+        from ..tools.pythonrepl import PythonREPLTool
+
         tool = PythonREPLTool(
             report_dir=report_dir,
             debug=self._debug,
@@ -1497,15 +1730,81 @@ $backstory
             "vertex": ToolFormat.VERTEX,
         }.get(self.client_type, ToolFormat.ANTHROPIC)
 
+    def _visible_tools(self) -> List[Any]:
+        """Return the registered tools plus this call's request-only tools (which take precedence by name)."""
+        overlay = self._current_request_tools()
+        if not overlay:
+            return list(self.tool_manager.all_tools())
+        registered = [tool for tool in self.tool_manager.all_tools() if getattr(tool, "name", None) not in overlay]
+        return registered + list(overlay.values())
+
+    def _visible_tool_schemas(self, provider_format: ToolFormat) -> List[Dict[str, Any]]:
+        """Return provider schemas for the registered tools plus this call's request-only tools."""
+        overlay = self._current_request_tools()
+        if not overlay:
+            return self.tool_manager.get_tool_schemas(provider_format=provider_format)
+        return self.tool_manager.get_tool_schemas(provider_format=provider_format, request_tools=overlay)
+
+    def _normalize_request_tools(self, tools: Any) -> List[Any]:
+        """Turn a per-call ``tools=`` argument into tool objects without registering any of them.
+
+        Accepts what :meth:`ToolManager.register_tool` accepts: tool instances, ``ToolDefinition``,
+        toolkits, ``@tool`` functions and schema dicts. A dict naming an already registered tool is
+        skipped, so the registered implementation keeps serving that name.
+        """
+        if not isinstance(tools, (list, tuple)):
+            return []
+        from parrot.tools.toolkit import AbstractToolkit  # local — avoid cycles
+
+        normalized: List[Any] = []
+        for tool in tools:
+            if isinstance(tool, AbstractToolkit):
+                normalized.extend(tool.get_tools())
+            elif isinstance(tool, (ToolDefinition, AbstractTool)):
+                normalized.append(tool)
+            elif callable(tool) and getattr(tool, "_is_tool", False) and hasattr(tool, "_tool_metadata"):
+                meta = tool._tool_metadata
+                normalized.append(
+                    ToolDefinition(
+                        name=meta.get("name") or tool.__name__,
+                        description=meta.get("description", ""),
+                        input_schema=meta.get("schema", {}),
+                        function=meta.get("function", tool),
+                        routing_meta=dict(meta.get("routing_meta") or {}),
+                        required_permissions=set(meta.get("required_permissions") or ()),
+                    )
+                )
+            elif isinstance(tool, dict) and tool.get("name"):
+                if tool["name"] in self.tool_manager.list_tools():
+                    continue
+                instance = tool.get("_tool_instance")
+                if isinstance(instance, (ToolDefinition, AbstractTool)):
+                    normalized.append(instance)
+                    continue
+                normalized.append(
+                    ToolDefinition(
+                        name=tool["name"],
+                        description=tool.get("description", ""),
+                        input_schema=tool.get("parameters", tool.get("input_schema", {})),
+                        function=instance,
+                        routing_meta=dict(tool.get("routing_meta") or {}),
+                        required_permissions=set(tool.get("required_permissions") or ()),
+                    )
+                )
+            else:
+                self.logger.warning("Ignoring unsupported per-call tool of type %s", type(tool).__name__)
+        return normalized
+
     def _prepare_tools(self, filter_names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """Convert registered tools to API format."""
+        """Convert registered and request-only tools to API format."""
         tool_schemas = []
         processed_tools = set()  # Track processed tools to avoid duplicates
 
         provider_format = self._resolve_tool_format()
 
         # Get tools from ToolManager
-        manager_tools = self.tool_manager.get_tool_schemas(provider_format=provider_format)
+        manager_tools = self._visible_tool_schemas(provider_format)
+        request_names = set(self._current_request_tools())
 
         for tool_schema in manager_tools:
             # Remove the _tool_instance for API formatting
@@ -1515,7 +1814,8 @@ $backstory
             tool_name = clean_schema.get("name")
 
             # FILTERING LOGIC
-            if filter_names is not None and tool_name not in filter_names:
+            # Request-only tools are not searchable through search_tools, so lazy loading always offers them.
+            if filter_names is not None and tool_name not in filter_names and tool_name not in request_names:
                 continue
 
             if tool_name and tool_name not in processed_tools:
@@ -1570,6 +1870,15 @@ $backstory
         the toolkit has no way to map an LLM tool call back to the
         Telegram/Teams/etc. user who triggered the conversation.
         """
+        guard = self._current_tool_loop_guard()
+        if guard is not None and not guard.enabled:
+            guard = None
+        if guard is not None:
+            refusal = guard.check_blocked(tool_name, parameters)
+            if refusal is not None:
+                self.logger.info("Tool-loop guard refused %s (%s) without dispatch", tool_name, refusal.get("status"))
+                return refusal
+        recorded = False
         try:
             ctx = tool_context or getattr(self, "_tool_context", None)
             if ctx:
@@ -1588,18 +1897,120 @@ $backstory
             else:
                 merged = parameters
             perm_ctx = getattr(self, "_permission_context", None)
-            result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            request_tools_bound = getattr(self, "_request_tools_bound", None)
+            if request_tools_bound is not None and request_tools_bound():
+                result = await self.tool_manager.execute_tool(
+                    tool_name, merged, permission_context=perm_ctx, request_tools=self._current_request_tools()
+                )
+            else:
+                result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            if guard is not None:
+                guard.record_outcome(tool_name, parameters, result)
+                recorded = True
             if isinstance(result, ToolResult):
                 if result.status == "error":
                     # FEAT-500 (G3/AC5): `ValueError('')` told the LLM
                     # nothing. A tool that errors without a message still
                     # gets a readable one here.
                     raise ValueError(result.error or f"Tool {tool_name} returned status=error without a message")
+                if result.status == "authorization_required":
+                    provider = _safe_provider_label((result.metadata or {}).get("provider"))
+                    return _NEEDS_AUTH_TOOL_MESSAGE.format(provider=provider)
                 return result.result
             return result
         except Exception as e:
+            from ..human.journal import HitlAuditUnavailable
+
+            if (
+                guard is not None
+                and not recorded
+                and not isinstance(e, (HumanInteractionInterrupt, HitlAuditUnavailable))
+            ):
+                guard.record_outcome(tool_name, parameters, e)
             self.logger.error(f"Error executing tool {tool_name}: {e}")
             raise
+
+    def _tool_loop_guard_contextvar(self) -> "ContextVar[Optional[ToolLoopGuard]]":
+        """Return this instance's tool-loop-guard ContextVar, creating it on first use."""
+        var = self.__dict__.get("_tool_loop_guard_var")
+        if var is None:
+            var = ContextVar(f"parrot_tool_loop_guard_{id(self)}", default=None)
+            self.__dict__["_tool_loop_guard_var"] = var
+        return var
+
+    def bind_tool_loop_guard(self, guard: Optional[ToolLoopGuard]) -> "Token":
+        """Bind ``guard`` for the current context and return the token that restores the previous one."""
+        return self._tool_loop_guard_contextvar().set(guard)
+
+    def reset_tool_loop_guard(self, token: "Token") -> None:
+        """Restore the guard that was bound before ``bind_tool_loop_guard``."""
+        var = self._tool_loop_guard_contextvar()
+        try:
+            var.reset(token)
+        except ValueError:
+            # The token belongs to another Context: restore the guard it captured rather than clearing an
+            # outer scope's binding (spec §7 "Per-request isolation").
+            previous = token.old_value
+            var.set(None if previous is Token.MISSING else previous)
+            getattr(self, "logger", logging.getLogger(__name__)).debug(
+                "Tool-loop guard reset from a different context; restored the guard captured by its token."
+            )
+
+    def _current_tool_loop_guard(self) -> Optional[ToolLoopGuard]:
+        """Return the guard bound for the current call, or ``None`` outside a guarded call."""
+        return self._tool_loop_guard_contextvar().get()
+
+    def _request_tools_contextvar(self) -> "ContextVar[Optional[Dict[str, Any]]]":
+        """Return this instance's request-tool ContextVar, creating it on first use."""
+        var = self.__dict__.get("_request_tools_var")
+        if var is None:
+            var = ContextVar(f"parrot_request_tools_{id(self)}", default=None)
+            self.__dict__["_request_tools_var"] = var
+        return var
+
+    def bind_request_tools(self, tools: Optional[Iterable[Any]]) -> "Token":
+        """Bind a fresh overlay for the current call and return its token."""
+        mapping = {getattr(tool, "name", None): tool for tool in (tools or []) if getattr(tool, "name", None)}
+        return self._request_tools_contextvar().set(mapping)
+
+    def reset_request_tools(self, token: "Token") -> None:
+        """Restore the overlay that was active before ``bind_request_tools``."""
+        var = self._request_tools_contextvar()
+        try:
+            var.reset(token)
+        except ValueError:
+            # The token belongs to another Context: restore the overlay it captured rather than clearing an
+            # outer scope's mapping.
+            previous = token.old_value
+            var.set(None if previous is Token.MISSING else previous)
+            getattr(self, "logger", logging.getLogger(__name__)).debug(
+                "Request-tool scope reset from a different context; restored the overlay captured by its token."
+            )
+
+    @contextmanager
+    def request_tools_scope(self, tools: Optional[Iterable[Any]]) -> Iterator[Dict[str, Any]]:
+        """Bind ``tools`` for a block, restoring the preceding overlay afterwards."""
+        token = self.bind_request_tools(tools)
+        try:
+            yield self._current_request_tools()
+        finally:
+            self.reset_request_tools(token)
+
+    def _request_tools_bound(self) -> bool:
+        """Whether a request-tool scope is active in the current context."""
+        return self._request_tools_contextvar().get() is not None
+
+    def _current_request_tools(self) -> Dict[str, Any]:
+        """Return the overlay visible to the current call.
+
+        A bound scope, including an empty one, is authoritative. Without a
+        bound scope, the legacy instance overlay remains available to
+        non-migrated providers.
+        """
+        bound = self._request_tools_contextvar().get()
+        if bound is not None:
+            return bound
+        return getattr(self, "_request_tools", None) or {}
 
     def _tool_param_names(self, tool_name: str) -> Optional[set]:
         """Return the set of parameter names ``tool_name`` accepts.
@@ -1613,14 +2024,9 @@ $backstory
             from parrot.tools.manager import ToolDefinition
         except Exception:
             return None
-        tool = self.tool_manager._tools.get(tool_name) if hasattr(self, "tool_manager") else None
+        tool = self._current_request_tools().get(tool_name)
         if tool is None:
-            # Request-scoped tools (passed via ``ask(tools=[...])``) live in
-            # ``self._request_tools`` and are not registered in the
-            # ToolManager — check the per-call overlay so subclasses that
-            # support request-scoped tools still get context filtering.
-            request_tools = getattr(self, "_request_tools", None) or {}
-            tool = request_tools.get(tool_name)
+            tool = self.tool_manager._tools.get(tool_name) if hasattr(self, "tool_manager") else None
         if tool is None:
             return None
         fn = None
@@ -1666,6 +2072,10 @@ $backstory
             tool_result = await self._execute_tool(tool_name, tool_input)
             return {"type": "tool_result", "tool_use_id": tool_id, "content": str(tool_result)}
         except Exception as e:
+            from ..human.journal import HitlAuditUnavailable
+
+            if isinstance(e, HitlAuditUnavailable):
+                raise
             return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True, "content": str(e)}
 
     def _prepare_messages(self, prompt: str, files: Optional[List[Union[str, Path]]] = None) -> List[Dict[str, Any]]:
@@ -2638,6 +3048,7 @@ $backstory
                 # Parse natural language text into structured format
                 return await self._parse_text_to_structure(response_text, output_type)
             elif structured_output.format == OutputFormat.CSV:
+                pd = lazy_import("pandas")
                 df = pd.read_csv(io.StringIO(response_text))
                 return df if output_type == pd.DataFrame else df
             elif structured_output.format == OutputFormat.YAML:
@@ -2802,7 +3213,7 @@ $backstory
     # module to the storage backends. ``AbstractBot.get_conversation_memory()``
     # is the bot-side equivalent and remains.
 
-    async def _wait_with_backoff(self, retry_count: int, config: StreamingRetryConfig) -> None:
+    async def _wait_with_backoff(self, retry_count: int, config: Union[StreamingRetryConfig, "LLMRetryPolicy"]) -> None:
         """Wait with exponential backoff before retry."""
         delay = min(config.base_delay * (config.backoff_factor ** (retry_count - 1)), config.max_delay)
 
@@ -2811,6 +3222,43 @@ $backstory
             delay *= 0.5 + random.random() * 0.5
 
         await asyncio.sleep(delay)
+
+    async def _retry_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        retry_on: Optional[Callable[[Exception], bool]] = None,
+    ) -> Any:
+        """Run ``call`` under ``self.retry_policy``.
+
+        With no policy: awaits ``call()`` once. With a policy: up to ``max_attempts`` attempts,
+        waiting with ``_wait_with_backoff`` between them. An error is retried only when
+        ``retry_on(error)`` is true (default ``self._is_capacity_error``). Never retries
+        ``asyncio.CancelledError`` or ``BudgetError``. Re-raises the last error unchanged.
+        """
+        from ..core.exceptions import BudgetError
+
+        policy = self.retry_policy
+        if policy is None:
+            return await call()
+        should_retry = retry_on or self._is_capacity_error
+        attempt = 1
+        while True:
+            try:
+                return await call()
+            except (asyncio.CancelledError, BudgetError):
+                raise
+            except Exception as exc:  # noqa: BLE001 — classified below, re-raised unchanged
+                if attempt >= policy.max_attempts or not should_retry(exc):
+                    raise
+                self.logger.warning(
+                    "LLM call failed (attempt %d/%d, %s); retrying with backoff",
+                    attempt,
+                    policy.max_attempts,
+                    type(exc).__name__,
+                )
+                await self._wait_with_backoff(attempt, policy)
+                attempt += 1
 
     def _parse_json_from_text(self, text: str) -> Union[dict, list]:
         """Robustly parse JSON even if the model wraps it in ```json fences."""

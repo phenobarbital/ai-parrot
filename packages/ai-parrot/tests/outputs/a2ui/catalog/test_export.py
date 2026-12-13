@@ -96,3 +96,19 @@ class TestExportScopedToVizCore:
         doc = json.loads(path.read_text())
         assert doc["catalogId"] == VIZ_CORE_CATALOG_ID
         assert "VizCoreExportProbe" in doc["components"]
+
+
+def test_reaction_args_override_is_scoped_to_parrot_catalog(monkeypatch, viz_core_probe):
+    """A non-Parrot catalog's function that shares a Parrot reaction name keeps its own args (codex review)."""
+    from parrot.outputs.a2ui import catalog as catalog_pkg
+    from parrot.outputs.a2ui.catalog.base import FunctionDefinition
+
+    own_args = {"type": "object", "properties": {"resource": {"type": "string"}}, "required": ["resource"]}
+    monkeypatch.setitem(
+        catalog_pkg._FUNCTIONS,
+        "clear",
+        FunctionDefinition(name="clear", catalog_id=VIZ_CORE_CATALOG_ID, args_schema=own_args),
+    )
+    doc = export_catalog_definition(catalog_id=VIZ_CORE_CATALOG_ID)
+
+    assert doc["functions"]["clear"]["properties"]["args"] == own_args

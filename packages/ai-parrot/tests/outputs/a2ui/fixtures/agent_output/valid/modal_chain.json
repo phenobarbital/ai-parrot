@@ -1,0 +1,171 @@
+{
+  "createSurface": {
+    "catalogId": "https://parrot.dev/catalogs/v1",
+    "components": [
+      {
+        "children": [
+          "managers"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "columns": [
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/managers"
+        },
+        "id": "managers",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_visitors",
+                "filters": [
+                  {
+                    "column": "manager",
+                    "values": [
+                      {
+                        "path": "/$event/row/manager"
+                      }
+                    ]
+                  }
+                ],
+                "title": {
+                  "path": "/$event/row/manager"
+                }
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Managers"
+      },
+      {
+        "columns": [
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "manager",
+            "title": "Manager",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/visitors"
+        },
+        "id": "ov_visitors",
+        "interactions": {
+          "rowClick": {
+            "functionCall": {
+              "args": {
+                "contentId": "ov_trips",
+                "filters": [
+                  {
+                    "column": "visitor",
+                    "values": [
+                      {
+                        "path": "/$event/row/visitor"
+                      }
+                    ]
+                  }
+                ],
+                "title": {
+                  "path": "/$event/row/visitor"
+                }
+              },
+              "call": "openOverlay"
+            }
+          }
+        },
+        "style": "ledger",
+        "title": "Visitors"
+      },
+      {
+        "columns": [
+          {
+            "name": "date",
+            "title": "Date",
+            "type": "date"
+          },
+          {
+            "name": "visitor",
+            "title": "Visitor",
+            "type": "string"
+          },
+          {
+            "name": "miles",
+            "title": "Miles",
+            "type": "number"
+          }
+        ],
+        "component": "DataTable",
+        "data": {
+          "path": "/trips"
+        },
+        "id": "ov_trips",
+        "style": "ledger",
+        "title": "Trips"
+      }
+    ],
+    "dataModel": {
+      "managers": [
+        {
+          "manager": "Ana",
+          "miles": 900
+        },
+        {
+          "manager": "Raj",
+          "miles": 650
+        }
+      ],
+      "trips": [
+        {
+          "date": "2026-11-02",
+          "miles": 120,
+          "visitor": "V1"
+        },
+        {
+          "date": "2026-11-03",
+          "miles": 280,
+          "visitor": "V1"
+        }
+      ],
+      "visitors": [
+        {
+          "manager": "Ana",
+          "miles": 400,
+          "visitor": "V1"
+        },
+        {
+          "manager": "Ana",
+          "miles": 500,
+          "visitor": "V2"
+        }
+      ]
+    },
+    "surfaceId": "main"
+  },
+  "version": "v1.0"
+}

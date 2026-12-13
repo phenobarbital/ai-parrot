@@ -20,7 +20,7 @@ Usage with BaseBot:
 
     bot = ProductBot(
         name="Product Advisor",
-        llm="google:gemini-3.1-flash-lite-preview",
+        llm="google:gemini-3.5-flash-lite",
         catalog=catalog,
     )
     await bot.configure()

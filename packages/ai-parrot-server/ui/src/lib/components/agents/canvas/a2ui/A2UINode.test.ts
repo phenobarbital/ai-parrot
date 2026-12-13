@@ -18,6 +18,13 @@ const { features } = vi.hoisted(() => ({
   },
 }));
 vi.mock('$lib/features', () => ({ features }));
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: vi.fn(),
+    parse: vi.fn().mockResolvedValue(true),
+    render: vi.fn().mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"></svg>' }),
+  },
+}));
 
 import A2UINode from './A2UINode.svelte';
 import { VIZ_CORE_CATALOG_ID } from './a2ui-types';
@@ -39,6 +46,69 @@ describe('A2UINode', () => {
     expect(screen.getByText('Region')).toBeInTheDocument();
     expect(screen.getByText('North')).toBeInTheDocument();
     expect(screen.getByText('10')).toBeInTheDocument();
+  });
+
+  it('DataTable applies columns[].format per cell (FEAT-611: percent = ratio)', () => {
+    render(A2UINode, {
+      descriptor: {
+        component: 'DataTable',
+        properties: {
+          columns: [{ name: 'program' }, { name: 'attainment', format: 'percent' }],
+          data: { path: '/attainment/rows' },
+        },
+      },
+      dataModel: { attainment: { rows: [{ program: 'epson', attainment: 0.57948717948717 }] } },
+    });
+    expect(screen.getByText('epson')).toBeInTheDocument();
+    // The renderer pins 'en-US' (FEAT-623), so the expectation must too — `undefined` would follow the host locale.
+    expect(screen.getByText(`${new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(57.9)}%`)).toBeInTheDocument();
+  });
+
+  it('KPICard honours format and unit (FEAT-611)', () => {
+    const one = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+    const { unmount } = render(A2UINode, {
+      descriptor: {
+        component: 'KPICard',
+        properties: { label: '% attainment', value: { path: '/kpis/rows/0/pct' }, format: 'percent' },
+      },
+      dataModel: { kpis: { rows: [{ pct: 0.57948717948717 }] } },
+    });
+    expect(screen.getByText(`${one.format(57.9)}%`)).toBeInTheDocument();
+    unmount();
+    render(A2UINode, {
+      descriptor: { component: 'KPICard', properties: { label: 'Visits', value: 1234.56, format: 'number', unit: 'visits' } },
+      dataModel: {},
+    });
+    expect(screen.getByText(`${one.format(1234.6)} visits`)).toBeInTheDocument();
+  });
+
+  it('KPICard bound trend and comparisonPeriod', () => {
+    // The hero block renders delta and "vs <period>" only when a trend is present.
+    const kpi = (properties: Record<string, unknown>, dataModel: Record<string, unknown>) =>
+      render(A2UINode, {
+        descriptor: { component: 'KPICard', properties: { label: 'V', value: 1, delta: '+2', ...properties } },
+        dataModel,
+      });
+    const bound = kpi({ trend: { path: '/k/t' }, comparisonPeriod: { path: '/k/p' } }, { k: { t: 'up', p: 'Q2' } });
+    expect(screen.getByText('+2')).toBeInTheDocument();
+    expect(screen.getByText('vs Q2')).toBeInTheDocument();
+    bound.unmount();
+    // trend with an extra key is not a path-only binding: no trend at all, so no delta row
+    const extraTrend = kpi({ trend: { path: '/k/t', extra: 1 } }, { k: { t: 'up' } });
+    expect(screen.queryByText('+2')).not.toBeInTheDocument();
+    extraTrend.unmount();
+    // comparisonPeriod with an extra key is ignored even though its path resolves
+    const extraPeriod = kpi({ trend: 'up', comparisonPeriod: { path: '/k/p', extra: 1 } }, { k: { p: 'Q2' } });
+    expect(screen.getByText('+2')).toBeInTheDocument();
+    expect(screen.queryByText('vs Q2')).not.toBeInTheDocument();
+    extraPeriod.unmount();
+    // a non-string resolved value is never rendered
+    const nonString = kpi({ trend: 'up', comparisonPeriod: { path: '/k/p' } }, { k: { p: { nested: 1 } } });
+    expect(screen.queryByText(/object Object/)).not.toBeInTheDocument();
+    nonString.unmount();
+    // literals still work
+    kpi({ trend: 'up', comparisonPeriod: 'Q1' }, {});
+    expect(screen.getByText('vs Q1')).toBeInTheDocument();
   });
 
   it('Timeline maps events to items', () => {
@@ -201,6 +271,21 @@ describe('A2UINode', () => {
       surfaceCatalogId: VIZ_CORE_CATALOG_ID,
     });
     expect(screen.getByRole('img', { name: 'Surface-scoped graph' })).toBeInTheDocument();
+  });
+
+  it('dispatches MermaidDiagram', async () => {
+    const source = 'flowchart TD\n a --> b\n';
+    const { container } = render(A2UINode, {
+      descriptor: {
+        component: 'MermaidDiagram',
+        properties: { source, diagramType: 'flowchart' },
+      },
+      dataModel: {},
+    });
+    expect(await screen.findByTestId('mermaid-svg')).toBeInTheDocument();
+    expect(screen.getByText('Mermaid source')).toBeInTheDocument();
+    expect(container.querySelector('details code')?.textContent).toBe(source);
+    expect(screen.queryByText(/not supported/i)).toBeNull();
   });
 
   it('rejects a bare Graph on a Parrot-default surface (unsupported placeholder)', () => {

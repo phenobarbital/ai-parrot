@@ -3,6 +3,7 @@
 These events extend the Matrix protocol to support agent-to-agent
 communication, task lifecycle, and streaming within Matrix rooms.
 """
+
 import importlib.util
 import json
 from datetime import datetime
@@ -11,7 +12,8 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, ValidationError
 
 try:
-    from mautrix.types import EventType, SerializableAttrs
+    from mautrix.types import EventType
+
     HAS_MAUTRIX = True
 except ImportError:
     HAS_MAUTRIX = False
@@ -20,6 +22,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Custom event type identifiers
 # ---------------------------------------------------------------------------
+
 
 class ParrotEventType:
     """Matrix event type constants for AI-Parrot."""
@@ -36,6 +39,8 @@ class ParrotEventType:
     # State events
     CHANNEL = "m.parrot.channel"
     TUNNEL = "m.parrot.tunnel"
+    ROOST = "m.parrot.roost"  # FEAT-747: Roost message event (typed envelope + mandatory human body)
+    BLACKBOARD = "m.parrot.blackboard"  # FEAT-747: state event, state_key = blackboard key
 
 
 # Register with mautrix if available
@@ -82,6 +87,7 @@ else:
 # Pydantic content models for each event type
 # ---------------------------------------------------------------------------
 
+
 class AgentCardEventContent(BaseModel):
     """Content of m.parrot.agent_card state event.
 
@@ -95,12 +101,8 @@ class AgentCardEventContent(BaseModel):
     skills: List[Dict[str, Any]] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     capabilities: Dict[str, Any] = Field(default_factory=dict)
-    default_input_modes: List[str] = Field(
-        default_factory=lambda: ["text/plain", "application/json"]
-    )
-    default_output_modes: List[str] = Field(
-        default_factory=lambda: ["text/plain", "application/json"]
-    )
+    default_input_modes: List[str] = Field(default_factory=lambda: ["text/plain", "application/json"])
+    default_output_modes: List[str] = Field(default_factory=lambda: ["text/plain", "application/json"])
     protocol_version: str = "0.3"
     icon_url: Optional[str] = None
     # Original A2A URL (for fallback to HTTP transport)
@@ -161,6 +163,7 @@ class StatusEventContent(BaseModel):
 # Swarm envelope, feedback, and state-event content models (FEAT-463)
 # ---------------------------------------------------------------------------
 
+
 class AgentAnswer(BaseModel):
     """Fixed envelope returned by ``AgentSwarmToolkit.ask_agent``.
 
@@ -205,9 +208,7 @@ class AgentAnswer(BaseModel):
         expected_type = schema.get("type")
         if expected_type == "object":
             if not isinstance(self.answer, dict):
-                raise ValueError(
-                    f"expected object, got {type(self.answer).__name__}"
-                )
+                raise ValueError(f"expected object, got {type(self.answer).__name__}")
             required = schema.get("required", [])
             missing = [k for k in required if k not in self.answer]
             if missing:
@@ -216,9 +217,7 @@ class AgentAnswer(BaseModel):
             raise ValueError(f"expected string, got {type(self.answer).__name__}")
         elif expected_type == "array" and not isinstance(self.answer, list):
             raise ValueError(f"expected array, got {type(self.answer).__name__}")
-        elif expected_type in ("number", "integer") and not isinstance(
-            self.answer, (int, float)
-        ):
+        elif expected_type in ("number", "integer") and not isinstance(self.answer, (int, float)):
             raise ValueError(f"expected {expected_type}, got {type(self.answer).__name__}")
         elif expected_type == "boolean" and not isinstance(self.answer, bool):
             raise ValueError(f"expected boolean, got {type(self.answer).__name__}")
@@ -281,6 +280,38 @@ class ChannelStateContent(BaseModel):
     answer_policy: str
     agents: List[str]
     version: int = 1
+
+
+class RoostEventContent(BaseModel):
+    """Content of m.parrot.roost. ``body`` is mandatory (humans read it); ``envelope`` holds the envelope fields."""
+
+    body: str
+    performative: str
+    protocol: str
+    conversation_id: str
+    message_id: str
+    in_reply_to: Optional[str] = None
+    sender: str
+    receivers: List[str] = Field(default_factory=list)
+    capability_filter: Optional[str] = None
+    content: Optional[Any] = None
+    content_ref: Optional[str] = None
+    envelope: Dict[str, Any] = Field(default_factory=dict)
+    failure: Optional[Dict[str, Any]] = None
+    #: Chain depth of the message (``RoostMessage.hops``); absent on events written before FEAT-827.
+    hops: int = Field(default=0, ge=0)
+
+
+class BlackboardStateContent(BaseModel):
+    """Content of m.parrot.blackboard (``state_key`` = key). Replaced, never accumulated."""
+
+    key: str
+    value: Any
+    version: int
+    writer: str
+    acl: Dict[str, Any] = Field(default_factory=dict)
+    updated_at: datetime
+    provenance: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TunnelStateContent(BaseModel):

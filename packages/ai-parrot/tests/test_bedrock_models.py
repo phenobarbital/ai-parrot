@@ -11,26 +11,31 @@ import logging
 
 import pytest
 
-from parrot.clients.amazon.models import translate
+from parrot.clients.amazon.models import REGION_PREFIX_ENV, translate
+
+
+@pytest.fixture(autouse=True)
+def _no_region_prefix_override(monkeypatch):
+    """Pin the table defaults: navconfig may export BEDROCK_REGION_PREFIX from env/.env."""
+    monkeypatch.delenv(REGION_PREFIX_ENV, raising=False)
 
 
 def test_map_public_to_bedrock():
-    """A known public ID maps to a Bedrock base ID."""
+    """A known public ID maps to a Bedrock base ID (with its default us. profile)."""
     out = translate("claude-sonnet-4-6")
-    assert "anthropic." in out and out.endswith(":0")
+    assert out == "us.anthropic.claude-sonnet-4-6"
 
 
 def test_map_known_dated_variant():
     """A dated public ID also maps to the correct Bedrock base ID."""
     out = translate("claude-sonnet-4-5-20250929")
-    assert out == "anthropic.claude-sonnet-4-5-20250929-v1:0"
+    assert out == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
 
 def test_region_prefix():
     """Region prefix is prepended to the mapped Bedrock base ID."""
-    result = translate("claude-sonnet-4-6", region_prefix="us")
-    assert result.startswith("us.anthropic.")
-    assert result.endswith(":0")
+    result = translate("claude-sonnet-4-5", region_prefix="us")
+    assert result == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
 
 def test_region_prefix_eu():
@@ -46,8 +51,12 @@ def test_passthrough_bedrock_id():
 
 
 def test_passthrough_bedrock_id_no_prefix():
-    """A Bedrock ID with ``anthropic.`` but no region prefix passes through."""
-    bid = "anthropic.claude-sonnet-4-5-20250929-v1:0"
+    """An unprefixed Bedrock ID (``amazon.``) for a model outside the allowlist passes through.
+
+    Every Claude model still served is on the allowlist, so the example is Nova Pro (2026-12-07: the
+    previous example, Claude Sonnet 4, reached end of life on Bedrock).
+    """
+    bid = "amazon.nova-pro-v1:0"
     assert translate(bid) == bid
 
 
@@ -59,7 +68,7 @@ def test_passthrough_arn():
 
 def test_passthrough_eu_prefix():
     """An ID starting with the ``eu.`` region prefix passes through."""
-    bid = "eu.anthropic.claude-sonnet-4-6-20260115-v1:0"
+    bid = "eu.anthropic.claude-sonnet-4-6"
     assert translate(bid) == bid
 
 
@@ -80,8 +89,6 @@ def test_unknown_with_region_prefix_passthrough(caplog):
 
 
 def test_no_region_prefix_means_no_dot_prefix():
-    """Without a region_prefix, the raw Bedrock base ID is returned."""
-    out = translate("claude-sonnet-4-6")
-    assert not out.startswith("us.")
-    assert not out.startswith("eu.")
-    assert not out.startswith("apac.")
+    """Without a region_prefix, a model outside the allowlist gets the raw Bedrock base ID."""
+    out = translate("nova-pro")
+    assert out == "amazon.nova-pro-v1:0"

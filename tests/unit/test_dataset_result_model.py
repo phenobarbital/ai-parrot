@@ -96,12 +96,12 @@ class TestPandasAgentResponseExtension:
         assert resp.data_variables == ["df1", "df2"]
 
     def test_data_variables_empty_list(self):
-        """data_variables accepts an empty list."""
+        """An empty data_variables list normalizes to None (no variables declared)."""
         resp = PandasAgentResponse(
             explanation="Test",
             data_variables=[],
         )
-        assert resp.data_variables == []
+        assert resp.data_variables is None
 
     def test_data_variables_single_entry(self):
         """data_variables with a single entry is valid."""

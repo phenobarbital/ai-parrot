@@ -7,6 +7,11 @@ Stores the *non-secret* subset of each ``/add_mcp`` JSON payload in the
 ``vault_credential_name`` field in each document points to the relevant Vault
 entry.
 
+Persistence uses Redis by default. When ``TELEGRAM_MCP_STORE=documentdb``, the
+existing ``USE_DOCUMENTDB`` opt-in still applies; if it is disabled, every
+operation is a no-op so a deployment without DocumentDB never blocks a
+Telegram login on a connection attempt.
+
 This module is Telegram-scoped and intentionally separate from
 :mod:`parrot.handlers.mcp_persistence` which handles catalog-activated MCP
 servers (``UserMCPServerConfig`` / ``user_mcp_configs`` collection).
@@ -18,19 +23,71 @@ Usage::
     configs = await svc.list(user_id)
     removed = await svc.remove(user_id, name)
 """
+
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import AsyncIterator, Dict, List, Optional
 
 import logging
 
 from pydantic import BaseModel, Field
 
+from parrot import conf as parrot_conf
 from parrot.interfaces.documentdb import DocumentDb
 
 
 logger = logging.getLogger(__name__)
+_REDIS_STORE = None
+
+
+def persistence_enabled() -> bool:
+    """Return whether the configured Telegram MCP persistence backend is enabled."""
+    try:
+        from parrot.userstore import resolve_store_backend
+
+        backend = resolve_store_backend("TELEGRAM_MCP_STORE")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Telegram MCP persistence is disabled: %s", type(exc).__name__)
+        return False
+    if backend == "redis":
+        return True
+    return bool(getattr(parrot_conf, "USE_DOCUMENTDB", False))
+
+
+def documentdb_enabled() -> bool:
+    """Deprecated alias of :func:`persistence_enabled` (kept for importers)."""
+    return persistence_enabled()
+
+
+def _redis_store():
+    """Return the Redis Telegram MCP store when the backend resolves to Redis."""
+    from parrot.userstore import resolve_store_backend
+
+    global _REDIS_STORE  # pylint: disable=global-statement
+    if resolve_store_backend("TELEGRAM_MCP_STORE") != "redis":
+        return None
+    if _REDIS_STORE is None:
+        from .mcp_persistence_redis import RedisTelegramMCPStore
+
+        _REDIS_STORE = RedisTelegramMCPStore()
+    return _REDIS_STORE
+
+
+@asynccontextmanager
+async def _documentdb() -> AsyncIterator[Optional[DocumentDb]]:
+    """Open a DocumentDB connection only when persistence is enabled.
+
+    Yields:
+        A connected :class:`DocumentDb`, or ``None`` when ``USE_DOCUMENTDB``
+        is disabled (no connection is attempted).
+    """
+    if not bool(getattr(parrot_conf, "USE_DOCUMENTDB", False)):
+        yield None
+        return
+    async with DocumentDb() as db:
+        yield db
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +163,9 @@ class TelegramMCPPersistenceService:
     Mirrors the pattern of :class:`~parrot.handlers.mcp_persistence.MCPPersistenceService`
     but is dedicated to the Telegram ``/add_mcp`` free-form flow.
 
+    Every method dispatches to Redis when configured; the DocumentDB path is
+    a no-op when ``USE_DOCUMENTDB`` is false.
+
     Methods:
         save: Upsert a config document.
         list: Retrieve all active configs for a user.
@@ -136,6 +196,10 @@ class TelegramMCPPersistenceService:
             vault_credential_name: Vault credential key for this server, or
                 ``None`` when no secrets are stored (``auth_scheme=none``).
         """
+        store = _redis_store()
+        if store is not None:
+            return await store.save(user_id, name, params, vault_credential_name)
+
         now = datetime.now(timezone.utc).isoformat()
         query = {"user_id": user_id, "name": name}
         update_data = {
@@ -152,7 +216,10 @@ class TelegramMCPPersistenceService:
             },
         }
 
-        async with DocumentDb() as db:
+        async with _documentdb() as db:
+            if db is None:
+                logger.debug("save: DocumentDB disabled; not persisting name=%r user=%r", name, user_id)
+                return
             await db.update_one(self.COLLECTION, query, update_data, upsert=True)
 
         logger.info(
@@ -173,9 +240,15 @@ class TelegramMCPPersistenceService:
             List of :class:`UserTelegramMCPConfig` instances.  Returns an
             empty list if none are found.
         """
+        store = _redis_store()
+        if store is not None:
+            return await store.list(user_id)
+
         query = {"user_id": user_id, "active": True}
 
-        async with DocumentDb() as db:
+        async with _documentdb() as db:
+            if db is None:
+                return []
             docs = await db.read(self.COLLECTION, query)
 
         configs: List[UserTelegramMCPConfig] = []
@@ -209,9 +282,15 @@ class TelegramMCPPersistenceService:
             :class:`UserTelegramMCPConfig` instance, or ``None`` if not found
             or if the matching doc is inactive.
         """
+        store = _redis_store()
+        if store is not None:
+            return await store.read_one(user_id, name)
+
         query = {"user_id": user_id, "name": name, "active": True}
 
-        async with DocumentDb() as db:
+        async with _documentdb() as db:
+            if db is None:
+                return None
             doc = await db.read_one(self.COLLECTION, query)
 
         if doc is None:
@@ -248,9 +327,15 @@ class TelegramMCPPersistenceService:
             ``vault_credential_name`` is the Vault key of the deleted document, or
             ``None`` if the document was not found or had no Vault entry.
         """
+        store = _redis_store()
+        if store is not None:
+            return await store.remove(user_id, name)
+
         query = {"user_id": user_id, "name": name}
 
-        async with DocumentDb() as db:
+        async with _documentdb() as db:
+            if db is None:
+                return False, None
             existing = await db.read_one(self.COLLECTION, query)
 
             if existing is None:

@@ -1,0 +1,154 @@
+{
+  "feature": "reject-reason-adaptive-card",
+  "feature_id": "FEAT-996",
+  "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-09T02:24:13Z",
+  "completed_at": "2026-12-09T13:26:20+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/human/test_comment_models.py",
+          "packages/ai-parrot/tests/human/channels/test_channel_comment_contract.py",
+          "packages/ai-parrot/tests/human/test_tool_comments.py",
+          "packages/ai-parrot/tests/human/test_web_hitl_comments.py",
+          "packages/ai-parrot/tests/human/channels/test_cli_comments.py",
+          "packages/ai-parrot/tests/human/test_tier_callbacks.py",
+          "packages/ai-parrot/tests/human/test_tier_events.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_events.py",
+          "packages/ai-parrot/tests/human/test_prompt_updates.py",
+          "packages/ai-parrot/tests/human/test_user_notifications.py",
+          "packages/ai-parrot/tests/human/test_approval_tool.py",
+          "packages/ai-parrot/tests/human/test_tool_severity.py",
+          "packages/ai-parrot/tests/human/test_web_hitl.py",
+          "packages/ai-parrot/tests/human/test_web_channel.py",
+          "packages/ai-parrot/tests/handlers/test_web_hitl_reject.py",
+          "packages/ai-parrot/tests/human/channels/test_telegram_reject_button.py",
+          "packages/ai-parrot-integrations/tests/test_hitl_cards.py",
+          "packages/ai-parrot-integrations/tests/test_teams_channel.py",
+          "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py",
+          "packages/ai-parrot-integrations/tests/test_telegram_integration.py",
+          "packages/ai-parrot/tests/human/test_hitl_bootstrap.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:6e147e6ea12b2406a2ebd0adbcda8723a3ccf169a70d7b56054ae4b2173bcc28"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6266",
+      "slug": "hitl-comment-contract-models-events",
+      "title": "Comment contract: models, requirement helper and event fields",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Root of the graph: creates comment_requirement, HitlCommentRequired and the comment fields in models.py, plus the comment fields of HitlTierEvent in events.py; owns models.py, events.py, human/__init__.py and wiki/integrations/hitl-audit.md exclusively.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T08:57:09+00:00",
+      "completed_at": "2026-12-09T12:45:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6266-hitl-comment-contract-models-events.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6267",
+      "slug": "hitl-channel-comment-contract",
+      "title": "Channel comment contract: supports_comments and render_resolved comment",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Uses no TASK-6266 symbol: only adds keyword-only parameters and a class attribute to channels/base.py, which no other phase-1 task modifies.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T08:57:09+00:00",
+      "completed_at": "2026-12-09T12:45:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6267-hitl-channel-comment-contract.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6268",
+      "slug": "hitl-tool-comment-config-output",
+      "title": "HumanTool / HumanApprovalTool comment configuration and output",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6266"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs from TASK-6266 (models.py) the HumanInteraction.comment_mode / comment_enforcement / choice_comment_modes fields and HumanResponse.comment, which tool.py and approval.py set and read.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T08:57:09+00:00",
+      "completed_at": "2026-12-09T12:56:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6268-hitl-tool-comment-config-output.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6269",
+      "slug": "hitl-web-comment-payload-endpoint",
+      "title": "Web channel comment payload and respond endpoint",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6266"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs from TASK-6266 (models.py) comment_requirement for the published payload, HumanResponse.comment for the endpoint body and HitlCommentRequired for the 422 mapping in web_hitl.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T08:57:09+00:00",
+      "completed_at": "2026-12-09T13:26:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6269-hitl-web-comment-payload-endpoint.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6270",
+      "slug": "hitl-cli-comment-prompt",
+      "title": "CLI comment prompt",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6266"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs from TASK-6266 (models.py) comment_requirement to decide whether to prompt, HumanResponse.comment to carry the answer and HitlCommentRequired to catch the strict refusal in channels/cli.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-09T08:57:09+00:00",
+      "completed_at": "2026-12-09T13:00:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6270-hitl-cli-comment-prompt.md",
+      "verification": "verified"
+    }
+  ]
+}
