@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from enum import Enum
 import traceback
 import json
-from pydantic import BaseModel, Field, BeforeValidator
+from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 import pandas as pd
 import numpy as np
 from .abstract import AbstractTool, ToolResult
-
+from parrot_tools.whatif_models import PythonTransformRef, RowFilter, ScenarioAction
 
 # ===== Enums =====
 
@@ -216,10 +216,132 @@ def validate_dict_or_json(v: Any) -> Dict:
 
 
 class WhatIfAction(BaseModel):
-    """Possible action to take"""
+    """Possible action to take.
+
+    Preserve type/target/parameters; validate and normalize only supported
+    operation contracts. Legacy ``type`` names map onto the canonical
+    operations of :class:`parrot_tools.whatif_models.ScenarioAction`.
+    """
     type: str = Field(description="Type: close_region, exclude_values, adjust_metric, set_value, scale_proportional")
     target: str
     parameters: Annotated[Dict, BeforeValidator(validate_dict_or_json)] = Field(default_factory=dict)
+
+    def to_scenario_action(self) -> ScenarioAction:
+        """Return the canonical action or raise a coded validation error
+        without applying any mutation.
+
+        Unknown types, unknown parameter keys, malformed JSON and non-finite
+        values are rejected here; a partially valid batch never becomes an
+        empty or silently defaulted action.
+        """
+        action_type = (self.type or "").lower()
+        params = self.parameters if isinstance(self.parameters, dict) else {}
+        try:
+            if action_type in ("close_region", "exclude_values"):
+                allowed = {"column", "values", "regions"}
+                unknown = set(params) - allowed
+                if unknown:
+                    raise ValueError(f"UNSUPPORTED_PARAMETER: {sorted(unknown)}")
+                column = params.get("column", self.target)
+                values = params.get("values", params.get("regions"))
+                if values is None:
+                    values = [self.target]
+                if not isinstance(values, list):
+                    values = [values]
+                where = [RowFilter(column=column, operator="in", value=values)]
+                return ScenarioAction(
+                    id=f"{action_type}_{column}",
+                    operation="remove_rows",
+                    where=where,
+                )
+            if action_type == "adjust_metric":
+                allowed = {"min_pct", "max_pct", "group_by", "by_region", "scale", "value"}
+                unknown = set(params) - allowed
+                if unknown:
+                    raise ValueError(f"UNSUPPORTED_PARAMETER: {sorted(unknown)}")
+                if "scale" in params or "value" in params:
+                    scale = params.get("scale", params.get("value"))
+                    return ScenarioAction(
+                        id=f"adjust_{self.target}",
+                        operation="scale",
+                        column=self.target,
+                        value=scale,
+                    )
+                min_pct = params.get("min_pct", -50)
+                max_pct = params.get("max_pct", 50)
+                if min_pct != max_pct:
+                    raise ValueError(
+                        "AMBIGUOUS_ACTION: a non-degenerate percentage range "
+                        "without an objective or decision cannot be normalized "
+                        "to a single action; declare an explicit scale or a decision"
+                    )
+                return ScenarioAction(
+                    id=f"adjust_{self.target}",
+                    operation="scale",
+                    column=self.target,
+                    value=1 + float(min_pct) / 100,
+                )
+            if action_type == "set_value":
+                allowed = {"value"}
+                unknown = set(params) - allowed
+                if unknown:
+                    raise ValueError(f"UNSUPPORTED_PARAMETER: {sorted(unknown)}")
+                if "value" not in params:
+                    raise ValueError("set_value requires parameters.value")
+                return ScenarioAction(
+                    id=f"set_{self.target}",
+                    operation="set_value",
+                    column=self.target,
+                    value=params["value"],
+                )
+            if action_type == "scale_proportional":
+                allowed = {"min_pct", "max_pct", "affected_columns", "group_by", "by_region", "scale"}
+                unknown = set(params) - allowed
+                if unknown:
+                    raise ValueError(f"UNSUPPORTED_PARAMETER: {sorted(unknown)}")
+                affected = params.get("affected_columns", [])
+                if not affected:
+                    raise ValueError("scale_proportional requires affected_columns")
+                if "scale" in params:
+                    scale = params["scale"]
+                else:
+                    min_pct = params.get("min_pct", -50)
+                    max_pct = params.get("max_pct", 100)
+                    if min_pct != max_pct:
+                        raise ValueError(
+                            "AMBIGUOUS_ACTION: a non-degenerate percentage range "
+                            "without an objective or decision cannot be normalized "
+                            "to a single action; declare an explicit scale or a decision"
+                        )
+                    scale = 1 + float(min_pct) / 100
+                effects = {col: f"{col}_per_{self.target}" for col in affected}
+                return ScenarioAction(
+                    id=f"scale_proportional_{self.target}",
+                    operation="scale_proportional",
+                    column=self.target,
+                    value=scale,
+                    effects=effects,
+                )
+            if action_type == "python_transform":
+                allowed = {"transformer", "version", "params", "input_alias", "output"}
+                unknown = set(params) - allowed
+                if unknown:
+                    raise ValueError(f"UNSUPPORTED_PARAMETER: {sorted(unknown)}")
+                ref = PythonTransformRef(
+                    transformer=params.get("transformer", self.target),
+                    version=str(params.get("version", "")),
+                    params=params.get("params", {}),
+                    input_alias=params.get("input_alias", "source"),
+                    output=params.get("output", "result"),
+                )
+                return ScenarioAction(
+                    id=f"python_transform_{ref.transformer}",
+                    operation="python_transform",
+                    python=ref,
+                )
+            raise ValueError(f"UNKNOWN_OPERATION: '{self.type}'")
+        except ValidationError as exc:
+            raise ValueError(f"INVALID_ACTION: {exc}") from exc
 
 
 class WhatIfInput(BaseModel):
