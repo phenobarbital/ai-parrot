@@ -158,11 +158,11 @@ class ScenarioResult:
             }
         }
         if self.summary_cache is not None:
-            comparison['status'] = {
-                'execution_status': self.summary_cache.execution_status,
-                'feasible': self.summary_cache.feasible,
-                'search_complete': self.summary_cache.search_complete,
-                'optimal': self.summary_cache.optimal,
+            comparison["status"] = {
+                "execution_status": self.summary_cache.execution_status,
+                "feasible": self.summary_cache.feasible,
+                "search_complete": self.summary_cache.search_complete,
+                "optimal": self.summary_cache.optimal,
             }
         return comparison
 
@@ -534,9 +534,7 @@ def _parse_formula(formula: str) -> Tuple[ast.Expression, Set[str]]:
     if not isinstance(formula, str) or not formula.strip():
         raise ValueError("FORMULA_REJECTED: formula must be a non-empty string")
     if len(formula) > _FORMULA_MAX_CHARS:
-        raise ValueError(
-            f"FORMULA_REJECTED: formula exceeds {_FORMULA_MAX_CHARS} characters"
-        )
+        raise ValueError(f"FORMULA_REJECTED: formula exceeds {_FORMULA_MAX_CHARS} characters")
     try:
         tree = ast.parse(formula, mode="eval")
     except SyntaxError as exc:
@@ -630,9 +628,7 @@ class MetricsCalculator:
         tree, names = self._parsed[metric_name]
         unknown = {n for n in names if n not in df.columns and n not in self._parsed}
         if unknown:
-            raise ValueError(
-                f"UNKNOWN_REFERENCE: metric '{metric_name}' references unknown columns: {sorted(unknown)}"
-            )
+            raise ValueError(f"UNKNOWN_REFERENCE: metric '{metric_name}' references unknown columns: {sorted(unknown)}")
         self._check_nulls(df, {n for n in names if n in df.columns})
 
         context = {col: df[col] for col in df.columns}
@@ -697,9 +693,7 @@ class MetricsCalculator:
             # A base (non-derived) metric aggregates its own column.
             column = metric_name
         if column not in materialized.columns:
-            raise ValueError(
-                f"UNKNOWN_REFERENCE: aggregation column '{column}' not materialized"
-            )
+            raise ValueError(f"UNKNOWN_REFERENCE: aggregation column '{column}' not materialized")
         series = materialized[column]
         if not isinstance(series, pd.Series):
             series = pd.Series(series, index=materialized.index)
@@ -742,9 +736,7 @@ class MetricsCalculator:
             if definition.null_policy == "skip":
                 denominator = denominator.loc[series.index]
             if denominator.isna().any():
-                raise ValueError(
-                    f"NULL_VALUES: denominator column '{definition.denominator}' contains null values"
-                )
+                raise ValueError(f"NULL_VALUES: denominator column '{definition.denominator}' contains null values")
             denom_sum = float(denominator.sum())
             if denom_sum == 0:
                 return None  # zero denominator -> undefined, never NaN/Inf
@@ -797,9 +789,9 @@ class ScenarioOptimizer:
                 try:
                     self.base_values[col] = calculator.aggregate(self.base_df, col)
                 except ValueError:
-                    self.base_values[col] = self.base_metrics[col]['sum']
+                    self.base_values[col] = self.base_metrics[col]["sum"]
             else:
-                self.base_values[col] = self.base_metrics[col]['sum']
+                self.base_values[col] = self.base_metrics[col]["sum"]
 
     def evaluate_scenario(self, df: pd.DataFrame) -> Dict[str, Dict]:
         """Evaluate metrics of a scenario (including derived).
@@ -827,26 +819,26 @@ class ScenarioOptimizer:
             base_value = self.base_values.get(col, 0)
             if scenario_value is None or base_value is None:
                 scenario_metrics[col] = {
-                    'value': scenario_value,
-                    'change': None,
-                    'pct_change': None,
-                    'reason': 'UNDEFINED_METRIC',
+                    "value": scenario_value,
+                    "change": None,
+                    "pct_change": None,
+                    "reason": "UNDEFINED_METRIC",
                 }
                 continue
             change = scenario_value - base_value
             if base_value == 0:
                 pct_change: Optional[float] = 0.0 if change == 0 else None
-                reason = None if change == 0 else 'ZERO_BASELINE'
+                reason = None if change == 0 else "ZERO_BASELINE"
             else:
                 pct_change = change / abs(base_value) * 100
                 reason = None
             entry = {
-                'value': scenario_value,
-                'change': change,
-                'pct_change': pct_change,
+                "value": scenario_value,
+                "change": change,
+                "pct_change": pct_change,
             }
             if reason:
-                entry['reason'] = reason
+                entry["reason"] = reason
             scenario_metrics[col] = entry
 
         return scenario_metrics

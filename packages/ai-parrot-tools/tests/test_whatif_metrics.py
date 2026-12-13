@@ -1,4 +1,5 @@
 """Behavioral acceptance for metrics; independent arithmetic oracles (F01/F02/F03/F06/F07)."""
+
 from __future__ import annotations
 
 import pandas as pd
@@ -21,9 +22,7 @@ def _payroll_df() -> pd.DataFrame:
 def test_materialized_metrics_match_independent_arithmetic() -> None:
     """F01: beneficio 50.000 -> 45.000 in report and dataframe after payroll +10%."""
     calc = MetricsCalculator()
-    calc.register_definition(
-        MetricDefinition(name="beneficio", formula="revenue - payroll", aggregation="sum")
-    )
+    calc.register_definition(MetricDefinition(name="beneficio", formula="revenue - payroll", aggregation="sum"))
     df = _payroll_df()
 
     # Baseline: beneficio = 100.000 - 50.000 = 50.000 (independent arithmetic).
@@ -58,12 +57,8 @@ def test_ratio_weighted_null_zero_and_dag_contracts() -> None:
     # F02: coste cargado 65.000, beneficio 35.000; cycle/missing ref fails before mutating.
     df = pd.DataFrame({"revenue": [100_000.0], "payroll": [50_000.0], "overhead": [15_000.0]})
     calc = MetricsCalculator()
-    calc.register_definition(
-        MetricDefinition(name="coste_cargado", formula="payroll + overhead", aggregation="sum")
-    )
-    calc.register_definition(
-        MetricDefinition(name="beneficio", formula="revenue - coste_cargado", aggregation="sum")
-    )
+    calc.register_definition(MetricDefinition(name="coste_cargado", formula="payroll + overhead", aggregation="sum"))
+    calc.register_definition(MetricDefinition(name="beneficio", formula="revenue - coste_cargado", aggregation="sum"))
     materialized = calc.add_to_dataframe(df)
     # Independent arithmetic: 50.000 + 15.000 = 65.000; 100.000 - 65.000 = 35.000.
     assert float(materialized["coste_cargado"].iloc[0]) == pytest.approx(65_000.0)
@@ -104,9 +99,7 @@ def test_ratio_weighted_null_zero_and_dag_contracts() -> None:
         undeclared.aggregate(ratio_df, "margen")
 
     # F06: weighted_mean with explicit weights; null policy skip reports counts.
-    weighted_df = pd.DataFrame(
-        {"tasa": [0.10, 0.20, None], "volumen": [100.0, 300.0, 50.0]}
-    )
+    weighted_df = pd.DataFrame({"tasa": [0.10, 0.20, None], "volumen": [100.0, 300.0, 50.0]})
     weighted = MetricsCalculator()
     weighted.register_definition(
         MetricDefinition(
@@ -163,12 +156,8 @@ def test_formula_allowlist_and_resource_limits() -> None:
 
     # Allowed vectorized operations and enumerated functions.
     calc = MetricsCalculator()
-    calc.register_definition(
-        MetricDefinition(name="clipped", formula="clip(abs(a) + b, 0, 3)", aggregation="sum")
-    )
-    calc.register_definition(
-        MetricDefinition(name="rooted", formula="np.sqrt(maximum(a, b))", aggregation="sum")
-    )
+    calc.register_definition(MetricDefinition(name="clipped", formula="clip(abs(a) + b, 0, 3)", aggregation="sum"))
+    calc.register_definition(MetricDefinition(name="rooted", formula="np.sqrt(maximum(a, b))", aggregation="sum"))
     out = calc.add_to_dataframe(df)
     # Independent oracle: clip([1+2, 2+2, 4+0,5], 0, 3) = [3, 3, 3].
     assert list(out["clipped"]) == pytest.approx([3.0, 3.0, 3.0])
