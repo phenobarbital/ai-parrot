@@ -159,7 +159,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -169,8 +169,9 @@
       "parallelism_notes": "Consumes scoped dispatch/publication from TASK-6396 and curated policy transitively; serializes whatif_toolkit.py and creates ScenarioRuntime.",
       "assigned_to": null,
       "started_at": "2026-12-13T00:15:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6397-whatif-process-runtime.md"
+      "completed_at": "2026-12-13T02:22:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6397-whatif-process-runtime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6398",
