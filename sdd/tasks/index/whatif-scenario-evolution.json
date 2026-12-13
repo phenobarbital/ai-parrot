@@ -244,7 +244,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -254,8 +254,9 @@
       "parallelism_notes": "Tests the generated-tool/PandasAgent/legacy surface from TASK-6400, including its transitive models, runtime, projection and statistics; creates the functional test file.",
       "assigned_to": null,
       "started_at": "2026-12-13T00:15:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6401-whatif-functional-payroll.md"
+      "completed_at": "2026-12-13T03:34:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6401-whatif-functional-payroll.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6402",
