@@ -223,7 +223,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -233,8 +233,9 @@
       "parallelism_notes": "Consumes analyze_scenario and the complete ten-tool surface from TASK-6399; its ancestor path includes prior whatif.py/toolkit writers, so integration is serialized.",
       "assigned_to": null,
       "started_at": "2026-12-13T00:15:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6400-whatif-agent-legacy-wiring.md"
+      "completed_at": "2026-12-13T03:09:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6400-whatif-agent-legacy-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6401",
