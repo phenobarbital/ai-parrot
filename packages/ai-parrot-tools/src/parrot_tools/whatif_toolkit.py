@@ -20,6 +20,7 @@ shortcut: the CPU dispatch seam ``_dispatch_solve`` runs the solver in a
 worker thread of this process (spec §7 Known Shortcuts); upgrade when the M6
 bounded process executor owns resource control, replacing only that seam.
 """
+
 import asyncio
 import functools
 import hashlib
@@ -88,7 +89,9 @@ class WhatIfToolkitError(ValueError):
         return {"status": "error", "error": {"code": self.code, "field": self.field, "message": self.message}}
 
 
-def _coded(exc: Exception, default_code: str, field: Optional[str] = None, stage: str = "validate") -> WhatIfToolkitError:
+def _coded(
+    exc: Exception, default_code: str, field: Optional[str] = None, stage: str = "validate"
+) -> WhatIfToolkitError:
     """Convert a ``CODE: text`` ValueError (or any error) into a toolkit error."""
     if isinstance(exc, WhatIfToolkitError):
         return exc
@@ -500,9 +503,7 @@ class WhatIfToolkit(AbstractToolkit):
         return {
             name: registration
             for name, registration in catalog.items()
-            if name in allowed
-            and isinstance(registration, CuratedTransformRegistration)
-            and registration.name == name
+            if name in allowed and isinstance(registration, CuratedTransformRegistration) and registration.name == name
         }
 
     async def _begin_job(self) -> _Job:
@@ -550,7 +551,9 @@ class WhatIfToolkit(AbstractToolkit):
         if expected is None:
             return
         if isinstance(expected, bool) or not isinstance(expected, int):
-            raise WhatIfToolkitError("INVALID_ACTION", "expected_revision must be an integer", field="expected_revision")
+            raise WhatIfToolkitError(
+                "INVALID_ACTION", "expected_revision must be an integer", field="expected_revision"
+            )
         if expected != state.definition_revision:
             raise WhatIfToolkitError(
                 "STALE_REVISION",
@@ -611,7 +614,9 @@ class WhatIfToolkit(AbstractToolkit):
         digest.update(pd.util.hash_pandas_object(df, index=True).to_numpy().tobytes())
         return digest.hexdigest()
 
-    def _acquire_snapshot(self, scope: Scope, df: pd.DataFrame, metadata: Mapping[str, Any]) -> Tuple[str, pd.DataFrame]:
+    def _acquire_snapshot(
+        self, scope: Scope, df: pd.DataFrame, metadata: Mapping[str, Any]
+    ) -> Tuple[str, pd.DataFrame]:
         """Fingerprint ``df`` and return the deduplicated, reference-counted snapshot."""
         fingerprint = self._frame_fingerprint(df, metadata)
         key = (scope, fingerprint)
@@ -707,9 +712,11 @@ class WhatIfToolkit(AbstractToolkit):
             "canonical_actions": self._dump(state.canonical_actions),
             "objectives": self._dump(state.objectives),
             "constraints": self._dump(state.constraints),
-            "definition": state.definition.model_dump(mode="json", exclude={"description", "actions"})
-            if state.definition is not None
-            else None,
+            "definition": (
+                state.definition.model_dump(mode="json", exclude={"description", "actions"})
+                if state.definition is not None
+                else None
+            ),
             "transforms": self._dump(state.transforms),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
@@ -742,7 +749,9 @@ class WhatIfToolkit(AbstractToolkit):
     def _unavailable(name: str) -> WhatIfToolkitError:
         """One answer for unknown AND unauthorized names: no catalog enumeration."""
         return WhatIfToolkitError(
-            "TRANSFORM_NOT_AVAILABLE", f"Transformer '{name}' is not available in this scope.", field="python.transformer"
+            "TRANSFORM_NOT_AVAILABLE",
+            f"Transformer '{name}' is not available in this scope.",
+            field="python.transformer",
         )
 
     def _pin(self, job: _Job, action: ScenarioAction, df: pd.DataFrame) -> TransformProvenance:
@@ -767,7 +776,9 @@ class WhatIfToolkit(AbstractToolkit):
         missing = [column for column in aliases[ref.input_alias] if column not in df.columns]
         if missing:
             raise WhatIfToolkitError(
-                "INVALID_ACTION", f"required columns missing for '{ref.transformer}': {missing}", field="python.input_alias"
+                "INVALID_ACTION",
+                f"required columns missing for '{ref.transformer}': {missing}",
+                field="python.input_alias",
             )
         try:
             params = registration.validate_params(ref.params)
@@ -1213,7 +1224,9 @@ class WhatIfToolkit(AbstractToolkit):
         )
         try:
             state.transforms = [
-                self._pin(job, action, df) for action in state.canonical_actions if action.operation == "python_transform"
+                self._pin(job, action, df)
+                for action in state.canonical_actions
+                if action.operation == "python_transform"
             ]
             self._probe_dsl(job, state, df)
         except Exception:
@@ -1314,8 +1327,7 @@ class WhatIfToolkit(AbstractToolkit):
         ]
         if metrics:
             lines.append(
-                "Derived metrics registered: "
-                + "; ".join(f"{m.name} = {m.formula} (validated OK)" for m in metrics)
+                "Derived metrics registered: " + "; ".join(f"{m.name} = {m.formula} (validated OK)" for m in metrics)
             )
         lines.append(f"Suggested actions: {', '.join(suggestions)}")
         if missing:
@@ -1604,7 +1616,9 @@ class WhatIfToolkit(AbstractToolkit):
     def _stale_reason(self, job: _Job, state: ScenarioState, revision: int) -> Optional[WhatIfToolkitError]:
         """Re-check, after an await, everything that could have changed under us."""
         if self._scenarios.get(state.id) is not state:
-            return WhatIfToolkitError("SCENARIO_NOT_FOUND", f"Scenario '{state.id}' no longer exists.", field="scenario_id")
+            return WhatIfToolkitError(
+                "SCENARIO_NOT_FOUND", f"Scenario '{state.id}' no longer exists.", field="scenario_id"
+            )
         if state.definition_revision != revision:
             return WhatIfToolkitError(
                 "STALE_REVISION",
@@ -2055,7 +2069,9 @@ class WhatIfToolkit(AbstractToolkit):
                 )
             if other.metadata != first.metadata:
                 raise WhatIfToolkitError(
-                    "INCOMPATIBLE_SCENARIOS", "scenarios declare different unit/granularity metadata", field="scenario_ids"
+                    "INCOMPATIBLE_SCENARIOS",
+                    "scenarios declare different unit/granularity metadata",
+                    field="scenario_ids",
                 )
             if self._horizon(other) != self._horizon(first):
                 raise WhatIfToolkitError(
@@ -2065,7 +2081,9 @@ class WhatIfToolkit(AbstractToolkit):
             identities = [json.dumps(self._metric_identity(s, metric), sort_keys=True, default=str) for s in scenarios]
             if len(set(identities)) > 1:
                 raise WhatIfToolkitError(
-                    "INCOMPATIBLE_SCENARIOS", f"metric '{metric}' is defined differently across scenarios", field="metrics"
+                    "INCOMPATIBLE_SCENARIOS",
+                    f"metric '{metric}' is defined differently across scenarios",
+                    field="metrics",
                 )
 
     @staticmethod
@@ -2270,7 +2288,9 @@ class WhatIfToolkit(AbstractToolkit):
             key = (source.scope, source.base_fingerprint)
             snapshot = self._snapshots.get(key)
             if snapshot is None:
-                raise WhatIfToolkitError("SCENARIO_NOT_FOUND", f"Scenario '{scenario_id}' not found.", field="scenario_id")
+                raise WhatIfToolkitError(
+                    "SCENARIO_NOT_FOUND", f"Scenario '{scenario_id}' not found.", field="scenario_id"
+                )
             snapshot.refs += 1
             clone = ScenarioState(
                 id=self._generate_id(),

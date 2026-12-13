@@ -5,6 +5,7 @@ publication, and curated-transform discovery/authorization/identity. Oracles
 are independent of the implementation: hand-computed totals, controlled
 clocks, real A2UI registries and real ``DatasetManager``-shaped catalogs.
 """
+
 from __future__ import annotations
 
 import json
@@ -148,7 +149,9 @@ async def test_revisions_clone_cas_and_compatible_comparison(clients_df) -> None
     assert run1["summary"]["baseline_fingerprint"] == created["base_fingerprint"]
 
     # Editing invalidates the CURRENT solution but keeps history readable.
-    await toolkit.set_constraints(sid, [WhatIfObjective(type="minimize", metric="expenses")], output_format="structured")
+    await toolkit.set_constraints(
+        sid, [WhatIfObjective(type="minimize", metric="expenses")], output_format="structured"
+    )
     current = await toolkit.get_scenario(sid)
     assert current["definition_revision"] == 3 and current["solved"] is False
     history = await toolkit.get_scenario(sid, revision=2)
@@ -334,13 +337,21 @@ async def test_registration_failure_retry_and_stale_publication(clients_df, monk
         "Acme expenses +15%",
         "scale_entity",
         "customer",
-        {"entity_column": "customer", "entities": ["Acme"], "target_columns": ["expenses"], "min_pct": 15, "max_pct": 15},
+        {
+            "entity_column": "customer",
+            "entities": ["Acme"],
+            "target_columns": ["expenses"],
+            "min_pct": 15,
+            "max_pct": 15,
+        },
         output_format="structured",
     )
     assert quick["scenario_id"].startswith("sc_") and quick["run_id"]
     assert (await toolkit.get_scenario(quick["scenario_id"]))["solved"] is True
     # Hostile payload keys never reach the engine as options.
-    unknown = await toolkit.quick_impact("clients", "x", "run_code", "customer", {"code": "import os"}, output_format="structured")
+    unknown = await toolkit.quick_impact(
+        "clients", "x", "run_code", "customer", {"code": "import os"}, output_format="structured"
+    )
     assert unknown["error"]["code"] == "INVALID_ACTION"
     with pytest.raises(WhatIfToolkitError, match="INVALID_OUTPUT_FORMAT"):
         await toolkit.describe_scenario("clients", "x", output_format="bogus")
