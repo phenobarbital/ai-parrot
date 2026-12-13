@@ -1706,7 +1706,6 @@ all = [
     { name = "trafilatura" },
     { name = "transformers" },
     { name = "weasyprint" },
-    { name = "whisperx" },
     { name = "youtube-transcript-api" },
     { name = "yt-dlp" },
 ]
@@ -1716,7 +1715,6 @@ audio = [
     { name = "torch-audiomentations" },
     { name = "torch-pitch-shift" },
     { name = "torchmetrics" },
-    { name = "whisperx" },
 ]
 document = [
     { name = "mammoth" },
@@ -1781,6 +1779,9 @@ web = [
     { name = "beautifulsoup4" },
     { name = "html2text" },
 ]
+whisperx = [
+    { name = "whisperx" },
+]
 youtube = [
     { name = "pytube" },
     { name = "youtube-transcript-api" },
@@ -1841,11 +1842,11 @@ requires-dist = [
     { name = "trafilatura", marker = "extra == 'scraping'", specifier = ">=1.12" },
     { name = "transformers", marker = "extra == 'ml-heavy'", specifier = ">=5.3.0" },
     { name = "weasyprint", marker = "extra == 'pdf'", specifier = "==70.0" },
-    { name = "whisperx", marker = "extra == 'audio'", specifier = "==3.8.7rc1" },
+    { name = "whisperx", marker = "extra == 'whisperx'", specifier = "==3.8.7rc1" },
     { name = "youtube-transcript-api", marker = "extra == 'youtube'", specifier = "==1.0.3" },
     { name = "yt-dlp", marker = "extra == 'youtube'", specifier = ">=2026.2.21" },
 ]
-provides-extras = ["youtube", "audio", "pdf", "images", "web", "ebook", "documents", "video", "document", "scraping", "ml", "ml-heavy", "all"]
+provides-extras = ["youtube", "whisperx", "audio", "pdf", "images", "web", "ebook", "documents", "video", "document", "scraping", "ml", "ml-heavy", "all"]
 
 [[package]]
 name = "ai-parrot-openlit-bridge"
