@@ -2521,9 +2521,7 @@ def integrate_whatif_toolkit(
     dataset_manager: Optional[Any] = None,
     pandas_tool: Optional[Any] = None,
     *,
-    transform_catalog_factory: Optional[
-        Callable[[], Mapping[str, CuratedTransformRegistration]]
-    ] = None,
+    transform_catalog_factory: Optional[Callable[[], Mapping[str, CuratedTransformRegistration]]] = None,
     allowed_transformers_provider: Optional[Callable[[], FrozenSet[str]]] = None,
 ) -> WhatIfToolkit:
     """Integrate WhatIfToolkit into an agent (idempotent).
@@ -2547,8 +2545,7 @@ def integrate_whatif_toolkit(
     existing = getattr(agent, "_whatif_toolkit", None)
     if isinstance(existing, WhatIfToolkit):
         requested_factory_change = (
-            transform_catalog_factory is not None
-            and transform_catalog_factory is not existing._catalog_factory
+            transform_catalog_factory is not None and transform_catalog_factory is not existing._catalog_factory
         )
         requested_allowlist_change = (
             allowed_transformers_provider is not None
@@ -2561,11 +2558,7 @@ def integrate_whatif_toolkit(
                 field="transform_catalog_factory",
             )
         if not existing._scenarios:
-            factory = (
-                transform_catalog_factory
-                if transform_catalog_factory is not None
-                else existing._catalog_factory
-            )
+            factory = transform_catalog_factory if transform_catalog_factory is not None else existing._catalog_factory
             allowlist = (
                 allowed_transformers_provider
                 if allowed_transformers_provider is not None

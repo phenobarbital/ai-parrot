@@ -3140,16 +3140,11 @@ IMPORTANT:
                 "comparison": comparison,
                 "comparison_table": comparison_table,
                 "actions_applied": [
-                    {"action": action, "description": action, "cost": 0}
-                    for action in executed["actions"]
+                    {"action": action, "description": action, "cost": 0} for action in executed["actions"]
                 ],
                 "summary": f"{summary['actions_applied']} actions applied",
-                "baseline_summary": {
-                    "metrics": {name: delta["baseline"] for name, delta in metrics.items()}
-                },
-                "scenario_summary": {
-                    "metrics": {name: delta["value"] for name, delta in metrics.items()}
-                },
+                "baseline_summary": {"metrics": {name: delta["baseline"] for name, delta in metrics.items()}},
+                "scenario_summary": {"metrics": {name: delta["value"] for name, delta in metrics.items()}},
                 "verdict": executed["verdict"],
                 "result_dataset": executed["result_dataset"],
             }
@@ -3176,8 +3171,7 @@ IMPORTANT:
         for name, delta in metrics.items():
             pct = "n/a" if delta["pct_change"] is None else f"{delta['pct_change']:+.2f}%"
             lines.append(
-                f"| {name} | {delta['baseline']:,.2f} | {delta['value']:,.2f} | "
-                f"{delta['change']:+,.2f} | {pct} |"
+                f"| {name} | {delta['baseline']:,.2f} | {delta['value']:,.2f} | " f"{delta['change']:+,.2f} | {pct} |"
             )
         return "\n".join(lines)
 
