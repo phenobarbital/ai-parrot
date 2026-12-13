@@ -56,14 +56,14 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent schema entry point; modifies legacy models and creates the canonical contracts. No shared external resource.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6392-whatif-validated-contracts.md"
     },
@@ -74,7 +74,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -83,7 +83,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes MetricDefinition/MetricDelta/ScenarioSummary from TASK-6392; serializes the shared whatif.py writer.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6393-whatif-metric-evaluation.md"
     },
@@ -94,7 +94,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -103,7 +103,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes the metric evaluator from TASK-6393 and canonical models transitively; serializes whatif.py operations and adds host curated policy.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6394-whatif-tabular-curated-actions.md"
     },
@@ -114,7 +114,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -123,7 +123,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes action replay and CuratedTransformRegistration from TASK-6394; serializes whatif.py solver edits.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6395-whatif-simulation-optimization.md"
     },
@@ -134,7 +134,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -143,7 +143,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes solve/ScenarioResult and bounded execution semantics from TASK-6395; owns toolkit state/publication independently of temporal projection.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6396-whatif-scoped-lifecycle.md"
     },
@@ -154,7 +154,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -163,7 +163,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes scoped dispatch/publication from TASK-6396 and curated policy transitively; serializes whatif_toolkit.py and creates ScenarioRuntime.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6397-whatif-process-runtime.md"
     },
@@ -174,7 +174,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -183,7 +183,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes the common solve/evaluator from TASK-6395 and serializes whatif.py. Does not read the runtime created by TASK-6397; solve is invoked by that runtime, so these independent file writers may overlap.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6398-whatif-temporal-projection.md"
     },
@@ -194,7 +194,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -204,7 +204,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes ScenarioRuntime and serializes runtime/toolkit writes after TASK-6397; consumes project_scenario and temporal result semantics from TASK-6398 for scenario analyses.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6399-whatif-reproducible-statistics.md"
     },
@@ -215,7 +215,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -224,7 +224,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes analyze_scenario and the complete ten-tool surface from TASK-6399; its ancestor path includes prior whatif.py/toolkit writers, so integration is serialized.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6400-whatif-agent-legacy-wiring.md"
     },
@@ -235,7 +235,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -244,7 +244,7 @@
       "parallel": true,
       "parallelism_notes": "Tests the generated-tool/PandasAgent/legacy surface from TASK-6400, including its transitive models, runtime, projection and statistics; creates the functional test file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6401-whatif-functional-payroll.md"
     },
@@ -255,7 +255,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -264,7 +264,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes payroll fixtures and serializes test_whatif_functional.py after TASK-6401; extends the same acceptance file with real A2UI/spawn cases.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6402-whatif-functional-curated-python.md"
     },
@@ -275,7 +275,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -292,9 +292,10 @@
       "parallel": true,
       "parallelism_notes": "Documents models from TASK-6392, metrics from TASK-6393, actions/curated registration from TASK-6394, solve from TASK-6395, state/discovery from TASK-6396, runtime from TASK-6397, projection from TASK-6398, analyses from TASK-6399, and integration from TASK-6400. Test-only acceptance is not a documented-symbol dependency.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-13T00:15:30+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6403-whatif-scenario-documentation.md"
     }
   ]
 }
+
