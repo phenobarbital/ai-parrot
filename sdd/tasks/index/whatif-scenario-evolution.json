@@ -285,7 +285,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -303,8 +303,9 @@
       "parallelism_notes": "Documents models from TASK-6392, metrics from TASK-6393, actions/curated registration from TASK-6394, solve from TASK-6395, state/discovery from TASK-6396, runtime from TASK-6397, projection from TASK-6398, analyses from TASK-6399, and integration from TASK-6400. Test-only acceptance is not a documented-symbol dependency.",
       "assigned_to": null,
       "started_at": "2026-12-13T00:15:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6403-whatif-scenario-documentation.md"
+      "completed_at": "2026-12-13T03:35:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6403-whatif-scenario-documentation.md",
+      "verification": "verified"
     }
   ]
 }

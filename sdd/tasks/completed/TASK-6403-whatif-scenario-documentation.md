@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1021 — What-If Scenario Evolution — P0/P1/P2/P3
 **Spec**: `sdd/specs/whatif-scenario-evolution.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2–3h)
 **Depends-on**: TASK-6392, TASK-6393, TASK-6394, TASK-6395, TASK-6396, TASK-6397, TASK-6398, TASK-6399, TASK-6400
@@ -180,3 +180,17 @@ The spec-scoped techwiki runner checks the actual declared documentation page an
 4. Complete all blueprint behavior and run Validation Commands with the activated shared environment and appropriate package PYTHONPATH in the worktree. Store logs under artifacts/logs/FEAT-1021/.
 5. Commit implementation files only, then use `parrot sdd task finalize` with real TaskCompletionEvidence and the exact implementation HEAD. The finalizer owns the Completion Note and active-to-completed move; do not manually move the task or claim unrun checks.
 6. Commit only the resulting per-spec SDD state. Product implementation and validation remain future work at task-generation time.
+
+## Completion Note
+
+- Task: TASK-6403
+- Feature: whatif-scenario-evolution
+- Implementation SHA: c2ed8beedbb26be5058d9534c5a03ac2049010c3
+- Closed at (UTC): 2026-12-13T03:35:16+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 462.4s · Tokens: 333627 in / 33082 out |
