@@ -955,36 +955,41 @@ class ScenarioOptimizer:
             limit = self._finite_or_none(constraint.value)
             data = metrics.get(constraint.metric)
             if not data or data.get("value") is None:
-                out.append((
-                    ConstraintEvaluation(
-                        metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_METRIC"
-                    ),
-                    f"{constraint.metric} is undefined; constraint cannot be verified",
-                ))
+                out.append(
+                    (
+                        ConstraintEvaluation(
+                            metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_METRIC"
+                        ),
+                        f"{constraint.metric} is undefined; constraint cannot be verified",
+                    )
+                )
                 continue
             value = data["value"]
             if constraint.type == ConstraintType.MAX_CHANGE:
                 pct = data.get("pct_change")
                 if pct is None:
-                    out.append((
-                        ConstraintEvaluation(
-                            metric=constraint.metric, status="undefined", limit=limit,
-                            reason=data.get("reason") or "UNDEFINED_METRIC",
-                        ),
-                        f"{constraint.metric} relative change is undefined ({data.get('reason') or 'UNDEFINED_METRIC'})",
-                    ))
+                    out.append(
+                        (
+                            ConstraintEvaluation(
+                                metric=constraint.metric,
+                                status="undefined",
+                                limit=limit,
+                                reason=data.get("reason") or "UNDEFINED_METRIC",
+                            ),
+                            f"{constraint.metric} relative change is undefined ({data.get('reason') or 'UNDEFINED_METRIC'})",
+                        )
+                    )
                     continue
                 violated = abs(pct) > constraint.value
                 message = (
                     f"{constraint.metric} changed by {pct:.2f}%, exceeds limit of {constraint.value}%"
-                    if violated else ""
+                    if violated
+                    else ""
                 )
                 actual = self._finite_or_none(pct)
             elif constraint.type == ConstraintType.MIN_VALUE:
                 violated = value < constraint.value
-                message = (
-                    f"{constraint.metric} = {value:.2f}, below minimum of {constraint.value}" if violated else ""
-                )
+                message = f"{constraint.metric} = {value:.2f}, below minimum of {constraint.value}" if violated else ""
                 actual = self._finite_or_none(value)
             elif constraint.type == ConstraintType.MAX_VALUE:
                 violated = value > constraint.value
@@ -995,31 +1000,37 @@ class ScenarioOptimizer:
             elif constraint.type == ConstraintType.RATIO:
                 ref_data = metrics.get(constraint.reference_metric) if constraint.reference_metric else None
                 if not ref_data or ref_data.get("value") in (None, 0):
-                    out.append((
-                        ConstraintEvaluation(
-                            metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_RATIO"
-                        ),
-                        f"Ratio {constraint.metric}/{constraint.reference_metric} is undefined",
-                    ))
+                    out.append(
+                        (
+                            ConstraintEvaluation(
+                                metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_RATIO"
+                            ),
+                            f"Ratio {constraint.metric}/{constraint.reference_metric} is undefined",
+                        )
+                    )
                     continue
                 ratio = value / ref_data["value"]
                 violated = ratio > constraint.value
                 message = (
                     f"Ratio {constraint.metric}/{constraint.reference_metric} = {ratio:.2f}, "
-                    f"exceeds {constraint.value}" if violated else ""
+                    f"exceeds {constraint.value}"
+                    if violated
+                    else ""
                 )
                 actual = self._finite_or_none(ratio)
             else:  # pragma: no cover - enum exhausted
                 continue
-            out.append((
-                ConstraintEvaluation(
-                    metric=constraint.metric,
-                    status="violated" if violated else "satisfied",
-                    actual=actual,
-                    limit=limit,
-                ),
-                message,
-            ))
+            out.append(
+                (
+                    ConstraintEvaluation(
+                        metric=constraint.metric,
+                        status="violated" if violated else "satisfied",
+                        actual=actual,
+                        limit=limit,
+                    ),
+                    message,
+                )
+            )
         return out
 
     def objective_scale(self, objective: Objective) -> float:
@@ -2447,10 +2458,7 @@ class WhatIfDSL:
 
     def _exhausted(self, limits: ExecutionLimits, start_evaluations: int, deadline: float) -> bool:
         """True when the evaluation counter or the deadline stops the search."""
-        return (
-            self.optimizer.evaluations - start_evaluations >= limits.max_evaluations
-            or time.monotonic() >= deadline
-        )
+        return self.optimizer.evaluations - start_evaluations >= limits.max_evaluations or time.monotonic() >= deadline
 
     def _fixed_as_actions(self) -> List[Action]:
         """Legacy ``Action`` descriptors of the fixed actions for rendering."""
@@ -2542,19 +2550,39 @@ class WhatIfDSL:
             if limit_hit:
                 notes.append("PARTIAL: search limit reached; best feasible candidate found so far")
                 return self._finalize(
-                    best, algorithm=algorithm, mode="optimize", status="limit_reached", search_complete=False,
-                    optimal=False, started=started, start_evaluations=start_evaluations, notes=notes,
+                    best,
+                    algorithm=algorithm,
+                    mode="optimize",
+                    status="limit_reached",
+                    search_complete=False,
+                    optimal=False,
+                    started=started,
+                    start_evaluations=start_evaluations,
+                    notes=notes,
                 )
             if best is None:
                 notes.append("NO_FEASIBLE_CANDIDATE: the complete space was explored")
                 return self._finalize(
-                    None, algorithm=algorithm, mode="optimize", status="no_feasible_candidate",
-                    search_complete=True, optimal=False, started=started,
-                    start_evaluations=start_evaluations, notes=notes,
+                    None,
+                    algorithm=algorithm,
+                    mode="optimize",
+                    status="no_feasible_candidate",
+                    search_complete=True,
+                    optimal=False,
+                    started=started,
+                    start_evaluations=start_evaluations,
+                    notes=notes,
                 )
             return self._finalize(
-                best, algorithm=algorithm, mode="optimize", status="completed", search_complete=True,
-                optimal=True, started=started, start_evaluations=start_evaluations, notes=notes,
+                best,
+                algorithm=algorithm,
+                mode="optimize",
+                status="completed",
+                search_complete=True,
+                optimal=True,
+                started=started,
+                start_evaluations=start_evaluations,
+                notes=notes,
             )
 
         # Greedy coordinate search: heuristic, never proves optimality or infeasibility.
@@ -2594,8 +2622,15 @@ class WhatIfDSL:
             notes.append("PARTIAL: search limit reached")
         status = "limit_reached" if limit_hit else ("completed" if best is not None else "no_feasible_candidate")
         return self._finalize(
-            best, algorithm=algorithm, mode="optimize", status=status, search_complete=False, optimal=False,
-            started=started, start_evaluations=start_evaluations, notes=notes,
+            best,
+            algorithm=algorithm,
+            mode="optimize",
+            status=status,
+            search_complete=False,
+            optimal=False,
+            started=started,
+            start_evaluations=start_evaluations,
+            notes=notes,
         )
 
     @staticmethod
@@ -2673,8 +2708,15 @@ class WhatIfDSL:
             notes.append("PARTIAL: search limit reached")
         status = "limit_reached" if limit_hit else ("completed" if best is not None else "no_feasible_candidate")
         return self._finalize(
-            best, algorithm="greedy", mode="optimize", status=status, search_complete=False, optimal=False,
-            started=started, start_evaluations=start_evaluations, notes=notes,
+            best,
+            algorithm="greedy",
+            mode="optimize",
+            status=status,
+            search_complete=False,
+            optimal=False,
+            started=started,
+            start_evaluations=start_evaluations,
+            notes=notes,
         )
 
     def _compatible_groups(self) -> List[List[Action]]:
@@ -2751,19 +2793,38 @@ class WhatIfDSL:
                 best = candidate
         if limit_hit:
             return self._finalize(
-                best, algorithm="exhaustive", mode="optimize", status="limit_reached", search_complete=False,
-                optimal=False, started=started, start_evaluations=start_evaluations,
+                best,
+                algorithm="exhaustive",
+                mode="optimize",
+                status="limit_reached",
+                search_complete=False,
+                optimal=False,
+                started=started,
+                start_evaluations=start_evaluations,
                 notes=["PARTIAL: search limit reached; best feasible candidate found so far"],
             )
         if best is None:
             return self._finalize(
-                None, algorithm="exhaustive", mode="optimize", status="no_feasible_candidate",
-                search_complete=True, optimal=False, started=started, start_evaluations=start_evaluations,
+                None,
+                algorithm="exhaustive",
+                mode="optimize",
+                status="no_feasible_candidate",
+                search_complete=True,
+                optimal=False,
+                started=started,
+                start_evaluations=start_evaluations,
                 notes=["NO_FEASIBLE_CANDIDATE: the complete space was explored"],
             )
         return self._finalize(
-            best, algorithm="exhaustive", mode="optimize", status="completed", search_complete=True, optimal=True,
-            started=started, start_evaluations=start_evaluations, notes=[],
+            best,
+            algorithm="exhaustive",
+            mode="optimize",
+            status="completed",
+            search_complete=True,
+            optimal=True,
+            started=started,
+            start_evaluations=start_evaluations,
+            notes=[],
         )
 
     def _solve_genetic(self, max_actions: int, limits: Optional[ExecutionLimits] = None) -> ScenarioResult:

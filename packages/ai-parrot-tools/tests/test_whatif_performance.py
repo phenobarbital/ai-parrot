@@ -74,9 +74,7 @@ def test_rendering_does_not_evaluate_again() -> None:
 
 def _frame(rows: int) -> pd.DataFrame:
     rng = np.random.default_rng(7)
-    return pd.DataFrame(
-        {"revenue": rng.uniform(100, 200, rows), "expenses": rng.uniform(10, 50, rows)}
-    )
+    return pd.DataFrame({"revenue": rng.uniform(100, 200, rows), "expenses": rng.uniform(10, 50, rows)})
 
 
 def test_resource_bounds_and_scale_observations() -> None:

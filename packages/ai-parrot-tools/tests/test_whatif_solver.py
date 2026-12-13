@@ -255,9 +255,7 @@ class _HireParams(BaseModel):
 
 
 def _payroll_df() -> pd.DataFrame:
-    return pd.DataFrame(
-        {"employee_id": [f"emp_{i}" for i in range(10)], "team": ["A"] * 10, "salary": [3_000.0] * 10}
-    )
+    return pd.DataFrame({"employee_id": [f"emp_{i}" for i in range(10)], "team": ["A"] * 10, "salary": [3_000.0] * 10})
 
 
 def _curated_dsl(calls: list[int]) -> WhatIfDSL:
