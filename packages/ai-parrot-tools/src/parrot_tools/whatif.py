@@ -659,11 +659,46 @@ class MetricsCalculator:
             df_copy[metric_name] = self.calculate(df_copy, metric_name)
         return df_copy
 
-    def _aggregation_column(self, definition: MetricDefinition) -> str:
-        """Return the column an aggregation reduces (ratio/weighted use numerator)."""
+    def _aggregation_column(self, definition: MetricDefinition, df: pd.DataFrame) -> str:
+        """Return the column an aggregation reduces.
+
+        A formula-backed metric reduces its own materialized column. A
+        formula-less metric reduces its declared ``numerator``; when no
+        numerator is declared and ``name`` is not itself a column, the value
+        column must be the single remaining numeric base column that is not
+        the weight/denominator — otherwise the declaration is ambiguous and
+        rejected with a coded error instead of guessing.
+        """
         if definition.aggregation in _TWO_COLUMN_AGGREGATIONS and definition.numerator:
             return definition.numerator
-        return definition.name
+        if definition.formula is not None:
+            return definition.name
+        if definition.numerator:
+            return definition.numerator
+        if definition.name in df.columns:
+            return definition.name
+        excluded = {definition.weight_column, definition.denominator} - {None}
+        candidates = [
+            col
+            for col in df.columns
+            if col not in excluded
+            and col not in self.definitions
+            and col not in self.formulas
+            and (pd.api.types.is_numeric_dtype(df[col]) or bool(df[col].isna().all()))
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+        # Null policy is checked before rejecting an ambiguous declaration so a
+        # dataframe that already violates it fails with the coded null error.
+        if definition.null_policy == "error":
+            for col in candidates:
+                if df[col].isna().any():
+                    raise ValueError(f"NULL_VALUES: column '{col}' contains null values")
+        raise ValueError(
+            f"MISSING_AGGREGATION: metric '{definition.name}' has no formula and no declared "
+            "numerator; declare numerator (the value column the aggregation reduces) so the "
+            "aggregation is explicit"
+        )
 
     def aggregate(self, df: pd.DataFrame, metric_name: str) -> Optional[float]:
         """Aggregate a materialized metric according to its definition.
@@ -688,18 +723,15 @@ class MetricsCalculator:
             raise ValueError(f"Metric '{metric_name}' not found in DataFrame or formulas")
 
         materialized = self.add_to_dataframe(df)
-        column = self._aggregation_column(definition)
-        if column not in materialized.columns and definition.formula is None and metric_name in df.columns:
-            # A base (non-derived) metric aggregates its own column.
-            column = metric_name
+        column = self._aggregation_column(definition, df)
         if column not in materialized.columns:
             raise ValueError(f"UNKNOWN_REFERENCE: aggregation column '{column}' not materialized")
         series = materialized[column]
         if not isinstance(series, pd.Series):
             series = pd.Series(series, index=materialized.index)
-        if definition.formula is None and column == metric_name and metric_name in df.columns:
+        if definition.formula is None and column in df.columns:
             # Aggregate the raw base column so null policy applies to source values.
-            series = df[metric_name]
+            series = df[column]
 
         omitted = 0
         if definition.null_policy == "skip":
