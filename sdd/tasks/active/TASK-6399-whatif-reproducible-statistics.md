@@ -34,6 +34,7 @@ Extend only the listed statistics/runtime/toolkit files. Existing statistical su
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_toolkit.py` | MODIFY | analyze_scenario tool |
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_runtime.py` | MODIFY | Known-analysis process entry point |
 | `packages/ai-parrot-tools/tests/test_whatif_statistics.py` | CREATE | Behavioral tests and independent oracles |
+| `packages/ai-parrot-tools/tests/test_whatif_integration.py` | MODIFY | Existing tool-list assertion gains analyze_scenario (orchestrator-approved scope extension) |
 
 ## Codebase Contract (Anti-Hallucination)
 
