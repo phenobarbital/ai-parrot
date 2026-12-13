@@ -170,8 +170,11 @@ def test_integrate_registers_tools_and_injects_prompt():
     names = sorted(tool.name for tool in agent.tool_manager.registered)
     assert names == [
         "add_actions",
+        "clone_scenario",
         "compare_scenarios",
         "describe_scenario",
+        "get_scenario",
+        "list_transformers",
         "quick_impact",
         "set_constraints",
         "simulate",
