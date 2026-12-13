@@ -14,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import math
 import multiprocessing
 import os
+import secrets
 import threading
 import time
 from collections import deque
@@ -23,7 +25,11 @@ from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
+import numpy as np
+from scipy.optimize import brentq
 
+from parrot_tools.montecarlo import MonteCarloSimulationTool, VariableDistribution
+from parrot_tools.sensitivity_analysis import SensitivityAnalysisTool
 from parrot_tools.whatif import (
     CuratedTransformRegistration,
     DerivedMetric,
@@ -32,7 +38,13 @@ from parrot_tools.whatif import (
     WhatIfDSL,
     WhatIfObjective,
 )
-from parrot_tools.whatif_models import ExecutionLimits, ScenarioDefinition, TransformProvenance
+from parrot_tools.whatif_models import (
+    DecisionVariable,
+    ExecutionLimits,
+    ScenarioDefinition,
+    TransformParameterBinding,
+    TransformProvenance,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +80,19 @@ class _JobSpec:
     limits: ExecutionLimits
     pins: Tuple[TransformProvenance, ...]
     factory: Optional[Tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class _AnalysisSpec:
+    """Picklable known-analysis job; parameters contain JSON data, never callables."""
+
+    df: pd.DataFrame
+    definition: ScenarioDefinition
+    analysis: str
+    parameters: Dict[str, Any]
+    pins: Tuple[TransformProvenance, ...]
+    factory: Optional[Tuple[str, str]]
+    limits: ExecutionLimits
 
 
 @dataclass(eq=False)
@@ -261,6 +286,337 @@ def _child_main(conn: Any, cancel_conn: Any, parent_pid: int, spec: _JobSpec) ->
             pass
 
 
+def _analysis_child_main(conn: Any, cancel_conn: Any, parent_pid: int, spec: _AnalysisSpec) -> None:
+    """Spawned entry point for the three bounded, known scenario analyses."""
+    try:
+        threading.Thread(target=_watchdog, args=(cancel_conn, parent_pid), daemon=True).start()
+        conn.send(("hello", os.getpid()))
+        transforms = _rebuild_catalog(spec.factory, spec.pins)
+        result = _run_known_analysis(spec, transforms)
+        conn.send(("analysis", result))
+    except ValueError as exc:
+        _answer(conn, ("error", str(exc)))
+    except BaseException as exc:  # noqa: BLE001 - parent receives only a sanitized type
+        _answer(conn, ("failed", type(exc).__name__))
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001 - nothing left to report to
+            pass
+
+
+def _analysis_dsl(
+    spec: _AnalysisSpec,
+    transforms: Mapping[str, CuratedTransformRegistration],
+) -> tuple[WhatIfDSL, Dict[str, List[TransformParameterBinding]]]:
+    """Build one common evaluator and validate explicit curated parameter bindings."""
+    raw_bindings = spec.parameters.get("parameter_bindings", [])
+    bindings = [TransformParameterBinding.model_validate(item) for item in raw_bindings]
+    targets = [(binding.action_id, binding.parameter) for binding in bindings]
+    if len(targets) != len(set(targets)):
+        raise ValueError("INVALID_ACTION: duplicate parameter binding target")
+
+    definition = spec.definition
+    if bindings:
+        definition = definition.model_copy(update={"decisions": []})
+    dsl = WhatIfDSL(spec.df, name="scenario-analysis", definition=definition, transforms=transforms)
+    grouped: Dict[str, List[TransformParameterBinding]] = {}
+    for binding in bindings:
+        grouped.setdefault(binding.variable_id, []).append(binding)
+    for variable_id, variable_bindings in grouped.items():
+        dsl.add_decision(
+            DecisionVariable(
+                id=variable_id,
+                domain="real",
+                lower=0.0,
+                upper=0.0,
+                step=1.0,
+                transform_bindings=variable_bindings,
+            )
+        )
+    dsl.initialize_optimizer()
+    constraints = [WhatIfConstraint.model_validate(item) for item in spec.parameters.get("_constraints", [])]
+    _apply_goals(dsl, [], constraints)
+    return dsl, grouped
+
+
+def _analysis_frame(
+    spec: _AnalysisSpec,
+    dsl: WhatIfDSL,
+    assignments: Mapping[str, float],
+    column_samples: Mapping[str, tuple[VariableDistribution, float]],
+) -> pd.DataFrame:
+    """Create one candidate from the declared snapshot without accumulating prior samples."""
+    frame = dsl._replay(assignments) if assignments else spec.df.copy()  # noqa: SLF001 - same-domain runtime seam
+    for column, (variable, sampled) in column_samples.items():
+        if column not in frame.columns or not pd.api.types.is_numeric_dtype(frame[column]):
+            raise ValueError(f"INVALID_DOMAIN: variable column '{column}' is missing or non-numeric")
+        if variable.sampling_mode == "multiplier":
+            frame[column] = frame[column] * sampled
+        else:
+            frame[column] = sampled
+    return frame
+
+
+def _metric_value(dsl: WhatIfDSL, frame: pd.DataFrame, metric: str) -> float:
+    """Evaluate one finite target through the scenario's common metric calculator."""
+    if dsl.definition is not None and dsl.definition.temporal is not None:
+        candidate = dsl._candidate(frame, {}, [])  # noqa: SLF001 - common temporal evaluator
+        metric_data = candidate.metrics.get(metric)
+        if not metric_data or metric_data.get("value") is None:
+            raise ValueError(f"UNDEFINED_METRIC: metric '{metric}' is undefined")
+        value = float(metric_data["value"])
+    else:
+        value = dsl.calculator.get_base_value(frame, metric)
+    if not math.isfinite(value):
+        raise ValueError(f"UNDEFINED_METRIC: metric '{metric}' is not finite")
+    return float(value)
+
+
+def _sample_assignments(
+    rng: np.random.Generator,
+    variables: Sequence[VariableDistribution],
+    binding_ids: set[str],
+) -> tuple[Dict[str, float], Dict[str, tuple[VariableDistribution, float]]]:
+    """Sample independent declared variables and separate bindings from columns."""
+    assignments: Dict[str, float] = {}
+    columns: Dict[str, tuple[VariableDistribution, float]] = {}
+    for variable in variables:
+        sampled = MonteCarloSimulationTool._sample(rng, variable)  # noqa: SLF001 - shared statistical evaluator
+        if variable.variable_id is not None:
+            if variable.variable_id not in binding_ids:
+                raise ValueError(f"INVALID_ACTION: no binding declared for variable '{variable.variable_id}'")
+            assignments[variable.variable_id] = sampled
+        else:
+            assert variable.column is not None
+            columns[variable.column] = (variable, sampled)
+    return assignments, columns
+
+
+def _constraint_counts(dsl: WhatIfDSL, frame: pd.DataFrame, counts: Dict[str, int]) -> None:
+    """Accumulate empirical violations from the same materialized candidate evaluation."""
+    if not dsl.constraints:
+        return
+    if dsl.definition is not None and dsl.definition.temporal is not None:
+        assessments = [(evaluation, "") for evaluation in dsl._candidate(frame, {}, []).constraints]  # noqa: SLF001
+    else:
+        metrics = dsl.optimizer.evaluate_scenario(frame)
+        assessments = dsl.optimizer.assess_constraints(metrics, dsl.constraints)
+    for evaluation, _ in assessments:
+        key = f"{evaluation.metric}:{evaluation.limit}"
+        if evaluation.status != "satisfied":
+            counts[key] = counts.get(key, 0) + 1
+        else:
+            counts.setdefault(key, 0)
+
+
+def _run_monte_carlo_analysis(spec: _AnalysisSpec, dsl: WhatIfDSL, binding_ids: set[str]) -> Dict[str, Any]:
+    """Run seeded conditional statistics and expose invalid samples without clipping."""
+    parameters = spec.parameters
+    variables = [VariableDistribution.model_validate(item) for item in parameters.get("variables", [])]
+    if not variables:
+        raise ValueError("INVALID_DOMAIN: variables must not be empty")
+    target_metrics = [str(metric) for metric in parameters.get("target_metrics", [])]
+    if not target_metrics:
+        raise ValueError("UNKNOWN_METRIC: target_metrics must not be empty")
+    n_simulations = int(parameters.get("n_simulations", 10000))
+    if n_simulations < 1 or n_simulations > 100000:
+        raise ValueError("RESOURCE_LIMIT: n_simulations must be between 1 and 100000")
+    levels = [float(level) for level in parameters.get("confidence_levels", [0.05, 0.5, 0.95])]
+    if not levels or len(levels) != len(set(levels)) or any(not 0 <= level <= 1 for level in levels):
+        raise ValueError("INVALID_DOMAIN: confidence_levels must be unique values between 0 and 1")
+    seed = int(parameters.get("seed")) if parameters.get("seed") is not None else secrets.randbits(63)
+    if seed < 0:
+        raise ValueError("INVALID_DOMAIN: seed must be non-negative")
+    rng = np.random.default_rng(seed)
+    arrays = {metric: np.full(n_simulations, np.nan, dtype=float) for metric in target_metrics}
+    violations: Dict[str, int] = {}
+    for index in range(n_simulations):
+        try:
+            assignments, columns = _sample_assignments(rng, variables, binding_ids)
+            frame = _analysis_frame(spec, dsl, assignments, columns)
+            values = {metric: _metric_value(dsl, frame, metric) for metric in target_metrics}
+            _constraint_counts(dsl, frame, violations)
+            for metric, value in values.items():
+                arrays[metric][index] = value
+        except (ArithmeticError, TypeError, ValueError):
+            continue
+    jointly_valid = np.ones(n_simulations, dtype=bool)
+    for values in arrays.values():
+        jointly_valid &= np.isfinite(values)
+    valid_count = int(jointly_valid.sum())
+    invalid_count = n_simulations - valid_count
+    if not valid_count:
+        raise ValueError("INVALID_DOMAIN: no valid Monte Carlo samples were produced")
+    percentiles = {
+        metric: {
+            f"P{int(level * 100)}": float(value)
+            for level, value in zip(levels, np.percentile(values[jointly_valid], np.asarray(levels) * 100))
+        }
+        for metric, values in arrays.items()
+    }
+    return {
+        "analysis": "monte_carlo",
+        "seed": seed,
+        "sample_size": n_simulations,
+        "valid_samples": valid_count,
+        "invalid_samples": invalid_count,
+        "invalid_fraction": invalid_count / n_simulations,
+        "samples": {
+            metric: [float(value) if math.isfinite(value) else None for value in values]
+            for metric, values in arrays.items()
+        },
+        "percentiles": percentiles,
+        "constraint_violation_probability": {
+            key: count / valid_count for key, count in violations.items()
+        },
+    }
+
+
+def _variation_frame(
+    spec: _AnalysisSpec,
+    dsl: WhatIfDSL,
+    variable: str,
+    point: float,
+    binding_ids: set[str],
+    mode: str,
+) -> pd.DataFrame:
+    """Evaluate a sensitivity/threshold point from the same declared snapshot."""
+    if variable in binding_ids:
+        return _analysis_frame(spec, dsl, {variable: point}, {})
+    if variable not in spec.df.columns:
+        raise ValueError(f"INVALID_DOMAIN: unknown variable '{variable}'")
+    if mode == "value":
+        frame = spec.df.copy()
+        current = float(frame[variable].sum())
+        if current != 0:
+            frame[variable] = frame[variable].astype(float) * (point / current)
+        elif len(frame) > 0:
+            frame[variable] = point / len(frame)
+        else:
+            raise ValueError("INVALID_DOMAIN: cannot vary a total on an empty dataframe")
+        return frame
+    return SensitivityAnalysisTool._apply_variation(spec.df, variable, point, mode)  # noqa: SLF001
+
+
+def _run_sensitivity_analysis(spec: _AnalysisSpec, dsl: WhatIfDSL, binding_ids: set[str]) -> Dict[str, Any]:
+    """Evaluate explicit points and preserve a structured tornado ranking."""
+    parameters = spec.parameters
+    target_metric = str(parameters.get("target_metric", ""))
+    variations = parameters.get("variations")
+    if not target_metric or not isinstance(variations, dict) or not variations:
+        raise ValueError("INVALID_DOMAIN: target_metric and explicit variations are required")
+    mode = str(parameters.get("variation_mode", "percent"))
+    if mode not in {"percent", "absolute", "value"}:
+        raise ValueError("INVALID_DOMAIN: variation_mode must be percent, absolute or value")
+    baseline = _metric_value(dsl, spec.df, target_metric)
+    ranking: List[Dict[str, Any]] = []
+    for variable, raw_points in variations.items():
+        points: List[Dict[str, float]] = []
+        for raw_point in raw_points:
+            point = float(raw_point)
+            if not math.isfinite(point):
+                raise ValueError("INVALID_DOMAIN: variations must be finite")
+            if mode == "value" and variable not in binding_ids:
+                frame = spec.df.copy()
+                frame[variable] = point
+            else:
+                frame = _variation_frame(spec, dsl, variable, point, binding_ids, mode)
+            value = _metric_value(dsl, frame, target_metric)
+            points.append({"variation": point, "value": value, "impact": value - baseline})
+        impacts = [point["impact"] for point in points]
+        ranking.append(
+            {
+                "variable": variable,
+                "low_impact": min(impacts),
+                "high_impact": max(impacts),
+                "range": max(impacts) - min(impacts),
+                "points": points,
+            }
+        )
+    ranking.sort(key=lambda result: result["range"], reverse=True)
+    return {"analysis": "sensitivity", "target_metric": target_metric, "base_value": baseline, "ranking": ranking}
+
+
+def _run_threshold_analysis(spec: _AnalysisSpec, dsl: WhatIfDSL, binding_ids: set[str]) -> Dict[str, Any]:
+    """Use sign-changing Brent roots for real domains and exact enumeration for integers."""
+    parameters = spec.parameters
+    variable = str(parameters.get("variable_id") or parameters.get("variable") or "")
+    metric = str(parameters.get("target_metric", ""))
+    target = float(parameters.get("target_value", 0.0))
+    domain = parameters.get("domain", {})
+    if isinstance(domain, str):
+        kind = domain
+        lower = float(parameters.get("lower"))
+        upper = float(parameters.get("upper"))
+        step = float(parameters.get("step", 1.0))
+    else:
+        kind = str(domain.get("type", domain.get("domain", "real")))
+        lower = float(domain.get("lower"))
+        upper = float(domain.get("upper"))
+        step = float(domain.get("step", 1.0))
+    if not variable or not metric or kind not in {"real", "integer"}:
+        raise ValueError("INVALID_DOMAIN: variable, target_metric and a real/integer domain are required")
+    if not all(math.isfinite(value) for value in (target, lower, upper, step)) or lower > upper or step <= 0:
+        raise ValueError("INVALID_DOMAIN: threshold bounds and step must be finite and ordered")
+
+    evaluations = 0
+
+    def objective(candidate: float) -> float:
+        nonlocal evaluations
+        evaluations += 1
+        frame = _variation_frame(spec, dsl, variable, candidate, binding_ids, "value")
+        return _metric_value(dsl, frame, metric) - target
+
+    found: Optional[float] = None
+    if kind == "integer":
+        if any(float(value) != int(value) for value in (lower, upper, step)):
+            raise ValueError("INVALID_DOMAIN: integer thresholds require integral bounds and step")
+        for candidate in range(int(lower), int(upper) + 1, int(step)):
+            if abs(objective(float(candidate))) <= 1e-9:
+                found = float(candidate)
+                break
+    else:
+        f_lower = objective(lower)
+        f_upper = objective(upper)
+        if f_lower == 0:
+            found = lower
+        elif f_upper == 0:
+            found = upper
+        elif f_lower * f_upper < 0:
+            found = float(brentq(objective, lower, upper))
+    return {
+        "analysis": "threshold",
+        "target_metric": metric,
+        "target_value": target,
+        "domain": kind,
+        "found": found is not None,
+        "threshold": found,
+        "evaluations": evaluations,
+    }
+
+
+def _run_known_analysis(
+    spec: _AnalysisSpec,
+    transforms: Mapping[str, CuratedTransformRegistration],
+) -> Dict[str, Any]:
+    """Dispatch only the three spec-defined analyses; no callable/plugin registry exists."""
+    dsl, bindings = _analysis_dsl(spec, transforms)
+    binding_ids = set(bindings)
+    analysis = spec.analysis.lower().replace("-", "_")
+    if analysis in {"montecarlo", "monte_carlo"}:
+        result = _run_monte_carlo_analysis(spec, dsl, binding_ids)
+    elif analysis == "sensitivity":
+        result = _run_sensitivity_analysis(spec, dsl, binding_ids)
+    elif analysis in {"breakeven", "break_even", "threshold"}:
+        result = _run_threshold_analysis(spec, dsl, binding_ids)
+    else:
+        raise ValueError(f"UNSUPPORTED_PARAMETER: unknown scenario analysis '{spec.analysis}'")
+    result["environment_versions"] = {"numpy": np.__version__, "pandas": pd.__version__}
+    result["transforms"] = [pin.model_dump(mode="json") for pin in spec.pins]
+    return result
+
+
 def _answer(conn: Any, message: Tuple[str, str]) -> None:
     """Send a failure message; a broken channel leaves the parent to detect the exit."""
     try:
@@ -442,6 +798,55 @@ class ScenarioRuntime:
             if not self._pending:
                 self._idle.set()
 
+    async def analyze(
+        self,
+        df: pd.DataFrame,
+        definition: ScenarioDefinition,
+        *,
+        analysis: str,
+        parameters: Dict[str, Any],
+        authorized_transforms: Tuple[TransformProvenance, ...] = (),
+    ) -> Dict[str, Any]:
+        """Run one known analysis in a bounded child with pinned transform identities.
+
+        Args:
+            df: Explicit base or already-solved snapshot selected by the toolkit.
+            definition: Canonical scenario definition used for metrics/actions.
+            analysis: ``sensitivity``, ``monte_carlo`` or ``threshold``.
+            parameters: Validated JSON-like analysis parameters.
+            authorized_transforms: Host-pinned curated transform identities.
+
+        Returns:
+            JSON-safe analytical results, selected seed and bounded provenance.
+
+        Raises:
+            ValueError: A stable coded validation, resource, timeout or worker failure.
+        """
+        self._validate_input(df)
+        if not isinstance(parameters, dict):
+            raise ValueError("UNSUPPORTED_PARAMETER: parameters must be an object")
+        spec = _AnalysisSpec(
+            df=df,
+            definition=definition,
+            analysis=analysis,
+            parameters=dict(parameters),
+            pins=tuple(authorized_transforms),
+            factory=self._factory_ref,
+            limits=self._limits,
+        )
+        job = self._admit()
+        try:
+            await self._acquire()
+            try:
+                return await self._execute_analysis(job, spec)
+            finally:
+                self._release_slot()
+        finally:
+            self._jobs.discard(job)
+            self._pending -= 1
+            if not self._pending:
+                self._idle.set()
+
     async def close(self) -> None:
         """Cancel/reap active work and drain queued jobs; remain safe on repeated calls."""
         self._closing = True
@@ -474,6 +879,25 @@ class ScenarioRuntime:
             send.close()  # only the child holds the writing end, so its exit shows up as EOF
             cancel_recv.close()
             return await self._supervise(job, proc, recv, spec.limits)
+        finally:
+            _reap(proc, cancel_send, recv, send, cancel_recv)
+
+    async def _execute_analysis(self, job: _RunJob, spec: _AnalysisSpec) -> Dict[str, Any]:
+        """Spawn, supervise and reap one known analysis process."""
+        ctx = multiprocessing.get_context("spawn")
+        recv, send = ctx.Pipe(duplex=False)
+        cancel_recv, cancel_send = ctx.Pipe(duplex=False)
+        proc = ctx.Process(
+            target=_analysis_child_main,
+            args=(send, cancel_recv, os.getpid(), spec),
+            name="whatif-analysis-worker",
+            daemon=True,
+        )
+        try:
+            await self._start(proc)
+            send.close()
+            cancel_recv.close()
+            return await self._supervise_analysis(job, proc, recv, spec.limits)
         finally:
             _reap(proc, cancel_send, recv, send, cancel_recv)
 
@@ -535,6 +959,42 @@ class ScenarioRuntime:
                     raise ValueError(message[1])
                 if kind == "failed":
                     logger.warning("WhatIfRuntime: worker failed with %s", message[1])
+                raise ValueError("WORKER_FAILED: the scenario worker failed")
+            await asyncio.sleep(_POLL_S)
+
+    async def _supervise_analysis(
+        self,
+        job: _RunJob,
+        proc: Any,
+        recv: Any,
+        limits: ExecutionLimits,
+    ) -> Dict[str, Any]:
+        """Poll a known-analysis child with the same deadline/cancellation contract as solve."""
+        begun = time.monotonic()
+        deadline = begun + _STARTUP_TIMEOUT_S
+        greeted = False
+        while True:
+            if job.cancel_requested:
+                raise ValueError("CANCELLED: the scenario analysis was cancelled")
+            if time.monotonic() >= deadline:
+                raise ValueError(f"TIMEOUT: scenario execution exceeded {limits.timeout_s:g}s")
+            message = self._poll(recv)
+            if message is None and not proc.is_alive():
+                message = self._poll(recv)
+                if message is None:
+                    raise ValueError("WORKER_FAILED: the scenario worker exited unexpectedly")
+            if message is not None:
+                kind = message[0] if message else None
+                if kind == "hello":
+                    greeted = True
+                    deadline = time.monotonic() + limits.timeout_s + _DEADLINE_GRACE_S
+                    continue
+                if kind == "analysis" and greeted and isinstance(message[1], dict):
+                    return message[1]
+                if kind == "error" and isinstance(message[1], str):
+                    raise ValueError(message[1])
+                if kind == "failed":
+                    logger.warning("WhatIfRuntime: analysis worker failed with %s", message[1])
                 raise ValueError("WORKER_FAILED: the scenario worker failed")
             await asyncio.sleep(_POLL_S)
 

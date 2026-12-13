@@ -4,11 +4,12 @@ SensitivityAnalysisTool — One-at-a-time sensitivity analysis.
 Determines which input variables have the greatest impact on a target metric.
 Generates tornado-style rankings and elasticity coefficients.
 """
-from typing import Dict, List, Optional, Type
+import math
+from typing import Dict, List, Literal, Optional, Type
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .abstract import AbstractTool, ToolResult
 from .whatif import DerivedMetric, MetricsCalculator
@@ -37,6 +38,28 @@ class SensitivityAnalysisInput(BaseModel):
         default="one_at_a_time",
         description="Method: 'one_at_a_time' (tornado) or 'all_at_once' (spider)",
     )
+    variations: Optional[Dict[str, List[float]]] = Field(
+        default=None,
+        description="Explicit per-variable variations; percentages by default",
+    )
+    variation_mode: Literal["percent", "absolute"] = Field(
+        default="percent",
+        description="Interpret explicit variations as percentages or absolute total deltas",
+    )
+
+    @model_validator(mode="after")
+    def _validate_variations(self) -> "SensitivityAnalysisInput":
+        """Reject non-finite, empty and unsupported sensitivity inputs."""
+        if not math.isfinite(self.variation_range) or self.variation_range < 0:
+            raise ValueError("variation_range must be a non-negative finite value")
+        if self.method not in {"one_at_a_time", "all_at_once"}:
+            raise ValueError("method must be 'one_at_a_time' or 'all_at_once'")
+        for variable, values in (self.variations or {}).items():
+            if not variable or not values:
+                raise ValueError("explicit variations require a variable and at least one value")
+            if any(not math.isfinite(value) for value in values):
+                raise ValueError("variations must be finite")
+        return self
 
 
 class SensitivityAnalysisTool(AbstractTool):
@@ -68,6 +91,56 @@ class SensitivityAnalysisTool(AbstractTool):
                 return df
         raise ValueError(f"Dataset '{df_name}' not found")
 
+    @staticmethod
+    def _apply_variation(df: pd.DataFrame, variable: str, variation: float, mode: str) -> pd.DataFrame:
+        """Return an independent varied frame, including absolute changes from a zero base."""
+        varied = df.copy()
+        if mode == "percent":
+            varied[variable] = varied[variable] * (1.0 + variation / 100.0)
+        else:
+            if len(varied) == 0:
+                raise ValueError("cannot apply an absolute total variation to an empty dataframe")
+            varied[variable] = varied[variable].astype(float) + variation / len(varied)
+        return varied
+
+    @classmethod
+    def _evaluate_variations(
+        cls,
+        df: pd.DataFrame,
+        calculator: MetricsCalculator,
+        target_metric: str,
+        variations: Dict[str, List[float]],
+        mode: str,
+    ) -> tuple[float, List[Dict[str, float | str | List[Dict[str, float]]]]]:
+        """Evaluate every explicit point from the same snapshot and return tornado ranking."""
+        base_value = calculator.get_base_value(df, target_metric)
+        results: List[Dict[str, float | str | List[Dict[str, float]]]] = []
+        for variable, points in variations.items():
+            if variable not in df.columns or not pd.api.types.is_numeric_dtype(df[variable]):
+                raise ValueError(f"Variable column '{variable}' is missing or non-numeric")
+            evaluated: List[Dict[str, float]] = []
+            for point in points:
+                varied = cls._apply_variation(df, variable, point, mode)
+                value = calculator.get_base_value(varied, target_metric)
+                if not math.isfinite(value):
+                    raise ValueError(f"Variation for '{variable}' produced an invalid metric")
+                evaluated.append({"variation": float(point), "value": value, "impact": value - base_value})
+            impacts = [item["impact"] for item in evaluated]
+            low_impact = min(impacts)
+            high_impact = max(impacts)
+            results.append(
+                {
+                    "variable": variable,
+                    "low_impact": low_impact,
+                    "high_impact": high_impact,
+                    "range": high_impact - low_impact,
+                    "elasticity": 0.0,
+                    "points": evaluated,
+                }
+            )
+        results.sort(key=lambda result: float(result["range"]), reverse=True)
+        return base_value, results
+
     async def _execute(self, **kwargs) -> ToolResult:
         """Execute sensitivity analysis."""
         try:
@@ -92,6 +165,23 @@ class SensitivityAnalysisTool(AbstractTool):
             return ToolResult(
                 success=False, result={},
                 error=f"Cannot calculate target metric '{input_data.target_metric}': {e}",
+            )
+
+        if input_data.variations is not None:
+            try:
+                base_value, results = self._evaluate_variations(
+                    df,
+                    calculator,
+                    input_data.target_metric,
+                    input_data.variations,
+                    input_data.variation_mode,
+                )
+            except ValueError as exc:
+                return ToolResult(success=False, result={}, error=str(exc))
+            return ToolResult(
+                success=True,
+                result={"target_metric": input_data.target_metric, "base_value": base_value, "ranking": results},
+                metadata={"results": results, "base_value": base_value, "variation_mode": input_data.variation_mode},
             )
 
         # Determine variables to analyze
