@@ -75,7 +75,7 @@
       "feature_id": "FEAT-1021",
       "feature": "whatif-scenario-evolution",
       "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -85,8 +85,9 @@
       "parallelism_notes": "Consumes MetricDefinition/MetricDelta/ScenarioSummary from TASK-6392; serializes the shared whatif.py writer.",
       "assigned_to": null,
       "started_at": "2026-12-13T00:15:30+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6393-whatif-metric-evaluation.md"
+      "completed_at": "2026-12-13T00:36:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6393-whatif-metric-evaluation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6394",
