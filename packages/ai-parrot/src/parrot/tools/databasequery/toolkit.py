@@ -204,6 +204,13 @@ class DatabaseQueryToolkit(AbstractToolkit):
             TRUSTED_INTERNAL if raw_catalog is TRUSTED_INTERNAL else DataCatalog.from_config(raw_catalog)
         )
         super().__init__(**kwargs)
+        if self.data_catalog is None:
+            self.logger.warning(
+                "%s has no data_catalog configured: every data call will be denied "
+                "(CatalogAccessDenied). Pass data_catalog=<DataCatalog|CatalogGrant> or, for "
+                "trusted in-process code, data_catalog=TRUSTED_INTERNAL.",
+                type(self).__name__,
+            )
         self._source_cache: dict[str, AbstractDatabaseSource] = {}
 
         self._output_dir: Optional[Path] = Path(output_dir) if output_dir else None

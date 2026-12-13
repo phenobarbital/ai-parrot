@@ -39,8 +39,18 @@ youtube = [
     "youtube_transcript_api==1.0.3",
     "yt-dlp>=2026.02.21"
 ]
-audio = [
+# WhisperX is NOT part of `audio`/`all`: whisperx 3.8.7rc1 pins torch 2.8 and
+# torchvision<0.24, which contradicts the torch>=2.10 security floor of the `ml`
+# extra. The workspace hides this with [tool.uv] override-dependencies, but
+# overrides are not shipped in wheels, so `ai-parrot-loaders[all]` would be
+# unresolvable for every consumer. Opt in with `ai-parrot-loaders[whisperx]` and
+# add to YOUR project's overrides (uv: [tool.uv] override-dependencies):
+#     torch>=2.10,<2.11  torchaudio>=2.10,<2.11
+#     torchvision>=0.25,<0.26  torchcodec>=0.10,<0.11
+whisperx = [
     "whisperx==3.8.7rc1",
+]
+audio = [
     "av==16.1.0",
     "resemblyzer==0.1.4",
     "torch-audiomentations==0.12.0",
