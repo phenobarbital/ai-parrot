@@ -2,7 +2,7 @@
 What-If Scenario Analysis Tool for AI-Parrot
 Supports derived metrics, constraints, and optimization
 """
-from typing import Dict, List, Mapping, Optional, Set, Tuple, Type, Any, Annotated
+from typing import Dict, List, Mapping, Optional, Set, Tuple, Type, Any, Annotated, Literal
 from itertools import combinations, product
 from dataclasses import dataclass, field
 from enum import Enum
@@ -36,6 +36,7 @@ from parrot_tools.whatif_models import (
     ScenarioSummary,
     TransformParameterDomain,
 )
+from parrot_tools.whatif_temporal import project_scenario
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class Constraint:
     type: ConstraintType
     value: float
     reference_metric: Optional[str] = None  # For ratio constraints
+    scope: Literal["overall", "per_period"] = "overall"
 
 
 @dataclass
@@ -145,7 +147,7 @@ def _percentage_steps(
 
 @dataclass
 class ScenarioResult:
-    """Internal result with base_df, result_df, actions and a cached ScenarioSummary."""
+    """Internal result with current/projection frames, actions and a cached summary."""
     scenario_name: str
     base_df: pd.DataFrame
     result_df: pd.DataFrame
@@ -258,6 +260,7 @@ class WhatIfConstraint(BaseModel):
     metric: str
     value: float
     reference_metric: Optional[str] = None
+    scope: Literal["overall", "per_period"] = "overall"
 
 
 def validate_dict_or_json(v: Any) -> Dict:
@@ -1301,6 +1304,7 @@ class _Candidate:
     violations: List[str]
     score: float
     labels: Tuple[str, ...] = ()
+    projection: Optional[pd.DataFrame] = None
 
     @property
     def feasible(self) -> bool:
@@ -1407,35 +1411,43 @@ class WhatIfDSL:
 
     # ===== Constraint Definition =====
 
-    def constrain_change(self, metric: str, max_pct: float) -> 'WhatIfDSL':
+    def constrain_change(
+        self, metric: str, max_pct: float, *, scope: Literal["overall", "per_period"] = "overall"
+    ) -> "WhatIfDSL":
         """Constraint: metric cannot change more than X%"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MAX_CHANGE, value=max_pct)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MAX_CHANGE, value=max_pct, scope=scope))
         return self
 
-    def constrain_min(self, metric: str, min_value: float) -> 'WhatIfDSL':
+    def constrain_min(
+        self, metric: str, min_value: float, *, scope: Literal["overall", "per_period"] = "overall"
+    ) -> "WhatIfDSL":
         """Constraint: metric must stay above X"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MIN_VALUE, value=min_value)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MIN_VALUE, value=min_value, scope=scope))
         return self
 
-    def constrain_max(self, metric: str, max_value: float) -> 'WhatIfDSL':
+    def constrain_max(
+        self, metric: str, max_value: float, *, scope: Literal["overall", "per_period"] = "overall"
+    ) -> "WhatIfDSL":
         """Constraint: metric must stay below X"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MAX_VALUE, value=max_value)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MAX_VALUE, value=max_value, scope=scope))
         return self
 
-    def constrain_ratio(self, metric: str, reference: str, max_ratio: float) -> 'WhatIfDSL':
+    def constrain_ratio(
+        self,
+        metric: str,
+        reference: str,
+        max_ratio: float,
+        *,
+        scope: Literal["overall", "per_period"] = "overall",
+    ) -> "WhatIfDSL":
         """Constraint: ratio between two metrics"""
         self.constraints.append(
             Constraint(
                 metric=metric,
                 type=ConstraintType.RATIO,
                 value=max_ratio,
-                reference_metric=reference
+                reference_metric=reference,
+                scope=scope,
             )
         )
         return self
@@ -2203,7 +2215,9 @@ class WhatIfDSL:
         Returns:
             A :class:`ScenarioResult` whose summary separates
             ``execution_status``, ``feasible``, ``search_complete`` and
-            ``optimal``. Without a feasible candidate ``result_df`` is ``None``.
+            ``optimal``. A temporal definition also produces a separate
+            ``projection_df`` while preserving the current ``result_df``.
+            Without a feasible candidate ``result_df`` is ``None``.
 
         Raises:
             ValueError: coded errors (``AMBIGUOUS_ACTION``, ``SEARCH_SPACE_LIMIT``,
@@ -2345,7 +2359,24 @@ class WhatIfDSL:
         labels: Tuple[str, ...] = (),
     ) -> "_Candidate":
         """Evaluate a materialized frame once for metrics, constraints and objectives."""
-        metrics, assessed, score = self.optimizer.evaluate_candidate(frame, self.constraints, self.objectives)
+        projection: Optional[pd.DataFrame] = None
+        if self.definition is not None and self.definition.temporal is not None:
+            base_with_metrics = self.calculator.add_to_dataframe(self.base_df)
+            frame_with_metrics = self.calculator.add_to_dataframe(frame)
+            projection = project_scenario(
+                base_with_metrics,
+                frame_with_metrics,
+                self.definition.temporal,
+                self.definition.metrics,
+            )
+            metrics = self.optimizer.evaluate_scenario(frame)
+            metrics.update(self._projection_metrics(projection))
+            assessed = self._assess_projected_constraints(metrics, projection)
+            score = self.optimizer.objective_function(frame, self.objectives, metrics=metrics)
+        else:
+            if any(constraint.scope == "per_period" for constraint in self.constraints):
+                raise ValueError("INVALID_DOMAIN: per_period constraints require a temporal scenario definition")
+            metrics, assessed, score = self.optimizer.evaluate_candidate(frame, self.constraints, self.objectives)
         return _Candidate(
             assignment=dict(assignment),
             labels=labels,
@@ -2355,7 +2386,109 @@ class WhatIfDSL:
             constraints=[evaluation for evaluation, _ in assessed],
             violations=[message for evaluation, message in assessed if evaluation.status != "satisfied"],
             score=score,
+            projection=projection,
         )
+
+    def _projection_definition(self, metric: str) -> Optional[MetricDefinition]:
+        """Return the temporal metric declaration with the requested name."""
+        if self.definition is None:
+            return None
+        return next((definition for definition in self.definition.metrics if definition.name == metric), None)
+
+    def _projection_value(
+        self,
+        projection: pd.DataFrame,
+        metric: str,
+        suffix: Literal["base", "scenario"],
+        period: Optional[pd.Timestamp] = None,
+    ) -> Optional[float]:
+        """Aggregate one projected metric for a period or the full horizon."""
+        definition = self._projection_definition(metric)
+        if definition is not None and definition.horizon_aggregation == "ratio_of_sums":
+            numerator = self._projection_value(projection, definition.numerator, suffix, period)
+            denominator = self._projection_value(projection, definition.denominator, suffix, period)
+            if numerator is None or denominator in (None, 0):
+                return None
+            return numerator / denominator
+
+        column = f"{metric}_{suffix}"
+        if column not in projection.columns:
+            return None
+        selected = projection if period is None else projection.loc[projection["period_start"] == period]
+        if period is None:
+            temporal = self.definition.temporal
+            kind = temporal.column_kinds.get(metric)
+            use_last = kind == "stock" or (definition is not None and definition.horizon_aggregation == "last")
+            if use_last and not selected.empty:
+                last_period = selected["period_start"].max()
+                selected = selected.loc[selected["period_start"] == last_period]
+        series = selected[column]
+        if series.isna().any():
+            return None
+        return float(series.sum())
+
+    @staticmethod
+    def _metric_delta(baseline: Optional[float], value: Optional[float]) -> Dict[str, Any]:
+        """Build the optimizer-compatible delta mapping for two aggregates."""
+        if baseline is None or value is None:
+            return {"value": value, "change": None, "pct_change": None, "reason": "UNDEFINED_METRIC"}
+        change = value - baseline
+        if baseline == 0:
+            pct_change = 0.0 if change == 0 else None
+            reason = None if change == 0 else "ZERO_BASELINE"
+        else:
+            pct_change = change / abs(baseline) * 100
+            reason = None
+        output: Dict[str, Any] = {"value": value, "change": change, "pct_change": pct_change}
+        if reason is not None:
+            output["reason"] = reason
+        return output
+
+    def _projection_metrics(
+        self, projection: pd.DataFrame, period: Optional[pd.Timestamp] = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Aggregate all declared projected metrics with flow/stock/ratio semantics."""
+        temporal = self.definition.temporal
+        names = list(temporal.column_kinds)
+        names.extend(
+            definition.name
+            for definition in self.definition.metrics
+            if definition.horizon_aggregation == "ratio_of_sums" and definition.name not in names
+        )
+        metrics: Dict[str, Dict[str, Any]] = {}
+        for name in names:
+            baseline = self._projection_value(projection, name, "base", period)
+            value = self._projection_value(projection, name, "scenario", period)
+            metrics[name] = self._metric_delta(baseline, value)
+        return metrics
+
+    def _assess_projected_constraints(
+        self,
+        metrics: Dict[str, Dict[str, Any]],
+        projection: pd.DataFrame,
+    ) -> List[Tuple[ConstraintEvaluation, str]]:
+        """Evaluate overall and per-period constraints against one projection."""
+        assessed: List[Tuple[ConstraintEvaluation, str]] = []
+        for constraint in self.constraints:
+            if constraint.scope == "overall":
+                for evaluation, message in self.optimizer.assess_constraints(metrics, [constraint]):
+                    assessed.append((evaluation.model_copy(update={"scope": "overall"}), message))
+                continue
+            if constraint.scope != "per_period":
+                raise ValueError(f"INVALID_DOMAIN: unknown constraint scope '{constraint.scope}'")
+            periods = pd.date_range(
+                self.definition.temporal.start,
+                self.definition.temporal.end,
+                freq=self.definition.temporal.frequency,
+                inclusive="left",
+            )
+            for period in periods:
+                period_metrics = self._projection_metrics(projection, period)
+                for evaluation, message in self.optimizer.assess_constraints(period_metrics, [constraint]):
+                    scoped = evaluation.model_copy(update={"scope": "per_period", "period": period.date()})
+                    scoped_message = f"{period.date().isoformat()}: {message}" if message else ""
+                    assessed.append((scoped, scoped_message))
+        return assessed
 
     @staticmethod
     def _better(candidate: "_Candidate", best: Optional["_Candidate"]) -> bool:
@@ -2451,6 +2584,7 @@ class WhatIfDSL:
             actions=actions,
             optimizer=self.optimizer,
             calculator=self.calculator,
+            projection_df=best.projection if best is not None else None,
             summary_cache=summary,
             _metrics_cache=best.metrics if best is not None else {},
             decision_values=dict(best.assignment) if best is not None else {},
@@ -3021,13 +3155,18 @@ IMPORTANT:
             for constraint in input_data.constraints:
                 const_type = constraint.type.lower()
                 if const_type == "max_change":
-                    dsl.constrain_change(constraint.metric, constraint.value)
+                    dsl.constrain_change(constraint.metric, constraint.value, scope=constraint.scope)
                 elif const_type == "min_value":
-                    dsl.constrain_min(constraint.metric, constraint.value)
+                    dsl.constrain_min(constraint.metric, constraint.value, scope=constraint.scope)
                 elif const_type == "max_value":
-                    dsl.constrain_max(constraint.metric, constraint.value)
+                    dsl.constrain_max(constraint.metric, constraint.value, scope=constraint.scope)
                 elif const_type == "ratio":
-                    dsl.constrain_ratio(constraint.metric, constraint.reference_metric, constraint.value)
+                    dsl.constrain_ratio(
+                        constraint.metric,
+                        constraint.reference_metric,
+                        constraint.value,
+                        scope=constraint.scope,
+                    )
             self.logger.info(f"  Configured {len(input_data.constraints)} constraints")
 
             # Configure possible actions
