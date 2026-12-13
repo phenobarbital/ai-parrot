@@ -406,9 +406,7 @@ async def test_infeasible_and_incomplete_search_states_are_distinct() -> None:
     exhaustive = await toolkit.simulate(
         scenario_id, algorithm="exhaustive", mode="optimize", output_format="structured"
     )
-    greedy = await toolkit.simulate(
-        scenario_id, algorithm="greedy", mode="optimize", output_format="structured"
-    )
+    greedy = await toolkit.simulate(scenario_id, algorithm="greedy", mode="optimize", output_format="structured")
     complete = _mapping(exhaustive["summary"])
     incomplete = _mapping(greedy["summary"])
 
@@ -687,9 +685,7 @@ async def test_scope_and_revision_isolation() -> None:
         "entity_key": ["team"],
         "actions": [{"id": "raise", "operation": "increment", "column": "payroll", "value": 1_000.0}],
     }
-    alice = await toolkit.describe_scenario(
-        "staff", "alice payroll", definition=definition, output_format="structured"
-    )
+    alice = await toolkit.describe_scenario("staff", "alice payroll", definition=definition, output_format="structured")
     context.update(manager=second, scope=("tenant", "memory", "bob", "session-b"))
     bob = await toolkit.describe_scenario("staff", "bob payroll", definition=definition, output_format="structured")
 
@@ -716,9 +712,7 @@ async def test_scope_and_revision_isolation() -> None:
         "staff", "publication failure", definition=definition, output_format="structured"
     )
     failing.fail_publication = True
-    failed_run = await failed_toolkit.simulate(
-        failed["scenario_id"], mode="simulate", output_format="structured"
-    )
+    failed_run = await failed_toolkit.simulate(failed["scenario_id"], mode="simulate", output_format="structured")
     assert failed_run["status"] == "ok" and failed_run["result_dataset"] is None
     assert all(not name.startswith("whatif_") for name in failing.get_active_dataframes())
     await failed_toolkit._close()
@@ -753,7 +747,7 @@ async def test_quick_complete_and_legacy_paths_are_equivalent() -> None:
     agent = _Agent(manager)
     toolkit = integrate_whatif_toolkit(agent, dataset_manager=manager)
     assert integrate_whatif_toolkit(agent) is toolkit
-    assert sorted(getattr(tool, "name") for tool in agent.tool_manager.registered) == [
+    assert sorted(tool.name for tool in agent.tool_manager.registered) == [
         "add_actions",
         "analyze_scenario",
         "clone_scenario",
