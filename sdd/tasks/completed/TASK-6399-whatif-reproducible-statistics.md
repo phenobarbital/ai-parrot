@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1021 — What-If Scenario Evolution — P0/P1/P2/P3
 **Spec**: `sdd/specs/whatif-scenario-evolution.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (3–4h)
 **Depends-on**: TASK-6397, TASK-6398
@@ -326,3 +326,17 @@ async def test_curated_binding_sources_do_not_compound() -> None:
 4. Complete all blueprint behavior and run Validation Commands with the activated shared environment and appropriate package PYTHONPATH in the worktree. Store logs under artifacts/logs/FEAT-1021/.
 5. Commit implementation files only, then use `parrot sdd task finalize` with real TaskCompletionEvidence and the exact implementation HEAD. The finalizer owns the Completion Note and active-to-completed move; do not manually move the task or claim unrun checks.
 6. Commit only the resulting per-spec SDD state. Product implementation and validation remain future work at task-generation time.
+
+## Completion Note
+
+- Task: TASK-6399
+- Feature: whatif-scenario-evolution
+- Implementation SHA: b22317a7a3a4824bfdb304db9cbca7910c5f41f9
+- Closed at (UTC): 2026-12-13T02:48:32+00:00
+- Fix commits: b22317a7a3a4824bfdb304db9cbca7910c5f41f9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 (after 1 empty native attempt) · Duration: 946.7s · Tokens: n/a · feedback coder-feedback:f7e7ea88eba9ad90254f0eea |
