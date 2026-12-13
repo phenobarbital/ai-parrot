@@ -1239,9 +1239,7 @@ async def test_curated_parameter_search_and_sampling() -> None:
                         "lower": 0,
                         "upper": 5,
                         "step": 1,
-                        "transform_bindings": [
-                            {"variable_id": "hires", "action_id": "hire", "parameter": "count"}
-                        ],
+                        "transform_bindings": [{"variable_id": "hires", "action_id": "hire", "parameter": "count"}],
                     }
                 ],
             },
@@ -1367,9 +1365,7 @@ async def test_curated_parameter_search_and_sampling() -> None:
             },
             output_format="structured",
         )
-        temporal_run = await toolkit.simulate(
-            temporal["scenario_id"], mode="simulate", output_format="structured"
-        )
+        temporal_run = await toolkit.simulate(temporal["scenario_id"], mode="simulate", output_format="structured")
         assert len(_published_frame(manager, temporal_run)) == 12
         state = toolkit._scenarios[temporal["scenario_id"]]
         assert state.result is not None and isinstance(state.result.projection_df, pd.DataFrame)
