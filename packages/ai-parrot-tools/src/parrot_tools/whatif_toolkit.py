@@ -1912,7 +1912,9 @@ class WhatIfToolkit(AbstractToolkit):
                 update={"actions": list(state.canonical_actions), "metrics": metrics}
             )
             runtime_parameters = dict(parameters)
-            runtime_parameters["_constraints"] = [constraint.model_dump(mode="json") for constraint in state.constraints]
+            runtime_parameters["_constraints"] = [
+                constraint.model_dump(mode="json") for constraint in state.constraints
+            ]
             try:
                 result = await self._runtime.analyze(
                     frame,

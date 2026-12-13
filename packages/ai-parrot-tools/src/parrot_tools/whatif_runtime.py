@@ -467,9 +467,7 @@ def _run_monte_carlo_analysis(spec: _AnalysisSpec, dsl: WhatIfDSL, binding_ids: 
             for metric, values in arrays.items()
         },
         "percentiles": percentiles,
-        "constraint_violation_probability": {
-            key: count / valid_count for key, count in violations.items()
-        },
+        "constraint_violation_probability": {key: count / valid_count for key, count in violations.items()},
     }
 
 
