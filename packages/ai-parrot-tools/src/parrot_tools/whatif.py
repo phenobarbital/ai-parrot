@@ -3,8 +3,8 @@ What-If Scenario Analysis Tool for AI-Parrot
 Supports derived metrics, constraints, and optimization
 """
 from typing import Dict, List, Mapping, Optional, Set, Tuple, Type, Any, Annotated
-from itertools import combinations
-from dataclasses import dataclass
+from itertools import combinations, product
+from dataclasses import dataclass, field
 from enum import Enum
 import ast
 import hashlib
@@ -13,15 +13,22 @@ import logging
 import math
 import operator
 import re
+import time
 import traceback
+import uuid
+import warnings
 from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, ValidationError, model_validator
 import pandas as pd
 import numpy as np
 from .abstract import AbstractTool, ToolResult
 from parrot.outputs.a2ui.recipes.transformers import RegisteredTransformer
 from parrot_tools.whatif_models import (
+    ConstraintEvaluation,
     DecisionVariable,
+    ExecutionLimits,
     MetricDefinition,
+    MetricDelta,
+    TransformProvenance,
     PythonTransformRef,
     RowFilter,
     ScenarioAction,
@@ -58,6 +65,15 @@ class Objective:
     type: ObjectiveType
     target_value: Optional[float] = None
     weight: float = 1.0
+    #: Positive normalization scale; ``None`` means ``max(abs(baseline), 1)``.
+    scale: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        """Validate the weight and the optional normalization scale."""
+        if not (isinstance(self.weight, (int, float)) and math.isfinite(self.weight) and self.weight > 0):
+            raise ValueError("INVALID_ACTION: objective weight must be a positive finite number")
+        if self.scale is not None and not (math.isfinite(self.scale) and self.scale > 0):
+            raise ValueError("INVALID_ACTION: objective scale must be a positive finite number")
 
 
 @dataclass
@@ -139,16 +155,23 @@ class ScenarioResult:
     projection_df: Optional[pd.DataFrame] = None
     summary_cache: Optional[ScenarioSummary] = None
     _metrics_cache: Optional[Dict[str, Dict]] = None
+    decision_values: Dict[str, Any] = field(default_factory=dict)
 
     def compare(self) -> Dict:
         """Return the legacy comparison shape plus status from the cached evaluation.
 
-        The metrics mapping is computed once and cached on the result; repeated
-        calls (table, verdict, visualization) never trigger another calculation.
+        The metrics mapping is computed once (by the solver, from the same
+        evaluation used for objectives and constraints) and cached on the
+        result; repeated calls (table, verdict, visualization) never trigger
+        another calculation. A result without a feasible candidate has no
+        frame and therefore no metrics.
         """
         metrics = self._metrics_cache
         if metrics is None:
-            metrics = self.optimizer.evaluate_scenario(self.result_df)
+            if self.result_df is None:
+                metrics = {}
+            else:
+                metrics = self.optimizer.evaluate_scenario(self.result_df)
             self._metrics_cache = metrics
 
         comparison = {
@@ -810,6 +833,10 @@ class ScenarioOptimizer:
     def __init__(self, base_df: pd.DataFrame, calculator: MetricsCalculator):
         self.base_df = base_df.copy()
         self.calculator = calculator
+        #: Number of candidate materializations performed (shared evaluations).
+        self.evaluations = 0
+        #: Normalization scales applied by default (visible assumption).
+        self.default_scales: Dict[str, float] = {}
 
         # Calculate base metrics (including derived)
         self.base_with_derived = calculator.add_to_dataframe(base_df)
@@ -842,6 +869,7 @@ class ScenarioOptimizer:
         zero baseline with zero change -> 0, zero baseline with non-zero change
         -> ``None`` (``ZERO_BASELINE``). NaN/Inf are never emitted.
         """
+        self.evaluations += 1
         # Add derived metrics
         df_with_derived = self.calculator.add_to_dataframe(df)
 
@@ -887,78 +915,173 @@ class ScenarioOptimizer:
     def check_constraints(
         self,
         df: pd.DataFrame,
-        constraints: List[Constraint]
+        constraints: List[Constraint],
+        metrics: Optional[Dict[str, Dict]] = None,
     ) -> Tuple[bool, List[str]]:
-        """Check if scenario meets constraints"""
-        violations = []
-        scenario_metrics = self.evaluate_scenario(df)
+        """Check if scenario meets constraints.
 
-        for constraint in constraints:
-            metric_data = scenario_metrics.get(constraint.metric)
-            if not metric_data:
-                continue
-
-            if constraint.type == ConstraintType.MAX_CHANGE:
-                if abs(metric_data['pct_change']) > constraint.value:
-                    violations.append(
-                        f"{constraint.metric} changed by {metric_data['pct_change']:.2f}%, "
-                        f"exceeds limit of {constraint.value}%"
-                    )
-
-            elif constraint.type == ConstraintType.MIN_VALUE:
-                if metric_data['value'] < constraint.value:
-                    violations.append(
-                        f"{constraint.metric} = {metric_data['value']:.2f}, "
-                        f"below minimum of {constraint.value}"
-                    )
-
-            elif constraint.type == ConstraintType.MAX_VALUE:
-                if metric_data['value'] > constraint.value:
-                    violations.append(
-                        f"{constraint.metric} = {metric_data['value']:.2f}, "
-                        f"exceeds maximum of {constraint.value}"
-                    )
-
-            elif constraint.type == ConstraintType.RATIO:
-                if constraint.reference_metric:
-                    ref_data = scenario_metrics.get(constraint.reference_metric)
-                    if ref_data and ref_data['value'] != 0:
-                        ratio = metric_data['value'] / ref_data['value']
-                        if ratio > constraint.value:
-                            violations.append(
-                                f"Ratio {constraint.metric}/{constraint.reference_metric} = {ratio:.2f}, "
-                                f"exceeds {constraint.value}"
-                            )
-
+        An undefined metric/ratio never passes silently: it is reported as a
+        violation with its reason. Pass ``metrics`` to reuse an evaluation
+        already materialized for the same frame.
+        """
+        scenario_metrics = metrics if metrics is not None else self.evaluate_scenario(df)
+        assessed = self.assess_constraints(scenario_metrics, constraints)
+        violations = [message for evaluation, message in assessed if evaluation.status != "satisfied"]
         return len(violations) == 0, violations
+
+    @staticmethod
+    def _finite_or_none(value: Any) -> Optional[float]:
+        """Return a finite float or ``None`` (JSON models reject NaN/Inf)."""
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    def assess_constraints(
+        self,
+        metrics: Dict[str, Dict],
+        constraints: List[Constraint],
+    ) -> List[Tuple[ConstraintEvaluation, str]]:
+        """Evaluate every constraint against an already materialized metric map.
+
+        Returns one ``(ConstraintEvaluation, message)`` pair per constraint;
+        ``message`` is empty for satisfied constraints.
+        """
+        out: List[Tuple[ConstraintEvaluation, str]] = []
+        for constraint in constraints:
+            limit = self._finite_or_none(constraint.value)
+            data = metrics.get(constraint.metric)
+            if not data or data.get("value") is None:
+                out.append((
+                    ConstraintEvaluation(
+                        metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_METRIC"
+                    ),
+                    f"{constraint.metric} is undefined; constraint cannot be verified",
+                ))
+                continue
+            value = data["value"]
+            if constraint.type == ConstraintType.MAX_CHANGE:
+                pct = data.get("pct_change")
+                if pct is None:
+                    out.append((
+                        ConstraintEvaluation(
+                            metric=constraint.metric, status="undefined", limit=limit,
+                            reason=data.get("reason") or "UNDEFINED_METRIC",
+                        ),
+                        f"{constraint.metric} relative change is undefined ({data.get('reason') or 'UNDEFINED_METRIC'})",
+                    ))
+                    continue
+                violated = abs(pct) > constraint.value
+                message = (
+                    f"{constraint.metric} changed by {pct:.2f}%, exceeds limit of {constraint.value}%"
+                    if violated else ""
+                )
+                actual = self._finite_or_none(pct)
+            elif constraint.type == ConstraintType.MIN_VALUE:
+                violated = value < constraint.value
+                message = (
+                    f"{constraint.metric} = {value:.2f}, below minimum of {constraint.value}" if violated else ""
+                )
+                actual = self._finite_or_none(value)
+            elif constraint.type == ConstraintType.MAX_VALUE:
+                violated = value > constraint.value
+                message = (
+                    f"{constraint.metric} = {value:.2f}, exceeds maximum of {constraint.value}" if violated else ""
+                )
+                actual = self._finite_or_none(value)
+            elif constraint.type == ConstraintType.RATIO:
+                ref_data = metrics.get(constraint.reference_metric) if constraint.reference_metric else None
+                if not ref_data or ref_data.get("value") in (None, 0):
+                    out.append((
+                        ConstraintEvaluation(
+                            metric=constraint.metric, status="undefined", limit=limit, reason="UNDEFINED_RATIO"
+                        ),
+                        f"Ratio {constraint.metric}/{constraint.reference_metric} is undefined",
+                    ))
+                    continue
+                ratio = value / ref_data["value"]
+                violated = ratio > constraint.value
+                message = (
+                    f"Ratio {constraint.metric}/{constraint.reference_metric} = {ratio:.2f}, "
+                    f"exceeds {constraint.value}" if violated else ""
+                )
+                actual = self._finite_or_none(ratio)
+            else:  # pragma: no cover - enum exhausted
+                continue
+            out.append((
+                ConstraintEvaluation(
+                    metric=constraint.metric,
+                    status="violated" if violated else "satisfied",
+                    actual=actual,
+                    limit=limit,
+                ),
+                message,
+            ))
+        return out
+
+    def objective_scale(self, objective: Objective) -> float:
+        """Positive normalization scale of an objective.
+
+        Without an explicit scale, ``max(abs(baseline), 1)`` is used and the
+        value is recorded in :attr:`default_scales` as a visible assumption.
+        """
+        if objective.scale is not None:
+            return float(objective.scale)
+        baseline = self.base_values.get(objective.metric)
+        scale = max(abs(float(baseline)), 1.0) if baseline is not None else 1.0
+        self.default_scales[objective.metric] = scale
+        return scale
 
     def objective_function(
         self,
         df: pd.DataFrame,
-        objectives: List[Objective]
+        objectives: List[Objective],
+        metrics: Optional[Dict[str, Dict]] = None,
     ) -> float:
-        """Calculate objective function value"""
-        scenario_metrics = self.evaluate_scenario(df)
+        """Calculate the normalized weighted objective value (higher is better).
+
+        Each contribution is ``weight * direction * (value - baseline) / scale``
+        (target objectives use ``-abs(value - target) / scale``); there is no
+        implicit action-cost penalty. Pass ``metrics`` to reuse an evaluation.
+        """
+        scenario_metrics = metrics if metrics is not None else self.evaluate_scenario(df)
         total_score = 0.0
 
         for obj in objectives:
             metric_data = scenario_metrics.get(obj.metric)
-            if not metric_data:
+            if not metric_data or metric_data.get("value") is None:
                 continue
 
             value = metric_data['value']
-            score = 0
+            scale = self.objective_scale(obj)
+            baseline = self.base_values.get(obj.metric) or 0.0
+            score = 0.0
 
             if obj.type == ObjectiveType.MINIMIZE:
-                score = -value  # Negative because we minimize
+                score = -(value - baseline) / scale
             elif obj.type == ObjectiveType.MAXIMIZE:
-                score = value
+                score = (value - baseline) / scale
             elif obj.type == ObjectiveType.TARGET:
-                score = -abs(value - obj.target_value)  # Penalize deviation
+                score = -abs(value - obj.target_value) / scale
 
             total_score += score * obj.weight
 
         return total_score
+
+    def evaluate_candidate(
+        self,
+        df: pd.DataFrame,
+        constraints: List[Constraint],
+        objectives: List[Objective],
+    ) -> Tuple[Dict[str, Dict], List[Tuple[ConstraintEvaluation, str]], float]:
+        """Materialize a candidate once; objectives and constraints share it."""
+        metrics = self.evaluate_scenario(df)
+        assessed = self.assess_constraints(metrics, constraints)
+        score = self.objective_function(df, objectives, metrics=metrics)
+        return metrics, assessed, score
 
 
 # ===== Curated Python transformations (host policy, M3) =====
@@ -1153,6 +1276,31 @@ class CuratedTransformRegistration(BaseModel):
                 name: domain.model_dump(mode="json") for name, domain in self.optimizable_params.items()
             },
         }
+
+
+@dataclass
+class _Candidate:
+    """One evaluated candidate: frame, shared metrics, constraint outcomes and score."""
+
+    assignment: Dict[str, Any]
+    actions: List[Action]
+    frame: pd.DataFrame
+    metrics: Dict[str, Dict]
+    constraints: List[ConstraintEvaluation]
+    violations: List[str]
+    score: float
+    labels: Tuple[str, ...] = ()
+
+    @property
+    def feasible(self) -> bool:
+        """True when every constraint is satisfied; undefined constraints never pass."""
+        return all(evaluation.status == "satisfied" for evaluation in self.constraints)
+
+    def tie_key(self) -> Tuple[Any, ...]:
+        """Fewer decisions first, then stable lexicographic ID order."""
+        chosen = tuple(sorted(str(k) for k, v in self.assignment.items() if v != 0)) + self.labels
+        values = tuple(str(self.assignment[k]) for k in sorted(self.assignment, key=str))
+        return (len(chosen), chosen, values)
 
 
 # ===== What-If DSL =====
@@ -1692,8 +1840,14 @@ class WhatIfDSL:
             raise ValueError(f"NO_MATCH: action '{action.id}' selector matched zero rows")
         return mask
 
-    def _apply_scenario_action(self, action: ScenarioAction, df: pd.DataFrame) -> pd.DataFrame:
-        """Apply one canonical action to a copy; never mutate the input."""
+    def _apply_scenario_action(
+        self, action: ScenarioAction, df: pd.DataFrame, params: Optional[Dict[str, Any]] = None
+    ) -> pd.DataFrame:
+        """Apply one canonical action to a copy; never mutate the input.
+
+        ``params`` optionally replaces the params of a ``python_transform``
+        (resolved decision bindings); they are validated by the host model.
+        """
         result = df.copy()
         op = action.operation
         if op == "scale":
@@ -1719,7 +1873,7 @@ class WhatIfDSL:
         elif op == "scale_proportional":
             self._apply_scale_proportional(action, result)
         elif op == "python_transform":
-            result = self._apply_python_transform(action, result)
+            result = self._apply_python_transform(action, result, params)
         else:  # pragma: no cover - ScenarioAction validation forbids this
             raise ValueError(f"UNKNOWN_OPERATION: '{op}'")
         return result
@@ -1803,7 +1957,9 @@ class WhatIfDSL:
                 )
             result[affected] = result[driver].to_numpy() * aligned.to_numpy()
 
-    def _apply_python_transform(self, action: ScenarioAction, result: pd.DataFrame) -> pd.DataFrame:
+    def _apply_python_transform(
+        self, action: ScenarioAction, result: pd.DataFrame, params_override: Optional[Dict[str, Any]] = None
+    ) -> pd.DataFrame:
         """Execute one authorized curated function on copied scalar data/params.
 
         The selected DataFrame output is validated (size, schema, keys,
@@ -1812,7 +1968,7 @@ class WhatIfDSL:
         """
         registration = self._resolve_transform(action)
         ref = action.python
-        params = registration.validate_params(ref.params)
+        params = registration.validate_params(ref.params if params_override is None else params_override)
         # Deep scalar copy of the frame and params: the function can mutate
         # its inputs without affecting the working frame or the batch.
         frame_copy = _scalarize_frame(result)
@@ -2016,22 +2172,431 @@ class WhatIfDSL:
     def solve(
         self,
         max_actions: int = 5,
-        algorithm: str = "greedy"
+        algorithm: str = "greedy",
+        *,
+        mode: str = "auto",
+        limits: Optional[ExecutionLimits] = None,
     ) -> ScenarioResult:
-        """
-        Find best combination of actions that meets constraints.
+        """Apply fixed actions or optimize bounded choices; report truthful status.
 
         Args:
-            max_actions: Maximum number of actions to take
-            algorithm: 'greedy' or 'genetic'
-        """
+            max_actions: Maximum number of legacy actions / greedy rounds.
+            algorithm: ``greedy`` (heuristic), ``exhaustive`` (complete search)
+                or ``genetic`` (deprecated alias of ``exhaustive``).
+            mode: ``simulate`` applies every fixed action and checks the final
+                state; ``optimize`` searches bounded decisions; ``auto`` picks
+                ``optimize`` only when objectives or decisions exist
+                (constraints alone never activate optimization).
+            limits: Host execution limits; defaults to :class:`ExecutionLimits`.
 
-        if algorithm == "greedy":
-            return self._solve_greedy(max_actions)
-        elif algorithm == "genetic":
-            return self._solve_genetic(max_actions)
-        else:
+        Returns:
+            A :class:`ScenarioResult` whose summary separates
+            ``execution_status``, ``feasible``, ``search_complete`` and
+            ``optimal``. Without a feasible candidate ``result_df`` is ``None``.
+
+        Raises:
+            ValueError: coded errors (``AMBIGUOUS_ACTION``, ``SEARCH_SPACE_LIMIT``,
+                ``RESOURCE_LIMIT``, ``INVALID_DOMAIN`` ...).
+        """
+        if algorithm == "genetic":
+            warnings.warn(
+                "algorithm='genetic' is deprecated; it is an alias of 'exhaustive'",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            algorithm = "exhaustive"
+        if algorithm not in ("greedy", "exhaustive"):
             raise ValueError(f"Unknown algorithm: {algorithm}")
+        limits = limits if limits is not None else ExecutionLimits()
+        resolved = self._resolve_mode(mode)
+        if len(self.base_df) > limits.max_rows or _frame_nbytes(self.base_df) > limits.max_input_bytes:
+            raise ValueError("RESOURCE_LIMIT: input exceeds the configured row/byte limits")
+        if self.optimizer is None:
+            self.initialize_optimizer()
+        if resolved == "simulate":
+            return self._solve_simulate(max_actions, algorithm)
+        if self.decisions:
+            if self.possible_actions:
+                raise ValueError("INVALID_ACTION: decisions cannot be combined with legacy possible actions")
+            return self._solve_decisions(max_actions, algorithm, limits)
+        if algorithm == "greedy":
+            return self._solve_greedy(max_actions, limits)
+        return self._solve_exhaustive(max_actions, limits)
+
+    def _resolve_mode(self, mode: str) -> str:
+        """Resolve ``auto`` explicitly; constraints alone do not activate optimization."""
+        if mode not in ("auto", "simulate", "optimize"):
+            raise ValueError(f"INVALID_ACTION: unknown mode '{mode}'")
+        if mode == "auto":
+            return "optimize" if (self.objectives or self.decisions) else "simulate"
+        return mode
+
+    # ----- shared candidate machinery -----
+
+    def _start_frame(self) -> pd.DataFrame:
+        """Frame every search starts from: fixed actions replayed once, else the base copy."""
+        if self.fixed_actions:
+            return self._replay({})
+        return self.df.copy()
+
+    def _resolve_action(
+        self, action: ScenarioAction, assignment: Mapping[str, Any]
+    ) -> Tuple[ScenarioAction, Optional[Dict[str, Any]]]:
+        """Resolve decision bindings for one action (once per candidate).
+
+        Increment-style bindings set ``value = sum(offset + coefficient * x)``;
+        curated bindings set the declared parameter to
+        ``offset + coefficient * x`` validated against the host domain.
+        """
+        value_total: Optional[float] = None
+        params: Optional[Dict[str, Any]] = None
+        registration: Optional[CuratedTransformRegistration] = None
+        for decision in self.decisions:
+            x = assignment.get(decision.id, 0)
+            for binding in decision.bindings:
+                if binding.get("action_id") == action.id:
+                    contribution = float(binding.get("offset", 0.0)) + float(binding.get("coefficient", 1.0)) * x
+                    value_total = (value_total or 0.0) + contribution
+            for tb in decision.transform_bindings:
+                if tb.action_id != action.id:
+                    continue
+                if registration is None:
+                    registration = self._resolve_transform(action)
+                domain = registration.optimizable_params[tb.parameter]
+                if params is None:
+                    params = dict(action.python.params)
+                params[tb.parameter] = self._resolve_bound_parameter(domain, tb.offset, tb.coefficient, x)
+        if value_total is not None:
+            if not math.isfinite(value_total):
+                raise ValueError("INVALID_DOMAIN: bound action value must be finite")
+            action = action.model_copy(update={"value": value_total})
+        return action, params
+
+    def _replay(self, assignment: Mapping[str, Any]) -> pd.DataFrame:
+        """Replay every fixed action exactly once, in declared order, from the immutable base."""
+        working = self.base_df.copy()
+        for action in self.fixed_actions:
+            resolved, params = self._resolve_action(action, assignment)
+            working = self._apply_scenario_action(resolved, working, params)
+        return working
+
+    def _validate_decisions(self, limits: ExecutionLimits) -> Dict[str, List[Any]]:
+        """Validate bindings/domains before searching and return each decision's option list.
+
+        The zero (not chosen) option comes first so the empty combination is
+        always a candidate; binding resolution at every option is validated
+        against the host domain before any candidate runs.
+        """
+        actions = {action.id: action for action in self.fixed_actions}
+        seen_params = set()
+        options: Dict[str, List[Any]] = {}
+        for decision in self.decisions:
+            for binding in decision.bindings:
+                target = actions.get(binding.get("action_id"))
+                if target is None:
+                    raise ValueError("INVALID_ACTION: decision binding references an unknown action")
+                if target.operation not in ("scale", "increment", "set_value"):
+                    raise ValueError(
+                        f"UNSUPPORTED_PARAMETER: action '{target.id}' operation '{target.operation}' "
+                        "cannot take a decision binding"
+                    )
+            for tb in decision.transform_bindings:
+                key = (tb.action_id, tb.parameter)
+                if key in seen_params:
+                    raise ValueError(f"INVALID_ACTION: duplicate binding on parameter '{tb.parameter}'")
+                seen_params.add(key)
+            count = int(math.floor((decision.upper - decision.lower) / decision.step + 1e-9)) + 1
+            if count > limits.max_evaluations:
+                raise ValueError("SEARCH_SPACE_LIMIT: decision domain exceeds the evaluation budget; narrow it")
+            integer = decision.domain == "integer"
+            values: List[Any] = []
+            for i in range(count):
+                raw = decision.lower + i * decision.step
+                values.append(int(raw) if integer else float(raw))
+            ordered = [0 if integer else 0.0] + [v for v in values if v != 0]
+            for value in ordered:
+                self._resolve_action_bindings_domain(decision, value)
+            options[decision.id] = ordered
+        return options
+
+    def _resolve_action_bindings_domain(self, decision: DecisionVariable, value: Any) -> None:
+        """Raise ``INVALID_DOMAIN`` when ``value`` resolves outside a host-declared parameter domain."""
+        for tb in decision.transform_bindings:
+            action = next(a for a in self.fixed_actions if a.id == tb.action_id)
+            domain = self._resolve_transform(action).optimizable_params[tb.parameter]
+            self._resolve_bound_parameter(domain, tb.offset, tb.coefficient, value)
+
+    def _candidate(
+        self,
+        frame: pd.DataFrame,
+        assignment: Mapping[str, Any],
+        actions: List[Action],
+        labels: Tuple[str, ...] = (),
+    ) -> "_Candidate":
+        """Evaluate a materialized frame once for metrics, constraints and objectives."""
+        metrics, assessed, score = self.optimizer.evaluate_candidate(frame, self.constraints, self.objectives)
+        return _Candidate(
+            assignment=dict(assignment),
+            labels=labels,
+            actions=actions,
+            frame=frame,
+            metrics=metrics,
+            constraints=[evaluation for evaluation, _ in assessed],
+            violations=[message for evaluation, message in assessed if evaluation.status != "satisfied"],
+            score=score,
+        )
+
+    @staticmethod
+    def _better(candidate: "_Candidate", best: Optional["_Candidate"]) -> bool:
+        """Deterministic preference: score, then fewer decisions, then stable ID order."""
+        if best is None:
+            return True
+        tolerance = 1e-12 * max(1.0, abs(best.score))
+        if candidate.score > best.score + tolerance:
+            return True
+        if candidate.score < best.score - tolerance:
+            return False
+        return candidate.tie_key() < best.tie_key()
+
+    def _finalize(
+        self,
+        best: Optional["_Candidate"],
+        *,
+        algorithm: str,
+        mode: str,
+        status: str,
+        search_complete: bool,
+        optimal: bool,
+        started: float,
+        start_evaluations: int,
+        notes: List[str],
+    ) -> ScenarioResult:
+        """Build the result and its summary from the already evaluated best candidate."""
+        feasible = bool(best is not None and best.feasible)
+        warnings_out = list(notes)
+        if best is not None and not best.feasible:
+            warnings_out.extend(best.violations)
+        assumptions: Dict[str, Any] = {"resolved_mode": mode, "algorithm": algorithm, "search_seed": "deterministic"}
+        for metric, scale in self.optimizer.default_scales.items():
+            assumptions[f"objective_scale.{metric}"] = scale
+        metrics_out: Dict[str, MetricDelta] = {}
+        transforms: List[TransformProvenance] = []
+        if best is not None:
+            for metric, data in best.metrics.items():
+                value = ScenarioOptimizer._finite_or_none(data.get("value"))
+                change = ScenarioOptimizer._finite_or_none(data.get("change"))
+                baseline = (
+                    None if value is None or change is None else ScenarioOptimizer._finite_or_none(value - change)
+                )
+                metrics_out[str(metric)] = MetricDelta(
+                    baseline=baseline,
+                    value=value,
+                    change=change,
+                    pct_change=ScenarioOptimizer._finite_or_none(data.get("pct_change")),
+                    reason=data.get("reason"),
+                )
+            for decision_id, chosen in best.assignment.items():
+                assumptions[f"decision.{decision_id}"] = chosen
+            for action in self.fixed_actions[:50]:
+                if action.operation != "python_transform":
+                    continue
+                resolved, params = self._resolve_action(action, best.assignment)
+                registration = self._resolve_transform(action)
+                transforms.append(
+                    TransformProvenance(
+                        action_id=action.id,
+                        transformer=registration.name,
+                        version=registration.version,
+                        code_digest=registration.code_digest,
+                        params=registration.validate_params(params if params is not None else action.python.params),
+                        input_alias=action.python.input_alias,
+                        output=action.python.output,
+                        contract_digest=registration.contract_digest,
+                    )
+                )
+        summary = ScenarioSummary(
+            scenario_id=self.name if str(self.name).strip() else "scenario",
+            run_id=uuid.uuid4().hex,
+            execution_status=status,
+            feasible=feasible if best is not None else False,
+            search_complete=search_complete,
+            optimal=optimal,
+            metrics=metrics_out,
+            constraints=list(best.constraints) if best is not None else [],
+            actions_requested=len(self.fixed_actions) + len(self.possible_actions),
+            actions_applied=len(best.actions) if best is not None else 0,
+            assumptions=assumptions,
+            warnings=warnings_out,
+            evaluations=self.optimizer.evaluations - start_evaluations,
+            elapsed_s=max(time.monotonic() - started, 0.0),
+            transforms=transforms,
+        )
+        actions = best.actions if best is not None else []
+        self.applied_actions = actions
+        return ScenarioResult(
+            scenario_name=self.name,
+            base_df=self.base_df,
+            result_df=best.frame if best is not None else None,
+            actions=actions,
+            optimizer=self.optimizer,
+            calculator=self.calculator,
+            summary_cache=summary,
+            _metrics_cache=best.metrics if best is not None else {},
+            decision_values=dict(best.assignment) if best is not None else {},
+        )
+
+    def _exhausted(self, limits: ExecutionLimits, start_evaluations: int, deadline: float) -> bool:
+        """True when the evaluation counter or the deadline stops the search."""
+        return (
+            self.optimizer.evaluations - start_evaluations >= limits.max_evaluations
+            or time.monotonic() >= deadline
+        )
+
+    def _fixed_as_actions(self) -> List[Action]:
+        """Legacy ``Action`` descriptors of the fixed actions for rendering."""
+        return [
+            Action(name=a.id, column=a.column or "", operation=a.operation, value=a.value) for a in self.fixed_actions
+        ]
+
+    # ----- simulate -----
+
+    def _solve_simulate(self, max_actions: int, algorithm: str) -> ScenarioResult:
+        """Apply every fixed action in order to a copy; check constraints on the final state only."""
+        started = time.monotonic()
+        start_evaluations = self.optimizer.evaluations
+        groups: Dict[str, int] = {}
+        for action in self.possible_actions:
+            if action.alternative_group is not None:
+                groups[action.alternative_group] = groups.get(action.alternative_group, 0) + 1
+        ambiguous = sorted(group for group, count in groups.items() if count > 1)
+        if ambiguous:
+            raise ValueError(
+                "AMBIGUOUS_ACTION: percentage ranges without an objective or an explicit decision "
+                f"cannot be simulated ({ambiguous}); declare a single value, a decision or an objective"
+            )
+        # Every action is applied to copies first; nothing is published on failure.
+        frame = self._replay({})
+        legacy: List[Action] = []
+        for action in self.possible_actions:
+            if len(legacy) >= max_actions:
+                break
+            tested = self._apply_action(action, frame)
+            if not tested.empty:
+                legacy.append(action)
+                frame = tested
+        candidate = self._candidate(frame, {}, self._fixed_as_actions() + legacy)
+        return self._finalize(
+            candidate,
+            algorithm=algorithm,
+            mode="simulate",
+            status="completed",
+            search_complete=True,
+            optimal=False,
+            started=started,
+            start_evaluations=start_evaluations,
+            notes=[],
+        )
+
+    # ----- optimize over bounded decisions -----
+
+    def _solve_decisions(self, max_actions: int, algorithm: str, limits: ExecutionLimits) -> ScenarioResult:
+        """Search integer/real decisions bound to fixed actions; each candidate replays from the base once."""
+        started = time.monotonic()
+        start_evaluations = self.optimizer.evaluations
+        deadline = started + limits.timeout_s
+        options = self._validate_decisions(limits)
+        decisions = list(self.decisions)
+
+        def describe(assignment: Mapping[str, Any]) -> List[Action]:
+            chosen = [
+                Action(name=d.id, column=d.id, operation="decision", value=assignment[d.id])
+                for d in decisions
+                if assignment.get(d.id, 0) != 0
+            ]
+            return self._fixed_as_actions() + chosen
+
+        def evaluate(assignment: Mapping[str, Any]) -> "_Candidate":
+            return self._candidate(self._replay(assignment), assignment, describe(assignment))
+
+        notes: List[str] = []
+        best: Optional[_Candidate] = None
+        limit_hit = False
+        if algorithm == "exhaustive":
+            total = 1
+            for decision in decisions:
+                total *= len(options[decision.id])
+            if total > limits.max_evaluations:
+                raise ValueError(
+                    f"SEARCH_SPACE_LIMIT: {total} candidates exceed the budget of {limits.max_evaluations}; "
+                    "restrict the decisions or choose greedy explicitly"
+                )
+            evaluated = 0
+            for combo in product(*(options[d.id] for d in decisions)):
+                if evaluated and self._exhausted(limits, start_evaluations, deadline):
+                    limit_hit = True
+                    break
+                evaluated += 1
+                candidate = evaluate({d.id: v for d, v in zip(decisions, combo, strict=True)})
+                if candidate.feasible and self._better(candidate, best):
+                    best = candidate
+            if limit_hit:
+                notes.append("PARTIAL: search limit reached; best feasible candidate found so far")
+                return self._finalize(
+                    best, algorithm=algorithm, mode="optimize", status="limit_reached", search_complete=False,
+                    optimal=False, started=started, start_evaluations=start_evaluations, notes=notes,
+                )
+            if best is None:
+                notes.append("NO_FEASIBLE_CANDIDATE: the complete space was explored")
+                return self._finalize(
+                    None, algorithm=algorithm, mode="optimize", status="no_feasible_candidate",
+                    search_complete=True, optimal=False, started=started,
+                    start_evaluations=start_evaluations, notes=notes,
+                )
+            return self._finalize(
+                best, algorithm=algorithm, mode="optimize", status="completed", search_complete=True,
+                optimal=True, started=started, start_evaluations=start_evaluations, notes=notes,
+            )
+
+        # Greedy coordinate search: heuristic, never proves optimality or infeasibility.
+        current_assignment: Dict[str, Any] = {d.id: options[d.id][0] for d in decisions}
+        current = evaluate(current_assignment)
+        best = current if current.feasible else None
+        chosen: set = set()
+        for _ in range(max_actions):
+            round_best: Optional[_Candidate] = None
+            for decision in decisions:
+                if decision.id in chosen:
+                    continue
+                for value in options[decision.id][1:]:
+                    if self._exhausted(limits, start_evaluations, deadline):
+                        limit_hit = True
+                        break
+                    trial = dict(current_assignment)
+                    trial[decision.id] = value
+                    candidate = evaluate(trial)
+                    if not candidate.feasible:
+                        continue
+                    if best is not None and candidate.score <= best.score + 1e-12 * max(1.0, abs(best.score)):
+                        continue
+                    if self._better(candidate, round_best):
+                        round_best = candidate
+                if limit_hit:
+                    break
+            if round_best is None:
+                break
+            best = round_best
+            current_assignment = dict(round_best.assignment)
+            chosen = {k for k, v in current_assignment.items() if v != 0}
+            if limit_hit:
+                break
+        notes.append("HEURISTIC: greedy search does not prove optimality or infeasibility")
+        if limit_hit:
+            notes.append("PARTIAL: search limit reached")
+        status = "limit_reached" if limit_hit else ("completed" if best is not None else "no_feasible_candidate")
+        return self._finalize(
+            best, algorithm=algorithm, mode="optimize", status=status, search_complete=False, optimal=False,
+            started=started, start_evaluations=start_evaluations, notes=notes,
+        )
 
     @staticmethod
     def _conflicts(action: Action, selected: List[Action]) -> bool:
@@ -2055,141 +2620,155 @@ class WhatIfDSL:
             for chosen in selected
         )
 
-    def _solve_greedy(self, max_actions: int) -> ScenarioResult:
-        """Greedy algorithm: evaluate actions one by one"""
-        # SPECIAL CASE: If no objectives, just apply actions directly
-        if len(self.objectives) == 0 and len(self.constraints) == 0:
-            selected_actions = []
-            current_df = self.df.copy()
+    def _solve_greedy(self, max_actions: int, limits: Optional[ExecutionLimits] = None) -> ScenarioResult:
+        """Greedy heuristic over legacy actions; never claims optimality or proven infeasibility.
 
-            for action in self.possible_actions:
-                if len(selected_actions) >= max_actions:
-                    break
-                # Never stack two alternatives for the same decision.
-                if self._conflicts(action, selected_actions):
-                    continue
-                test_df = self._apply_action(action, current_df)
-                if not test_df.empty:
-                    selected_actions.append(action)
-                    current_df = test_df
-
-            self.applied_actions = selected_actions
-            return ScenarioResult(
-                scenario_name=self.name,
-                base_df=self.base_df,
-                result_df=current_df,
-                actions=selected_actions,
-                optimizer=self.optimizer,
-                calculator=self.calculator
-            )
-        best_df = self.df.copy()
-        best_score = self.optimizer.objective_function(best_df, self.objectives)
-        selected_actions = []
+        Each candidate is materialized once and shared by constraints and
+        objectives; there is no implicit action-cost penalty.
+        """
+        limits = limits if limits is not None else ExecutionLimits()
+        started = time.monotonic()
+        deadline = started + limits.timeout_s
+        if self.optimizer is None:
+            self.initialize_optimizer()
+        start_evaluations = self.optimizer.evaluations
+        selected: List[Action] = []
+        fixed = self._fixed_as_actions()
+        current = self._candidate(self._start_frame(), {}, fixed)
+        best: Optional[_Candidate] = current if current.feasible else None
+        best_frame_candidate = current
+        limit_hit = False
 
         for _ in range(max_actions):
-            best_action = None
-            best_action_score = best_score
-            best_action_df = None
-
-            # Try each possible action
+            round_best: Optional[_Candidate] = None
+            round_action: Optional[Action] = None
             for action in self.possible_actions:
-                if action in selected_actions:
+                # Skip actions already taken and alternatives to a decision
+                # already made, otherwise -30% then -27% compound past the bound.
+                if action in selected or self._conflicts(action, selected):
                     continue
-
-                # Skip alternatives to a decision already made, otherwise the
-                # optimizer stacks e.g. -30% and -27% on the same group and
-                # lands at -48.7%, outside the range the caller declared.
-                if self._conflicts(action, selected_actions):
-                    continue
-
-                # Apply action
-                test_df = self._apply_action(action, best_df)
-
-                # Check constraints
-                valid, violations = self.optimizer.check_constraints(
-                    test_df, self.constraints
+                if self._exhausted(limits, start_evaluations, deadline):
+                    limit_hit = True
+                    break
+                tested = self._apply_action(action, best_frame_candidate.frame)
+                candidate = self._candidate(
+                    tested, {}, fixed + selected + [action], labels=tuple(a.name for a in selected + [action])
                 )
-
-                if not valid:
+                if not candidate.feasible:
                     continue
-
-                # Calculate score
-                score = self.optimizer.objective_function(test_df, self.objectives)
-                score -= action.cost * 10  # Penalize by action cost
-
-                if score > best_action_score:
-                    best_action = action
-                    best_action_score = score
-                    best_action_df = test_df
-
-            # If we found an improvement, apply it
-            if best_action:
-                selected_actions.append(best_action)
-                best_df = best_action_df
-                best_score = best_action_score
-            else:
-                break  # No more improvements possible
-
-        self.applied_actions = selected_actions
-        return ScenarioResult(
-            scenario_name=self.name,
-            base_df=self.base_df,
-            result_df=best_df,
-            actions=selected_actions,
-            optimizer=self.optimizer,
-            calculator=self.calculator
+                if best is not None and candidate.score <= best.score + 1e-12 * max(1.0, abs(best.score)):
+                    continue
+                if self._better(candidate, round_best):
+                    round_best = candidate
+                    round_action = action
+            if round_best is None:
+                break
+            selected.append(round_action)
+            best = round_best
+            best_frame_candidate = round_best
+            if limit_hit:
+                break
+        notes = ["HEURISTIC: greedy search does not prove optimality or infeasibility"]
+        if limit_hit:
+            notes.append("PARTIAL: search limit reached")
+        status = "limit_reached" if limit_hit else ("completed" if best is not None else "no_feasible_candidate")
+        return self._finalize(
+            best, algorithm="greedy", mode="optimize", status=status, search_complete=False, optimal=False,
+            started=started, start_evaluations=start_evaluations, notes=notes,
         )
 
-    def _solve_genetic(self, max_actions: int) -> ScenarioResult:
-        """Genetic algorithm to explore solution space"""
-        best_score = float('-inf')
-        best_actions = []
-        best_df = self.df.copy()
+    def _compatible_groups(self) -> List[List[Action]]:
+        """Group legacy actions so a combination takes at most one alternative per decision."""
+        grouped: Dict[Any, List[Action]] = {}
+        for index, action in enumerate(self.possible_actions):
+            key = action.alternative_group if action.alternative_group is not None else ("__single__", index)
+            grouped.setdefault(key, []).append(action)
+        return list(grouped.values())
 
-        # Explore combinations of actions
-        for r in range(1, min(max_actions + 1, len(self.possible_actions) + 1)):
-            for action_combo in combinations(self.possible_actions, r):
-                # A combination may hold at most one alternative per decision,
-                # otherwise its members compound past their declared bounds.
-                groups = [
-                    a.alternative_group
-                    for a in action_combo
-                    if a.alternative_group is not None
-                ]
-                if len(groups) != len(set(groups)):
-                    continue
+    @staticmethod
+    def _count_combinations(groups: List[List[Action]], max_actions: int) -> int:
+        """Number of compatible combinations (including the empty one) with at most ``max_actions`` picks."""
+        poly = [1] + [0] * max_actions
+        for group in groups:
+            nxt = list(poly)
+            for k in range(max_actions):
+                nxt[k + 1] += poly[k] * len(group)
+            poly = nxt
+        return sum(poly)
 
-                # Apply combination of actions
-                test_df = self.base_df.copy()
-                for action in action_combo:
-                    test_df = self._apply_action(action, test_df)
+    def _iter_compatible(self, groups: List[List[Action]], max_actions: int):
+        """Yield compatible combinations directly (empty first), in stable declared order."""
 
-                # Check constraints
-                valid, violations = self.optimizer.check_constraints(
-                    test_df, self.constraints
-                )
+        def walk(index: int, picked: List[Action]):
+            if index == len(groups):
+                yield list(picked)
+                return
+            yield from walk(index + 1, picked)
+            if len(picked) < max_actions:
+                for action in groups[index]:
+                    picked.append(action)
+                    yield from walk(index + 1, picked)
+                    picked.pop()
 
-                if not valid:
-                    continue
+        # ``walk`` yields the "skip every group" combination first.
+        yield from walk(0, [])
 
-                # Calculate score
-                score = self.optimizer.objective_function(test_df, self.objectives)
-                score -= sum(a.cost for a in action_combo) * 10
+    def _solve_exhaustive(self, max_actions: int, limits: Optional[ExecutionLimits] = None) -> ScenarioResult:
+        """Complete search of compatible combinations including the empty one.
 
-                if score > best_score:
-                    best_score = score
-                    best_actions = list(action_combo)
-                    best_df = test_df
-
-        self.applied_actions = best_actions
-        return ScenarioResult(
-            scenario_name=self.name,
-            base_df=self.base_df,
-            result_df=best_df,
-            actions=best_actions,
-            optimizer=self.optimizer,
-            calculator=self.calculator
+        ``optimal=True`` only when the whole space was explored. The space is
+        estimated before running; exceeding the budget raises
+        ``SEARCH_SPACE_LIMIT`` instead of silently switching algorithm.
+        """
+        limits = limits if limits is not None else ExecutionLimits()
+        started = time.monotonic()
+        deadline = started + limits.timeout_s
+        if self.optimizer is None:
+            self.initialize_optimizer()
+        start_evaluations = self.optimizer.evaluations
+        groups = self._compatible_groups()
+        total = self._count_combinations(groups, max_actions)
+        if total > limits.max_evaluations:
+            raise ValueError(
+                f"SEARCH_SPACE_LIMIT: {total} candidates exceed the budget of {limits.max_evaluations}; "
+                "restrict the actions or choose greedy explicitly"
+            )
+        start = self._start_frame()
+        fixed = self._fixed_as_actions()
+        best: Optional[_Candidate] = None
+        limit_hit = False
+        evaluated = 0
+        for combo in self._iter_compatible(groups, max_actions):
+            if evaluated and self._exhausted(limits, start_evaluations, deadline):
+                limit_hit = True
+                break
+            evaluated += 1
+            frame = start
+            for action in combo:
+                frame = self._apply_action(action, frame)
+            candidate = self._candidate(frame, {}, fixed + combo, labels=tuple(a.name for a in combo))
+            if candidate.feasible and self._better(candidate, best):
+                best = candidate
+        if limit_hit:
+            return self._finalize(
+                best, algorithm="exhaustive", mode="optimize", status="limit_reached", search_complete=False,
+                optimal=False, started=started, start_evaluations=start_evaluations,
+                notes=["PARTIAL: search limit reached; best feasible candidate found so far"],
+            )
+        if best is None:
+            return self._finalize(
+                None, algorithm="exhaustive", mode="optimize", status="no_feasible_candidate",
+                search_complete=True, optimal=False, started=started, start_evaluations=start_evaluations,
+                notes=["NO_FEASIBLE_CANDIDATE: the complete space was explored"],
+            )
+        return self._finalize(
+            best, algorithm="exhaustive", mode="optimize", status="completed", search_complete=True, optimal=True,
+            started=started, start_evaluations=start_evaluations, notes=[],
         )
+
+    def _solve_genetic(self, max_actions: int, limits: Optional[ExecutionLimits] = None) -> ScenarioResult:
+        """Deprecated alias of the exhaustive search, kept for compatibility."""
+        return self._solve_exhaustive(max_actions, limits)
 
 
 # ===== What-If Tool Implementation =====
