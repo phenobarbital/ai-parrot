@@ -64,9 +64,7 @@ def _catalog(func=None) -> dict[str, CuratedTransformRegistration]:
             writes_columns=frozenset(),
             output_dtypes={},
             changes_rows=True,
-            optimizable_params={
-                "count": TransformParameterDomain(domain="integer", lower=0, upper=5, step=1)
-            },
+            optimizable_params={"count": TransformParameterDomain(domain="integer", lower=0, upper=5, step=1)},
         )
     }
 
@@ -107,33 +105,29 @@ def test_curated_params_and_references_validate_without_execution() -> None:
     assert "func" not in described and "registered" not in described
 
     # Valid reference validates at add_action time without executing the function.
-    dsl = WhatIfDSL(
-        df, "curated", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-    )
+    dsl = WhatIfDSL(df, "curated", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog)
     dsl.add_action(_hire_action())
     assert calls == []
 
     # Unknown name and unauthorized name produce the same TRANSFORM_NOT_AVAILABLE.
     with pytest.raises(ValueError, match="TRANSFORM_NOT_AVAILABLE"):
-        WhatIfDSL(
-            df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-        ).add_action(_hire_action(name="payroll.unknown"))
+        WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog).add_action(
+            _hire_action(name="payroll.unknown")
+        )
     with pytest.raises(ValueError, match="TRANSFORM_NOT_AVAILABLE"):
-        WhatIfDSL(
-            df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms={}
-        ).add_action(_hire_action())
+        WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms={}).add_action(
+            _hire_action()
+        )
 
     # Wrong version is a version mismatch; a retired version never falls back.
     with pytest.raises(ValueError, match="TRANSFORM_VERSION_MISMATCH"):
-        WhatIfDSL(
-            df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-        ).add_action(_hire_action(version="2"))
+        WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog).add_action(
+            _hire_action(version="2")
+        )
 
     # Extra params, wrong types (strict) and missing required params are rejected.
     with pytest.raises(ValueError, match="TRANSFORM_INVALID_PARAMS"):
-        WhatIfDSL(
-            df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-        ).add_action(
+        WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog).add_action(
             ScenarioAction(
                 id="hire",
                 operation="python_transform",
@@ -146,9 +140,7 @@ def test_curated_params_and_references_validate_without_execution() -> None:
             )
         )
     with pytest.raises(ValueError, match="TRANSFORM_INVALID_PARAMS"):
-        WhatIfDSL(
-            df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-        ).add_action(
+        WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog).add_action(
             ScenarioAction(
                 id="hire",
                 operation="python_transform",
@@ -185,9 +177,7 @@ def test_curated_params_and_references_validate_without_execution() -> None:
         count: int
 
     with pytest.raises(ValueError, match="INVALID_TRANSFORM_CONFIG"):
-        CuratedTransformRegistration(
-            registered=registered, version="1", code_digest=DIGEST, params_model=OpenParams
-        )
+        CuratedTransformRegistration(registered=registered, version="1", code_digest=DIGEST, params_model=OpenParams)
     with pytest.raises(ValueError, match="INVALID_TRANSFORM_CONFIG"):
         CuratedTransformRegistration(
             registered=registered,
@@ -204,9 +194,7 @@ def test_curated_output_effects_limits_and_atomicity() -> None:
     original = df.copy(deep=True)
     catalog = _catalog()
 
-    dsl = WhatIfDSL(
-        df, "hire", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-    )
+    dsl = WhatIfDSL(df, "hire", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog)
     dsl.add_action(_hire_action(count=2, salary=3000))
     result = dsl._apply_action(dsl.fixed_actions[0])
     # AC20 oracle: 12 unique employees, payroll 36.000, delta 6.000, base intact.
@@ -222,9 +210,7 @@ def test_curated_output_effects_limits_and_atomicity() -> None:
         raise RuntimeError("boom")
 
     failing = _catalog(mutating_failure)
-    dsl_f = WhatIfDSL(
-        df, "fail", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=failing
-    )
+    dsl_f = WhatIfDSL(df, "fail", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=failing)
     dsl_f.add_action(_hire_action())
     with pytest.raises(ValueError, match="TRANSFORM_FAILED"):
         dsl_f._apply_action(dsl_f.fixed_actions[0])
@@ -260,9 +246,7 @@ def test_curated_output_effects_limits_and_atomicity() -> None:
         out.loc[0, "employee_id"] = out.loc[1, "employee_id"]
         return {"result": out}
 
-    dsl_d = WhatIfDSL(
-        df, "d", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=_catalog(dup_keys)
-    )
+    dsl_d = WhatIfDSL(df, "d", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=_catalog(dup_keys))
     dsl_d.add_action(_hire_action())
     with pytest.raises(ValueError, match="DUPLICATE_KEY"):
         dsl_d._apply_action(dsl_d.fixed_actions[0])
@@ -283,9 +267,7 @@ def test_curated_output_effects_limits_and_atomicity() -> None:
     pd.testing.assert_frame_equal(df, original)
 
     # Row-changing transform conflicts with another row mutation unless composed.
-    dsl_x = WhatIfDSL(
-        df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog
-    )
+    dsl_x = WhatIfDSL(df, "x", definition=ScenarioDefinition(entity_key=["employee_id"]), transforms=catalog)
     dsl_x.add_action(_hire_action())
     with pytest.raises(ValueError, match="INVALID_ACTION"):
         dsl_x.add_action(

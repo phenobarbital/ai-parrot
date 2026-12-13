@@ -115,9 +115,7 @@ def test_increment_allocation_insert_remove_preserve_base() -> None:
     # Original ten employees are identical.
     original_rows = result_e[result_e["employee_id"].isin(employees_original["employee_id"])]
     original_rows = original_rows.sort_values("employee_id").reset_index(drop=True)
-    pd.testing.assert_frame_equal(
-        original_rows, employees_original.sort_values("employee_id").reset_index(drop=True)
-    )
+    pd.testing.assert_frame_equal(original_rows, employees_original.sort_values("employee_id").reset_index(drop=True))
     pd.testing.assert_frame_equal(employees, employees_original)
 
     # Key collisions are rejected: duplicated new keys and copies of existing IDs.

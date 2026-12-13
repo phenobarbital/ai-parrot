@@ -996,8 +996,7 @@ def _json_stable(value: Any) -> Any:
             normalized[key] = _json_stable(item)
         return normalized
     raise ValueError(
-        f"INVALID_ACTION: value of type {type(value).__name__} is not JSON-safe; "
-        "nested mutable objects are rejected"
+        f"INVALID_ACTION: value of type {type(value).__name__} is not JSON-safe; " "nested mutable objects are rejected"
     )
 
 
@@ -1086,13 +1085,10 @@ class CuratedTransformRegistration(BaseModel):
                 raise ValueError("INVALID_TRANSFORM_CONFIG: writes_columns must be non-empty strings")
         for column, dtype in self.output_dtypes.items():
             if column not in self.writes_columns:
-                raise ValueError(
-                    f"INVALID_TRANSFORM_CONFIG: output_dtypes declares '{column}' outside writes_columns"
-                )
+                raise ValueError(f"INVALID_TRANSFORM_CONFIG: output_dtypes declares '{column}' outside writes_columns")
             if dtype not in {"int", "float", "str", "bool", "datetime"}:
                 raise ValueError(
-                    f"INVALID_TRANSFORM_CONFIG: output_dtypes['{column}'] must be one of "
-                    "int/float/str/bool/datetime"
+                    f"INVALID_TRANSFORM_CONFIG: output_dtypes['{column}'] must be one of " "int/float/str/bool/datetime"
                 )
         for name in self.optimizable_params:
             if name not in self.params_model.model_fields:
@@ -1107,12 +1103,10 @@ class CuratedTransformRegistration(BaseModel):
             "output_dtypes": dict(sorted(self.output_dtypes.items())),
             "changes_rows": self.changes_rows,
             "requires_columns": {
-                alias: sorted(columns)
-                for alias, columns in sorted(self.registered.manifest.requires_columns.items())
+                alias: sorted(columns) for alias, columns in sorted(self.registered.manifest.requires_columns.items())
             },
             "optimizable_params": {
-                name: domain.model_dump(mode="json")
-                for name, domain in sorted(self.optimizable_params.items())
+                name: domain.model_dump(mode="json") for name, domain in sorted(self.optimizable_params.items())
             },
         }
         digest = hashlib.sha256(
@@ -1135,7 +1129,7 @@ class CuratedTransformRegistration(BaseModel):
         try:
             model = self.params_model.model_validate(dict(params), strict=True)
         except ValidationError as exc:
-            raise ValueError(f"TRANSFORM_INVALID_PARAMS: params failed host validation") from exc
+            raise ValueError("TRANSFORM_INVALID_PARAMS: params failed host validation") from exc
         normalized = model.model_dump(mode="json")
         _json_stable(normalized)
         return normalized
@@ -1197,8 +1191,7 @@ class WhatIfDSL:
         for key, registration in self._transforms.items():
             if registration.name != key:
                 raise ValueError(
-                    f"INVALID_TRANSFORM_CONFIG: registration key '{key}' does not match "
-                    "its manifest name"
+                    f"INVALID_TRANSFORM_CONFIG: registration key '{key}' does not match " "its manifest name"
                 )
         self.fixed_actions: List[ScenarioAction] = []
         self.decisions: List[DecisionVariable] = []
@@ -1512,9 +1505,7 @@ class WhatIfDSL:
         action_ids = {action.id for action in self.fixed_actions}
         for binding in decision.transform_bindings:
             if binding.action_id not in action_ids:
-                raise ValueError(
-                    f"INVALID_ACTION: transform binding references unknown action '{binding.action_id}'"
-                )
+                raise ValueError(f"INVALID_ACTION: transform binding references unknown action '{binding.action_id}'")
             action = next(a for a in self.fixed_actions if a.id == binding.action_id)
             registration = self._resolve_transform(action)
             domain = registration.optimizable_params.get(binding.parameter)
@@ -1544,14 +1535,11 @@ class WhatIfDSL:
         if domain.domain == "integer":
             if float(resolved) != int(resolved):
                 raise ValueError(
-                    "INVALID_DOMAIN: integer parameter requires an exact integral "
-                    "offset/coefficient/value product"
+                    "INVALID_DOMAIN: integer parameter requires an exact integral " "offset/coefficient/value product"
                 )
             resolved = int(resolved)
         if resolved < domain.lower or resolved > domain.upper:
-            raise ValueError(
-                f"INVALID_DOMAIN: bound parameter {resolved} outside [{domain.lower}, {domain.upper}]"
-            )
+            raise ValueError(f"INVALID_DOMAIN: bound parameter {resolved} outside [{domain.lower}, {domain.upper}]")
         return resolved
 
     def _resolve_transform(self, action: ScenarioAction) -> CuratedTransformRegistration:
@@ -1590,9 +1578,7 @@ class WhatIfDSL:
                 # Params are validated through the host model in strict mode;
                 # the function is never invoked during validation (§2.5).
                 registration.validate_params(action.python.params)
-                required = registration.registered.manifest.requires_columns.get(
-                    action.python.input_alias, []
-                )
+                required = registration.registered.manifest.requires_columns.get(action.python.input_alias, [])
                 missing = [column for column in required if column not in base_columns]
                 if missing:
                     raise ValueError(
@@ -1620,9 +1606,7 @@ class WhatIfDSL:
                 writes.setdefault(action.column, []).append(action)
                 if action.operation == "increment" and action.allocation == "weighted":
                     if action.weight_column not in base_columns:
-                        raise ValueError(
-                            f"UNKNOWN_COLUMN: weight column '{action.weight_column}' is not in the base"
-                        )
+                        raise ValueError(f"UNKNOWN_COLUMN: weight column '{action.weight_column}' is not in the base")
                 for group_column in action.group_by:
                     if group_column not in base_columns:
                         raise ValueError(f"UNKNOWN_COLUMN: group_by column '{group_column}' is not in the base")
@@ -1631,9 +1615,7 @@ class WhatIfDSL:
                     raise ValueError("INVALID_ACTION: insert_rows requires an entity key in the scenario")
                 missing_key = [key for key in self.entity_key if any(key not in row for row in action.rows)]
                 if missing_key:
-                    raise ValueError(
-                        f"INVALID_ACTION: insert_rows rows must carry the entity key {missing_key}"
-                    )
+                    raise ValueError(f"INVALID_ACTION: insert_rows rows must carry the entity key {missing_key}")
                 for row in action.rows:
                     unknown = set(row) - base_columns
                     if unknown:
@@ -1648,9 +1630,7 @@ class WhatIfDSL:
                 if len(new_keys) != len(set(new_keys)):
                     raise ValueError("DUPLICATE_KEY: insert_rows carries duplicated entity keys")
                 if not self.base_df.empty and all(key in self.base_df.columns for key in self.entity_key):
-                    existing = set(
-                        zip(*(self.base_df[key].tolist() for key in self.entity_key))
-                    )
+                    existing = set(zip(*(self.base_df[key].tolist() for key in self.entity_key)))
                     if existing & set(new_keys):
                         raise ValueError("DUPLICATE_KEY: insert_rows collides with existing entity keys")
             elif action.operation == "remove_rows":
@@ -1679,9 +1659,7 @@ class WhatIfDSL:
                 )
         if len(row_mutations) > 1 and not all(action.compose for action in row_mutations):
             ids = [action.id for action in row_mutations]
-            raise ValueError(
-                f"INVALID_ACTION: conflicting row mutations by actions {ids}; declare compose=True"
-            )
+            raise ValueError(f"INVALID_ACTION: conflicting row mutations by actions {ids}; declare compose=True")
 
     def _select_mask(self, action: ScenarioAction, df: pd.DataFrame) -> pd.Series:
         """Return the conjunctive boolean mask for typed ``where`` filters.
@@ -1779,12 +1757,8 @@ class WhatIfDSL:
                     )
                 total_weight = float(weights.sum())
                 if total_weight <= 0:
-                    raise ValueError(
-                        f"INVALID_ACTION: weight column '{action.weight_column}' must have a positive sum"
-                    )
-                result.loc[group_mask, column] = (
-                    result.loc[group_mask, column] + action.value * weights / total_weight
-                )
+                    raise ValueError(f"INVALID_ACTION: weight column '{action.weight_column}' must have a positive sum")
+                result.loc[group_mask, column] = result.loc[group_mask, column] + action.value * weights / total_weight
 
     def _apply_insert_rows(self, action: ScenarioAction, result: pd.DataFrame) -> None:
         """Insert complete base-schema rows; derived columns are recomputed by the engine."""
@@ -1851,9 +1825,7 @@ class WhatIfDSL:
             logger.warning("Curated transform '%s' failed: %s", registration.name, type(exc).__name__)
             raise ValueError(f"TRANSFORM_FAILED: transform '{registration.name}' failed") from exc
         if not isinstance(output, Mapping):
-            raise ValueError(
-                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' must return a mapping"
-            )
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' must return a mapping")
         if ref.output not in output:
             raise ValueError(
                 f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' output lacks key '{ref.output}'"
@@ -1879,35 +1851,25 @@ class WhatIfDSL:
         exceeding limits is RESOURCE_LIMIT, never truncation.
         """
         if len(output) > _CURATED_MAX_ROWS or _frame_nbytes(output) > _CURATED_MAX_BYTES:
-            raise ValueError(
-                f"RESOURCE_LIMIT: transform '{registration.name}' output exceeds row/byte limits"
-            )
+            raise ValueError(f"RESOURCE_LIMIT: transform '{registration.name}' output exceeds row/byte limits")
         if output.empty and not action.allow_empty:
             raise ValueError(
                 f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' returned an empty frame; "
                 "declare allow_empty=True to permit it"
             )
         if output.columns.duplicated().any():
-            raise ValueError(
-                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' returned duplicated columns"
-            )
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' returned duplicated columns")
         derived_columns = set(self.calculator.formulas) | set(self.calculator.definitions)
         writes = set(registration.writes_columns)
         base_columns = [column for column in input_frame.columns if column not in derived_columns]
         for column in output.columns:
             if column in derived_columns:
-                raise ValueError(
-                    f"TRANSFORM_INVALID_OUTPUT: derived column '{column}' belongs to the engine"
-                )
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: derived column '{column}' belongs to the engine")
             if column not in base_columns and column not in writes:
-                raise ValueError(
-                    f"TRANSFORM_INVALID_OUTPUT: new column '{column}' is not declared in writes_columns"
-                )
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: new column '{column}' is not declared in writes_columns")
         missing_base = [column for column in base_columns if column not in output.columns]
         if missing_base:
-            raise ValueError(
-                f"TRANSFORM_INVALID_OUTPUT: output drops base columns {missing_base}"
-            )
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: output drops base columns {missing_base}")
         # Declared dtype families for changed/new columns (§2.6).
         for column, declared in registration.output_dtypes.items():
             if column in output.columns and _dtype_family(output[column].dtype) != declared:
@@ -1919,16 +1881,12 @@ class WhatIfDSL:
             if column in writes or column not in output.columns:
                 continue
             if _dtype_family(output[column].dtype) != _dtype_family(input_frame[column].dtype):
-                raise ValueError(
-                    f"TRANSFORM_INVALID_OUTPUT: undeclared dtype change on column '{column}'"
-                )
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: undeclared dtype change on column '{column}'")
         # Row-set and key integrity.
         if self.entity_key and all(key in output.columns for key in self.entity_key):
             out_keys = list(zip(*(output[key].tolist() for key in self.entity_key)))
             if len(out_keys) != len(set(out_keys)):
-                raise ValueError(
-                    f"DUPLICATE_KEY: transform '{registration.name}' returned duplicated entity keys"
-                )
+                raise ValueError(f"DUPLICATE_KEY: transform '{registration.name}' returned duplicated entity keys")
             if not registration.changes_rows:
                 in_keys = list(zip(*(input_frame[key].tolist() for key in self.entity_key)))
                 if len(output) != len(input_frame) or set(out_keys) != set(in_keys):
@@ -1945,9 +1903,7 @@ class WhatIfDSL:
                         before = input_frame[column].iloc[in_lookup[key]]
                         after = output[column].iloc[position]
                         if bool(before != after) and not (pd.isna(before) and pd.isna(after)):
-                            raise ValueError(
-                                f"TRANSFORM_INVALID_OUTPUT: undeclared change on column '{column}'"
-                            )
+                            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: undeclared change on column '{column}'")
         elif not registration.changes_rows and len(output) != len(input_frame):
             raise ValueError(
                 f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' changed row count "
@@ -1965,16 +1921,12 @@ class WhatIfDSL:
             if output[column].dtype == object:
                 for cell in output[column].tolist():
                     if isinstance(cell, (list, dict, set)):
-                        raise ValueError(
-                            f"TRANSFORM_INVALID_OUTPUT: column '{column}' carries nested mutable objects"
-                        )
+                        raise ValueError(f"TRANSFORM_INVALID_OUTPUT: column '{column}' carries nested mutable objects")
         adopted = output.copy().reset_index(drop=True)
         self._masks_valid = False
         return adopted
 
-    def _apply_action(
-        self, action: "Action | ScenarioAction", df: Optional[pd.DataFrame] = None
-    ) -> pd.DataFrame:
+    def _apply_action(self, action: "Action | ScenarioAction", df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
         """Apply to a copy; reject invalid/oversize curated output, undeclared effects and partial mutation."""
         if isinstance(action, ScenarioAction):
             working = self.df.copy() if df is None else df.copy()
