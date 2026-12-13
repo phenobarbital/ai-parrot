@@ -97,6 +97,8 @@ class FirefliesWikiKBAgent(Agent):
                 ``configure()``.
         """
         await super().configure(app)
+        if self.configure_skipped:
+            return
 
         self.strong_client = LLMFactory.create(conf.WIKI_KB_LLM_STRONG)
         self.cheap_client = LLMFactory.create(conf.WIKI_KB_LLM_CHEAP)
@@ -183,7 +185,7 @@ class FirefliesWikiKBAgent(Agent):
                 ``strong_client``).
         """
         from . import vault
-        from .graph import build_wiki_kb_graph_toolkit
+        from .graph import build_wiki_kb_graph_toolkit, close_wiki_kb_graph_toolkit
         from .nodes.query import run_query
 
         if self.strong_client is None:
@@ -191,10 +193,16 @@ class FirefliesWikiKBAgent(Agent):
 
         wiki_toolkit = await build_wiki_kb_graph_toolkit(conf.WIKI_KB_VAULT_PATH)
         vault_toolkit = vault.build_vault_toolkit(conf.WIKI_KB_VAULT_PATH)
-        # Open the strong-tier client — run_query issues client.invoke(), which
-        # requires an entered client (see the note in ingest()).
-        async with self.strong_client:
-            return await run_query(self.strong_client, wiki_toolkit, vault_toolkit, question)
+        try:
+            # Open the strong-tier client — run_query issues client.invoke(), which
+            # requires an entered client (see the note in ingest()).
+            async with self.strong_client:
+                return await run_query(self.strong_client, wiki_toolkit, vault_toolkit, question)
+        finally:
+            await close_wiki_kb_graph_toolkit(wiki_toolkit)
+            close_vault = getattr(vault_toolkit, "_close", None)
+            if callable(close_vault):
+                await close_vault()
 
     async def health(self) -> Any:
         """Run the §29 fast operational health check.

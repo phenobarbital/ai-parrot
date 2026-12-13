@@ -114,14 +114,13 @@ def test_build_arango_wiki_store_database_defaults(monkeypatch: pytest.MonkeyPat
     """An empty WIKI_KB_ARANGO_DATABASE falls back to wiki_<wiki_name>."""
     monkeypatch.setattr(conf, "WIKI_KB_ARANGO_DATABASE", "")
     monkeypatch.setattr(conf, "WIKI_KB_ARANGO_CREDENTIALS_PREFIX", "ARANGODB")
+    monkeypatch.setenv("ARANGODB_HOST", "localhost")
     store = _build_arango_wiki_store("fireflies_wiki_kb")
     assert store._database == "wiki_fireflies_wiki_kb"
 
 
 @pytest.mark.asyncio
-async def test_build_toolkit_sqlite_backend_injects_no_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_build_toolkit_sqlite_backend_injects_no_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With the default sqlite backend, no pre-built store is injected —
     LLMWikiToolkit builds its own local plane (historical behaviour)."""
     captured: dict = {}
@@ -160,6 +159,7 @@ async def test_build_toolkit_arangodb_backend_injects_arango_store(
 
     monkeypatch.setattr(conf, "WIKI_KB_GRAPH_BACKEND", "arangodb")
     monkeypatch.setattr(conf, "WIKI_KB_ARANGO_DATABASE", "meetings_kb")
+    monkeypatch.setenv("ARANGODB_HOST", "localhost")
     monkeypatch.setattr(graph_module, "_build_pageindex_toolkit", lambda storage: object())
     monkeypatch.setattr(graph_module, "build_graph_memory_toolkit", AsyncMock(return_value=object()))
     monkeypatch.setattr(graph_module, "LLMWikiToolkit", _fake_toolkit)
@@ -169,3 +169,37 @@ async def test_build_toolkit_arangodb_backend_injects_arango_store(
     assert captured["storage_backend"] == "arangodb"
     assert isinstance(captured["store"], ArangoDBWikiStore)
     assert captured["store"]._database == "meetings_kb"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_and_search_live_vault_excludes_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live (non-mocked) rebuild populates the WikiStore retrieval plane so
+    ``search()`` returns vault notes while strictly excluding ``Private/``."""
+    from parrot.flows.wiki_ingest.graph import close_wiki_kb_graph_toolkit
+
+    (tmp_path / "Wiki").mkdir()
+    (tmp_path / "Wiki" / "sso-rollout.md").write_text(
+        "---\ntitle: Acme SSO Rollout\n---\n# Acme SSO Rollout\nDecided to adopt SAML2.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Private").mkdir()
+    (tmp_path / "Private" / "secret.md").write_text(
+        "# Top Secret\nClassified xylophone passphrase.\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(conf, "WIKI_KB_GRAPH_BACKEND", "sqlite")
+    monkeypatch.setattr(graph_module, "_build_pageindex_toolkit", lambda storage: None)
+
+    toolkit = await build_wiki_kb_graph_toolkit(tmp_path)
+    try:
+        report = await rebuild_graph_index(toolkit, vault_path=tmp_path)
+        assert report["retrieval_store"]["notes"] == 1
+
+        public_hits = await toolkit.search(WIKI_KB_GRAPH_WIKI_NAME, "Acme SSO SAML2", mode="combined")
+        assert any("Acme SSO Rollout" in hit["title"] for hit in public_hits)
+
+        private_hits = await toolkit.search(WIKI_KB_GRAPH_WIKI_NAME, "xylophone passphrase", mode="combined")
+        assert private_hits == []
+    finally:
+        await close_wiki_kb_graph_toolkit(toolkit)

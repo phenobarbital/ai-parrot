@@ -28,6 +28,7 @@ via the returned :class:`VaultScanStats`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -118,6 +119,7 @@ def scan_vault(
     root: Path,
     body_max_chars: int = DEFAULT_BODY_MAX_CHARS,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    extra_exclude_dirs: Iterable[str] | None = None,
 ) -> tuple[RepoScan, VaultScanStats]:
     """Scan an Obsidian vault into wiki page records and edges.
 
@@ -125,6 +127,8 @@ def scan_vault(
         root: Vault root directory.
         body_max_chars: Cap on stored page body length.
         max_file_bytes: Skip notes larger than this.
+        extra_exclude_dirs: Additional directory names to exclude alongside
+            :data:`VAULT_EXCLUDE_DIRS` (e.g. ``{"Private", ".wiki_kb"}``).
 
     Returns:
         ``(scan, stats)`` — a :class:`RepoScan` shaped exactly like
@@ -134,6 +138,7 @@ def scan_vault(
     from parrot.knowledge.wiki.entities import normalize_frontmatter
 
     root = Path(root).resolve()
+    exclude_dirs = VAULT_EXCLUDE_DIRS | frozenset(extra_exclude_dirs or ())
     parser = ObsidianNoteParser()
     scan = RepoScan(root=root)
     stats = VaultScanStats()
@@ -142,7 +147,7 @@ def scan_vault(
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root).as_posix()
         parts = PurePosixPath(rel).parts
-        if any(part in VAULT_EXCLUDE_DIRS for part in parts):
+        if any(part in exclude_dirs for part in parts):
             continue
         try:
             if path.stat().st_size > max_file_bytes:

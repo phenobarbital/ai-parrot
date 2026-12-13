@@ -19,6 +19,7 @@ with Obsidian-visible material.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -28,7 +29,9 @@ from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit
 from parrot.knowledge.pageindex.llm_adapter import PageIndexLLMAdapter
 from parrot.knowledge.pageindex.toolkit import PageIndexToolkit
 from parrot.knowledge.wiki.models import WikiConfig
+from parrot.knowledge.wiki.store import BaseWikiStore
 from parrot.knowledge.wiki.toolkit import LLMWikiToolkit
+from parrot.knowledge.wiki.vault_scan import scan_vault
 
 from . import conf
 
@@ -159,10 +162,49 @@ async def build_wiki_kb_graph_toolkit(
     backend = _graph_backend()
     store = _build_arango_wiki_store(wiki_name) if backend == "arangodb" else None
 
-    wiki_config = WikiConfig(
-        wiki_name=wiki_name, storage_dir=storage, sync_graph=True, storage_backend=backend
-    )
+    wiki_config = WikiConfig(wiki_name=wiki_name, storage_dir=storage, sync_graph=True, storage_backend=backend)
     return LLMWikiToolkit(pageindex_toolkit, graph_toolkit, None, wiki_config, agent_id=wiki_name, store=store)
+
+
+async def close_wiki_kb_graph_toolkit(toolkit: Any) -> None:
+    """Release persistence and store handles held by a graph toolkit.
+
+    Safe to call on real :class:`LLMWikiToolkit` instances as well as test
+    doubles; any cleanup error is logged rather than masking the caller's
+    outcome.
+    """
+    if toolkit is None:
+        return
+    store = getattr(toolkit, "_store", None)
+    close_store = getattr(store, "close", None)
+    if callable(close_store):
+        try:
+            res = close_store()
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception:  # noqa: BLE001
+            logger.debug("Ignoring error closing wiki store", exc_info=True)
+
+    gi = getattr(toolkit, "_gi", None)
+    publisher = getattr(gi, "_publisher", None)
+    persistence = getattr(publisher, "_persistence", None)
+    close_persistence = getattr(persistence, "close", None)
+    if callable(close_persistence):
+        try:
+            res = close_persistence()
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception:  # noqa: BLE001
+            logger.debug("Ignoring error closing graph persistence", exc_info=True)
+
+    close_tk = getattr(toolkit, "_close", None)
+    if callable(close_tk):
+        try:
+            res = close_tk()
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception:  # noqa: BLE001
+            logger.debug("Ignoring error closing wiki toolkit", exc_info=True)
 
 
 async def rebuild_graph_index(
@@ -180,16 +222,50 @@ async def rebuild_graph_index(
         wiki_name: The wiki plane name.
 
     Returns:
-        The ``ingest_obsidian_vault`` report dict. A failure here is
-        never fatal to the ingest that triggered it — the derived plane
-        being stale must never block ingest or a fetch decision (D3/R1);
-        callers should catch and log, not abort the operation.
+        The ``ingest_obsidian_vault`` report dict (augmented with
+        ``retrieval_store`` counts when a :class:`BaseWikiStore` is wired).
+        A failure here is never fatal to the ingest that triggered it — the
+        derived plane being stale must never block ingest or a fetch decision
+        (D3/R1); callers should catch and log, not abort the operation.
     """
     # Contract rule #1 (spec references, obsidian-wiki-operating-contract.md
     # line 36): "Never access Private/. Do not read, list, search, index,
     # summarize, move, modify, or traverse it." The loader's own defaults
     # only exclude .obsidian/.trash/.git — Private/ must be excluded here
     # explicitly, or every derived-plane rebuild would silently index it.
-    return await toolkit.ingest_obsidian_vault(
+    # Ensure the PageIndex tree exists before incremental ingest on a fresh vault.
+    pi = getattr(toolkit, "_pi", None)
+    if isinstance(pi, PageIndexToolkit):
+        try:
+            await pi.get_tree(wiki_name)
+        except (KeyError, FileNotFoundError, ValueError):
+            await pi.create_tree(wiki_name, doc_name=Path(vault_path).name)
+
+    report = await toolkit.ingest_obsidian_vault(
         wiki_name, str(vault_path), incremental=True, extra_skip_patterns=["Private"]
     )
+
+    # Sync the vault into the WikiStore retrieval plane (SQLite / memory /
+    # ArangoDB). `ingest_obsidian_vault` populates PageIndex + GraphIndex,
+    # whereas `LLMWikiToolkit.search()` queries `toolkit._store` when present.
+    store = getattr(toolkit, "_store", None)
+    if isinstance(store, BaseWikiStore):
+        scan, stats = await asyncio.to_thread(
+            scan_vault,
+            Path(vault_path),
+            extra_exclude_dirs=("Private", ".wiki_kb"),
+        )
+        records = [fs.record for fs in scan.files] + list(scan.dir_records)
+        edges = list(scan.import_edges) + list(scan.dir_edges)
+        if records:
+            await store.upsert_pages(records)
+        if edges:
+            await store.add_edges(edges)
+        if isinstance(report, dict):
+            report["retrieval_store"] = {
+                "notes": stats.notes,
+                "tags": stats.tags,
+                "pages_upserted": len(records),
+                "edges_added": len(edges),
+            }
+    return report

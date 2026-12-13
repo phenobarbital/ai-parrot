@@ -158,7 +158,7 @@ async def run_daily_synthesis(
         [
             f"Date: {day}",
             f"Existing daily summary: {existing_state.daily_summary if existing_state else '(none yet)'}",
-            f"Existing decisions: {[d for d in (existing_state.decisions if existing_state else [])]}",
+            f"Existing decisions: {list(existing_state.decisions) if existing_state else []}",
             "",
             f"New meeting: [[{meeting_source_link}]] (project: {project_name or 'Unknown'})",
             f"New project updates: {new_project_updates}",

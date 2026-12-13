@@ -993,7 +993,7 @@ async def run_ingest(ctx: WikiIngestContext) -> IngestReport:
         raise ValueError("run_ingest: ctx.agent is required")
 
     from . import vault
-    from .graph import build_wiki_kb_graph_toolkit, rebuild_graph_index
+    from .graph import build_wiki_kb_graph_toolkit, close_wiki_kb_graph_toolkit, rebuild_graph_index
 
     agent = ctx.agent
     vault_path = conf.WIKI_KB_VAULT_PATH
@@ -1230,11 +1230,14 @@ async def run_ingest(ctx: WikiIngestContext) -> IngestReport:
     _print_change_summary(report)
 
     # Derived GraphIndex/PageIndex rebuild (Module 13, D3) — never blocks.
+    wiki_toolkit: Any = None
     try:
         wiki_toolkit = await build_wiki_kb_graph_toolkit(vault_path)
         await rebuild_graph_index(wiki_toolkit, vault_path=vault_path)
     except Exception:
         logger.warning("GraphIndex rebuild failed", exc_info=True)
+    finally:
+        await close_wiki_kb_graph_toolkit(wiki_toolkit)
 
     return report
 

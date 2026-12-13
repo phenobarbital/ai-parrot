@@ -194,9 +194,18 @@ async def test_stops_after_consecutive_fetch_failures(monkeypatch: pytest.Monkey
 def test_resolve_from_date_precedence() -> None:
     """since > lookback_days > suggested watermark; every override is
     still bounded by the max-catchup floor (G10 large-backlog guard)."""
+    from datetime import UTC, datetime, timedelta
+
+    recent_since = (datetime.now(UTC).date() - timedelta(days=7)).isoformat()
+    older_suggested = (datetime.now(UTC).date() - timedelta(days=30)).isoformat()
     assert (
-        fetch_gate._resolve_from_date(since="2026-08-25", lookback_days=5, suggested="2026-08-01", max_catchup_days=90)
-        == "2026-08-25"
+        fetch_gate._resolve_from_date(
+            since=recent_since,
+            lookback_days=5,
+            suggested=older_suggested,
+            max_catchup_days=90,
+        )
+        == recent_since
     )
     assert fetch_gate._resolve_from_date(since=None, lookback_days=None, suggested=None, max_catchup_days=90) is None
 

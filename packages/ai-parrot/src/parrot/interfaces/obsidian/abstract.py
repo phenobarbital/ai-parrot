@@ -13,6 +13,7 @@ Backends:
       Obsidian *Local REST API* community plugin over aiohttp (optional,
       requires a running Obsidian instance).
 """
+
 import asyncio
 import logging
 from abc import ABC, abstractmethod
@@ -56,20 +57,16 @@ class ObsidianVaultInterface(ABC):
                 here so search/catalog/list never traverse them.
         """
         self.vault_name: str = vault_name or "vault"
-        self.logger = logging.getLogger(
-            f"{type(self).__module__}.{type(self).__name__}"
-        )
+        self.logger = logging.getLogger(f"{type(self).__module__}.{type(self).__name__}")
         self.parser = ObsidianNoteParser()
-        self.skip_patterns: frozenset[str] = DEFAULT_SKIP_PATTERNS | frozenset(
-            extra_skip_patterns or ()
-        )
+        self.skip_patterns: frozenset[str] = DEFAULT_SKIP_PATTERNS | frozenset(extra_skip_patterns or ())
         self._index: Optional[VaultIndex] = None
         self._index_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ #
     # Lifecycle
     # ------------------------------------------------------------------ #
-    async def open(self) -> None:
+    async def open(self) -> None:  # noqa: B027
         """Acquire backend resources (sessions, handles). Default: no-op."""
 
     async def close(self) -> None:
@@ -113,9 +110,7 @@ class ObsidianVaultInterface(ABC):
         """
 
     @abstractmethod
-    async def write_note(
-        self, path: str, content: str, *, overwrite: bool = True
-    ) -> VaultFileInfo:
+    async def write_note(self, path: str, content: str, *, overwrite: bool = True) -> VaultFileInfo:
         """Create or replace a note.
 
         Args:
@@ -179,25 +174,17 @@ class ObsidianVaultInterface(ABC):
         raw = await self.read_note(path)
         return parse_canvas(raw, path)
 
-    async def iter_notes(
-        self, folder: Optional[str] = None
-    ) -> AsyncIterator[ObsidianNote]:
+    async def iter_notes(self, folder: Optional[str] = None) -> AsyncIterator[ObsidianNote]:
         """Iterate parsed notes, skipping unreadable files with a warning."""
-        for info in await self.list_files(
-            folder=folder, suffixes=frozenset({NOTE_SUFFIX})
-        ):
+        for info in await self.list_files(folder=folder, suffixes=frozenset({NOTE_SUFFIX})):
             try:
                 yield await self.get_note(info.path)
             except (FileNotFoundError, UnicodeDecodeError, ValueError) as exc:
                 self.logger.warning("Skipping %s: %s", info.path, exc)
 
-    async def load_notes(
-        self, folder: Optional[str] = None, concurrency: int = 8
-    ) -> list[ObsidianNote]:
+    async def load_notes(self, folder: Optional[str] = None, concurrency: int = 8) -> list[ObsidianNote]:
         """Read and parse all notes concurrently (Semaphore-bounded)."""
-        infos = await self.list_files(
-            folder=folder, suffixes=frozenset({NOTE_SUFFIX})
-        )
+        infos = await self.list_files(folder=folder, suffixes=frozenset({NOTE_SUFFIX}))
         semaphore = asyncio.Semaphore(concurrency)
 
         async def _one(info: VaultFileInfo) -> Optional[ObsidianNote]:
