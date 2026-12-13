@@ -160,8 +160,11 @@ async def test_quick_impact_reports_the_dataset_it_registered(clients_df):
         },
     )
 
-    assert "whatif_quick_scale_entity_result" in manager.stored
-    assert "whatif_quick_scale_entity_result" in output
+    # Run-unique name: whatif_<scenario>_r<revision>_<run>_result.
+    stored = [name for name in manager.stored if name.startswith("whatif_sc_")]
+    assert len(stored) == 1
+    assert stored[0].endswith("_result") and "_r1_" in stored[0]
+    assert f"registered as: '{stored[0]}'" in output
 
 
 @pytest.mark.asyncio
