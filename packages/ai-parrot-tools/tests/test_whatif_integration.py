@@ -166,6 +166,7 @@ def test_integrate_registers_tools_and_injects_prompt():
     agent = HostAgent()
 
     toolkit = integrate_whatif_toolkit(agent)
+    repeated = integrate_whatif_toolkit(agent)
 
     names = sorted(tool.name for tool in agent.tool_manager.registered)
     assert names == [
@@ -181,6 +182,8 @@ def test_integrate_registers_tools_and_injects_prompt():
         "simulate",
     ]
     assert agent.prompt_builder.layer_names == [WHATIF_PROMPT_LAYER]
+    assert repeated is toolkit
+    assert len(agent.tool_manager.registered) == 10
     assert toolkit._parent_agent is agent
 
 

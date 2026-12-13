@@ -1,7 +1,7 @@
 """
 WhatIf Toolkit — scoped, versioned What-If scenario analysis.
 
-Provides 9 focused tools for incremental scenario building:
+Provides 10 focused tools for incremental scenario building:
   1. describe_scenario — create & validate a scenario
   2. add_actions — add possible actions to a scenario
   3. set_constraints — set optimization objectives/constraints
@@ -11,6 +11,7 @@ Provides 9 focused tools for incremental scenario building:
   7. get_scenario — read an authorized definition/revision/summary
   8. clone_scenario — copy a definition and its immutable base
   9. list_transformers — discover host-authorized curated transforms
+ 10. analyze_scenario — run bounded statistical analysis on a scenario
 
 State is scoped by the trusted host context ``(tenant, memory_key_id,
 user_id, session_id)``, versioned by ``definition_revision`` with
@@ -328,6 +329,12 @@ You have access to a what-if scenario analysis toolkit with these tools:
 - "What if we increase X by Y%?" -> quick_impact
 - "How can we optimize X without hurting Y?" -> full workflow (describe -> add_actions -> set_constraints -> simulate)
 - "Compare scenario A vs B" -> compare_scenarios
+
+Use ``mode="simulate"`` for fixed actions and ``mode="optimize"`` only when
+the user supplied an objective or decision. Do not invent missing units,
+entity keys, dates, rates, or other business assumptions: ask for them or
+report them explicitly. Call ``list_transformers`` before proposing a curated
+Python transform; an empty list means the current session authorizes none.
 
 Pass the revision you last saw as expected_revision when editing or simulating:
 a STALE_REVISION error means the scenario changed meanwhile.
@@ -2510,9 +2517,14 @@ def inject_whatif_system_prompt(
 
 
 def integrate_whatif_toolkit(
-    agent,
+    agent: Any,
     dataset_manager: Optional[Any] = None,
     pandas_tool: Optional[Any] = None,
+    *,
+    transform_catalog_factory: Optional[
+        Callable[[], Mapping[str, CuratedTransformRegistration]]
+    ] = None,
+    allowed_transformers_provider: Optional[Callable[[], FrozenSet[str]]] = None,
 ) -> WhatIfToolkit:
     """Integrate WhatIfToolkit into an agent (idempotent).
 
@@ -2526,17 +2538,58 @@ def integrate_whatif_toolkit(
         agent: The agent to integrate with.
         dataset_manager: Optional fixed DatasetManager instance.
         pandas_tool: Optional fixed PythonPandasTool instance.
+        transform_catalog_factory: Trusted host factory for curated transforms.
+        allowed_transformers_provider: Trusted per-call allowlist provider.
 
     Returns:
         The configured WhatIfToolkit instance.
     """
     existing = getattr(agent, "_whatif_toolkit", None)
     if isinstance(existing, WhatIfToolkit):
+        requested_factory_change = (
+            transform_catalog_factory is not None
+            and transform_catalog_factory is not existing._catalog_factory
+        )
+        requested_allowlist_change = (
+            allowed_transformers_provider is not None
+            and allowed_transformers_provider is not existing._allowed_provider
+        )
+        if existing._scenarios and (requested_factory_change or requested_allowlist_change):
+            raise WhatIfToolkitError(
+                "INVALID_TRANSFORM_CONFIG",
+                "curated transform configuration cannot change after scenarios exist",
+                field="transform_catalog_factory",
+            )
+        if not existing._scenarios:
+            factory = (
+                transform_catalog_factory
+                if transform_catalog_factory is not None
+                else existing._catalog_factory
+            )
+            allowlist = (
+                allowed_transformers_provider
+                if allowed_transformers_provider is not None
+                else existing._allowed_provider
+            )
+            if factory is not existing._catalog_factory:
+                existing._validate_factory(factory)
+                existing._catalog_factory = factory
+                existing._runtime = ScenarioRuntime(
+                    existing._limits,
+                    transform_catalog_factory=factory,
+                )
+            existing._allowed_provider = allowlist
+        if dataset_manager is not None:
+            existing._dm = dataset_manager
+        if pandas_tool is not None:
+            existing._pandas = pandas_tool
         return existing
 
     toolkit = WhatIfToolkit(
         dataset_manager=dataset_manager,
         pandas_tool=pandas_tool,
+        transform_catalog_factory=transform_catalog_factory,
+        allowed_transformers_provider=allowed_transformers_provider,
     )
     toolkit._parent_agent = agent
     try:
@@ -2546,8 +2599,12 @@ def integrate_whatif_toolkit(
 
     # Register all tools from toolkit
     for tool in toolkit.get_tools():
-        if hasattr(agent, "tool_manager"):
-            agent.tool_manager.register(tool)
+        manager = getattr(agent, "tool_manager", None)
+        register = getattr(manager, "register", None)
+        if not callable(register):
+            register = getattr(manager, "register_tool", None)
+        if callable(register):
+            register(tool)
 
     # Add system prompt. Failing to inject leaves the model without any
     # guidance on how to drive the tools, so say so rather than

@@ -441,12 +441,16 @@ async def stage_toolkit(df: pd.DataFrame, checks: Checks) -> None:
     tool_names = sorted(toolkit.list_tool_names())
     print(f"\nExposed tools: {tool_names}")
     checks.ok(
-        "all 6 tools exposed to the LLM",
+        "all 10 intentional tools exposed to the LLM",
         tool_names
         == [
             "add_actions",
+            "analyze_scenario",
+            "clone_scenario",
             "compare_scenarios",
             "describe_scenario",
+            "get_scenario",
+            "list_transformers",
             "quick_impact",
             "set_constraints",
             "simulate",
@@ -516,30 +520,37 @@ async def stage_toolkit(df: pd.DataFrame, checks: Checks) -> None:
 
     # --- 2.3 add_actions (valid + invalid) -----------------------------
     print("\n2.3 add_actions -- schema validation feedback for the LLM")
-    added = await toolkit.add_actions(
-        scenario_id=bump_id,
-        actions=[
-            WhatIfAction(
-                type="scale_entity",
-                target="customer",
-                parameters={
-                    "entity_column": "customer",
-                    "entities": [TARGET_CLIENT],
-                    "target_columns": ["expenses"],
-                    "min_pct": EXPENSE_BUMP_PCT,
-                    "max_pct": EXPENSE_BUMP_PCT,
-                },
-            ),
-            # Hallucinated column: must be rejected, not silently accepted.
-            WhatIfAction(type="adjust_metric", target="ebit_margin", parameters={}),
-            # Non-numeric column for a numeric action: also rejected.
-            WhatIfAction(type="adjust_metric", target="region", parameters={}),
-        ],
+    valid_action = WhatIfAction(
+        type="scale_entity",
+        target="customer",
+        parameters={
+            "entity_column": "customer",
+            "entities": [TARGET_CLIENT],
+            "target_columns": ["expenses"],
+            "min_pct": EXPENSE_BUMP_PCT,
+            "max_pct": EXPENSE_BUMP_PCT,
+        },
     )
-    print(added)
-    checks.ok("1 valid action accepted", "1 action(s) added successfully" in added)
-    checks.ok("2 bogus actions rejected", "2 action(s) invalid" in added)
-    checks.ok("rejection explains why", "not numeric" in added or "not found" in added)
+    revision_before = toolkit._scenarios[bump_id].definition_revision
+    try:
+        await toolkit.add_actions(
+            scenario_id=bump_id,
+            actions=[
+                valid_action,
+                WhatIfAction(type="adjust_metric", target="ebit_margin", parameters={}),
+                WhatIfAction(type="adjust_metric", target="region", parameters={}),
+            ],
+        )
+        checks.ok("invalid action batch is rejected", False, "no error raised")
+    except ValueError as exc:
+        checks.ok("invalid action batch is rejected", "2 action(s) invalid" in str(exc), str(exc))
+    unchanged = toolkit._scenarios[bump_id]
+    checks.ok(
+        "invalid action batch is atomic",
+        unchanged.definition_revision == revision_before and not unchanged.actions,
+    )
+    added = await toolkit.add_actions(scenario_id=bump_id, actions=[valid_action])
+    checks.ok("valid action accepted after rejected batch", "1 action(s) added successfully" in added)
 
     # --- 2.4 simulate --------------------------------------------------
     print("\n2.4 simulate -- run the scenario through the optimizer")
@@ -904,8 +915,8 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
             )
         ],
     )
-    announced = await dm_toolkit.simulate(result_id, max_actions=1)
-    result_name = f"whatif_{result_id}_result"
+    announced = await dm_toolkit.simulate(result_id, max_actions=1, output_format="structured")
+    result_name = announced["result_dataset"]
     catalog = manager.get_active_dataframes()
     checks.ok(
         "the result dataset really exists in the catalog",
@@ -914,7 +925,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
     )
     checks.ok(
         "simulate() announces where it stored the result",
-        f"registered as: '{result_name}'" in announced,
+        announced["scenario_id"] == result_id and announced["run_id"] and result_name in catalog,
     )
     if result_name in catalog:
         stored = catalog[result_name]
