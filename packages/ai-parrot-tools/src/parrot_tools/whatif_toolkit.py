@@ -16,13 +16,11 @@ State is scoped by the trusted host context ``(tenant, memory_key_id,
 user_id, session_id)``, versioned by ``definition_revision`` with
 compare-and-swap edits, and bounded by retention quotas (spec FEAT-1021 M5).
 
-shortcut: the CPU dispatch seam ``_dispatch_solve`` runs the solver in a
-worker thread of this process (spec §7 Known Shortcuts); upgrade when the M6
-bounded process executor owns resource control, replacing only that seam.
+The CPU dispatch seam ``_dispatch_solve`` hands each run to the private
+``ScenarioRuntime`` (``whatif_runtime``): one dedicated ``spawn`` process per
+job, bounded queue, real cancellation/deadline and cleanup on ``_close``.
 """
 
-import asyncio
-import functools
 import hashlib
 import inspect
 import json
@@ -59,6 +57,7 @@ from parrot_tools.whatif_models import (
     ScenarioSummary,
     TransformProvenance,
 )
+from parrot_tools.whatif_runtime import ScenarioRuntime, _apply_goals, _configure_actions
 
 Scope = Tuple[str, str, str, str]
 
@@ -393,6 +392,7 @@ class WhatIfToolkit(AbstractToolkit):
         self._catalog_factory = transform_catalog_factory
         self._allowed_provider = allowed_transformers_provider
         self._limits = execution_limits or ExecutionLimits()
+        self._runtime = ScenarioRuntime(self._limits, transform_catalog_factory=transform_catalog_factory)
         self._retention = retention or RetentionPolicy()
         self._clock: Callable[[], float] = clock or time.monotonic
         self._instance_id = uuid.uuid4().hex
@@ -1555,39 +1555,40 @@ class WhatIfToolkit(AbstractToolkit):
 
     async def _dispatch_solve(
         self,
-        dsl: WhatIfDSL,
+        state: ScenarioState,
         *,
         algorithm: str,
         max_actions: int,
         mode: str,
-        limits: ExecutionLimits,
     ) -> ScenarioResult:
-        """Private CPU dispatch seam (M6 swaps the executor here; no second public API)."""
-        call = functools.partial(dsl.solve, max_actions=max_actions, algorithm=algorithm, mode=mode, limits=limits)
-        return await asyncio.to_thread(call)
+        """Private CPU dispatch seam: run one job in the bounded spawn runtime (no second public API).
+
+        Only data and pinned descriptors cross the process boundary; the child rebuilds the curated
+        catalog from the host factory and verifies name/version/digests before running anything.
+        """
+        definition: Optional[ScenarioDefinition] = None
+        if state.definition is not None or state.canonical_actions:
+            base = state.definition or ScenarioDefinition()
+            definition = base.model_copy(update={"actions": list(state.canonical_actions)})
+        return await self._runtime.run(
+            state.df,
+            definition,
+            objectives=list(state.objectives),
+            constraints=list(state.constraints),
+            algorithm=algorithm,
+            max_actions=max_actions,
+            authorized_transforms=tuple(state.transforms),
+            mode=mode,
+            name=state.description,
+            derived_metrics=list(state.derived_metrics),
+            legacy_actions=list(state.actions),
+        )
 
     def _build_dsl(self, job: _Job, state: ScenarioState) -> WhatIfDSL:
         """Assemble the DSL for one run from the immutable base and the current definition."""
         dsl = self._probe_dsl(job, state, state.df)
         dsl.initialize_optimizer()
-        for obj in state.objectives:
-            obj_type = obj.type.lower()
-            if obj_type == "minimize":
-                dsl.minimize(obj.metric, weight=obj.weight)
-            elif obj_type == "maximize":
-                dsl.maximize(obj.metric, weight=obj.weight)
-            elif obj_type == "target":
-                dsl.target(obj.metric, obj.target_value, weight=obj.weight)
-        for con in state.constraints:
-            con_type = con.type.lower()
-            if con_type == "max_change":
-                dsl.constrain_change(con.metric, con.value)
-            elif con_type == "min_value":
-                dsl.constrain_min(con.metric, con.value)
-            elif con_type == "max_value":
-                dsl.constrain_max(con.metric, con.value)
-            elif con_type == "ratio":
-                dsl.constrain_ratio(con.metric, con.reference_metric, con.value)
+        _apply_goals(dsl, state.objectives, state.constraints)
         self._configure_dsl_actions(dsl, state.actions)
         return dsl
 
@@ -1662,7 +1663,7 @@ class WhatIfToolkit(AbstractToolkit):
         revision = state.definition_revision
         run_id = uuid.uuid4().hex[:12]
         try:
-            dsl = self._build_dsl(job, state)
+            self._build_dsl(job, state)  # validation probe: coded errors surface before any process starts
         except WhatIfToolkitError:
             raise
         except ValueError as exc:
@@ -1671,9 +1672,7 @@ class WhatIfToolkit(AbstractToolkit):
         state.active_runs += 1
         try:
             try:
-                result = await self._dispatch_solve(
-                    dsl, algorithm=algorithm, max_actions=max_actions, mode=mode, limits=self._limits
-                )
+                result = await self._dispatch_solve(state, algorithm=algorithm, max_actions=max_actions, mode=mode)
             except WhatIfToolkitError:
                 raise
             except ValueError as exc:
@@ -1731,48 +1730,17 @@ class WhatIfToolkit(AbstractToolkit):
     def _configure_dsl_actions(
         self, dsl: WhatIfDSL, actions: List[Any]
     ) -> None:
-        """Map WhatIfAction list to DSL method calls."""
-        for action in actions:
-            # Support both WhatIfAction objects and plain dicts
-            if isinstance(action, dict):
-                action_type = action.get("type", "").lower()
-                params = action.get("parameters", {})
-                target = action.get("target", "")
-            else:
-                action_type = action.type.lower()
-                params = action.parameters if hasattr(action, "parameters") else {}
-                target = action.target if hasattr(action, "target") else ""
+        """Map WhatIfAction list to DSL method calls (shared with the spawned child)."""
+        _configure_actions(dsl, actions)
 
-            if action_type == "close_region":
-                regions = params.get("regions")
-                dsl.can_close_regions(regions)
-            elif action_type == "exclude_values":
-                column = params.get("column", target)
-                values = params.get("values")
-                dsl.can_exclude_values(column, values)
-            elif action_type == "adjust_metric":
-                dsl.can_adjust_metric(
-                    metric=target,
-                    min_pct=params.get("min_pct", -50),
-                    max_pct=params.get("max_pct", 50),
-                    group_by=params.get("group_by"),
-                )
-            elif action_type == "scale_proportional":
-                dsl.can_scale_proportional(
-                    base_column=target,
-                    affected_columns=params.get("affected_columns", []),
-                    min_pct=params.get("min_pct", -50),
-                    max_pct=params.get("max_pct", 100),
-                    group_by=params.get("group_by"),
-                )
-            elif action_type == "scale_entity":
-                dsl.can_scale_entity(
-                    entity_column=params.get("entity_column", target),
-                    target_columns=params.get("target_columns", []),
-                    entities=params.get("entities"),
-                    min_pct=params.get("min_pct", -100),
-                    max_pct=params.get("max_pct", 0),
-                )
+    async def _close(self) -> None:
+        """Release owned runtime/jobs and snapshots, then await the inherited lifecycle hook."""
+        try:
+            await self._runtime.close()
+            await self.cleanup()
+            self._snapshots.clear()
+        finally:
+            await super()._close()
 
     def _render_outcome(self, outcome: _Outcome, header: str, algorithm: str, fmt: str) -> Union[str, Dict[str, Any]]:
         """Text and structured views of one run, both fed by the single summary."""

@@ -9,6 +9,7 @@ clocks, real A2UI registries and real ``DatasetManager``-shaped catalogs.
 from __future__ import annotations
 
 import json
+import os
 import re
 
 import pandas as pd
@@ -410,6 +411,14 @@ async def test_base_fingerprint_rejects_nested_objects_and_tracks_values(clients
 CONFIG = {"version": "1", "digest": "a" * 64}
 ALLOWED: set = set()
 CALLS = {"transform": 0, "factory": 0}
+CONFIG_ENV = "WHATIF_TEST_CURATED_"  # a spawned child re-imports this module: only the environment reaches it
+
+
+def _set_config(monkeypatch, **values: str) -> None:
+    """Change the host catalog identity for the parent AND for every child spawned afterwards."""
+    CONFIG.update(values)
+    for key, value in values.items():
+        monkeypatch.setenv(CONFIG_ENV + key.upper(), value)
 
 
 class RaiseParams(BaseModel):
@@ -441,8 +450,8 @@ def curated_catalog():
     return {
         "payroll.raise": CuratedTransformRegistration(
             registered=registered,
-            version=CONFIG["version"],
-            code_digest=CONFIG["digest"],
+            version=os.environ.get(CONFIG_ENV + "VERSION", CONFIG["version"]),
+            code_digest=os.environ.get(CONFIG_ENV + "DIGEST", CONFIG["digest"]),
             params_model=RaiseParams,
             writes_columns=frozenset({"salary"}),
             output_dtypes={},
@@ -486,8 +495,10 @@ def payroll_df() -> pd.DataFrame:
 
 
 @pytest.fixture(autouse=True)
-def _reset_curated_state():
+def _reset_curated_state(monkeypatch):
     CONFIG.update(version="1", digest="a" * 64)
+    for suffix in ("VERSION", "DIGEST"):
+        monkeypatch.delenv(CONFIG_ENV + suffix, raising=False)
     ALLOWED.clear()
     ALLOWED.add("payroll.raise")
     CALLS.update(transform=0, factory=0)
@@ -600,7 +611,7 @@ async def test_curated_discovery_revocation_and_version_identity(payroll_df, mon
 
     # Same version, different digest: refuse, invalidate the solution, keep history readable.
     calls_before = CALLS["transform"]
-    CONFIG["digest"] = "b" * 64
+    _set_config(monkeypatch, digest="b" * 64)
     with pytest.raises(WhatIfToolkitError) as drift:
         await toolkit.simulate(sid)
     assert drift.value.code == "TRANSFORM_VERSION_MISMATCH"
@@ -612,7 +623,7 @@ async def test_curated_discovery_revocation_and_version_identity(payroll_df, mon
     assert CALLS["transform"] == calls_before  # history is read without re-running code
 
     # A retired version never falls back to another one.
-    CONFIG["version"] = "2"
+    _set_config(monkeypatch, version="2")
     retired = await toolkit.add_actions(sid, [_raise_action(version="1")], output_format="structured")
     assert retired["error"]["code"] == "TRANSFORM_VERSION_MISMATCH"
 
