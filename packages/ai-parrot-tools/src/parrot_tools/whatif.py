@@ -2,26 +2,35 @@
 What-If Scenario Analysis Tool for AI-Parrot
 Supports derived metrics, constraints, and optimization
 """
-from typing import Dict, List, Optional, Set, Tuple, Type, Any, Annotated
+from typing import Dict, List, Mapping, Optional, Set, Tuple, Type, Any, Annotated
 from itertools import combinations
 from dataclasses import dataclass
 from enum import Enum
 import ast
+import hashlib
+import json
+import logging
 import math
 import operator
+import re
 import traceback
-import json
-from pydantic import BaseModel, Field, BeforeValidator, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, ValidationError, model_validator
 import pandas as pd
 import numpy as np
 from .abstract import AbstractTool, ToolResult
+from parrot.outputs.a2ui.recipes.transformers import RegisteredTransformer
 from parrot_tools.whatif_models import (
+    DecisionVariable,
     MetricDefinition,
     PythonTransformRef,
     RowFilter,
     ScenarioAction,
+    ScenarioDefinition,
     ScenarioSummary,
+    TransformParameterDomain,
 )
+
+logger = logging.getLogger(__name__)
 
 # ===== Enums =====
 
@@ -952,12 +961,214 @@ class ScenarioOptimizer:
         return total_score
 
 
+# ===== Curated Python transformations (host policy, M3) =====
+
+#: Resource limits applied to curated transform output before adoption (§2).
+_CURATED_MAX_ROWS = 1_000_000
+_CURATED_MAX_BYTES = 268_435_456
+
+#: Operations that change the row set of the working frame.
+_ROW_MUTATING_OPERATIONS = frozenset({"insert_rows", "remove_rows"})
+
+#: Canonical operations that write exactly one declared column.
+_COLUMN_WRITING_OPERATIONS = frozenset({"scale", "increment", "set_value"})
+
+
+def _json_stable(value: Any) -> Any:
+    """Return a deterministic, JSON-only rendering of a scalar/list/dict value.
+
+    Nested mutable objects (sets, frames, arbitrary objects) are rejected:
+    curated params and rows must stay JSON-safe (§2).
+    """
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"INVALID_ACTION: non-finite value {value!r} is not JSON-safe")
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_stable(item) for item in value]
+    if isinstance(value, dict):
+        normalized = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("INVALID_ACTION: mapping keys must be strings")
+            normalized[key] = _json_stable(item)
+        return normalized
+    raise ValueError(
+        f"INVALID_ACTION: value of type {type(value).__name__} is not JSON-safe; " "nested mutable objects are rejected"
+    )
+
+
+def _scalar_cell(value: Any) -> Any:
+    """Return a plain Python scalar for a dataframe cell; reject mutable cells."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return _json_stable(value)
+
+
+def _scalarize_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Deep-copy a frame converting every cell to a plain Python scalar.
+
+    The copy handed to a curated function shares no mutable state with the
+    working frame, so a function mutating its input cannot corrupt the
+    baseline or the batch (§2 output integrity).
+    """
+    if df.columns.duplicated().any():
+        raise ValueError("DUPLICATE_COLUMN: duplicated column names make curated output ambiguous")
+    data = {str(column): [_scalar_cell(cell) for cell in df[column].tolist()] for column in df.columns}
+    return pd.DataFrame(data, index=df.index.copy())
+
+
+def _frame_nbytes(df: pd.DataFrame) -> int:
+    """Return a conservative byte size for a frame, including object cells."""
+    size = int(df.memory_usage(index=True, deep=True).sum())
+    for column in df.columns:
+        if df[column].dtype == object:
+            size += sum(len(str(cell)) for cell in df[column].tolist())
+    return size
+
+
+def _dtype_family(dtype: Any) -> str:
+    """Classify a pandas dtype into the declared output dtype families."""
+    if pd.api.types.is_bool_dtype(dtype):
+        return "bool"
+    if pd.api.types.is_integer_dtype(dtype):
+        return "int"
+    if pd.api.types.is_float_dtype(dtype):
+        return "float"
+    if pd.api.types.is_datetime64_any_dtype(dtype):
+        return "datetime"
+    return "str"
+
+
+class CuratedTransformRegistration(BaseModel):
+    """Host-only policy wrapping an A2UI :class:`RegisteredTransformer`.
+
+    Validates the host declaration (version, digest, params model, declared
+    effects and optimizable domains) and derives a normalized contract digest
+    from the params schema, declared columns/dtypes, aliases and domains.
+
+    shortcut: one DataFrame input and one selected DataFrame output per
+    transform; upgrade when an authorized multi-input contract with explicit
+    per-source snapshots is approved (spec §7 Known Shortcuts).
+    """
+
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True, frozen=True)
+
+    registered: RegisteredTransformer
+    version: str
+    code_digest: str
+    params_model: type[BaseModel]
+    writes_columns: frozenset[str] = frozenset()
+    output_dtypes: dict[str, str] = Field(default_factory=dict)
+    changes_rows: bool = False
+    optimizable_params: dict[str, TransformParameterDomain] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_host_policy(self) -> "CuratedTransformRegistration":
+        """Validate the host policy and derive the normalized contract digest."""
+        if not isinstance(self.version, str) or not self.version.strip():
+            raise ValueError("INVALID_TRANSFORM_CONFIG: version must be a non-empty string")
+        if not isinstance(self.code_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", self.code_digest):
+            raise ValueError("INVALID_TRANSFORM_CONFIG: code_digest must be a SHA-256 hex digest")
+        if not (isinstance(self.params_model, type) and issubclass(self.params_model, BaseModel)):
+            raise ValueError("INVALID_TRANSFORM_CONFIG: params_model must be a pydantic BaseModel subclass")
+        if self.params_model.model_config.get("extra") != "forbid":
+            raise ValueError("INVALID_TRANSFORM_CONFIG: params_model must forbid extra keys")
+        for column in self.writes_columns:
+            if not isinstance(column, str) or not column.strip():
+                raise ValueError("INVALID_TRANSFORM_CONFIG: writes_columns must be non-empty strings")
+        for column, dtype in self.output_dtypes.items():
+            if column not in self.writes_columns:
+                raise ValueError(f"INVALID_TRANSFORM_CONFIG: output_dtypes declares '{column}' outside writes_columns")
+            if dtype not in {"int", "float", "str", "bool", "datetime"}:
+                raise ValueError(
+                    f"INVALID_TRANSFORM_CONFIG: output_dtypes['{column}'] must be one of " "int/float/str/bool/datetime"
+                )
+        for name in self.optimizable_params:
+            if name not in self.params_model.model_fields:
+                raise ValueError(
+                    f"INVALID_TRANSFORM_CONFIG: optimizable param '{name}' is not declared by params_model"
+                )
+        # Normalized contract digest: params schema, declared columns/dtypes,
+        # aliases and domains — never repr(func) or the name alone (§2.8).
+        contract = {
+            "params_schema": self.params_model.model_json_schema(),
+            "writes_columns": sorted(self.writes_columns),
+            "output_dtypes": dict(sorted(self.output_dtypes.items())),
+            "changes_rows": self.changes_rows,
+            "requires_columns": {
+                alias: sorted(columns) for alias, columns in sorted(self.registered.manifest.requires_columns.items())
+            },
+            "optimizable_params": {
+                name: domain.model_dump(mode="json") for name, domain in sorted(self.optimizable_params.items())
+            },
+        }
+        digest = hashlib.sha256(
+            json.dumps(contract, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest()
+        object.__setattr__(self, "contract_digest", digest)
+        return self
+
+    @property
+    def name(self) -> str:
+        """Registered transformer name from the A2UI manifest."""
+        return self.registered.manifest.name
+
+    def validate_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate raw JSON params through the host model in strict mode.
+
+        Returns the normalized JSON params (``model_dump(mode="json")``);
+        never invokes the curated function (§2.5).
+        """
+        try:
+            model = self.params_model.model_validate(dict(params), strict=True)
+        except ValidationError as exc:
+            raise ValueError("TRANSFORM_INVALID_PARAMS: params failed host validation") from exc
+        normalized = model.model_dump(mode="json")
+        _json_stable(normalized)
+        return normalized
+
+    def describe(self) -> dict[str, Any]:
+        """Discovery payload: name/version/digest/schema/effects; never code or callables."""
+        return {
+            "name": self.name,
+            "version": self.version,
+            "code_digest": self.code_digest,
+            "contract_digest": self.contract_digest,
+            "description": self.registered.manifest.description,
+            "params_schema": self.params_model.model_json_schema(),
+            "requires_columns": {
+                alias: list(columns) for alias, columns in self.registered.manifest.requires_columns.items()
+            },
+            "writes_columns": sorted(self.writes_columns),
+            "output_dtypes": dict(sorted(self.output_dtypes.items())),
+            "changes_rows": self.changes_rows,
+            "optimizable_params": {
+                name: domain.model_dump(mode="json") for name, domain in self.optimizable_params.items()
+            },
+        }
+
+
 # ===== What-If DSL =====
 
 class WhatIfDSL:
-    """Domain Specific Language for What-If analysis with optimization"""
+    """Compose validated tabular changes while preserving the original dataframe."""
 
-    def __init__(self, df: pd.DataFrame, name: str = "scenario"):
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        name: str = "scenario",
+        *,
+        definition: Optional[ScenarioDefinition] = None,
+        transforms: Optional[Mapping[str, CuratedTransformRegistration]] = None,
+    ):
+        """Snapshot scalar data and host-authorized registrations; validate references, schema and params (§2)."""
         self.df = df.copy()
         self.base_df = df.copy()
         self.name = name
@@ -970,6 +1181,31 @@ class WhatIfDSL:
         self.constraints: List[Constraint] = []
         self.possible_actions: List[Action] = []
         self.applied_actions: List[Action] = []
+
+        # M3: canonical scenario state. The synchronous DSL accepts an
+        # explicit mapping of already-authorized registrations; authorization
+        # itself is the caller's responsibility (§2.2).
+        self.definition = definition
+        self.entity_key: List[str] = list(definition.entity_key) if definition is not None else []
+        self._transforms: Dict[str, CuratedTransformRegistration] = dict(transforms or {})
+        for key, registration in self._transforms.items():
+            if registration.name != key:
+                raise ValueError(
+                    f"INVALID_TRANSFORM_CONFIG: registration key '{key}' does not match " "its manifest name"
+                )
+        self.fixed_actions: List[ScenarioAction] = []
+        self.decisions: List[DecisionVariable] = []
+        self._action_log: List[Dict[str, Any]] = []
+        self._masks_valid = True
+        if definition is not None:
+            for metric in definition.metrics:
+                self.calculator.register_definition(metric)
+            # Prevalidate the whole batch before any mutation: one invalid
+            # action invalidates the batch and nothing is applied (§2.1).
+            for action in definition.actions:
+                self.add_action(action)
+            for decision in definition.decisions:
+                self.add_decision(decision)
 
     def register_derived_metric(self, name: str, formula: str, description: str = ""):
         """Register a derived metric"""
@@ -1247,10 +1483,454 @@ class WhatIfDSL:
                 )
         return self
 
-    # ===== Apply Actions =====
+    # ===== Canonical scenario actions (M3) =====
 
-    def _apply_action(self, action: Action, df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-        """Apply an action to the dataframe"""
+    def add_action(self, action: ScenarioAction) -> "WhatIfDSL":
+        """Append a fixed logical action; reject unknown keys, missing matches and conflicting effects.
+
+        The whole batch is prevalidated before any mutation: an invalid
+        action raises a coded error and the DSL keeps its previous state.
+        """
+        if not isinstance(action, ScenarioAction):
+            action = ScenarioAction.model_validate(action)
+        candidate = self.fixed_actions + [action]
+        self._prevalidate_batch(candidate)
+        self.fixed_actions = candidate
+        return self
+
+    def add_decision(self, decision: DecisionVariable) -> "WhatIfDSL":
+        """Register one bounded choice and its dependent effects; require valid domain and finite coefficients."""
+        if not isinstance(decision, DecisionVariable):
+            decision = DecisionVariable.model_validate(decision)
+        action_ids = {action.id for action in self.fixed_actions}
+        for binding in decision.transform_bindings:
+            if binding.action_id not in action_ids:
+                raise ValueError(f"INVALID_ACTION: transform binding references unknown action '{binding.action_id}'")
+            action = next(a for a in self.fixed_actions if a.id == binding.action_id)
+            registration = self._resolve_transform(action)
+            domain = registration.optimizable_params.get(binding.parameter)
+            if domain is None:
+                raise ValueError(
+                    f"INVALID_DOMAIN: parameter '{binding.parameter}' of action '{binding.action_id}' "
+                    "is not declared optimizable by the host"
+                )
+            # The zero-decision candidate uses offset; it must satisfy the
+            # declared domain or the definition is rejected before searching.
+            self._resolve_bound_parameter(domain, binding.offset, binding.coefficient, 0.0)
+        self.decisions.append(decision)
+        return self
+
+    @staticmethod
+    def _resolve_bound_parameter(
+        domain: TransformParameterDomain, offset: float, coefficient: float, value: float
+    ) -> Any:
+        """Resolve ``offset + coefficient * value`` against a declared domain.
+
+        Integer domains require an exact integral result, converted to a JSON
+        int without rounding (§2.10).
+        """
+        resolved = offset + coefficient * value
+        if not math.isfinite(resolved):
+            raise ValueError("INVALID_DOMAIN: bound parameter must be finite")
+        if domain.domain == "integer":
+            if float(resolved) != int(resolved):
+                raise ValueError(
+                    "INVALID_DOMAIN: integer parameter requires an exact integral " "offset/coefficient/value product"
+                )
+            resolved = int(resolved)
+        if resolved < domain.lower or resolved > domain.upper:
+            raise ValueError(f"INVALID_DOMAIN: bound parameter {resolved} outside [{domain.lower}, {domain.upper}]")
+        return resolved
+
+    def _resolve_transform(self, action: ScenarioAction) -> CuratedTransformRegistration:
+        """Return the authorized registration for a python_transform action.
+
+        Unknown names, names absent from the authorized mapping, wrong
+        versions and digest drift all fail closed with the same coded errors;
+        the global catalog is never enumerated (§2.2/§2.8).
+        """
+        ref = action.python
+        if ref is None:
+            raise ValueError(f"INVALID_ACTION: action '{action.id}' is not a python_transform")
+        registration = self._transforms.get(ref.transformer)
+        if registration is None:
+            raise ValueError(f"TRANSFORM_NOT_AVAILABLE: transform '{ref.transformer}' is not available")
+        if registration.version != ref.version:
+            raise ValueError(
+                f"TRANSFORM_VERSION_MISMATCH: transform '{ref.transformer}' version '{ref.version}' "
+                "does not match the authorized registration"
+            )
+        return registration
+
+    def _prevalidate_batch(self, actions: List[ScenarioAction]) -> None:
+        """Validate the whole action batch before any mutation (§2.1).
+
+        Checks references, schema, params, selectors and conflicts against
+        the immutable base snapshot; nothing is applied here.
+        """
+        base_columns = set(self.base_df.columns)
+        derived_columns = set(self.calculator.formulas) | set(self.calculator.definitions)
+        writes: Dict[str, List[ScenarioAction]] = {}
+        row_mutations: List[ScenarioAction] = []
+        for action in actions:
+            if action.operation == "python_transform":
+                registration = self._resolve_transform(action)
+                # Params are validated through the host model in strict mode;
+                # the function is never invoked during validation (§2.5).
+                registration.validate_params(action.python.params)
+                required = registration.registered.manifest.requires_columns.get(action.python.input_alias, [])
+                missing = [column for column in required if column not in base_columns]
+                if missing:
+                    raise ValueError(
+                        f"UNKNOWN_COLUMN: transform '{registration.name}' requires missing columns {missing}"
+                    )
+                if registration.changes_rows:
+                    if not self.entity_key:
+                        raise ValueError(
+                            "INVALID_ACTION: a row-changing transform requires an entity key in the scenario"
+                        )
+                    row_mutations.append(action)
+                for column in registration.writes_columns:
+                    writes.setdefault(column, []).append(action)
+                continue
+            for row_filter in action.where:
+                if row_filter.column not in base_columns:
+                    raise ValueError(f"UNKNOWN_COLUMN: selector column '{row_filter.column}' is not in the base")
+            if action.operation in _COLUMN_WRITING_OPERATIONS:
+                if action.column not in base_columns:
+                    raise ValueError(f"UNKNOWN_COLUMN: column '{action.column}' is not in the base")
+                if action.column in derived_columns:
+                    raise ValueError(
+                        f"INVALID_ACTION: column '{action.column}' is derived; derived columns belong to the engine"
+                    )
+                writes.setdefault(action.column, []).append(action)
+                if action.operation == "increment" and action.allocation == "weighted":
+                    if action.weight_column not in base_columns:
+                        raise ValueError(f"UNKNOWN_COLUMN: weight column '{action.weight_column}' is not in the base")
+                for group_column in action.group_by:
+                    if group_column not in base_columns:
+                        raise ValueError(f"UNKNOWN_COLUMN: group_by column '{group_column}' is not in the base")
+            elif action.operation == "insert_rows":
+                if not self.entity_key:
+                    raise ValueError("INVALID_ACTION: insert_rows requires an entity key in the scenario")
+                missing_key = [key for key in self.entity_key if any(key not in row for row in action.rows)]
+                if missing_key:
+                    raise ValueError(f"INVALID_ACTION: insert_rows rows must carry the entity key {missing_key}")
+                for row in action.rows:
+                    unknown = set(row) - base_columns
+                    if unknown:
+                        raise ValueError(f"UNKNOWN_COLUMN: insert_rows carries unknown columns {sorted(unknown)}")
+                    derived = set(row) & derived_columns
+                    if derived:
+                        raise ValueError(
+                            f"INVALID_ACTION: derived columns {sorted(derived)} are computed, never accepted as input"
+                        )
+                    _json_stable(row)
+                new_keys = [tuple(row[key] for key in self.entity_key) for row in action.rows]
+                if len(new_keys) != len(set(new_keys)):
+                    raise ValueError("DUPLICATE_KEY: insert_rows carries duplicated entity keys")
+                if not self.base_df.empty and all(key in self.base_df.columns for key in self.entity_key):
+                    existing = set(zip(*(self.base_df[key].tolist() for key in self.entity_key)))
+                    if existing & set(new_keys):
+                        raise ValueError("DUPLICATE_KEY: insert_rows collides with existing entity keys")
+            elif action.operation == "remove_rows":
+                row_mutations.append(action)
+            elif action.operation == "scale_proportional":
+                if action.column not in base_columns:
+                    raise ValueError(f"UNKNOWN_COLUMN: driver column '{action.column}' is not in the base")
+                for affected, relation in action.effects.items():
+                    if affected not in base_columns:
+                        raise ValueError(f"UNKNOWN_COLUMN: affected column '{affected}' is not in the base")
+                    if relation not in self.calculator.formulas:
+                        raise ValueError(
+                            f"UNKNOWN_METRIC: scale_proportional relation '{relation}' is not a declared "
+                            "derived metric; declare the explicit per-unit relation"
+                        )
+                    writes.setdefault(affected, []).append(action)
+                writes.setdefault(action.column, []).append(action)
+        # Conflicts: two writes on the same column require explicit compose;
+        # two row mutations require explicit compose (§2.7).
+        for column, writers in writes.items():
+            if len(writers) > 1 and not all(writer.compose for writer in writers):
+                ids = [writer.id for writer in writers]
+                raise ValueError(
+                    f"INVALID_ACTION: conflicting writes on column '{column}' by actions {ids}; "
+                    "declare compose=True with explicit order"
+                )
+        if len(row_mutations) > 1 and not all(action.compose for action in row_mutations):
+            ids = [action.id for action in row_mutations]
+            raise ValueError(f"INVALID_ACTION: conflicting row mutations by actions {ids}; declare compose=True")
+
+    def _select_mask(self, action: ScenarioAction, df: pd.DataFrame) -> pd.Series:
+        """Return the conjunctive boolean mask for typed ``where`` filters.
+
+        An empty selector list selects everything; zero matches are a coded
+        ``NO_MATCH`` error, never a silent no-op counted as applied (§2).
+        """
+        mask = pd.Series(True, index=df.index)
+        for row_filter in action.where:
+            series = df[row_filter.column]
+            op = row_filter.operator
+            if op == "eq":
+                mask &= series == row_filter.value
+            elif op == "in":
+                values = row_filter.value if isinstance(row_filter.value, list) else [row_filter.value]
+                mask &= series.isin(values)
+            elif op == "gt":
+                mask &= series > row_filter.value
+            elif op == "ge":
+                mask &= series >= row_filter.value
+            elif op == "lt":
+                mask &= series < row_filter.value
+            elif op == "le":
+                mask &= series <= row_filter.value
+            elif op == "is_null":
+                mask &= series.isna()
+            else:  # pragma: no cover - RowFilter validation forbids this
+                raise ValueError(f"INVALID_ACTION: unsupported filter operator '{op}'")
+        if not bool(mask.any()):
+            raise ValueError(f"NO_MATCH: action '{action.id}' selector matched zero rows")
+        return mask
+
+    def _apply_scenario_action(self, action: ScenarioAction, df: pd.DataFrame) -> pd.DataFrame:
+        """Apply one canonical action to a copy; never mutate the input."""
+        result = df.copy()
+        op = action.operation
+        if op == "scale":
+            mask = self._select_mask(action, result)
+            result[action.column] = result[action.column].astype(float)
+            result.loc[mask, action.column] = result.loc[mask, action.column] * action.value
+        elif op == "set_value":
+            mask = self._select_mask(action, result)
+            result.loc[mask, action.column] = action.value
+        elif op == "increment":
+            self._apply_increment(action, result)
+        elif op == "insert_rows":
+            self._apply_insert_rows(action, result)
+        elif op == "remove_rows":
+            mask = self._select_mask(action, result)
+            kept = result.loc[~mask]
+            if kept.empty and not action.allow_empty:
+                raise ValueError(
+                    f"INVALID_ACTION: remove_rows '{action.id}' would empty the frame; "
+                    "declare allow_empty=True to permit it"
+                )
+            result = kept.reset_index(drop=True)
+        elif op == "scale_proportional":
+            self._apply_scale_proportional(action, result)
+        elif op == "python_transform":
+            result = self._apply_python_transform(action, result)
+        else:  # pragma: no cover - ScenarioAction validation forbids this
+            raise ValueError(f"UNKNOWN_OPERATION: '{op}'")
+        return result
+
+    def _apply_increment(self, action: ScenarioAction, result: pd.DataFrame) -> None:
+        """Apply an increment with explicit scope/allocation; never spread a total per-row."""
+        mask = self._select_mask(action, result)
+        column = action.column
+        result[column] = result[column].astype(float)
+        if action.scope == "per_row":
+            result.loc[mask, column] = result.loc[mask, column] + action.value
+            return
+        # scope total/per_group: distribute the declared delta by allocation.
+        if action.scope == "total":
+            groups = [(None, mask)]
+        else:
+            grouped = result.loc[mask].groupby(list(action.group_by), sort=False)
+            groups = []
+            for _, members in grouped:
+                member_mask = pd.Series(False, index=result.index)
+                member_mask.loc[members.index] = True
+                groups.append((None, member_mask))
+        for _, group_mask in groups:
+            count = int(group_mask.sum())
+            if count == 0:
+                continue
+            if action.allocation == "equal":
+                share = action.value / count
+                result.loc[group_mask, column] = result.loc[group_mask, column] + share
+            else:  # weighted
+                weights = result.loc[group_mask, action.weight_column].astype(float)
+                if not np.isfinite(weights.to_numpy()).all() or (weights < 0).any():
+                    raise ValueError(
+                        f"INVALID_ACTION: weight column '{action.weight_column}' must be finite and non-negative"
+                    )
+                total_weight = float(weights.sum())
+                if total_weight <= 0:
+                    raise ValueError(f"INVALID_ACTION: weight column '{action.weight_column}' must have a positive sum")
+                result.loc[group_mask, column] = result.loc[group_mask, column] + action.value * weights / total_weight
+
+    def _apply_insert_rows(self, action: ScenarioAction, result: pd.DataFrame) -> None:
+        """Insert complete base-schema rows; derived columns are recomputed by the engine."""
+        base_columns = [column for column in result.columns if column not in set(self.calculator.formulas)]
+        new_rows = []
+        for row in action.rows:
+            full = {column: row.get(column) for column in base_columns}
+            new_rows.append(full)
+        addition = pd.DataFrame(new_rows, columns=result.columns)
+        combined = pd.concat([result, addition], ignore_index=True)
+        # Replace the frame contents in place so the caller's copy is updated.
+        result.drop(result.index, inplace=True)
+        for column in list(result.columns):
+            result.drop(columns=[column], inplace=True)
+        for column in combined.columns:
+            result[column] = combined[column].to_numpy()
+        # Insert/remove invalidates cached masks (§2 P2 note).
+        self._masks_valid = False
+
+    def _apply_scale_proportional(self, action: ScenarioAction, result: pd.DataFrame) -> None:
+        """Scale the driver and adjust affected columns by base-anchored per-unit ratios."""
+        mask = self._select_mask(action, result)
+        driver = action.column
+        # Ratios are anchored to the base and aligned by entity key (or by
+        # position when no key is declared); rows without a base ratio fail
+        # before any mutation (§2 scale_proportional).
+        base_with_derived = self.calculator.add_to_dataframe(self.base_df)
+        key = self.entity_key[0] if len(self.entity_key) == 1 else None
+        result[driver] = result[driver].astype(float)
+        result.loc[mask, driver] = result.loc[mask, driver] * action.value
+        for affected, relation in action.effects.items():
+            per_unit = base_with_derived[relation]
+            if key is not None and key in result.columns and key in base_with_derived.columns:
+                ratio_by_key = dict(zip(base_with_derived[key].tolist(), per_unit.tolist()))
+                aligned = result[key].map(ratio_by_key)
+            else:
+                aligned = per_unit.reindex(result.index)
+            if aligned.isna().any():
+                raise ValueError(
+                    f"NO_MATCH: scale_proportional relation '{relation}' has no base ratio for every "
+                    "selected row; new rows require an explicit ratio"
+                )
+            result[affected] = result[driver].to_numpy() * aligned.to_numpy()
+
+    def _apply_python_transform(self, action: ScenarioAction, result: pd.DataFrame) -> pd.DataFrame:
+        """Execute one authorized curated function on copied scalar data/params.
+
+        The selected DataFrame output is validated (size, schema, keys,
+        declared effects) before adoption; any failure discards the batch
+        without truncation or partial mutation (§2.5–§2.7).
+        """
+        registration = self._resolve_transform(action)
+        ref = action.python
+        params = registration.validate_params(ref.params)
+        # Deep scalar copy of the frame and params: the function can mutate
+        # its inputs without affecting the working frame or the batch.
+        frame_copy = _scalarize_frame(result)
+        params_copy = _json_stable(params)
+        try:
+            output = registration.registered({ref.input_alias: frame_copy}, params_copy)
+        except ValueError:
+            raise
+        except Exception as exc:
+            logger.warning("Curated transform '%s' failed: %s", registration.name, type(exc).__name__)
+            raise ValueError(f"TRANSFORM_FAILED: transform '{registration.name}' failed") from exc
+        if not isinstance(output, Mapping):
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' must return a mapping")
+        if ref.output not in output:
+            raise ValueError(
+                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' output lacks key '{ref.output}'"
+            )
+        selected = output[ref.output]
+        if not isinstance(selected, pd.DataFrame):
+            raise ValueError(
+                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' output '{ref.output}' "
+                "must be a DataFrame"
+            )
+        return self._validate_curated_output(action, registration, result, selected)
+
+    def _validate_curated_output(
+        self,
+        action: ScenarioAction,
+        registration: CuratedTransformRegistration,
+        input_frame: pd.DataFrame,
+        output: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Validate a curated output frame before adoption (§2.6).
+
+        Size/bytes, schema, keys, declared effects and domains are checked;
+        exceeding limits is RESOURCE_LIMIT, never truncation.
+        """
+        if len(output) > _CURATED_MAX_ROWS or _frame_nbytes(output) > _CURATED_MAX_BYTES:
+            raise ValueError(f"RESOURCE_LIMIT: transform '{registration.name}' output exceeds row/byte limits")
+        if output.empty and not action.allow_empty:
+            raise ValueError(
+                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' returned an empty frame; "
+                "declare allow_empty=True to permit it"
+            )
+        if output.columns.duplicated().any():
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' returned duplicated columns")
+        derived_columns = set(self.calculator.formulas) | set(self.calculator.definitions)
+        writes = set(registration.writes_columns)
+        base_columns = [column for column in input_frame.columns if column not in derived_columns]
+        for column in output.columns:
+            if column in derived_columns:
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: derived column '{column}' belongs to the engine")
+            if column not in base_columns and column not in writes:
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: new column '{column}' is not declared in writes_columns")
+        missing_base = [column for column in base_columns if column not in output.columns]
+        if missing_base:
+            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: output drops base columns {missing_base}")
+        # Declared dtype families for changed/new columns (§2.6).
+        for column, declared in registration.output_dtypes.items():
+            if column in output.columns and _dtype_family(output[column].dtype) != declared:
+                raise ValueError(
+                    f"TRANSFORM_INVALID_OUTPUT: column '{column}' dtype does not match declared '{declared}'"
+                )
+        # Undeclared columns keep their dtype family.
+        for column in base_columns:
+            if column in writes or column not in output.columns:
+                continue
+            if _dtype_family(output[column].dtype) != _dtype_family(input_frame[column].dtype):
+                raise ValueError(f"TRANSFORM_INVALID_OUTPUT: undeclared dtype change on column '{column}'")
+        # Row-set and key integrity.
+        if self.entity_key and all(key in output.columns for key in self.entity_key):
+            out_keys = list(zip(*(output[key].tolist() for key in self.entity_key)))
+            if len(out_keys) != len(set(out_keys)):
+                raise ValueError(f"DUPLICATE_KEY: transform '{registration.name}' returned duplicated entity keys")
+            if not registration.changes_rows:
+                in_keys = list(zip(*(input_frame[key].tolist() for key in self.entity_key)))
+                if len(output) != len(input_frame) or set(out_keys) != set(in_keys):
+                    raise ValueError(
+                        f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' must preserve "
+                        "entity keys and cardinality (changes_rows=False)"
+                    )
+                # Undeclared columns stay equal by key on preserved rows.
+                in_lookup = {key: i for i, key in enumerate(in_keys)}
+                for column in base_columns:
+                    if column in writes or column not in output.columns:
+                        continue
+                    for position, key in enumerate(out_keys):
+                        before = input_frame[column].iloc[in_lookup[key]]
+                        after = output[column].iloc[position]
+                        if bool(before != after) and not (pd.isna(before) and pd.isna(after)):
+                            raise ValueError(f"TRANSFORM_INVALID_OUTPUT: undeclared change on column '{column}'")
+        elif not registration.changes_rows and len(output) != len(input_frame):
+            raise ValueError(
+                f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' changed row count "
+                "without changes_rows=True"
+            )
+        if registration.changes_rows and not (
+            self.entity_key and all(key in output.columns for key in self.entity_key)
+        ):
+            raise ValueError(
+                f"TRANSFORM_INVALID_OUTPUT: row-changing transform '{registration.name}' requires "
+                "the entity key in its output"
+            )
+        # Reject nested mutable cells in the adopted frame.
+        for column in output.columns:
+            if output[column].dtype == object:
+                for cell in output[column].tolist():
+                    if isinstance(cell, (list, dict, set)):
+                        raise ValueError(f"TRANSFORM_INVALID_OUTPUT: column '{column}' carries nested mutable objects")
+        adopted = output.copy().reset_index(drop=True)
+        self._masks_valid = False
+        return adopted
+
+    def _apply_action(self, action: "Action | ScenarioAction", df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+        """Apply to a copy; reject invalid/oversize curated output, undeclared effects and partial mutation."""
+        if isinstance(action, ScenarioAction):
+            working = self.df.copy() if df is None else df.copy()
+            return self._apply_scenario_action(action, working)
         df = self.df.copy() if df is None else df.copy()
 
         if action.operation == "exclude":
