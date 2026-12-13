@@ -10,7 +10,6 @@ import pandas as pd
 
 from parrot_tools.whatif_models import MetricDefinition, TemporalConfig
 
-
 # shortcut: monthly civil periods with actual days only; expand when an approved
 # weekly or labor-calendar contract supplies independently verified conventions.
 

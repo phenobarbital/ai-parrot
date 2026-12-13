@@ -50,9 +50,7 @@ def test_monthly_hiring_costs_equal_seventeen_thousand_four_hundred() -> None:
 
     assert by_period["payroll_delta"].tolist() == pytest.approx([3_000.0, 6_000.0, 6_000.0])
     assert by_period["onboarding_delta"].tolist() == pytest.approx([2_400.0, 0.0, 0.0])
-    assert float(by_period["payroll_delta"].sum() + by_period["onboarding_delta"].sum()) == pytest.approx(
-        17_400.0
-    )
+    assert float(by_period["payroll_delta"].sum() + by_period["onboarding_delta"].sum()) == pytest.approx(17_400.0)
     assert float(by_period["headcount_delta"].iloc[-1]) == pytest.approx(2.0)
     assert float(by_period["headcount_delta"].sum()) == pytest.approx(6.0)
 
@@ -114,9 +112,7 @@ def test_ambiguous_dates_and_one_time_without_effect_date_are_rejected() -> None
     with pytest.raises(ValueError, match="effective_from"):
         project_scenario(frame, frame, ambiguous, [])
 
-    one_time = ambiguous.model_copy(
-        update={"column_kinds": {"cost": "one_time"}, "assume_active_for_horizon": True}
-    )
+    one_time = ambiguous.model_copy(update={"column_kinds": {"cost": "one_time"}, "assume_active_for_horizon": True})
     with pytest.raises(ValueError, match="one_time values require an explicit effective_from"):
         project_scenario(frame, frame, one_time, [])
 

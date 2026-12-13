@@ -1413,29 +1413,23 @@ class WhatIfDSL:
 
     def constrain_change(
         self, metric: str, max_pct: float, *, scope: Literal["overall", "per_period"] = "overall"
-    ) -> 'WhatIfDSL':
+    ) -> "WhatIfDSL":
         """Constraint: metric cannot change more than X%"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MAX_CHANGE, value=max_pct, scope=scope)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MAX_CHANGE, value=max_pct, scope=scope))
         return self
 
     def constrain_min(
         self, metric: str, min_value: float, *, scope: Literal["overall", "per_period"] = "overall"
-    ) -> 'WhatIfDSL':
+    ) -> "WhatIfDSL":
         """Constraint: metric must stay above X"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MIN_VALUE, value=min_value, scope=scope)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MIN_VALUE, value=min_value, scope=scope))
         return self
 
     def constrain_max(
         self, metric: str, max_value: float, *, scope: Literal["overall", "per_period"] = "overall"
-    ) -> 'WhatIfDSL':
+    ) -> "WhatIfDSL":
         """Constraint: metric must stay below X"""
-        self.constraints.append(
-            Constraint(metric=metric, type=ConstraintType.MAX_VALUE, value=max_value, scope=scope)
-        )
+        self.constraints.append(Constraint(metric=metric, type=ConstraintType.MAX_VALUE, value=max_value, scope=scope))
         return self
 
     def constrain_ratio(
@@ -1445,7 +1439,7 @@ class WhatIfDSL:
         max_ratio: float,
         *,
         scope: Literal["overall", "per_period"] = "overall",
-    ) -> 'WhatIfDSL':
+    ) -> "WhatIfDSL":
         """Constraint: ratio between two metrics"""
         self.constraints.append(
             Constraint(
