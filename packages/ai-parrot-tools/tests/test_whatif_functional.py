@@ -2,16 +2,170 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
+from pathlib import Path
 from typing import Mapping
 
 import pandas as pd
 import pytest
+from pydantic import BaseModel, ConfigDict
 
+from parrot.outputs.a2ui.recipes.transformers import TransformerRegistry
 from parrot.tools.dataset_manager import DatasetManager
-from parrot_tools.whatif import WhatIfTool
+from parrot_tools.whatif import CuratedTransformRegistration, WhatIfTool
+from parrot_tools.whatif_models import ExecutionLimits, TransformParameterDomain
 from parrot_tools.whatif_toolkit import WhatIfToolkit, integrate_whatif_toolkit
 
 pytestmark = pytest.mark.asyncio
+
+_CURATED_NAME = "payroll.add_employees"
+_CURATED_MUTATE_NAME = "payroll.mutate_then_fail"
+_CURATED_OVERSIZE_NAME = "payroll.oversize"
+_CURATED_WAIT_NAME = "payroll.wait_for_release"
+_CURATED_VERSION_ENV = "WHATIF_FUNCTIONAL_CURATED_VERSION"
+_CURATED_DIGEST_ENV = "WHATIF_FUNCTIONAL_CURATED_DIGEST"
+_CURATED_READY_ENV = "WHATIF_FUNCTIONAL_CURATED_READY"
+_CURATED_RELEASE_ENV = "WHATIF_FUNCTIONAL_CURATED_RELEASE"
+_CURATED_DIGEST_V1 = "1" * 64
+_CURATED_DIGEST_V2 = "2" * 64
+
+
+class _CuratedHireParams(BaseModel):
+    """Strict host parameters for deterministic synthetic hiring."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int
+    monthly_salary: float
+
+
+def _curated_add_employees(inputs: dict[str, object], params: dict[str, object]) -> dict[str, pd.DataFrame]:
+    """Append deterministic employees while preserving every declared base column."""
+    source = inputs["payroll"]
+    assert isinstance(source, pd.DataFrame)
+    count = int(params["count"])
+    monthly_salary = float(params["monthly_salary"])
+    if count == 0:
+        return {"result": source.copy(deep=True)}
+    rows: list[dict[str, object]] = []
+    for index in range(count):
+        candidate: dict[str, object] = {}
+        for column in source.columns:
+            defaults: dict[str, object] = {
+                "employee_id": f"new_{index}",
+                "team": "A",
+                "salary": monthly_salary,
+                "effective_from": "2027-04-16",
+                "effective_to": None,
+                "onboarding": 1_200.0,
+                "headcount": 1.0,
+            }
+            candidate[str(column)] = defaults[str(column)]
+        rows.append(candidate)
+    additions = pd.DataFrame(rows, columns=source.columns)
+    return {"result": pd.concat([source.copy(deep=True), additions], ignore_index=True)}
+
+
+def _curated_mutate_then_fail(inputs: dict[str, object], params: dict[str, object]) -> dict[str, pd.DataFrame]:
+    """Mutate the isolated input copy and fail before returning an output."""
+    source = inputs["payroll"]
+    assert isinstance(source, pd.DataFrame)
+    source.loc[:, "salary"] = float(params["monthly_salary"])
+    raise RuntimeError("synthetic curated failure")
+
+
+def _curated_oversize(inputs: dict[str, object], params: dict[str, object]) -> dict[str, pd.DataFrame]:
+    """Return one row beyond the curated output limit without truncation."""
+    del inputs
+    size = 1_000_001
+    output = pd.DataFrame(
+        {
+            "employee_id": range(size),
+            "team": "A",
+            "salary": float(params["monthly_salary"]),
+        }
+    )
+    return {"result": output}
+
+
+def _curated_wait_for_release(inputs: dict[str, object], params: dict[str, object]) -> dict[str, pd.DataFrame]:
+    """Signal child entry and wait for an explicit filesystem release handshake."""
+    del params
+    source = inputs["payroll"]
+    assert isinstance(source, pd.DataFrame)
+    ready = Path(os.environ[_CURATED_READY_ENV])
+    release = Path(os.environ[_CURATED_RELEASE_ENV])
+    ready.write_text(str(os.getpid()), encoding="utf-8")
+    while not release.exists():
+        time.sleep(0.01)
+    return {"result": source.copy(deep=True)}
+
+
+def _curated_registration(
+    registry: TransformerRegistry,
+    name: str,
+    function: object,
+    *,
+    code_digest: str,
+    changes_rows: bool,
+    optimizable_params: Mapping[str, TransformParameterDomain] | None = None,
+) -> CuratedTransformRegistration:
+    """Build one registration from the real A2UI registry."""
+    registered = registry.register(
+        name,
+        function,
+        requires_columns={"payroll": ["employee_id", "salary"]},
+        description="Deterministic functional payroll transform",
+    )
+    return CuratedTransformRegistration(
+        registered=registered,
+        version=os.environ.get(_CURATED_VERSION_ENV, "1"),
+        code_digest=code_digest,
+        params_model=_CuratedHireParams,
+        changes_rows=changes_rows,
+        optimizable_params=dict(optimizable_params or {}),
+    )
+
+
+def curated_payroll_catalog() -> Mapping[str, CuratedTransformRegistration]:
+    """Return a top-level spawn-importable catalog backed by the real A2UI registry."""
+    registry = TransformerRegistry()
+    versioned_digest = os.environ.get(_CURATED_DIGEST_ENV, _CURATED_DIGEST_V1)
+    count_domain = TransformParameterDomain(domain="integer", lower=0, upper=5, step=1)
+    salary_domain = TransformParameterDomain(domain="real", lower=0, upper=10_000, step=1)
+    return {
+        _CURATED_NAME: _curated_registration(
+            registry,
+            _CURATED_NAME,
+            _curated_add_employees,
+            code_digest=versioned_digest,
+            changes_rows=True,
+            optimizable_params={"count": count_domain, "monthly_salary": salary_domain},
+        ),
+        _CURATED_MUTATE_NAME: _curated_registration(
+            registry,
+            _CURATED_MUTATE_NAME,
+            _curated_mutate_then_fail,
+            code_digest="3" * 64,
+            changes_rows=True,
+        ),
+        _CURATED_OVERSIZE_NAME: _curated_registration(
+            registry,
+            _CURATED_OVERSIZE_NAME,
+            _curated_oversize,
+            code_digest="4" * 64,
+            changes_rows=True,
+        ),
+        _CURATED_WAIT_NAME: _curated_registration(
+            registry,
+            _CURATED_WAIT_NAME,
+            _curated_wait_for_release,
+            code_digest="5" * 64,
+            changes_rows=False,
+        ),
+    }
 
 
 def payroll_by_department() -> pd.DataFrame:
@@ -35,6 +189,39 @@ def _employees() -> pd.DataFrame:
             "salary": [3_000.0] * 10,
         }
     )
+
+
+def _curated_action(
+    *,
+    name: str = _CURATED_NAME,
+    action_id: str = "hire",
+    version: str = "1",
+    count: object = 2,
+    monthly_salary: object = 3_000.0,
+    input_alias: str = "payroll",
+    output: str = "result",
+) -> dict[str, object]:
+    """Return one JSON-shaped curated action for generated-tool calls."""
+    return {
+        "id": action_id,
+        "operation": "python_transform",
+        "python": {
+            "transformer": name,
+            "version": version,
+            "params": {"count": count, "monthly_salary": monthly_salary},
+            "input_alias": input_alias,
+            "output": output,
+        },
+    }
+
+
+async def _wait_for_path(path: Path, timeout_s: float = 10.0) -> None:
+    """Wait for a child-process handshake file without fixed coordination sleeps."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while not path.exists():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"handshake was not received for {path.name}")
+        await asyncio.sleep(0.01)
 
 
 def _manager(name: str, frame: pd.DataFrame) -> DatasetManager:
@@ -657,6 +844,542 @@ async def test_scenario_statistics_are_reproducible() -> None:
     expected_probability = sum(float(sample) > 36_000.0 for sample in payroll_samples) / len(payroll_samples)
     assert next(iter(probabilities.values())) == pytest.approx(expected_probability)
     await toolkit._close()
+
+
+async def test_curated_hiring_matches_catalog_and_preserves_base() -> None:
+    """Discover and invoke curated hiring through generated tools with pinned provenance."""
+    baseline = _employees()
+    original = baseline.copy(deep=True)
+    manager = _manager("staff", baseline)
+    allowed = {_CURATED_NAME}
+    toolkit = WhatIfToolkit(
+        dataset_manager=manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+    )
+    try:
+        tools = {tool.name: tool for tool in toolkit.get_tools()}
+        discovery = await tools["list_transformers"].execute()
+        assert discovery.success, discovery.error
+        listing = discovery.result
+        assert isinstance(listing, list) and len(listing) == 1
+        registration = _mapping(listing[0])
+        assert registration["name"] == _CURATED_NAME
+        assert registration["version"] == "1"
+        assert registration["digest"] == _CURATED_DIGEST_V1
+        assert registration["aliases"] == ["payroll"]
+        params_schema = _mapping(registration["params_schema"])
+        properties = _mapping(params_schema["properties"])
+        assert _mapping(properties["count"])["type"] == "integer"
+        assert "registered" not in registration and "func" not in registration
+
+        created = await _generated_call(
+            toolkit,
+            "describe_scenario",
+            {
+                "df_name": "staff",
+                "scenario_description": "curated hiring",
+                "definition": {
+                    "entity_key": ["employee_id"],
+                    "granularity": "employee",
+                    "actions": [_curated_action()],
+                },
+                "output_format": "structured",
+            },
+        )
+        scenario_id = str(created["scenario_id"])
+        assert created["definition_revision"] == 1
+        run = await _generated_call(
+            toolkit,
+            "simulate",
+            {"scenario_id": scenario_id, "mode": "simulate", "output_format": "structured"},
+        )
+        result = _published_frame(manager, run)
+        assert len(result) == 12
+        assert result["employee_id"].nunique() == 12
+        assert float(result["salary"].sum()) == pytest.approx(36_000.0)
+        assert float(result["salary"].sum() - baseline["salary"].sum()) == pytest.approx(6_000.0)
+        pd.testing.assert_frame_equal(baseline, original)
+
+        summary = _mapping(run["summary"])
+        transforms = summary["transforms"]
+        assert isinstance(transforms, list) and len(transforms) == 1
+        pin = _mapping(transforms[0])
+        assert (pin["transformer"], pin["version"], pin["code_digest"]) == (
+            _CURATED_NAME,
+            "1",
+            _CURATED_DIGEST_V1,
+        )
+        assert pin["params"] == {"count": 2, "monthly_salary": 3_000.0}
+        assert len(str(pin["contract_digest"])) == 64
+        assert "python" in _mapping(pin["environment_versions"])
+    finally:
+        await toolkit._close()
+
+
+async def test_curated_gate_rejects_references_params_aliases_and_output() -> None:
+    """Fail closed for hostile references, strict params, aliases, columns and output selection."""
+    manager = _manager("staff", _employees())
+    allowed = {_CURATED_NAME}
+    toolkit = WhatIfToolkit(
+        dataset_manager=manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+    )
+    missing_manager = _manager("incomplete", _employees().drop(columns=["salary"]))
+    missing_toolkit = WhatIfToolkit(
+        dataset_manager=missing_manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+    )
+    try:
+        created = await toolkit.describe_scenario(
+            "staff",
+            "curated gate",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        scenario_id = created["scenario_id"]
+
+        for field, value in (
+            ("code", "import os"),
+            ("path", "/tmp/untrusted.py"),
+            ("code_digest", "f" * 64),
+        ):
+            action = _curated_action()
+            reference = action["python"]
+            assert isinstance(reference, dict)
+            reference[field] = value
+            refused = await toolkit.add_actions(scenario_id, [action], output_format="structured")
+            assert refused["error"]["code"] == "INVALID_ACTION"
+
+        unknown = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(name="payroll.unknown")],
+            output_format="structured",
+        )
+        blocked = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(name=_CURATED_MUTATE_NAME)],
+            output_format="structured",
+        )
+        assert unknown["error"]["code"] == blocked["error"]["code"] == "TRANSFORM_NOT_AVAILABLE"
+        wrong_version = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(version="2")],
+            output_format="structured",
+        )
+        assert wrong_version["error"]["code"] == "TRANSFORM_VERSION_MISMATCH"
+        bad_count = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(count="2")],
+            output_format="structured",
+        )
+        assert bad_count["error"]["code"] == "TRANSFORM_INVALID_PARAMS"
+        bad_alias = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(input_alias="missing")],
+            output_format="structured",
+        )
+        assert bad_alias["error"]["code"] == "INVALID_ACTION"
+        assert (await toolkit.get_scenario(scenario_id))["definition_revision"] == 1
+
+        incomplete = await missing_toolkit.describe_scenario(
+            "incomplete",
+            "missing required salary",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        missing_column = await missing_toolkit.add_actions(
+            incomplete["scenario_id"],
+            [_curated_action()],
+            output_format="structured",
+        )
+        assert missing_column["error"]["code"] == "INVALID_ACTION"
+
+        accepted = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(output="missing")],
+            output_format="structured",
+        )
+        assert accepted["status"] == "ok"
+        invalid_output = await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+        assert invalid_output["error"]["code"] == "TRANSFORM_INVALID_OUTPUT"
+        assert list(manager.get_active_dataframes()) == ["staff"]
+        assert (await toolkit.get_scenario(scenario_id))["runs"] == []
+    finally:
+        await missing_toolkit._close()
+        await toolkit._close()
+
+
+async def test_curated_failure_and_oversize_are_atomic() -> None:
+    """Discard mutation-then-error and oversized output without datasets, runs or truncation."""
+    baseline = _employees()
+    original = baseline.copy(deep=True)
+    manager = _manager("staff", baseline)
+    allowed = {_CURATED_MUTATE_NAME, _CURATED_OVERSIZE_NAME}
+    toolkit = WhatIfToolkit(
+        dataset_manager=manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+        execution_limits=ExecutionLimits(timeout_s=15),
+    )
+    try:
+        for name, expected_code in (
+            (_CURATED_MUTATE_NAME, "TRANSFORM_FAILED"),
+            (_CURATED_OVERSIZE_NAME, "RESOURCE_LIMIT"),
+        ):
+            created = await toolkit.describe_scenario(
+                "staff",
+                name,
+                definition={"entity_key": ["employee_id"]},
+                output_format="structured",
+            )
+            scenario_id = created["scenario_id"]
+            added = await toolkit.add_actions(
+                scenario_id,
+                [_curated_action(name=name, action_id=name)],
+                output_format="structured",
+            )
+            assert added["status"] == "ok"
+            failed = await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+            assert failed["error"]["code"] == expected_code
+            view = await toolkit.get_scenario(scenario_id)
+            assert view["runs"] == [] and view["solved"] is False
+            assert list(manager.get_active_dataframes()) == ["staff"]
+            pd.testing.assert_frame_equal(baseline, original)
+    finally:
+        await toolkit._close()
+
+
+async def test_curated_scope_revocation_and_version_pinning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enforce scope isolation, active-run revocation, digest drift and explicit upgrades."""
+    alice_manager = _manager("staff", _employees())
+    bob_manager = _manager("staff", _employees().assign(team="B"))
+    context: dict[str, object] = {
+        "manager": alice_manager,
+        "scope": ("tenant", "memory", "alice", "session-a"),
+        "allowed": {_CURATED_NAME},
+    }
+    toolkit = WhatIfToolkit(
+        dataset_manager_provider=lambda: context["manager"],
+        scope_provider=lambda: context["scope"],
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(context["allowed"]),
+        execution_limits=ExecutionLimits(timeout_s=10),
+    )
+    try:
+        alice = await toolkit.describe_scenario(
+            "staff",
+            "alice scenario",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        await toolkit.add_actions(
+            alice["scenario_id"],
+            [_curated_action()],
+            output_format="structured",
+        )
+        context.update(
+            manager=bob_manager,
+            scope=("tenant", "memory", "bob", "session-b"),
+            allowed=set(),
+        )
+        assert await toolkit.list_transformers() == []
+        assert (await toolkit.get_scenario(alice["scenario_id"]))["error"]["code"] == "SCENARIO_NOT_FOUND"
+
+        context.update(
+            manager=alice_manager,
+            scope=("tenant", "memory", "alice", "session-a"),
+            allowed={_CURATED_WAIT_NAME},
+        )
+        ready = tmp_path / "revocation-ready"
+        release = tmp_path / "revocation-release"
+        monkeypatch.setenv(_CURATED_READY_ENV, str(ready))
+        monkeypatch.setenv(_CURATED_RELEASE_ENV, str(release))
+        waiting = await toolkit.describe_scenario(
+            "staff",
+            "revoked while active",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        await toolkit.add_actions(
+            waiting["scenario_id"],
+            [_curated_action(name=_CURATED_WAIT_NAME, action_id="wait", count=0)],
+            output_format="structured",
+        )
+        active = asyncio.create_task(
+            toolkit.simulate(waiting["scenario_id"], mode="simulate", output_format="structured")
+        )
+        await _wait_for_path(ready)
+        context["allowed"] = set()
+        release.touch()
+        revoked = await active
+        assert revoked["error"]["code"] == "TRANSFORM_NOT_AVAILABLE"
+        assert (await toolkit.get_scenario(waiting["scenario_id"]))["runs"] == []
+        assert list(alice_manager.get_active_dataframes()) == ["staff"]
+
+        context["allowed"] = {_CURATED_NAME}
+        versioned = await toolkit.describe_scenario(
+            "staff",
+            "versioned hiring",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        scenario_id = versioned["scenario_id"]
+        await toolkit.add_actions(scenario_id, [_curated_action()], output_format="structured")
+        first = await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+        assert first["status"] == "ok"
+        first_pin = _mapping(_mapping(first["summary"])["transforms"][0])
+        assert first_pin["code_digest"] == _CURATED_DIGEST_V1
+
+        monkeypatch.setenv(_CURATED_DIGEST_ENV, _CURATED_DIGEST_V2)
+        drifted = await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+        assert drifted["error"]["code"] == "TRANSFORM_VERSION_MISMATCH"
+        current = await toolkit.get_scenario(scenario_id)
+        assert current["solved"] is False
+        historical = await toolkit.get_scenario(scenario_id, revision=2)
+        assert historical["runs"][0]["run_id"] == first["run_id"]
+        assert historical["runs"][0]["summary"]["transforms"][0]["code_digest"] == _CURATED_DIGEST_V1
+
+        monkeypatch.setenv(_CURATED_VERSION_ENV, "2")
+        upgraded = await toolkit.add_actions(
+            scenario_id,
+            [_curated_action(version="2")],
+            output_format="structured",
+        )
+        assert upgraded["definition_revision"] == 3
+        second = await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+        second_pin = _mapping(_mapping(second["summary"])["transforms"][0])
+        assert (second_pin["version"], second_pin["code_digest"]) == ("2", _CURATED_DIGEST_V2)
+        assert float(_published_frame(alice_manager, second)["salary"].sum()) == pytest.approx(36_000.0)
+        assert (await toolkit.get_scenario(scenario_id, revision=2))["runs"][0]["run_id"] == first["run_id"]
+    finally:
+        await toolkit._close()
+
+
+async def test_curated_spawn_timeout_and_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Time out and reap a handshaken child, then reuse the released runtime capacity."""
+    ready = tmp_path / "timeout-ready"
+    release = tmp_path / "timeout-release"
+    monkeypatch.setenv(_CURATED_READY_ENV, str(ready))
+    monkeypatch.setenv(_CURATED_RELEASE_ENV, str(release))
+    allowed = {_CURATED_WAIT_NAME}
+    manager = _manager("staff", _employees())
+    toolkit = WhatIfToolkit(
+        dataset_manager=manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+        execution_limits=ExecutionLimits(timeout_s=0.25, max_workers=1, queue_size=1),
+    )
+    try:
+        created = await toolkit.describe_scenario(
+            "staff",
+            "timeout",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        await toolkit.add_actions(
+            created["scenario_id"],
+            [_curated_action(name=_CURATED_WAIT_NAME, action_id="wait", count=0)],
+            output_format="structured",
+        )
+        timed_out = await toolkit.simulate(created["scenario_id"], mode="simulate", output_format="structured")
+        assert timed_out["error"]["code"] == "TIMEOUT"
+        await _wait_for_path(ready)
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        assert child_pid != os.getpid()
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        assert list(manager.get_active_dataframes()) == ["staff"]
+
+        allowed.clear()
+        allowed.add(_CURATED_NAME)
+        recovery = await toolkit.describe_scenario(
+            "staff",
+            "recovery",
+            definition={"entity_key": ["employee_id"]},
+            output_format="structured",
+        )
+        await toolkit.add_actions(recovery["scenario_id"], [_curated_action()], output_format="structured")
+        recovered = await toolkit.simulate(recovery["scenario_id"], mode="simulate", output_format="structured")
+        assert recovered["status"] == "ok"
+        assert float(_published_frame(manager, recovered)["salary"].sum()) == pytest.approx(36_000.0)
+    finally:
+        await toolkit._close()
+
+
+async def test_curated_parameter_search_and_sampling() -> None:
+    """Validate integer search, seeded salary samples, temporal arithmetic and result no-replay."""
+    manager = _manager("staff", _employees())
+    allowed = {_CURATED_NAME}
+    toolkit = WhatIfToolkit(
+        dataset_manager=manager,
+        transform_catalog_factory=curated_payroll_catalog,
+        allowed_transformers_provider=lambda: frozenset(allowed),
+        execution_limits=ExecutionLimits(timeout_s=30),
+    )
+    try:
+        optimized = await toolkit.describe_scenario(
+            "staff",
+            "optimize curated hiring",
+            definition={
+                "entity_key": ["employee_id"],
+                "actions": [_curated_action(count=0)],
+                "decisions": [
+                    {
+                        "id": "hires",
+                        "domain": "integer",
+                        "lower": 0,
+                        "upper": 5,
+                        "step": 1,
+                        "transform_bindings": [
+                            {"variable_id": "hires", "action_id": "hire", "parameter": "count"}
+                        ],
+                    }
+                ],
+            },
+            output_format="structured",
+        )
+        optimized_id = optimized["scenario_id"]
+        await toolkit.set_constraints(
+            optimized_id,
+            objectives=[{"type": "maximize", "metric": "salary"}],
+            constraints=[{"type": "max_value", "metric": "salary", "value": 37_000.0}],
+            output_format="structured",
+        )
+        optimum = await toolkit.simulate(
+            optimized_id,
+            algorithm="exhaustive",
+            mode="optimize",
+            output_format="structured",
+        )
+        optimum_frame = _published_frame(manager, optimum)
+        optimum_summary = _mapping(optimum["summary"])
+        assert len(optimum_frame) == 12
+        assert float(optimum_frame["salary"].sum()) == pytest.approx(36_000.0)
+        assert optimum_summary["evaluations"] == 6
+        assert _mapping(optimum_summary["assumptions"])["decision.hires"] == 2
+        assert 30_000.0 + 3 * 3_000.0 > 37_000.0
+        assert 30_000.0 + 0 * 3_000.0 == pytest.approx(30_000.0)
+
+        analysis = await toolkit.describe_scenario(
+            "staff",
+            "curated salary samples",
+            definition={"entity_key": ["employee_id"], "actions": [_curated_action()]},
+            output_format="structured",
+        )
+        analysis_id = analysis["scenario_id"]
+        solved = await toolkit.simulate(analysis_id, mode="simulate", output_format="structured")
+        parameters = {
+            "target_metrics": ["salary"],
+            "variables": [
+                {
+                    "variable_id": "sampled_salary",
+                    "distribution": "uniform",
+                    "sampling_mode": "value",
+                    "params": {"min": 3_500.0, "max": 3_500.0},
+                }
+            ],
+            "parameter_bindings": [
+                {
+                    "variable_id": "sampled_salary",
+                    "action_id": "hire",
+                    "parameter": "monthly_salary",
+                }
+            ],
+            "n_simulations": 8,
+            "confidence_levels": [0.5],
+            "seed": 7,
+        }
+        first = await toolkit.analyze_scenario(
+            analysis_id,
+            "monte_carlo",
+            parameters,
+            source="base",
+            output_format="structured",
+        )
+        second = await toolkit.analyze_scenario(
+            analysis_id,
+            "monte_carlo",
+            parameters,
+            source="base",
+            output_format="structured",
+        )
+        assert first["result"]["samples"] == second["result"]["samples"]
+        assert first["result"]["samples"]["salary"] == [37_000.0] * 8
+        result_analysis = await toolkit.analyze_scenario(
+            analysis_id,
+            "monte_carlo",
+            {
+                "target_metrics": ["salary"],
+                "variables": [
+                    {
+                        "column": "salary",
+                        "distribution": "uniform",
+                        "params": {"min_pct": 0, "max_pct": 0},
+                    }
+                ],
+                "n_simulations": 2,
+                "seed": 7,
+            },
+            source="result",
+            output_format="structured",
+        )
+        assert result_analysis["result"]["samples"]["salary"] == [36_000.0, 36_000.0]
+        assert len(_published_frame(manager, solved)) == 12
+
+        temporal_base = pd.DataFrame(
+            {
+                "employee_id": [f"temporal_{index}" for index in range(10)],
+                "salary": [3_000.0] * 10,
+                "effective_from": ["2027-04-01"] * 10,
+                "effective_to": [None] * 10,
+                "onboarding": [0.0] * 10,
+                "headcount": [1.0] * 10,
+            }
+        )
+        manager.add_dataframe("temporal_staff", temporal_base, description="Synthetic temporal payroll fixture")
+        temporal = await toolkit.describe_scenario(
+            "temporal_staff",
+            "curated temporal hiring",
+            definition={
+                "entity_key": ["employee_id"],
+                "actions": [_curated_action()],
+                "temporal": {
+                    "start": "2027-04-01",
+                    "end": "2027-07-01",
+                    "entity_key": ["employee_id"],
+                    "effective_from": "effective_from",
+                    "effective_to": "effective_to",
+                    "column_kinds": {
+                        "salary": "recurring",
+                        "onboarding": "one_time",
+                        "headcount": "stock",
+                    },
+                },
+            },
+            output_format="structured",
+        )
+        temporal_run = await toolkit.simulate(
+            temporal["scenario_id"], mode="simulate", output_format="structured"
+        )
+        assert len(_published_frame(manager, temporal_run)) == 12
+        state = toolkit._scenarios[temporal["scenario_id"]]
+        assert state.result is not None and isinstance(state.result.projection_df, pd.DataFrame)
+        by_period = state.result.projection_df.groupby("period_start", sort=True).sum(numeric_only=True)
+        assert by_period["salary_delta"].tolist() == pytest.approx([3_000.0, 6_000.0, 6_000.0])
+        assert by_period["onboarding_delta"].tolist() == pytest.approx([2_400.0, 0.0, 0.0])
+        temporal_delta = float(by_period["salary_delta"].sum() + by_period["onboarding_delta"].sum())
+        assert temporal_delta == pytest.approx(17_400.0)
+    finally:
+        await toolkit._close()
 
 
 class _FailingDatasetManager(DatasetManager):
