@@ -14,7 +14,6 @@ import numpy as np
 from .abstract import AbstractTool, ToolResult
 from parrot_tools.whatif_models import PythonTransformRef, RowFilter, ScenarioAction
 
-
 # ===== Enums =====
 
 class ObjectiveType(Enum):

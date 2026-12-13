@@ -5,6 +5,7 @@ Canonical Pydantic v2 models for the What-If Scenario Evolution feature
 validates finite JSON values and typed discriminators so malformed input
 fails before any mutation is applied to a scenario.
 """
+
 from __future__ import annotations
 
 import math
@@ -559,9 +560,7 @@ class ScenarioSummary(BaseModel):
     run_id: str
     revision: int = 0
     baseline_fingerprint: Optional[str] = None
-    execution_status: Literal[
-        "completed", "limit_reached", "no_feasible_candidate", "failed"
-    ] = "completed"
+    execution_status: Literal["completed", "limit_reached", "no_feasible_candidate", "failed"] = "completed"
     feasible: Optional[bool] = None
     search_complete: bool = True
     optimal: bool = False

@@ -5,6 +5,7 @@ extra keys, NaN/Inf, negative limits, invalid domains and partially valid
 batches; legacy WhatIfAction and canonical ScenarioAction normalize
 identically; curated references are JSON-only.
 """
+
 from __future__ import annotations
 
 import math
@@ -90,9 +91,7 @@ def test_invalid_operation_json_fields_and_domains_rejected() -> None:
 
     # Unknown parameter keys are never silently ignored.
     with pytest.raises(ValueError, match="UNSUPPORTED_PARAMETER"):
-        WhatIfAction(
-            type="set_value", target="payroll", parameters={"value": 1, "bogus": 2}
-        ).to_scenario_action()
+        WhatIfAction(type="set_value", target="payroll", parameters={"value": 1, "bogus": 2}).to_scenario_action()
 
     # Malformed JSON parameters never become an empty object.
     with pytest.raises(ValueError):
@@ -100,19 +99,13 @@ def test_invalid_operation_json_fields_and_domains_rejected() -> None:
 
     # Extra keys on canonical models are forbidden.
     with pytest.raises(ValidationError):
-        ScenarioAction.model_validate(
-            {"id": "a", "operation": "set_value", "column": "c", "value": 1, "extra": 1}
-        )
+        ScenarioAction.model_validate({"id": "a", "operation": "set_value", "column": "c", "value": 1, "extra": 1})
 
     # NaN/Inf values are rejected.
     with pytest.raises(ValidationError):
-        ScenarioAction.model_validate(
-            {"id": "a", "operation": "set_value", "column": "c", "value": math.nan}
-        )
+        ScenarioAction.model_validate({"id": "a", "operation": "set_value", "column": "c", "value": math.nan})
     with pytest.raises(ValidationError):
-        ScenarioAction.model_validate(
-            {"id": "a", "operation": "scale", "column": "c", "value": math.inf}
-        )
+        ScenarioAction.model_validate({"id": "a", "operation": "scale", "column": "c", "value": math.inf})
 
     # Negative limits and invalid domains are rejected.
     with pytest.raises(ValidationError):
