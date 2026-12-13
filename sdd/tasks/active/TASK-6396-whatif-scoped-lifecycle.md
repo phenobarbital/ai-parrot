@@ -30,6 +30,8 @@ Own nine current/planned methods (the tenth, analyze_scenario, arrives in M8), s
 |---|---|---|
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_toolkit.py` | MODIFY | ScenarioState and toolkit public/state APIs |
 | `packages/ai-parrot-tools/tests/test_whatif_lifecycle.py` | CREATE | Behavioral tests and independent oracles |
+| `packages/ai-parrot-tools/tests/test_whatif_result_registration.py` | MODIFY | Update existing assertion to the run-unique result name (orchestrator-approved scope extension) |
+| `packages/ai-parrot-tools/tests/test_whatif_integration.py` | MODIFY | Update registered tool list to nine names (orchestrator-approved scope extension) |
 
 ## Codebase Contract (Anti-Hallucination)
 
