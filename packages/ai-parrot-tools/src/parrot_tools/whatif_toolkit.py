@@ -52,6 +52,7 @@ from parrot_tools.whatif import (
 from parrot_tools.whatif_models import (
     ExecutionLimits,
     MetricDelta,
+    MetricDefinition,
     ScenarioAction,
     ScenarioDefinition,
     ScenarioSummary,
@@ -319,6 +320,8 @@ You have access to a what-if scenario analysis toolkit with these tools:
    revision, or copy it onto the same immutable base.
 7. **list_transformers**: Discover the curated Python transformations the host
    authorized for this session (names, versions, parameter schemas).
+8. **analyze_scenario**: Run sensitivity, reproducible Monte Carlo, or bounded
+   threshold analysis against an explicit base/result source.
 
 ### Decision Guide:
 - "What if we remove X?" -> quick_impact
@@ -1811,6 +1814,132 @@ class WhatIfToolkit(AbstractToolkit):
             return self._render_outcome(
                 outcome, f"Simulation complete for {scenario_id} ({algorithm} algorithm):", algorithm, fmt
             )
+        except WhatIfToolkitError as exc:
+            return self._fail(exc, fmt)
+
+    async def analyze_scenario(
+        self,
+        scenario_id: str,
+        analysis: str,
+        parameters: Dict[str, Any],
+        *,
+        source: str = "result",
+        output_format: str = "text",
+    ) -> Union[str, Dict[str, Any]]:
+        """Analyze an authorized scenario revision without publishing another dataset.
+
+        ``source='base'`` permits explicit curated ``parameter_bindings`` and
+        replays the declared action sequence exactly once per point/sample.
+        ``source='result'`` analyzes the already solved frame and forbids
+        bindings, so hiring or another row-changing action cannot compound.
+        Known analyses are ``sensitivity``, ``monte_carlo`` and ``threshold``.
+        """
+        fmt = self._check_format(output_format)
+        try:
+            if source not in {"base", "result"}:
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    "source must be 'base' or 'result'",
+                    field="source",
+                )
+            normalized_analysis = analysis.lower().replace("-", "_")
+            if normalized_analysis not in {
+                "sensitivity",
+                "montecarlo",
+                "monte_carlo",
+                "breakeven",
+                "break_even",
+                "threshold",
+            }:
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    f"Unknown scenario analysis '{analysis}'.",
+                    field="analysis",
+                )
+            if not isinstance(parameters, dict):
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    "parameters must be an object",
+                    field="parameters",
+                )
+            if any(str(key).startswith("_") for key in parameters):
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    "private analysis parameters are reserved for the host",
+                    field="parameters",
+                )
+            try:
+                json.dumps(parameters, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    "parameters must contain finite JSON values",
+                    field="parameters",
+                ) from exc
+            if source == "result" and parameters.get("parameter_bindings"):
+                raise WhatIfToolkitError(
+                    "UNSUPPORTED_PARAMETER",
+                    "parameter_bindings require source='base'; solved results are varied without replay",
+                    field="parameters.parameter_bindings",
+                )
+
+            job = await self._begin_job()
+            state = self._get_state(job, scenario_id)
+            problems = self._invalidate_if_drifted(state, job)
+            if problems:
+                raise problems[0]
+            revision = state.definition_revision
+            if source == "result":
+                if not state.is_solved or state.result.result_df is None:
+                    raise WhatIfToolkitError(
+                        "SCENARIO_NOT_SOLVED",
+                        f"Scenario '{scenario_id}' has no current solved result.",
+                        field="scenario_id",
+                    )
+                frame = state.result.result_df.copy(deep=True)
+            else:
+                frame = state.df.copy(deep=True)
+
+            base_definition = state.definition or ScenarioDefinition()
+            metrics = list(base_definition.metrics)
+            known_metrics = {metric.name for metric in metrics}
+            metrics.extend(
+                MetricDefinition(name=metric.name, formula=metric.formula, aggregation="sum")
+                for metric in state.derived_metrics
+                if metric.name not in known_metrics
+            )
+            definition = base_definition.model_copy(
+                update={"actions": list(state.canonical_actions), "metrics": metrics}
+            )
+            runtime_parameters = dict(parameters)
+            runtime_parameters["_constraints"] = [
+                constraint.model_dump(mode="json") for constraint in state.constraints
+            ]
+            try:
+                result = await self._runtime.analyze(
+                    frame,
+                    definition,
+                    analysis=normalized_analysis,
+                    parameters=runtime_parameters,
+                    authorized_transforms=tuple(state.transforms),
+                )
+            except ValueError as exc:
+                raise _coded(exc, "EXECUTION_FAILED", stage="analyze") from exc
+            stale = self._stale_reason(job, state, revision)
+            if stale is not None:
+                raise stale
+            payload: Dict[str, Any] = {
+                "status": "ok",
+                "scenario_id": state.id,
+                "revision": revision,
+                "source": source,
+                "baseline_fingerprint": state.base_fingerprint,
+                "chosen_parameters": dict(parameters),
+                "result": result,
+            }
+            if fmt == "structured":
+                return payload
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         except WhatIfToolkitError as exc:
             return self._fail(exc, fmt)
 

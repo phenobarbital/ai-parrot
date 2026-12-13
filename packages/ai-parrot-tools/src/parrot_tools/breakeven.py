@@ -4,11 +4,12 @@ BreakEvenAnalysisTool — threshold and root-finding analysis.
 Finds the variable value where a target metric reaches a specified threshold.
 Uses scipy.optimize.brentq for root finding.
 """
-from typing import Dict, List, Optional, Type
+import math
+from typing import Dict, List, Literal, Optional, Type
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from scipy.optimize import brentq
 
 from .abstract import AbstractTool, ToolResult
@@ -38,6 +39,30 @@ class BreakEvenInput(BaseModel):
         description="Fixed changes to apply before solving (e.g., {'warehouses': 4})",
     )
     derived_metrics: List[DerivedMetric] = Field(default_factory=list)
+    domain: Literal["real", "integer"] = Field(
+        default="real",
+        description="Continuous root finding or exact bounded integer enumeration",
+    )
+    step: float = Field(default=1.0, description="Positive step for integer enumeration")
+
+    @model_validator(mode="after")
+    def _validate_domain(self) -> "BreakEvenInput":
+        """Require a finite, ordered range and an exact integer domain when selected."""
+        if not math.isfinite(self.target_value):
+            raise ValueError("target_value must be finite")
+        if not math.isfinite(self.step) or self.step <= 0:
+            raise ValueError("step must be a positive finite value")
+        if self.variable_range is not None:
+            if len(self.variable_range) != 2:
+                raise ValueError("variable_range must contain exactly [min, max]")
+            lower, upper = self.variable_range
+            if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
+                raise ValueError("variable_range must be finite and ordered")
+            if self.domain == "integer" and any(float(value) != int(value) for value in (lower, upper, self.step)):
+                raise ValueError("integer domain requires integral bounds and step")
+        if any(not math.isfinite(change) for change in self.fixed_changes.values()):
+            raise ValueError("fixed_changes must be finite")
+        return self
 
 
 class BreakEvenAnalysisTool(AbstractTool):
@@ -81,7 +106,6 @@ class BreakEvenAnalysisTool(AbstractTool):
         """Build the objective function f(x) = metric_at(x) - target."""
 
         def objective(x_total: float) -> float:
-            scale_factor = x_total / current_var_sum if current_var_sum > 0 else 1.0
             df_mod = df.copy()
 
             # Apply fixed changes
@@ -89,8 +113,14 @@ class BreakEvenAnalysisTool(AbstractTool):
                 if col in df_mod.columns:
                     df_mod[col] = df_mod[col].astype(float) + change
 
-            # Scale the variable
-            df_mod[variable] = df_mod[variable].astype(float) * scale_factor
+            # Scale the variable, or set an absolute total when the driver is
+            # zero. A zero base must not silently make every candidate equal.
+            if current_var_sum != 0:
+                df_mod[variable] = df_mod[variable].astype(float) * (x_total / current_var_sum)
+            elif len(df_mod) > 0:
+                df_mod[variable] = float(x_total) / len(df_mod)
+            else:
+                raise ValueError("cannot vary a total on an empty dataframe")
 
             metric_value = calculator.get_base_value(df_mod, target_metric)
             return metric_value - target_value
@@ -119,12 +149,16 @@ class BreakEvenAnalysisTool(AbstractTool):
         points = np.linspace(lo, hi, n_points)
         curve = []
         for x_val in points:
-            scale = x_val / current_var_sum if current_var_sum > 0 else 1.0
             df_mod = df.copy()
             for col, change in fixed_changes.items():
                 if col in df_mod.columns:
                     df_mod[col] = df_mod[col].astype(float) + change
-            df_mod[variable] = df_mod[variable].astype(float) * scale
+            if current_var_sum != 0:
+                df_mod[variable] = df_mod[variable].astype(float) * (x_val / current_var_sum)
+            elif len(df_mod) > 0:
+                df_mod[variable] = float(x_val) / len(df_mod)
+            else:
+                raise ValueError("cannot vary a total on an empty dataframe")
             metric_val = calculator.get_base_value(df_mod, target_metric)
             curve.append({"variable_total": float(x_val), "metric_value": float(metric_val)})
         return curve
@@ -162,11 +196,6 @@ class BreakEvenAnalysisTool(AbstractTool):
             )
 
         current_var_sum = float(df[input_data.variable].sum())
-        if current_var_sum == 0:
-            return ToolResult(
-                success=False, result={},
-                error=f"Variable '{input_data.variable}' has sum of 0, cannot scale",
-            )
 
         # Current metric value (with fixed changes applied)
         df_current = df.copy()
@@ -189,16 +218,33 @@ class BreakEvenAnalysisTool(AbstractTool):
             lo = max(current_var_sum * 0.01, 0.01)
             hi = current_var_sum * 10
 
-        # Try root finding
+        # Try root finding. Integer domains are exhaustively enumerated and
+        # never produced by rounding a continuous root.
         breakeven_value = None
         error_msg = None
+        evaluated_candidates = 0
         try:
-            f_lo = objective(lo)
-            f_hi = objective(hi)
-            if f_lo * f_hi > 0:
-                error_msg = "No break-even point found in the specified range"
+            if input_data.domain == "integer":
+                candidates = range(int(lo), int(hi) + 1, int(input_data.step))
+                for candidate in candidates:
+                    evaluated_candidates += 1
+                    if abs(objective(float(candidate))) <= 1e-9:
+                        breakeven_value = float(candidate)
+                        break
+                if breakeven_value is None:
+                    error_msg = "No exact integer break-even point found in the specified range"
             else:
-                breakeven_value = brentq(objective, lo, hi, xtol=0.01)
+                f_lo = objective(lo)
+                f_hi = objective(hi)
+                evaluated_candidates = 2
+                if f_lo == 0:
+                    breakeven_value = float(lo)
+                elif f_hi == 0:
+                    breakeven_value = float(hi)
+                elif f_lo * f_hi > 0:
+                    error_msg = "No break-even point found in the specified range"
+                else:
+                    breakeven_value = float(brentq(objective, lo, hi, xtol=0.01))
         except Exception as e:
             error_msg = f"Root finding error: {e}"
 
@@ -262,5 +308,7 @@ class BreakEvenAnalysisTool(AbstractTool):
                 "current_value": current_var_sum,
                 "current_metric": current_metric,
                 "sensitivity_curve": curve,
+                "domain": input_data.domain,
+                "evaluated_candidates": evaluated_candidates,
             },
         )
