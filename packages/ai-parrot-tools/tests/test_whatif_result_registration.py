@@ -158,13 +158,14 @@ async def test_quick_impact_reports_the_dataset_it_registered(clients_df):
             "min_pct": 15,
             "max_pct": 15,
         },
+        output_format="structured",
     )
 
-    # Run-unique name: whatif_<scenario>_r<revision>_<run>_result.
-    stored = [name for name in manager.stored if name.startswith("whatif_sc_")]
-    assert len(stored) == 1
-    assert stored[0].endswith("_result") and "_r1_" in stored[0]
-    assert f"registered as: '{stored[0]}'" in output
+    result_dataset = output["result_dataset"]
+    assert output["scenario_id"].startswith("sc_")
+    assert output["run_id"]
+    assert result_dataset in manager.stored
+    assert result_dataset.endswith("_result") and "_r1_" in result_dataset
 
 
 @pytest.mark.asyncio

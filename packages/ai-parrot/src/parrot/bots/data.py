@@ -65,7 +65,7 @@ from ..bots.prompts.domain_layers import (
     STRICT_GROUNDING_LAYER,
     TOOLLESS_DATA_GROUNDING_LAYER,
 )
-from parrot_tools.whatif import WhatIfTool, WHATIF_SYSTEM_PROMPT
+from parrot_tools.whatif_toolkit import integrate_whatif_toolkit
 from parrot_tools.prophetforecast import ProphetForecastTool
 from parrot.skills.tenancy import enter_active_skill_scope, exit_active_skill_scope
 
@@ -665,6 +665,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             dataframes=self.dataframes,
             **kwargs,
         )
+        if self._enable_scenarios:
+            integrate_whatif_toolkit(self)
         self.description = "A specialized agent for data analysis using pandas DataFrames"
 
     def _bound_session_dataset_manager(self) -> Optional[DatasetManager]:
@@ -881,13 +883,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             "Forecast future values for a time series using Facebook Prophet. "
             "Specify the dataframe, date column, value column, forecast horizon, and frequency."
         )
-        if self._enable_scenarios:
-            whatif_tool = WhatIfTool()
-            whatif_tool.set_parent_agent(self)
-            tools.append(whatif_tool)
-            # append WHATIF_PROMPT to system prompt
-            self.system_prompt_template += WHATIF_SYSTEM_PROMPT
-
         core_tools: List[AbstractTool] = [pandas_tool, prophet_tool, ToJsonTool()]
         if self._dataset_router_enabled:
             # FEAT-931: held out of the persistent ToolManager; injected per request on DATA_ANALYSIS only.

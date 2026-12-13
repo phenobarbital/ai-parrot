@@ -14,7 +14,6 @@ import math
 import operator
 import re
 import time
-import traceback
 import uuid
 import warnings
 from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, ValidationError, model_validator
@@ -3054,217 +3053,127 @@ IMPORTANT:
         return WhatIfInput
 
     async def _execute(self, **kwargs) -> ToolResult:
-        """Execute what-if analysis - FIXED VERSION"""
-
-        self.logger.debug(
-            f"WhatIfTool kwargs keys: {list(kwargs.keys())}"
-        )
-
-        # Validate input
+        """Adapt legacy input to the common pipeline and preserve its response shape."""
         try:
-            input_data = WhatIfInput(**kwargs)
-            self.logger.info(f"  Input validated: {input_data.scenario_description}")
-        except Exception as e:
-            self.logger.error(f"  Input validation failed: {str(e)}")
-            return ToolResult(
-                success=False,
-                result={},
-                error=f"Invalid input: {str(e)}"
-            )
-
-        # Check parent agent
-        if not self._parent_agent:
-            self.logger.error("  Parent agent not set!")
-            return ToolResult(
-                success=False,
-                result={},
-                error="Tool not initialized with parent agent"
-            )
-
-        # CRITICAL FIX: Access dataframes correctly
-        if not hasattr(self._parent_agent, 'dataframes'):
-            return ToolResult(
-                success=False,
-                result={},
-                error="Parent agent missing 'dataframes' attribute"
-            )
-
-        self.logger.info(
-            f"::  Available DataFrames: {list(self._parent_agent.dataframes.keys())}"
-        )
-
-        df = None
-        if input_data.df_name:
-            df = self._parent_agent.dataframes.get(input_data.df_name)
-            if df is None:
-                self.logger.error(f"  DataFrame '{input_data.df_name}' not found")
-                return ToolResult(
-                    success=False,
-                    result={},
-                    error=f"DataFrame '{input_data.df_name}' not found. Available: {list(self._parent_agent.dataframes.keys())}"
-                )
-        else:
-            # Get first DataFrame
-            if self._parent_agent.dataframes:
-                df_name = list(self._parent_agent.dataframes.keys())[0]
-                df = self._parent_agent.dataframes[df_name]
-                self.logger.info(f"  Using first DataFrame: {df_name}")
-            else:
-                self.logger.error("  No DataFrames loaded!")
-                return ToolResult(
-                    success=False,
-                    result={},
-                    error="No DataFrames loaded"
-                )
-
-        if df is None or df.empty:
-            self.logger.error("  DataFrame is None or empty")
-            return ToolResult(
-                success=False,
-                result={},
-                error="DataFrame is empty"
-            )
-
-        self.logger.info(f"  DataFrame shape: {df.shape}, columns: {list(df.columns)[:5]}...")
+            input_data = WhatIfInput.model_validate(kwargs)
+        except ValidationError as exc:
+            self.logger.warning("WhatIfTool input validation failed: %s", type(exc).__name__)
+            return ToolResult(success=False, result={}, error=f"Invalid input: {exc}")
+        if self._parent_agent is None:
+            return ToolResult(success=False, result={}, error="Tool not initialized with parent agent")
 
         try:
-            # Build DSL
-            dsl = WhatIfDSL(df, name=input_data.scenario_description)
+            # Local import avoids the whatif_toolkit -> whatif -> whatif_toolkit cycle.
+            from parrot_tools.whatif_toolkit import integrate_whatif_toolkit
 
-            # Register derived metrics
-            for derived in input_data.derived_metrics:
-                dsl.register_derived_metric(derived.name, derived.formula, derived.description or "")
-            self.logger.info(f"  Registered {len(input_data.derived_metrics)} derived metrics")
+            toolkit = integrate_whatif_toolkit(self._parent_agent)
+            frames = getattr(self._parent_agent, "dataframes", {})
+            df_name = input_data.df_name or next(iter(frames), None)
+            if df_name is None:
+                return ToolResult(success=False, result={}, error="No DataFrames loaded")
 
-            # Initialize optimizer
-            dsl.initialize_optimizer()
-            self.logger.info("  Optimizer initialized")
-
-            # Configure objectives
-            for obj in input_data.objectives:
-                obj_type = obj.type.lower()
-                if obj_type == "minimize":
-                    dsl.minimize(obj.metric, weight=obj.weight)
-                elif obj_type == "maximize":
-                    dsl.maximize(obj.metric, weight=obj.weight)
-                elif obj_type == "target":
-                    dsl.target(obj.metric, obj.target_value, weight=obj.weight)
-            self.logger.info(f"  Configured {len(input_data.objectives)} objectives")
-
-            # Configure constraints
-            for constraint in input_data.constraints:
-                const_type = constraint.type.lower()
-                if const_type == "max_change":
-                    dsl.constrain_change(constraint.metric, constraint.value, scope=constraint.scope)
-                elif const_type == "min_value":
-                    dsl.constrain_min(constraint.metric, constraint.value, scope=constraint.scope)
-                elif const_type == "max_value":
-                    dsl.constrain_max(constraint.metric, constraint.value, scope=constraint.scope)
-                elif const_type == "ratio":
-                    dsl.constrain_ratio(
-                        constraint.metric,
-                        constraint.reference_metric,
-                        constraint.value,
-                        scope=constraint.scope,
-                    )
-            self.logger.info(f"  Configured {len(input_data.constraints)} constraints")
-
-            # Configure possible actions
-            for action in input_data.possible_actions:
-                action_type = action.type.lower()
-
-                if action_type == "close_region":
-                    regions = action.parameters.get("regions")
-                    dsl.can_close_regions(regions)
-
-                elif action_type == "exclude_values":
-                    column = action.parameters.get("column", action.target)
-                    values = action.parameters.get("values")
-                    dsl.can_exclude_values(column, values)
-
-                elif action_type == "adjust_metric":
-                    dsl.can_adjust_metric(
-                        metric=action.target,
-                        min_pct=action.parameters.get("min_pct", -50),
-                        max_pct=action.parameters.get("max_pct", 50),
-                        group_by=action.parameters.get("group_by", action.parameters.get("by_region") and "region" or None)
-                    )
-
-                elif action_type == "scale_proportional":
-                    dsl.can_scale_proportional(
-                        base_column=action.target,
-                        affected_columns=action.parameters.get("affected_columns", []),
-                        min_pct=action.parameters.get("min_pct", -50),
-                        max_pct=action.parameters.get("max_pct", 100),
-                        group_by=action.parameters.get("group_by", action.parameters.get("by_region") and "region" or None)
-                    )
-
-                elif action_type == "scale_entity":
-                    # For "What if Belkin is reduced to 50%?"
-                    dsl.can_scale_entity(
-                        entity_column=action.parameters.get("entity_column", action.target),
-                        target_columns=action.parameters.get("target_columns", ["Revenue", "Expenses"]),
-                        entities=action.parameters.get("entities"),
-                        min_pct=action.parameters.get("min_pct", -100),
-                        max_pct=action.parameters.get("max_pct", 0)
-                    )
-            self.logger.info(f"  Configured {len(input_data.possible_actions)} possible actions")
-
-            # Solve scenario
-            self.logger.info(f"  Solving with {input_data.algorithm} algorithm...")
-            result = dsl.solve(
+            described = await toolkit.describe_scenario(
+                df_name,
+                input_data.scenario_description,
+                input_data.derived_metrics,
+                output_format="structured",
+            )
+            self._raise_for_toolkit_error(described)
+            scenario_id = described["scenario_id"]
+            added = await toolkit.add_actions(
+                scenario_id,
+                input_data.possible_actions,
+                output_format="structured",
+            )
+            self._raise_for_toolkit_error(added)
+            if input_data.objectives or input_data.constraints:
+                configured = await toolkit.set_constraints(
+                    scenario_id,
+                    objectives=input_data.objectives,
+                    constraints=input_data.constraints,
+                    output_format="structured",
+                )
+                self._raise_for_toolkit_error(configured)
+            executed = await toolkit.simulate(
+                scenario_id,
+                algorithm=input_data.algorithm,
                 max_actions=input_data.max_actions,
-                algorithm=input_data.algorithm
+                output_format="structured",
             )
-            self.logger.info(f"  Solved! {len(result.actions)} actions applied")
-
-            # Cache result
-            scenario_id = f"scenario_{len(self.scenarios_cache) + 1}"
-            self.scenarios_cache[scenario_id] = result
-
-            # Prepare result
-            comparison = result.compare()
-
-            # create the comparison table:
-            comparison_table = self._create_comparison_table(result)
-            # Build response - CRITICAL: Always return ToolResult with result field
+            self._raise_for_toolkit_error(executed)
+            state = toolkit._scenarios.get(scenario_id)
+            if state is not None and state.result is not None:
+                self.scenarios_cache[scenario_id] = state.result
+            summary = executed["summary"]
+            metrics = {
+                name: {
+                    "value": delta["value"],
+                    "change": delta["change"],
+                    "pct_change": delta["pct_change"],
+                    "baseline": delta["baseline"],
+                }
+                for name, delta in summary["metrics"].items()
+            }
+            comparison = {
+                "scenario_name": input_data.scenario_description,
+                "actions_taken": list(executed["actions"]),
+                "metrics": metrics,
+                "summary": {
+                    "total_actions": summary["actions_applied"],
+                    "total_cost": 0,
+                },
+                "status": {
+                    "execution_status": summary["execution_status"],
+                    "feasible": summary["feasible"],
+                    "search_complete": summary["search_complete"],
+                    "optimal": summary["optimal"],
+                },
+            }
+            comparison_table = self._legacy_comparison_table(metrics)
             response_data = {
                 "scenario_id": scenario_id,
+                "run_id": executed["run_id"],
                 "scenario_name": input_data.scenario_description,
-                "visualization": result.visualize(),
-                "actions_count": len(result.actions),
-                "metrics_changed": list(comparison['metrics'].keys()),
+                "visualization": comparison_table,
+                "actions_count": summary["actions_applied"],
+                "metrics_changed": list(metrics),
                 "comparison": comparison,
                 "comparison_table": comparison_table,
                 "actions_applied": [
-                    {
-                        "action": a.name,
-                        "description": self._describe_action(a),
-                        "cost": a.cost
-                    }
-                    for a in result.actions
+                    {"action": action, "description": action, "cost": 0} for action in executed["actions"]
                 ],
-                "summary": f"{len(result.actions)} actions applied",
-                "baseline_summary": self._summarize_df(result.base_df),
-                "scenario_summary": self._summarize_df(result.result_df),
-                "verdict": self._generate_veredict(result)
+                "summary": f"{summary['actions_applied']} actions applied",
+                "baseline_summary": {"metrics": {name: delta["baseline"] for name, delta in metrics.items()}},
+                "scenario_summary": {"metrics": {name: delta["value"] for name, delta in metrics.items()}},
+                "verdict": executed["verdict"],
+                "result_dataset": executed["result_dataset"],
             }
+            return ToolResult(success=True, result=response_data)
+        except Exception as exc:  # noqa: BLE001 - legacy ToolResult carries sanitized failures
+            self.logger.warning("WhatIfTool execution failed: %s", type(exc).__name__)
+            return ToolResult(success=False, result={}, error=f"Execution error: {exc}")
 
-            return ToolResult(
-                success=True,
-                result=response_data
-            )
+    @staticmethod
+    def _raise_for_toolkit_error(payload: Dict[str, Any]) -> None:
+        """Raise a sanitized error from a structured toolkit response."""
+        if payload.get("status") != "error":
+            return
+        error = payload.get("error", {})
+        raise ValueError(f"{error.get('code', 'EXECUTION_FAILED')}: {error.get('message', 'Scenario failed')}")
 
-        except Exception as e:
-            self.logger.error(
-                f"Error executing scenario: {e} :\n{traceback.format_exc()}"
+    @staticmethod
+    def _legacy_comparison_table(metrics: Dict[str, Dict[str, Any]]) -> str:
+        """Render the historical markdown table from a ScenarioSummary metric mapping."""
+        lines = [
+            "| Metric | Baseline | Scenario | Change | % Change |",
+            "|--------|----------|----------|--------|----------|",
+        ]
+        for name, delta in metrics.items():
+            pct = "n/a" if delta["pct_change"] is None else f"{delta['pct_change']:+.2f}%"
+            lines.append(
+                f"| {name} | {delta['baseline']:,.2f} | {delta['value']:,.2f} | " f"{delta['change']:+,.2f} | {pct} |"
             )
-            return ToolResult(
-                success=False,
-                result={},
-                error=f"Execution error: {str(e)}",
-                metadata={"traceback": traceback.format_exc()}
-            )
+        return "\n".join(lines)
 
     def _create_comparison_table(self, result: ScenarioResult) -> str:
         """Create comparison table in markdown format"""
