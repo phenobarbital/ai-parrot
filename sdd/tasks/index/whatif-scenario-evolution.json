@@ -1,0 +1,300 @@
+{
+  "feature": "whatif-scenario-evolution",
+  "feature_id": "FEAT-1021",
+  "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-12T15:44:07.601846+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-tools/tests/test_whatif_contracts.py",
+          "packages/ai-parrot-tools/tests/test_whatif_metrics.py",
+          "packages/ai-parrot-tools/tests/test_whatif_operations.py",
+          "packages/ai-parrot-tools/tests/test_whatif_curated.py",
+          "packages/ai-parrot-tools/tests/test_whatif_solver.py",
+          "packages/ai-parrot-tools/tests/test_whatif_lifecycle.py",
+          "packages/ai-parrot-tools/tests/test_whatif_runtime.py",
+          "packages/ai-parrot-tools/tests/test_whatif_temporal.py",
+          "packages/ai-parrot-tools/tests/test_whatif_statistics.py",
+          "packages/ai-parrot-tools/tests/test_whatif_functional.py",
+          "packages/ai-parrot-tools/tests/test_whatif_performance.py",
+          "packages/ai-parrot-tools/tests/test_whatif.py",
+          "packages/ai-parrot-tools/tests/test_whatif_compounding.py",
+          "packages/ai-parrot-tools/tests/test_whatif_compare.py",
+          "packages/ai-parrot-tools/tests/test_whatif_resolution.py",
+          "packages/ai-parrot-tools/tests/test_whatif_integration.py",
+          "packages/ai-parrot-tools/tests/test_whatif_result_registration.py",
+          "packages/ai-parrot/tests/unit/bots/test_whatif_toolkit_wiring.py",
+          "tests/tools/test_sensitivity_analysis.py",
+          "tests/tools/test_montecarlo.py",
+          "tests/tools/test_breakeven.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:0831c593670bc8e7d1923b20dfaad9dcda250918faf0d80d1d4afab08d9270f2"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6392",
+      "slug": "whatif-validated-contracts",
+      "title": "Validated WhatIf inputs and curated transform references",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent schema entry point; modifies legacy models and creates the canonical contracts. No shared external resource.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6392-whatif-validated-contracts.md"
+    },
+    {
+      "id": "TASK-6393",
+      "slug": "whatif-metric-evaluation",
+      "title": "Consistent metrics, restricted formulas and aggregation",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6392"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes MetricDefinition/MetricDelta/ScenarioSummary from TASK-6392; serializes the shared whatif.py writer.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6393-whatif-metric-evaluation.md"
+    },
+    {
+      "id": "TASK-6394",
+      "slug": "whatif-tabular-curated-actions",
+      "title": "Atomic tabular actions and curated A2UI transformations",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6393"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes the metric evaluator from TASK-6393 and canonical models transitively; serializes whatif.py operations and adds host curated policy.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6394-whatif-tabular-curated-actions.md"
+    },
+    {
+      "id": "TASK-6395",
+      "slug": "whatif-simulation-optimization",
+      "title": "Fixed simulation, bounded optimization and shared evaluation",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6394"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes action replay and CuratedTransformRegistration from TASK-6394; serializes whatif.py solver edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6395-whatif-simulation-optimization.md"
+    },
+    {
+      "id": "TASK-6396",
+      "slug": "whatif-scoped-lifecycle",
+      "title": "Scoped scenario revisions, publication and transform discovery",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6395"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes solve/ScenarioResult and bounded execution semantics from TASK-6395; owns toolkit state/publication independently of temporal projection.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6396-whatif-scoped-lifecycle.md"
+    },
+    {
+      "id": "TASK-6397",
+      "slug": "whatif-process-runtime",
+      "title": "Spawn runtime, curated catalog reconstruction and cancellation",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6396"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes scoped dispatch/publication from TASK-6396 and curated policy transitively; serializes whatif_toolkit.py and creates ScenarioRuntime.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6397-whatif-process-runtime.md"
+    },
+    {
+      "id": "TASK-6398",
+      "slug": "whatif-temporal-projection",
+      "title": "Monthly payroll projection and temporal constraints",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6395"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes the common solve/evaluator from TASK-6395 and serializes whatif.py. Does not read the runtime created by TASK-6397; solve is invoked by that runtime, so these independent file writers may overlap.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6398-whatif-temporal-projection.md"
+    },
+    {
+      "id": "TASK-6399",
+      "slug": "whatif-reproducible-statistics",
+      "title": "Scenario sensitivity, Monte Carlo and bounded threshold analysis",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6397",
+        "TASK-6398"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes ScenarioRuntime and serializes runtime/toolkit writes after TASK-6397; consumes project_scenario and temporal result semantics from TASK-6398 for scenario analyses.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6399-whatif-reproducible-statistics.md"
+    },
+    {
+      "id": "TASK-6400",
+      "slug": "whatif-agent-legacy-wiring",
+      "title": "PandasAgent session wiring and legacy compatibility",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6399"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes analyze_scenario and the complete ten-tool surface from TASK-6399; its ancestor path includes prior whatif.py/toolkit writers, so integration is serialized.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6400-whatif-agent-legacy-wiring.md"
+    },
+    {
+      "id": "TASK-6401",
+      "slug": "whatif-functional-payroll",
+      "title": "Functional acceptance — WhatIf P0/P1/P2/P3 payroll and curated Python scenarios (payroll foundation)",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6400"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Tests the generated-tool/PandasAgent/legacy surface from TASK-6400, including its transitive models, runtime, projection and statistics; creates the functional test file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6401-whatif-functional-payroll.md"
+    },
+    {
+      "id": "TASK-6402",
+      "slug": "whatif-functional-curated-python",
+      "title": "Functional acceptance — curated Python gates, spawn, versioning and bindings",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6401"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes payroll fixtures and serializes test_whatif_functional.py after TASK-6401; extends the same acceptance file with real A2UI/spawn cases.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6402-whatif-functional-curated-python.md"
+    },
+    {
+      "id": "TASK-6403",
+      "slug": "whatif-scenario-documentation",
+      "title": "Documentation — wiki/tools/whatif_scenarios.md",
+      "feature_id": "FEAT-1021",
+      "feature": "whatif-scenario-evolution",
+      "spec": "sdd/specs/whatif-scenario-evolution.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6392",
+        "TASK-6393",
+        "TASK-6394",
+        "TASK-6395",
+        "TASK-6396",
+        "TASK-6397",
+        "TASK-6398",
+        "TASK-6399",
+        "TASK-6400"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents models from TASK-6392, metrics from TASK-6393, actions/curated registration from TASK-6394, solve from TASK-6395, state/discovery from TASK-6396, runtime from TASK-6397, projection from TASK-6398, analyses from TASK-6399, and integration from TASK-6400. Test-only acceptance is not a documented-symbol dependency.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6403-whatif-scenario-documentation.md"
+    }
+  ]
+}
