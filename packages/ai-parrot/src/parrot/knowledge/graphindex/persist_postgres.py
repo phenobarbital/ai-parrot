@@ -37,10 +37,10 @@ per-tenant ``asyncio.Lock`` is needed (matches sibling ``seq`` ordering
 via the ``commits.seq`` IDENTITY column). "Removal" (``removed_nodes``/
 ``removed_edges``) never physically deletes — it closes the ``validity``
 range (tombstone-by-range), so history/temporal reads (TASK-2767) still
-see it; ``revert_commit`` restores a pre-image by inserting a FRESH
-version row (never re-opening a past range, which would violate the
-append-only/EXCLUDE invariant), the same close-and-insert discipline as
-every other write path in this module.
+see it. New commits record every range they move, and ``revert_commit``
+restores those exact ranges and their attached vectors after checking that
+no later write moved them. Legacy commit items without range undo retain
+the original fresh-row pre-image path.
 
 FEAT-520 Module 4 adds the temporal READ contract (``as_of``/``history``/
 ``diff``, spec D5) — Postgres-only in v1. ``SQLitePersistence`` and
@@ -218,6 +218,23 @@ def _same_slot(
     if covering is None or covering["up"] != end:
         return False
     return when is None or when > at or covering["lo"] == at
+
+
+def _undo_to_json(undo: Undo) -> str:
+    """Serialize the undo of one item, keeping for each row its first "before" and its last "after"."""
+    merged: dict[int, list[Any]] = {}
+    for row_id, lo, up, new_lo, new_up in undo:
+        before = merged[row_id][:2] if row_id in merged else [lo, up]
+        merged[row_id] = [*before, new_lo, new_up]
+    return orjson.dumps([[row_id, *dates] for row_id, dates in merged.items()]).decode()
+
+
+def _undo_from_json(text: str) -> Undo:
+    """Read what :func:`_undo_to_json` wrote."""
+    return [
+        (row_id, *(datetime.fromisoformat(date) if date else None for date in dates))
+        for row_id, *dates in orjson.loads(text)
+    ]
 
 
 def _node_content_hash(node: UniversalNode) -> str:
@@ -458,6 +475,63 @@ class PostgresPersistence:
             await self._truncate(conn, table, row, now, undo)
             closed.append((tuple(row[column] for column in columns), undo))
         return closed
+
+    async def _moved(self, conn: asyncpg.Connection, table: str, undo: Undo) -> bool:
+        """Lock the rows of ``undo`` and tell whether a later write depends on them.
+
+        True when a row no longer has the range that the commit left. Also when the commit created an item at a date
+        that nothing covered and an older load now ends there: undoing would leave that load without a current version.
+        """
+        pk, columns, _ = _VERSIONED[table]
+        ids = [entry[0] for entry in undo]
+        rows = await conn.fetch(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up
+            FROM {self._schema}.{table} WHERE {pk} = ANY($1::bigint[]) ORDER BY {pk} FOR UPDATE
+            """,
+            ids,
+        )
+        now = {row["row_id"]: (row["lo"], row["up"]) for row in rows}
+        if any(now.get(row_id) != (lo, up) for row_id, _, _, lo, up in undo):
+            return True
+        before = [(lo, up) for _, lo, up, _, _ in undo if lo is not None]
+        uncovered = [
+            row_id
+            for row_id, lo, _, start, _ in undo
+            if lo is None
+            and start
+            and not any(b_lo <= start and (b_up is None or start < b_up) for b_lo, b_up in before)
+        ]
+        return await conn.fetchval(
+            f"""
+            SELECT EXISTS (
+                SELECT 1 FROM {self._schema}.{table} made
+                JOIN {self._schema}.{table} other USING ({", ".join(columns)})
+                WHERE made.{pk} = ANY($1::bigint[]) AND other.{pk} <> ALL($2::bigint[])
+                  AND upper(other.validity) = lower(made.validity))
+            """,
+            uncovered,
+            ids,
+        )
+
+    async def _undo(self, conn: asyncpg.Connection, table: Literal["node_versions", "edges"], undo: Undo) -> bool:
+        """Restore the recorded ranges. Return ``False``, changing nothing, when any row has moved since."""
+        if not undo:
+            return True
+        if await self._moved(conn, table, undo):
+            return False
+        pk = _VERSIONED[table][0]
+        # Empty every range first: restoring them one by one would overlap for a moment.
+        await conn.execute(
+            f"UPDATE {self._schema}.{table} SET validity = 'empty'::tstzrange WHERE {pk} = ANY($1::bigint[])",
+            [entry[0] for entry in undo],
+        )
+        for row_id, lo, up, _, _ in undo:
+            if lo is not None:
+                await conn.execute(
+                    f"UPDATE {self._schema}.{table} SET validity = tstzrange($2, $3) WHERE {pk} = $1", row_id, lo, up
+                )
+        return True
 
     async def _upsert_node(self, conn: asyncpg.Connection, ctx: TenantContext, node: UniversalNode) -> Undo:
         """Write one node version at its source date.
@@ -1015,12 +1089,11 @@ class PostgresPersistence:
 
         Captures the pre-image of every touched node/edge (including
         implicit incident edges of ``removed_nodes``) into
-        ``commit_items``, records the commit row, then applies the
-        writes: node/edge upserts reuse the TASK-2765 close-and-insert
-        helpers; removals close the ``validity`` range rather than
-        deleting (tombstone-by-range — history stays intact for
-        TASK-2767's temporal reads). See the module docstring for the
-        "one transaction" deviation from the ArangoDB sibling.
+        ``commit_items``, records the commit row, then applies the writes.
+        Each item also records every validity range moved by its writes,
+        including repeated writes and removals in the same commit, so an
+        exact revert can restore those ranges and their attached vectors.
+        Removals close the ``validity`` range rather than deleting it.
 
         Args:
             ctx: Tenant context.
@@ -1109,30 +1182,40 @@ class PostgresPersistence:
                         orjson.dumps(prior).decode() if prior is not None else None,
                     )
 
-                # --- apply writes -----------------------------------------
-                for node in update.nodes:
-                    await self._upsert_node(conn, ctx, node)
-                for edge in update.edges:
-                    await self._upsert_edge(conn, edge)
-                for src, tgt, kind in sorted(removed_edge_set):
+                # --- apply writes, keeping what each one moved --------------
+                moved: dict[tuple[str, str], Undo] = {}
+
+                def record(table: str, item_key: str, undo: Undo) -> None:
+                    moved.setdefault((table, item_key), []).extend(undo)
+
+                for node in sorted(update.nodes, key=lambda n: n.node_id):
+                    record("node_versions", node.node_id, await self._upsert_node(conn, ctx, node))
+                for edge in sorted(update.edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
+                    key = _edge_key(edge.source_id, edge.target_id, edge.kind.value)
+                    record("edges", key, await self._upsert_edge(conn, edge))
+                for triple in sorted(removed_edge_set):
+                    closed = await self._close_current(conn, "edges", "src = $1 AND dst = $2 AND rel = $3", *triple)
+                    for key, undo in closed:
+                        record("edges", _edge_key(*key), undo)
+                closed = await self._close_current(
+                    conn, "node_versions", "concept_id = ANY($1::text[])", list(update.removed_nodes)
+                )
+                for (node_id,), undo in closed:
+                    record("node_versions", node_id, undo)
+
+                # An item updated and removed in the same commit has two rows here: the first one carries the undo.
+                recorded = [(item_type, node_id, "node_versions") for node_id, item_type, _ in node_items]
+                recorded += [(item_type, _edge_key(*key), "edges") for key, item_type, _ in edge_items]
+                for item_type, item_key, table in dict.fromkeys(recorded):
                     await conn.execute(
                         f"""
-                        UPDATE {self._schema}.edges
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE src = $1 AND dst = $2 AND rel = $3 AND upper_inf(validity)
+                        UPDATE {self._schema}.commit_items SET undo = $4::jsonb
+                        WHERE commit_id = $1 AND item_type = $2 AND item_key = $3
                         """,
-                        src,
-                        tgt,
-                        kind,
-                    )
-                for node_id in update.removed_nodes:
-                    await conn.execute(
-                        f"""
-                        UPDATE {self._schema}.node_versions
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE concept_id = $1 AND upper_inf(validity)
-                        """,
-                        node_id,
+                        commit_id,
+                        item_type,
+                        item_key,
+                        _undo_to_json(moved.pop((table, item_key), [])),
                     )
 
         logger.info(
@@ -1222,11 +1305,14 @@ class PostgresPersistence:
         return [dict(r) for r in rows]
 
     async def revert_commit(self, ctx: TenantContext, commit_id: str) -> dict[str, Any]:
-        """Restore the pre-images captured by a commit.
+        """Restore the ranges or pre-images captured by a commit.
 
         Refused when a LATER, non-reverted commit (higher ``seq``)
         touched any of the same item keys — reverting would silently
-        clobber the newer write.
+        clobber the newer write. Commits with range undo also refuse when
+        a non-commit write moved one of those ranges; all items are checked
+        before any range is restored. Legacy items with ``NULL`` undo keep
+        the pre-image restoration path.
 
         Args:
             ctx: Tenant context.
@@ -1250,7 +1336,7 @@ class PostgresPersistence:
 
                 items = await conn.fetch(
                     f"""
-                    SELECT item_type, item_key, prior FROM {self._schema}.commit_items
+                    SELECT item_type, item_key, prior, undo FROM {self._schema}.commit_items
                     WHERE commit_id = $1
                     """,
                     commit_id,
@@ -1279,8 +1365,32 @@ class PostgresPersistence:
                         "conflicts": sorted(set(conflicts)),
                     }
 
+                exact = [
+                    (
+                        item,
+                        "node_versions" if item["item_type"].startswith("node") else "edges",
+                        _undo_from_json(item["undo"]),
+                    )
+                    for item in items
+                    if item["undo"] is not None
+                ]
+                changed = [
+                    item["item_key"] for item, table, undo in exact if undo and await self._moved(conn, table, undo)
+                ]
+                if changed:
+                    return {
+                        "error": "revert_commit: these items changed after the commit",
+                        "conflicts": sorted(set(changed)),
+                    }
+
                 restored = deleted = 0
+                for item, table, undo in exact:
+                    await self._undo(conn, table, undo)
+                    restored += item["prior"] is not None
+                    deleted += item["prior"] is None
                 for item in items:
+                    if item["undo"] is not None:
+                        continue  # Commits recorded before FEAT-1022 have no undo: use today's pre-image path.
                     prior = orjson.loads(item["prior"]) if item["prior"] else None
                     if item["item_type"] in ("node", "node_removed"):
                         if prior is None:
