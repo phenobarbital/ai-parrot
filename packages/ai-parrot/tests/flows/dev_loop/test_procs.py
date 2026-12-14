@@ -184,9 +184,7 @@ async def test_run_bounded_stdin_cancellation_kills_child(tmp_path) -> None:
     # child before the CancelledError propagates.
     pid_file = tmp_path / "pid"
     script = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
-    task = asyncio.create_task(
-        run_bounded([sys.executable, "-c", script], input_text="x" * 1_000_000, timeout_s=60)
-    )
+    task = asyncio.create_task(run_bounded([sys.executable, "-c", script], input_text="x" * 1_000_000, timeout_s=60))
     for _ in range(100):
         if pid_file.exists() and pid_file.read_text():
             break
