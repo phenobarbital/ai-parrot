@@ -20,7 +20,6 @@ from parrot.knowledge.graphindex.schema import (
     UniversalNode,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
 # ---------------------------------------------------------------------------
@@ -462,9 +461,7 @@ class TestDatedWrites:
 
         async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
             for term in ('"pokemon"', '"pokémon"'):
-                async with conn.execute(
-                    "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (term,)
-                ) as cur:
+                async with conn.execute("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (term,)) as cur:
                     assert [row[0] for row in await cur.fetchall()] == ["mail"]
 
     @pytest.mark.asyncio
@@ -499,7 +496,5 @@ class TestDatedWrites:
         assert (restored.body, restored.source_date) == (original_node.body, original_node.source_date)
         assert edges == [original_edge]
         async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
-            async with conn.execute(
-                "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", ("originaltoken",)
-            ) as cur:
+            async with conn.execute("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", ("originaltoken",)) as cur:
                 assert [row[0] for row in await cur.fetchall()] == ["mail"]

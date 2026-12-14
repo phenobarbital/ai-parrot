@@ -28,7 +28,6 @@ from .persistence_conformance import (
     case_slice_atomic_idempotent,
 )
 
-
 def _ctx(tenant: str = "t1") -> Any:
     ctx = MagicMock()
     ctx.tenant_id = tenant
