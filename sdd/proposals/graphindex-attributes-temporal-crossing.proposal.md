@@ -286,12 +286,13 @@ the parts still to be designed.
 - [x] **What makes two attachments the same one?** — *Resolved by the owner (2026-12-14)*: Only the checksum. The file name does not identify an attachment.
   *Resolves claims*: C14
 
-- [x] **Is SQLite a supported backend for this feature?** — *Resolved by the owner (2026-12-14)*: Yes, with the capabilities in the Backends table: no vectors and no version history.
-  *Resolves claims*: C13
-
 - [x] **Is entity crossing a standalone tool or part of the toolkit?** — *Resolved by the owner (2026-12-14)*: a
   method of `GraphIndexToolkit`.
   *Resolves claims*: C6
+
+- [x] **Is SQLite a supported backend for this feature?** — *Resolved by the owner (2026-12-14)*: yes, with the
+  capabilities in the Backends table: no vectors and no version history.
+  *Resolves claims*: C13
 
 ### Unresolved (defer to spec / implementation)
 

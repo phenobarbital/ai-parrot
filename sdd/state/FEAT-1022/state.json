@@ -56,14 +56,14 @@
    "claims_high_conf": 10,
    "claims_medium_conf": 4,
    "claims_low_conf": 0,
-   "unknowns_count": 6,
+   "unknowns_count": 5,
    "lint_passed": true,
    "lint_iterations": 1
   },
   "qa": {
    "status": "completed",
-   "questions_total": 6,
-   "questions_answered": 6,
+   "questions_total": 5,
+   "questions_answered": 5,
    "skipped_reason": null
   },
   "output": {

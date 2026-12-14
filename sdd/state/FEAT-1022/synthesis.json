@@ -451,16 +451,6 @@
       "plausible_answers": [],
       "ask_user": true,
       "user_answer": "Only the checksum. The file name does not identify an attachment."
-    },
-    {
-      "id": "U6",
-      "question": "Is SQLite a supported backend for this feature?",
-      "blocks_claims": [
-        "C13"
-      ],
-      "plausible_answers": [],
-      "ask_user": true,
-      "user_answer": "Yes, with the capabilities in the Backends table: no vectors and no version history."
     }
   ],
   "overall_confidence": "medium",
