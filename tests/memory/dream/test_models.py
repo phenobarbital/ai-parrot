@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from parrot.memory.dream import (
     DistilledKnowledge,
     DreamConfig,
@@ -55,7 +57,7 @@ def test_save_state_atomic_no_tmp_leftover(tmp_path):
 
 
 def test_distilled_knowledge_defaults():
-    dk = DistilledKnowledge(title="t", body="b")
+    dk = DistilledKnowledge(title="t", body="b", personal_data=False)
     assert dk.category == "lesson"
     assert dk.confidence == 0.5
 
@@ -85,10 +87,19 @@ def test_dream_config_feat889_defaults() -> None:
 
 
 def test_privacy_fields_defaults() -> None:
-    """personal_data defaults to False; report tenant_id None, groups_rejected_privacy 0."""
-    knowledge = DistilledKnowledge(title="t", body="b")
+    """personal_data is kept as given; report tenant_id None, groups_rejected_privacy 0."""
+    knowledge = DistilledKnowledge(title="t", body="b", personal_data=False)
     report = DreamCycleReport(started_at=datetime.now(UTC))
 
     assert knowledge.personal_data is False
     assert report.tenant_id is None
     assert report.groups_rejected_privacy == 0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("decision", "decision"), (" Lesson ", "lesson"), ("rule", "note"), ("", "note")],
+)
+def test_distilled_category_is_normalised(raw: str, expected: str) -> None:
+    """The page id hashes the category, so casing must not fork a page and an unknown value is a note."""
+    assert DistilledKnowledge(title="t", body="b", category=raw, personal_data=False).category == expected

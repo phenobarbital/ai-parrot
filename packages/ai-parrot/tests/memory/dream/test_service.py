@@ -420,7 +420,7 @@ class _DistillClient:
         """Return the prompt's lessons as one page that reports no personal data."""
         self.asked_models.append(kwargs["model"])
         lessons = [line.split("Lesson: ", 1)[1] for line in kwargs["prompt"].splitlines() if "  Lesson: " in line]
-        return DistilledKnowledge(title="Distilled lessons", body="\n".join(lessons), confidence=0.9)
+        return DistilledKnowledge(title="Distilled lessons", body="\n".join(lessons), confidence=0.9, personal_data=False)
 
     async def close(self) -> None:
         """Record that the owner released the client."""
