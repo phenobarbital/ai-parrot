@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SubagentStop / Stop hook — run black + pylint after an sdd-worker finishes.
+# SubagentStop / Stop hook — run the shared diff-scoped lint pass + pylint after an sdd-worker finishes.
 #
 # Registered in .claude/settings.json for both events:
 #   * SubagentStop  fires when sdd-worker runs as a delegated subagent;
@@ -12,12 +12,15 @@
 # task, and reformatting mid-task would interleave style churn with the task's
 # own diff. Running once at the end produces a single, reviewable style commit.
 #
-# black is OPT-IN per repository: it only runs when the repository root
-# pyproject.toml declares a [tool.black] table. A repository that does not
-# configure black is not black-formatted, so running it there would rewrite
-# every line a worker's file has — not just the lines the worker changed — and
-# bury the real diff under style churn (black's 88-column default against a
-# codebase that never used it). pylint still runs; it never edits.
+# This hook never edits, stages or commits anything itself. The one writer is
+# `parrot sdd lint apply`, which confines every edit to the lines the branch
+# changed against the flow's own base (`origin/<base_branch>`, read from the
+# per-spec / per-brief index that belongs to this worktree's branch). When the
+# base, the index or the CLI cannot be resolved the lint pass is reported as
+# skipped: there is no repository-default, remote-default, parent-commit or
+# direct formatter fallback. pylint still runs read-only.
+#
+# Budget: 120 s lint deadline + 150 s pylint cap stay under the 300 s hook timeout.
 #
 # Never blocks: always exits 0, so a formatting problem cannot trap the worker.
 # Skip with PARROT_SKIP_SDD_FORMAT=1.
@@ -54,107 +57,126 @@ case "$BRANCH" in
         ;;
 esac
 
-# --- Collect the Python files this worker actually touched -----------------
-# Branch diff against the base plus anything still uncommitted. `dev` is the
-# base for feature flows (the base_branch in sdd/config.json); fall back to the
-# merge-base with the remote's default branch, and to HEAD~1 for a branch with
-# no shared ancestor recorded.
-CFG_BASE=$(sed -n 's/.*"base_branch": *"\([^"]*\)".*/\1/p' "$CWD/sdd/config.json" 2>/dev/null | head -n 1)
-BASE=""
-for ref in ${CFG_BASE:+"origin/$CFG_BASE" "$CFG_BASE"} origin/HEAD; do
-    BASE=$(git merge-base HEAD "$ref" 2>/dev/null) && [[ -n "$BASE" ]] && break
-    BASE=""
-done
-if [[ -n "$BASE" ]]; then
-    CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE"...HEAD 2>/dev/null)
-else
-    CHANGED=$(git diff --name-only --diff-filter=ACMR HEAD~1 2>/dev/null)
-fi
-UNCOMMITTED=$(git status --porcelain | awk '{print $NF}')
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+COMMON_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)
 
-mapfile -t FILES < <(printf '%s\n%s\n' "$CHANGED" "$UNCOMMITTED" \
-    | grep -E '\.py$' \
-    | grep -vE '(^|/)(\.venv|build|dist|node_modules|__pycache__)/' \
-    | sort -u \
-    | while read -r f; do [[ -n "$f" && -f "$f" ]] && echo "$f"; done)
-
-if (( ${#FILES[@]} == 0 )); then
-    note "no changed Python files — nothing to format."
-    exit 0
-fi
-
-# --- Resolve the venv tools (the worktree has no .venv of its own) ---------
-# PATH first: a black/pylint on PATH wins; the .venv/bin candidates are the fallback.
-VENV_BIN=""
-if ! command -v black >/dev/null 2>&1; then
+# --- Resolve a tool: PATH first, then the venv chain -----------------------
+# A worktree has no .venv of its own and a worker PATH often lacks the shared one.
+find_tool() {
+    local name="$1" candidate
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+        return 0
+    fi
     for candidate in "$CWD/.venv/bin" "${CLAUDE_PROJECT_DIR:-}/.venv/bin" \
-                     "$(git rev-parse --git-common-dir 2>/dev/null)/../.venv/bin"; do
-        if [[ -n "$candidate" && -x "$candidate/black" ]]; then
-            VENV_BIN=$(cd "$candidate" && pwd)
-            break
+                     "${COMMON_ROOT:-/nonexistent}/.venv/bin"; do
+        if [[ -n "$candidate" && -x "$candidate/$name" ]]; then
+            echo "$(cd "$candidate" && pwd)/$name"
+            return 0
         fi
     done
-fi
-BLACK="${VENV_BIN:+$VENV_BIN/}black"
-PYLINT="${VENV_BIN:+$VENV_BIN/}pylint"
-# --- black: opt-in, configured by the repository root pyproject ------------
-# The root is the checkout's own top level (a worktree carries its own copy).
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-BLACK_CONFIGURED=0
-if [[ -n "$ROOT" && -f "$ROOT/pyproject.toml" ]] \
-        && grep -qE '^[[:space:]]*\[tool\.black\][[:space:]]*$' "$ROOT/pyproject.toml"; then
-    BLACK_CONFIGURED=1
-fi
+    return 1
+}
 
-BLACK_OUT=""
-REFORMATTED=()
+# --- The flow's own base: exactly one index that belongs to this branch ----
+# Feature branch  feat-<FEAT-ID>-<slug>  matches sdd/tasks/index/<slug>.json;
+# a brief branch  hotfix-<KEY>-<slug> / fix-<KEY>-<slug>  matches sdd/briefs/<slug>.index.json.
+MATCH_COUNT=0
+BASE_BRANCH=""
+for idx in "$ROOT"/sdd/tasks/index/*.json "$ROOT"/sdd/briefs/*.index.json; do
+    [[ -f "$idx" && "$(basename "$idx")" != "_orphans.json" ]] || continue
+    hit=$(jq -r --arg b "$BRANCH" '
+        select(type == "object")
+        | (.feature // "") as $s | (.feature_id // "") as $f
+        | select($s != "" and (
+            $b == "feat-\($f)-\($s)"
+            or ((($b | startswith("hotfix-")) or ($b | startswith("fix-"))) and ($b | endswith("-\($s)")))))
+        | "M:" + (.base_branch // "")' "$idx" 2>/dev/null)
+    if [[ -n "$hit" ]]; then
+        MATCH_COUNT=$((MATCH_COUNT + 1))
+        BASE_BRANCH="${hit#M:}"
+    fi
+done
+
 SUMMARY=""
-if (( BLACK_CONFIGURED == 0 )); then
-    note "no [tool.black] in the root pyproject.toml — black skipped (repository does not use it)."
-    SUMMARY="black skipped: the repository does not configure [tool.black]."
-elif ! command -v "$BLACK" >/dev/null 2>&1; then
-    note "black not found — skipping."
-    SUMMARY="black not found — skipped."
+BASE_REF=""
+if (( MATCH_COUNT == 0 )); then
+    note "no SDD index matches branch '$BRANCH' — lint skipped."
+    SUMMARY="lint skipped: no flow index matches branch ${BRANCH}."
+elif (( MATCH_COUNT > 1 )); then
+    note "$MATCH_COUNT SDD indexes match branch '$BRANCH' (ambiguous) — lint skipped."
+    SUMMARY="lint skipped: ${MATCH_COUNT} flow indexes match branch ${BRANCH} (ambiguous)."
+elif [[ -z "$BASE_BRANCH" ]]; then
+    note "the matching index declares no base_branch — lint skipped."
+    SUMMARY="lint skipped: the flow index declares no base_branch."
+elif ! git rev-parse --verify --quiet "refs/remotes/origin/${BASE_BRANCH}^{commit}" >/dev/null 2>&1; then
+    note "origin/${BASE_BRANCH} does not resolve — lint skipped."
+    SUMMARY="lint skipped: origin/${BASE_BRANCH} does not resolve."
 else
-    BLACK_OUT=$("$BLACK" --quiet "${FILES[@]}" 2>&1)
-    mapfile -t REFORMATTED < <(git diff --name-only -- "${FILES[@]}" 2>/dev/null)
+    BASE_REF="origin/${BASE_BRANCH}"
 fi
 
-if (( ${#REFORMATTED[@]} > 0 )); then
-    note "black reformatted ${#REFORMATTED[@]} file(s):"
-    printf '  %s\n' "${REFORMATTED[@]}" >&2
-
-    # Stage ONLY the files black rewrote. Anything else in the tree belongs to
-    # the worker or to a concurrent process and must not be swept into this
-    # commit.
-    git add -- "${REFORMATTED[@]}"
-    if git diff --cached --quiet; then
-        note "nothing staged after all — no commit."
+# --- The one shared lint pass (sole source / index / commit writer) --------
+if [[ -n "$BASE_REF" ]]; then
+    if ! PARROT=$(find_tool parrot); then
+        note "parrot CLI not found — lint skipped."
+        SUMMARY="lint skipped: the parrot CLI was not found."
     else
-        MSG="style: apply black formatting (post sdd-worker)
+        ERR_FILE=$(mktemp 2>/dev/null || echo /dev/null)
+        LINT_OUT=$("$PARROT" sdd lint apply --worktree "$CWD" --base "$BASE_REF" --deadline-s 120 2>"$ERR_FILE")
+        LINT_RC=$?
+        [[ "$ERR_FILE" != "/dev/null" ]] && { [[ -s "$ERR_FILE" ]] && head -n 20 "$ERR_FILE" >&2; rm -f "$ERR_FILE"; }
 
-Reformatted ${#REFORMATTED[@]} file(s) touched by the sdd-worker run on
-${BRANCH}. Style only — no behavioral change.
+        # The report is read on EVERY exit code: exit 1 does not mean the pass completed.
+        REPORT=$(printf '%s\n' "$LINT_OUT" | sed -n '/^[[:space:]]*{/,$p')
+        FAILURES=""
+        PARSED=0
+        if [[ -n "$REPORT" ]] && printf '%s' "$REPORT" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            PARSED=1
+            FAILURES=$(printf '%s' "$REPORT" | jq -r '
+                (.skipped // [])[]
+                | select(test("^.*?: (scope_unavailable|invalid_config|dirty_worktree|stale_snapshot|tool_unavailable|tool_failed|interrupted_pass|deadline_exceeded)( |$)"))')
+            TOOL_ERROR=$(printf '%s' "$REPORT" | jq -r '.tool_error // empty')
+            [[ -n "$TOOL_ERROR" ]] && FAILURES="${FAILURES:+$FAILURES$'\n'}tool_error: $TOOL_ERROR"
+            NERRORS=$(printf '%s' "$REPORT" | jq -r '(.errors // []) | length')
+            SKIP_LINES=$(printf '%s' "$REPORT" | jq -r '(.skipped // [])[]')
+            [[ -n "$SKIP_LINES" ]] && { note "lint skipped entries:"; printf '  %s\n' "$SKIP_LINES" >&2; }
+        fi
 
-Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>"
-        if git commit -q -m "$MSG"; then
-            SHA=$(git rev-parse --short HEAD)
-            note "committed $SHA"
-            SUMMARY="black reformatted ${#REFORMATTED[@]} file(s), committed as ${SHA} on ${BRANCH} (NOT pushed)."
+        if (( LINT_RC == 2 )) || (( PARSED == 0 )) || [[ -n "$FAILURES" ]]; then
+            note "lint pass NOT performed (exit ${LINT_RC}):"
+            [[ -n "$FAILURES" ]] && printf '  %s\n' "$FAILURES" >&2
+            SUMMARY="lint not performed (exit ${LINT_RC}): ${FAILURES:-no readable report}"
+            SUMMARY="${SUMMARY//$'\n'/; }"
+        elif (( LINT_RC == 1 )); then
+            note "lint pass completed with ${NERRORS} correctness error(s)."
+            SUMMARY="lint pass on ${BRANCH} against ${BASE_REF}: ${NERRORS} correctness error(s) reported."
         else
-            note "commit failed — files left staged."
-            SUMMARY="black reformatted ${#REFORMATTED[@]} file(s); the commit failed, they are left staged."
+            note "lint pass completed against ${BASE_REF}."
+            SUMMARY="lint pass on ${BRANCH} against ${BASE_REF} completed."
         fi
     fi
-elif (( BLACK_CONFIGURED == 1 )) && [[ -z "$SUMMARY" ]]; then
-    note "black: ${#FILES[@]} file(s) already formatted."
-    SUMMARY="black: ${#FILES[@]} file(s) already clean."
 fi
-[[ -n "$BLACK_OUT" ]] && note "black: $BLACK_OUT"
 
 # --- pylint (informational — never blocks, never edits) --------------------
+# Files: this branch's diff against the resolved base plus anything uncommitted.
 PYLINT_SUMMARY=""
-if command -v "$PYLINT" >/dev/null 2>&1; then
+FILES=()
+if [[ -n "$BASE_REF" ]]; then
+    MB=$(git merge-base HEAD "$BASE_REF" 2>/dev/null)
+    CHANGED=""
+    [[ -n "$MB" ]] && CHANGED=$(git diff --name-only --diff-filter=ACMR "$MB"...HEAD 2>/dev/null)
+    UNCOMMITTED=$(git status --porcelain | awk '{print $NF}')
+    mapfile -t FILES < <(printf '%s\n%s\n' "$CHANGED" "$UNCOMMITTED" \
+        | grep -E '\.py$' \
+        | grep -vE '(^|/)(\.venv|build|dist|node_modules|__pycache__)/' \
+        | sort -u \
+        | while read -r f; do [[ -n "$f" && -f "$f" ]] && echo "$f"; done)
+fi
+
+if (( ${#FILES[@]} == 0 )); then
+    note "no changed Python files to lint with pylint."
+elif PYLINT=$(find_tool pylint); then
     # Cap the file count: pylint imports what it lints, and a very wide feature
     # branch would otherwise stall the Stop event for minutes.
     LINT_FILES=("${FILES[@]:0:40}")
