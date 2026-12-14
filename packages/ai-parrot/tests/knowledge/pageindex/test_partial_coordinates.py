@@ -46,7 +46,7 @@ def test_canonical_span_roundtrip() -> None:
     # CRLF normalization is represented by pieces: the heading piece ends before the dropped "\r".
     kind, text, level, pieces = blocks[0]
     assert (kind, text, level) == ("heading", "# Título", 1)
-    assert markdown[pieces[0][0]:pieces[0][1]] == "# Título"
+    assert markdown[pieces[0][0] : pieces[0][1]] == "# Título"
     assert markdown[pieces[0][1]] == "\r"  # the normalized CR is excluded from the piece
     assert pieces[0][2] == 0 and pieces[0][3] == len(text)  # the piece covers the whole block text
     # Repeated lines are located by traversal offsets, not by str.find.
@@ -55,7 +55,7 @@ def test_canonical_span_roundtrip() -> None:
     first_span = repeated[0][3][0][:2]
     second_span = repeated[0][3][1][:2]
     assert first_span[0] < second_span[0]
-    assert markdown[first_span[0]:first_span[1]] == markdown[second_span[0]:second_span[1]] == "Same line."
+    assert markdown[first_span[0] : first_span[1]] == markdown[second_span[0] : second_span[1]] == "Same line."
     assert repeated[0][3][0][2:] == (0, 10) and repeated[0][3][1][2:] == (11, 21)
     # Unicode code points map one-to-one between source and block.
     emoji = blocks[2]
