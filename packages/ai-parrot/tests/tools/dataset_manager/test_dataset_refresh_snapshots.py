@@ -42,9 +42,7 @@ class _Binding:
         """Attach the service and a fixed trusted refresh recipe."""
         self.service = service
         self.identity = "orders"
-        self.config = DatasetRefreshConfig.model_validate(
-            {"recipe": {"scope_id": "test", "source_revision": "1"}}
-        )
+        self.config = DatasetRefreshConfig.model_validate({"recipe": {"scope_id": "test", "source_revision": "1"}})
 
 
 class _Harness:
@@ -266,4 +264,3 @@ class TestRefreshSnapshotScopes:
             DatasetManager(generate_guide=False, expose_admin_tools=True),
         ):
             assert "dataset_refresh_snapshot_scope" not in {tool.name for tool in manager.get_tools()}
-

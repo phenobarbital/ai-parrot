@@ -382,7 +382,9 @@ class DatasetEntry:
             snapshot = self._bound_snapshot()
             control["current_version"] = "" if snapshot is None else snapshot.version
             control["last_success_at"] = (
-                "" if snapshot is None or snapshot.last_success_at is None else str(snapshot.last_success_at.timestamp())
+                ""
+                if snapshot is None or snapshot.last_success_at is None
+                else str(snapshot.last_success_at.timestamp())
             )
             return service._overlay(binding.identity, service._status(control))
         except Exception:  # noqa: BLE001 - metadata must never fail because status is unavailable
