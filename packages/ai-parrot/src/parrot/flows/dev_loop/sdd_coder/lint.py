@@ -392,9 +392,7 @@ def _position(value: Any, lines: List[str], starts: List[int], total: int) -> Tu
     return row, col, starts[row - 1] + col - 1
 
 
-def _required_lines(
-    start: Tuple[int, int], end: Tuple[int, int], content: str, count: int
-) -> Optional[List[int]]:
+def _required_lines(start: Tuple[int, int], end: Tuple[int, int], content: str, count: int) -> Optional[List[int]]:
     """Original lines (1-based) an edit touches; ``None`` when its zero-width site is ambiguous.
 
     Ends are exclusive: an end at ``(next_row, 1)`` does not consume ``next_row``, unless the

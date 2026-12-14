@@ -273,7 +273,10 @@ def _real_findings(tmp_path: Path, source: str, rules: str, extra: str = "") -> 
     (work / "ruff.toml").write_text(f'{extra}\n[lint]\nselect = ["{rules}"]\n')
     proc = subprocess.run(
         [resolve_bin("ruff"), "check", "--no-fix", "--output-format", "json", "--config", "ruff.toml", "a.py"],
-        cwd=work, capture_output=True, text=True, check=False,
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return json.loads(proc.stdout or "[]")
 
@@ -383,7 +386,12 @@ def test_unsafe_malformed_and_invalid_fixes_are_never_applied() -> None:
     candidate, skips = _apply_scoped_fixes(source, bad_findings, None)
     assert candidate == source
     assert [s.split()[0] for s in skips] == [
-        "unsupported_file", "unsupported_file", "unsupported_file", "tool_failed", "tool_failed", "tool_failed",
+        "unsupported_file",
+        "unsupported_file",
+        "unsupported_file",
+        "tool_failed",
+        "tool_failed",
+        "tool_failed",
         "tool_failed",
     ]
 
@@ -531,8 +539,14 @@ def test_lint_report_skipped_defaults_are_independent() -> None:
     assert second.skipped == [] and first.skipped == ["a.py: out_of_scope x"]
     dumped = LintReport(formatter="black", fixed_files=["a.py"], commit="abc", tool_error="e").model_dump()
     assert dumped == {
-        "formatter": "black", "fixed_files": ["a.py"], "commit": "abc", "errors": [],
-        "residual_count": 0, "residual": [], "tool_error": "e", "skipped": [],
+        "formatter": "black",
+        "fixed_files": ["a.py"],
+        "commit": "abc",
+        "errors": [],
+        "residual_count": 0,
+        "residual": [],
+        "tool_error": "e",
+        "skipped": [],
     }
     assert LintReport.model_validate({"formatter": "none"}).skipped == []
     config = LintConfig()
