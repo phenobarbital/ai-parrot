@@ -152,7 +152,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -162,8 +162,9 @@
       "parallelism_notes": "Consumes DatasetRefreshService from TASK-6422 and serializes test_dataset_refresh.py changes after it. First writer to tool.py for this feature.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6423-dataset-refresh-toolkit-routing.md"
+      "completed_at": "2026-12-14T22:59:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6423-dataset-refresh-toolkit-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6424",
