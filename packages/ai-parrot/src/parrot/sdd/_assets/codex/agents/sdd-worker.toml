@@ -94,7 +94,7 @@ Per-task execution:
 2. Extract exact create/modify file list, required names/signatures, acceptance
    criteria, and test commands.
 3. Verify the Codebase Contract with rg and targeted source reads.
-4. Edit only scoped files.
+4. Record the task base SHA with `git rev-parse HEAD`, then edit only scoped files.
 5. Run the task's acceptance checks. Persist long test logs under
    ${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/<FEAT-ID>/ (outside the worktree) when saving logs.
 6. If tests fail, make up to three focused attempts. Stop and report after that
@@ -104,9 +104,16 @@ Per-task execution:
    files, one explicit path at a time. If a declared file is git-ignored, use
    `git add -f <file>` for that exact file; never force-add a directory.
    Verify git diff --cached --name-only.
-8. Commit code as feat(<feature-slug>): TASK-NNN - <title>.
+8. Commit code as feat(<feature-slug>): TASK-NNN - <title>. Then run the shared
+   diff-scoped lint pass, with one --path per task-owned Python file:
+   `parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <file>`.
+   It edits only lines this task changed and commits them itself; never run
+   `ruff --fix` or `black` directly. Read `skipped`, `errors`, `residual` and
+   `tool_error` on every exit: exit 2, a `tool_error` or a failure-class skip is
+   not a performed lint pass, so report it. `residual` is debt, not a cleanup
+   target. When the pass committed edits, rerun step 5 on the new HEAD.
 9. Create a `TaskCompletionEvidence` JSON with the task id, feature slug,
-   exact implementation HEAD, durable green validation evidence, semantic
+   exact final (post-lint) implementation HEAD, durable green validation evidence, semantic
    review evidence, and any correction commits. Run
    `parrot sdd task finalize --evidence <path> --worktree <path>
    --expected-head <full HEAD SHA>`. On success, inspect its `staged_paths`,

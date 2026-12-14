@@ -144,21 +144,36 @@ def test_lint_cli_literal_paths_and_base(tmp_path: Path) -> None:
 
 _REPO = Path(__file__).resolve().parents[4]
 _ASSETS = _REPO / "packages/ai-parrot/src/parrot/sdd/_assets"
-# (source, packaged twin) pairs this feature edits and can regenerate.
+# (source, packaged twin) pairs this feature edits and regenerates.
 _HOST_PAIRS = [
+    (".claude/agents/sdd-worker.md", "claude/agents/sdd-worker.md"),
+    (".agents/agents/sdd-worker/agent.md", "agents/agents/sdd-worker/agent.md"),
+    (".codex/agents/sdd-worker.toml", "codex/agents/sdd-worker.toml"),
+    (".claude/agents/sdd-coder.md", "claude/agents/sdd-coder.md"),
+    (".claude/commands/sdd-done.md", "claude/commands/sdd-done.md"),
+    (".claude/commands/sdd-fix.md", "claude/commands/sdd-fix.md"),
     (".agent/workflows/sdd-done.md", "agent/workflows/sdd-done.md"),
     (".agent/workflows/sdd-fix.md", "agent/workflows/sdd-fix.md"),
     (".agents/skills/sdd-done/SKILL.md", "agents/skills/sdd-done/SKILL.md"),
     (".agents/skills/sdd-fix/SKILL.md", "agents/skills/sdd-fix/SKILL.md"),
 ]
-_DIRECT_MUTATION = ("ruff check --fix --exit-zero", "black -q", "full lint pass\"")
+_DIRECT_MUTATION = ("ruff check --fix", "black -q", "black <", "full lint pass\"")
 
 
 @pytest.mark.parametrize("source,_twin", _HOST_PAIRS)
 def test_host_lint_instructions_share_the_cli(source: str, _twin: str) -> None:
-    """Every writable instruction source uses the shared executable policy."""
+    """Every declared instruction source uses the shared executable policy."""
     text = (_REPO / source).read_text(encoding="utf-8")
-    assert "parrot sdd lint apply" in text
+    if "sdd-coder" in source:
+        # A coder never lints: the engine owns the pass at the merge boundary.
+        assert "the engine owns lint writes" in text
+        assert "parrot sdd lint apply" not in text
+    else:
+        assert "parrot sdd lint apply" in text
+    if "sdd-worker" in source:
+        assert "--base <task-base-sha>" in text and "--path <file" in text
+        assert "skipped" in text and "residual" in text and "tool_error" in text
+        assert text.index("git rev-parse HEAD`") < text.index("parrot sdd lint apply")
     if "sdd-done" in source:
         assert "parrot sdd lint check" in text
         assert "origin/<base_branch>" in text

@@ -175,9 +175,10 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 If ANY check fails, fix it or STOP and report.
 
 ### e) Validate
-- Do NOT run `ruff`/`black` or spend turns on style: the engine runs `ruff check --fix` plus the
-  repo formatter on your committed files at merge time and commits the result itself. Style debt
-  that remains is fixed once, feature-wide, by `/sdd-done`.
+- Do NOT run `ruff`/`black` or spend turns on style: the engine owns lint writes. At merge time it runs a
+  diff-scoped pass over the lines you changed and commits the result itself. Its report (`skipped`, `errors`,
+  `residual`, `tool_error`) goes to the orchestrator; if one comes back to you, fix only correctness errors
+  inside your task's scope. Findings on code you did not change are not yours to clean up.
 - Validate with the `run_validation` tool when you have it (MCP seats). On a native seat, run your task's
   `## Validation Commands` with Bash: inside an attempt the harness turns a test command into a JSON
   **verdict** (counts, failing node ids, ≤30-line excerpts) — you never see raw test output, and a command
