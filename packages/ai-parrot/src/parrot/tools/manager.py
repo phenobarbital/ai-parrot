@@ -32,6 +32,7 @@ from ..auth.pending import record_auth_requirement
 from ..auth.retry_safety import current_turn_tracker
 from ..core.exceptions import BudgetError
 from ..memory.agent_memory.attribution import capture_tool_attempt
+from .sources import record_tool_sources
 
 if TYPE_CHECKING:
     from ..auth.permission import PermissionContext
@@ -2461,6 +2462,10 @@ class ToolManager(MCPToolManagerMixin):
                     out = result
                     meta = {}
                 self._postprocess_result(tool_name, out, meta)
+                # Collect the tool's source_documents for the current turn
+                # (no-op when no turn is bound). Direct call, not a result
+                # hook: ToolManager.clone() drops hooks, sessions run on clones.
+                record_tool_sources(meta)
                 self._run_result_hooks(tool_name, out, meta)
 
                 # FEAT-380: compression stage runs AFTER extraction/hooks,
@@ -2874,6 +2879,9 @@ class ToolManager(MCPToolManagerMixin):
         # the tool-owned `result.metadata` object.
         meta: Dict[str, Any] = dict(result.metadata) if result.metadata else {}
         self._postprocess_result(tool_name, out, meta)
+        # Collect the tool's source_documents for the current turn (see the
+        # default-mode branch above for why this is not a result hook).
+        record_tool_sources(meta)
         self._run_result_hooks(tool_name, out, meta)
 
         self._bind_compression_tee()
