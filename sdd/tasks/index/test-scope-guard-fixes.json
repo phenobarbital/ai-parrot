@@ -38,14 +38,14 @@
       "feature_id": "FEAT-1029",
       "feature": "test-scope-guard-fixes",
       "spec": "sdd/specs/test-scope-guard-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: guard.py and its tests are touched by this task only.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T23:39:23+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6463-guard-wrapped-lone-runner.md"
     },
@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1029",
       "feature": "test-scope-guard-fixes",
       "spec": "sdd/specs/test-scope-guard-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -65,7 +65,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the guard_bash behaviour created by TASK-6463 (test_scope/guard.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T23:39:23+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6464-guard-wrapped-forms-docs.md"
     }
