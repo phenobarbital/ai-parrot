@@ -43,6 +43,8 @@ class BrainAdminToolkit(AbstractToolkit):
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
+        if self._service.registry.find(tenant) is None:
+            return ""
         return await self._service.search(query, tenant)
 
     @requires_permission("brain.admin")
@@ -52,7 +54,7 @@ class BrainAdminToolkit(AbstractToolkit):
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
-        return await self._service.registry.get(tenant).list_pages(category=category)
+        return await self._service.list_pages(tenant, category=category)
 
     @requires_permission("brain.admin")
     async def read_page(self, page_id: str, tenant_id: str | None = None) -> dict[str, Any] | None:
@@ -61,7 +63,7 @@ class BrainAdminToolkit(AbstractToolkit):
         tenant = self._tenant(tenant_id)
         if tenant is None:
             raise ValueError("tenant_id is required when the request has no tenant")
-        return await self._service.registry.get(tenant).get_page(page_id)
+        return await self._service.read_page(tenant, page_id)
 
     @requires_permission("brain.admin")
     async def cycle_status(self) -> dict[str, Any]:
