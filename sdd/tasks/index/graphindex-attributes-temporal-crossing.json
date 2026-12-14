@@ -360,7 +360,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -372,8 +372,9 @@
       "parallelism_notes": "needs PostgresPersistence.find_by_entities from TASK-6438 (persist_postgres.py), SQLitePersistence.find_by_entities from TASK-6440 (persist_sqlite.py) and the attachments of EmailExtractor from TASK-6443 (email_message.py).",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6444-graphindex-email-reference-question.md"
+      "completed_at": "2026-12-14T22:54:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6444-graphindex-email-reference-question.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6445",

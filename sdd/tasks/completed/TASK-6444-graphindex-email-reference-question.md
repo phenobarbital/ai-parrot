@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6438, TASK-6440, TASK-6443
@@ -228,10 +228,15 @@ async def test_emails_that_share_a_file(persistence): ...      # AC4: EntityCond
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6444
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: f80951365565e6c855b4044dc899b9fb17eb3971
+- Closed at (UTC): 2026-12-14T22:54:22+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm5 · Backend: nova · Model: zai.glm-5 · Attempts: 1 · Duration: 255.83s · Tokens: 889884 in / 4404 out |
