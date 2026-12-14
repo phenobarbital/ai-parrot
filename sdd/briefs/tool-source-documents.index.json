@@ -37,7 +37,7 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -47,7 +47,7 @@
       "parallelism_notes": "shares no file with task 3",
       "assigned_to": null,
       "started_at": "2026-12-14T17:14:00+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-14T17:48:21+00:00",
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-2-vector-store-tool.md"
     },
     {

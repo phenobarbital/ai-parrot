@@ -2,7 +2,7 @@
 
 **Feature**: tool-source-documents — source_documents from retrieval tools
 **Spec**: `sdd/briefs/tool-source-documents.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: HOTFIX-tool-source-documents-1
@@ -107,4 +107,8 @@ the tool inside a bound turn and reads the sources from the collector.
 
 ## Completion Note
 
-*(filled in by the implementing agent)*
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 286s · Tokens: 2723925 in / 10845 out
+
+Delivered the four listed files. `source_documents_from_results` moved verbatim into `parrot/tools/sources.py`; `AbstractBot._extract_sources_documents` delegates to it; `VectorStoreSearchTool` returns `source_documents` dicts in the metadata of the successful result. 6 new tests pass; tasks 1 suites still pass.
+
+Notes: `sources.py` now imports `parrot.models.responses` (no import cycle; verified). The two F401 findings in `vectorstoresearch.py` exist on origin/dev. Review: zero correction commits.
