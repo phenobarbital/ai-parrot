@@ -106,13 +106,11 @@ async def test_mapping_of_numpy_vectors(pg_persistence, ctx):
 
     pool = await pg_persistence._ensure_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            f"""
+        rows = await conn.fetch(f"""
             SELECT model, array_agg(concept_id ORDER BY concept_id) AS concept_ids
             FROM {pg_persistence._schema}.embeddings
             GROUP BY model ORDER BY model
-            """
-        )
+            """)
     assert [(row["model"], row["concept_ids"]) for row in rows] == [
         ("mapping", ["a", "b"]),
         ("pairs", ["a", "b"]),
