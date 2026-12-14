@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-14T18:32:57Z",
-  "completed_at": null,
+  "completed_at": "2026-12-14T23:14:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -385,7 +385,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -396,8 +396,9 @@
       "parallelism_notes": "documents find_by_entities, legs and the vector leg from TASK-6441 (toolkit.py), and EmailExtractor and the answer to the reference question that TASK-6444 proves (test_email_graph.py). The other symbols arrive through them.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6445-graphindex-attributes-docs.md"
+      "completed_at": "2026-12-14T23:14:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6445-graphindex-attributes-docs.md",
+      "verification": "verified"
     }
   ]
 }
