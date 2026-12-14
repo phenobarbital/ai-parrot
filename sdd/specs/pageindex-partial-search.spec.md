@@ -46,7 +46,7 @@ Fuente autoritativa: `sdd/proposals/pageindex-partial-search.brainstorm.md`, opc
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1 evaluation_digest=sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c8eb75a57aca9ca8d9575abf1e1b4300a4401c190319dcb7d32f3c4b1b391dcb evaluation_digest=sha256:d9ea0066366f9ee87108c290b2eeb72ef9e7db643975cbfa0579360d63e47c5e rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -390,7 +390,6 @@ Los nombres son escenarios propuestos, no tests ya existentes. Archivos nuevos e
 
 ### Validation Contract
 
-```yaml
 tests:
   - packages/ai-parrot/tests/knowledge/pageindex/test_partial_coordinates.py
   - packages/ai-parrot/tests/knowledge/pageindex/test_partial_publication.py
@@ -406,9 +405,8 @@ tests:
   - packages/ai-parrot/tests/knowledge/pageindex/test_citations.py
   - packages/ai-parrot/tests/knowledge/bookstore/test_pageindex_facade.py
 markers: none
-```
 
-Los seis primeros archivos se crean con esta feature; los restantes son regresiones existentes. En worktree, activar la `.venv` compartida y usar `PYTHONPATH=packages/ai-parrot/src`; no `uv sync`. Logs en `artifacts/logs/FEAT-1028/`. Ejecutar black (120), ruff y los operands indicados antes de completar implementación. Esta spec no declara una ejecución E2E externa ni tests de proveedores reales.
+> Los seis primeros archivos se crean con esta feature; los restantes son regresiones existentes. En worktree, activar la `.venv` compartida y usar `PYTHONPATH=packages/ai-parrot/src`; no `uv sync`. Logs en `artifacts/logs/FEAT-1028/`. Ejecutar black (120), ruff y los operands indicados antes de completar implementación. Esta spec no declara una ejecución E2E externa ni tests de proveedores reales.
 
 ### Test Data / Fixtures
 
@@ -628,7 +626,7 @@ Docstrings de estos módulos deben indicar el límite; implementar comentarios `
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1 evaluation_digest=sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:c8eb75a57aca9ca8d9575abf1e1b4300a4401c190319dcb7d32f3c4b1b391dcb evaluation_digest=sha256:d9ea0066366f9ee87108c290b2eeb72ef9e7db643975cbfa0579360d63e47c5e rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -682,10 +680,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/pageindex-partial-search.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2",
+  "evaluation_digest": "sha256:d9ea0066366f9ee87108c290b2eeb72ef9e7db643975cbfa0579360d63e47c5e",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1",
+  "input_digest": "sha256:c8eb75a57aca9ca8d9575abf1e1b4300a4401c190319dcb7d32f3c4b1b391dcb",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
