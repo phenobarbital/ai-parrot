@@ -180,7 +180,9 @@ async def test_fresh_member_makes_mixed_group_fresh(
 
     async def distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
         calls.append([ep.situation for ep in group])
-        return DistilledKnowledge(title="Mixed", body="Mixed lesson", category="lesson", confidence=0.9, personal_data=False)
+        return DistilledKnowledge(
+            title="Mixed", body="Mixed lesson", category="lesson", confidence=0.9, personal_data=False
+        )
 
     runner = _runner(backend, tmp_path)
     monkeypatch.setattr(runner, "_distill", distill)

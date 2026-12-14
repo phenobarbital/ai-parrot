@@ -74,9 +74,7 @@ class FlakyLLMClient:
         if self.call_count == 1:
             return _FakeAIMessage("not json")
         return _FakeAIMessage(
-            json.dumps(
-                {"title": "T2", "body": "B2", "category": "lesson", "confidence": 0.9, "personal_data": False}
-            )
+            json.dumps({"title": "T2", "body": "B2", "category": "lesson", "confidence": 0.9, "personal_data": False})
         )
 
 
