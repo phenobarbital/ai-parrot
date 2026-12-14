@@ -27,8 +27,10 @@ from parrot.knowledge.pageindex.partial import (
     _format_citation_url,
     _manifest_id,
     _unit_from_text,
+    _topic_ranges,
     canonical_revision_id,
     extract_range,
+    select_excerpts,
 )
 from parrot.knowledge.pageindex.read_ledger import ReadLedger
 from parrot.knowledge.pageindex.segments import (
@@ -1049,5 +1051,369 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         assert exc.value.code == "cursor_mismatch"
         assert exc.value.details.get("limit") == 8192
         assert "AAAA" not in str(exc.value)
+
+    assert tmp_path.exists()
+
+
+def _hits_for_text(manifest: OffsetManifest, needle: str) -> list[FragmentHit]:
+    """Verified hits for every window whose canonical text contains ``needle``."""
+    hits: list[FragmentHit] = []
+    for window in manifest.windows:
+        unit = next(u for u in manifest.units if u.unit_id == window.unit_id)
+        if needle in unit.text[window.start : window.end]:
+            hits.append(
+                FragmentHit(
+                    doc_id=manifest.doc_id,
+                    manifest_id=manifest.manifest_id,
+                    window_id=window.window_id,
+                    score=1.0,
+                    signals=["lexical"],
+                )
+            )
+    return hits
+
+
+def test_structural_boundaries(tmp_path: Path) -> None:
+    """True separators and two distant mentions preserve complete prose (AC-1, AC-2)."""
+    page1 = (
+        "---\n"
+        "title: Frontmatter --- stays\n"
+        "---\n"
+        "\n"
+        "Setext Title\n"
+        "------------\n"
+        "\n"
+        "```\n"
+        "code --- inside fence\n"
+        "```\n"
+        "\n"
+        "| a | b |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n"
+        "\n"
+        "Alpha topic mentions the needle once here.\n"
+        "\n"
+        "---\n"
+        "\n"
+        "Beta filler prose without the term.\n"
+        "\n"
+        "Gamma topic has the needle again at the end."
+    )
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("parrot.knowledge.pageindex.utils.count_tokens", lambda t, model="gpt-4o": max(1, len(t)))
+        revision, manifest = _build_fixture_doc([(1, page1)], doc_id="doc-structural")
+        unit = manifest.units[0]
+        all_seqs = {segment.seq for segment in revision.segments}
+
+        # --- inside frontmatter, fences, Setext underlines and tables never splits a topic;
+        # only the standalone --- between prose blocks is a true thematic separator.
+        topics = _topic_ranges(unit)
+        assert len(topics) == 2
+        sep_offset = page1.index("\n---\n", page1.index("Alpha topic")) + 1
+        assert topics[0] == (0, sep_offset)
+        assert topics[1] == (sep_offset, len(page1))
+        assert page1[:sep_offset].count("---") >= 3  # frontmatter x2 + Setext/table dashes stay prose
+
+        hits = _hits_for_text(manifest, "needle")
+        assert len(hits) == 2
+        result = select_excerpts(
+            manifest,
+            revision,
+            hits,
+            tree_name="lib",
+            generation=1,
+            eligible_seqs=all_seqs,
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+        )
+        evidence = [excerpt for excerpt in result.excerpts if excerpt.role == "evidence"]
+        assert len(evidence) == 2
+        # Two distant mentions: two excerpts in document order, joined by presentation-only ….
+        assert evidence[0].start < evidence[1].start
+        assert "needle" in evidence[0].text and "needle" in evidence[1].text
+        assert "…" in result.text
+        assert "…" not in evidence[0].text and "…" not in evidence[1].text
+        # The true separator splits topics: no excerpt crosses it.
+        for excerpt in evidence:
+            assert not (excerpt.start < sep_offset < excerpt.end)
+        # Every excerpt is verbatim canonical text with citations from its final range.
+        for excerpt in result.excerpts:
+            assert excerpt.text == unit.text[excerpt.start : excerpt.end]
+            for citation in excerpt.citations:
+                segment = next(s for s in revision.segments if s.seq == citation.seq)
+                assert segment.text[citation.start : citation.end] == citation.excerpt
+        assert result.truncated is False and result.next_cursor is None
+
+        # A giant paragraph with decimals falls back to safe sentences; decimals never split.
+        decimal_page = (
+            "Intro 3.14 keeps its decimal together and never splits mid number. "
+            "Second sentence also mentions the needle clearly. "
+            "Third sentence closes the paragraph safely."
+        )
+        dec_revision, dec_manifest = _build_fixture_doc([(1, decimal_page)], doc_id="doc-decimal")
+        dec_hits = _hits_for_text(dec_manifest, "needle")
+        dec_result = select_excerpts(
+            dec_manifest,
+            dec_revision,
+            dec_hits,
+            tree_name="lib",
+            generation=1,
+            eligible_seqs={segment.seq for segment in dec_revision.segments},
+            options=PartialOptions(max_chars=12000, max_passage_chars=100, max_fragments=3),
+        )
+        dec_texts = [excerpt.text for excerpt in dec_result.excerpts]
+        assert any("needle" in text for text in dec_texts)
+        assert all("3.1" not in text or "3.14" in text for text in dec_texts)
+        assert all(text.endswith((".", "?", "!")) for text in dec_texts)
+
+        # A paragraph with no safe punctuation boundary stays atomic (no mid-word cut).
+        atomic_page = "needle " + ("x" * 200)
+        atomic_revision, atomic_manifest = _build_fixture_doc([(1, atomic_page)], doc_id="doc-atomic")
+        atomic_hits = _hits_for_text(atomic_manifest, "needle")
+        atomic_result = select_excerpts(
+            atomic_manifest,
+            atomic_revision,
+            atomic_hits,
+            tree_name="lib",
+            generation=1,
+            eligible_seqs={segment.seq for segment in atomic_revision.segments},
+            options=PartialOptions(max_chars=12000, max_passage_chars=50, max_fragments=3),
+        )
+        assert [excerpt.text for excerpt in atomic_result.excerpts] == [atomic_page]
+
+    assert tmp_path.exists()
+
+
+def test_table_header_provenance(tmp_path: Path) -> None:
+    """Complete rows and repeated headers retain separate source ranges (AC-1, AC-2, AC-3)."""
+    header_line = "| Item | Value |"
+    align_line = "| --- | --- |"
+    filler_rows = [f"| filler row number {i:02d} | {i} |" for i in range(6)]
+    needle_row = "| needle row with its own complete content kept whole | 99 |"
+    page1 = "\n".join([header_line, align_line, *filler_rows, needle_row])
+    flattened = "| 3.14 | 2.71 | needle |"
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("parrot.knowledge.pageindex.utils.count_tokens", lambda t, model="gpt-4o": max(1, len(t)))
+        revision, manifest = _build_fixture_doc([(1, page1)], doc_id="doc-table")
+        unit = manifest.units[0]
+        table_block = next(block for block in unit.blocks if block.kind == "table")
+        assert table_block.header_ranges  # recognized table keeps its real header rows
+
+        # A small recognized table that fits the passage budget keeps complete rows with
+        # the header inside the evidence span (no separate header excerpt needed).
+        small = select_excerpts(
+            manifest,
+            revision,
+            _hits_for_text(manifest, "needle row"),
+            tree_name="lib",
+            generation=1,
+            eligible_seqs={segment.seq for segment in revision.segments},
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+        )
+        assert [excerpt.role for excerpt in small.excerpts] == ["evidence"]
+        assert small.excerpts[0].text == page1  # complete rows, header included in the span
+
+        # An oversized recognized table falls back to complete rows and re-attaches the
+        # real header rows as a separate table_header span with its own source range.
+        # Hit only the needle row's window so the whole-table window does not crowd it out.
+        needle_window = next(
+            w for w in manifest.windows if "needle row" in unit.text[w.start : w.end]
+        )
+        targeted_hit = [
+            FragmentHit(
+                doc_id=manifest.doc_id,
+                manifest_id=manifest.manifest_id,
+                window_id=needle_window.window_id,
+                score=1.0,
+                signals=["lexical"],
+            )
+        ]
+        result = select_excerpts(
+            manifest,
+            revision,
+            targeted_hit,
+            tree_name="lib",
+            generation=1,
+            eligible_seqs={segment.seq for segment in revision.segments},
+            options=PartialOptions(max_chars=12000, max_passage_chars=200, max_fragments=10),
+        )
+        headers = [excerpt for excerpt in result.excerpts if excerpt.role == "table_header"]
+        evidence = [excerpt for excerpt in result.excerpts if excerpt.role == "evidence"]
+        # The recognized table's real header rows (header + alignment) are separate spans.
+        assert [h.text for h in headers] == [header_line, align_line]
+        assert evidence, "the needle row must be delivered as a complete row"
+        header = headers[0]
+        # Header and rows keep separate, non-overlapping source ranges with their own citations.
+        assert all(header.end <= row.start for row in evidence)
+        needle_excerpt = next(row for row in evidence if "needle row" in row.text)
+        assert needle_excerpt.text == needle_row  # complete row, never clipped
+        assert header.citations and needle_excerpt.citations
+        header_cite = header.citations[0]
+        row_cite = needle_excerpt.citations[0]
+        assert (header_cite.start, header_cite.end) != (row_cite.start, row_cite.end)
+        assert header_cite.excerpt == revision.segments[header_cite.seq].text[header_cite.start : header_cite.end]
+        # The header excerpt is rendered with its role label, counted in the presentation budget.
+        assert "[table_header]" in result.rendered_text
+        assert result.rendered_chars == len(result.rendered_text)
+
+        # A flattened pseudo-table (no valid alignment row) never gets an invented header.
+        flat_revision, flat_manifest = _build_fixture_doc([(1, flattened)], doc_id="doc-flat")
+        flat_hits = _hits_for_text(flat_manifest, "needle")
+        flat_result = select_excerpts(
+            flat_manifest,
+            flat_revision,
+            flat_hits,
+            tree_name="lib",
+            generation=1,
+            eligible_seqs={segment.seq for segment in flat_revision.segments},
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+        )
+        assert all(excerpt.role == "evidence" for excerpt in flat_result.excerpts)
+        assert [excerpt.text for excerpt in flat_result.excerpts] == [flattened]
+
+    assert tmp_path.exists()
+
+
+def test_filtered_excerpt_progress(tmp_path: Path) -> None:
+    """Expansion cannot cross permissions and never returns a stuck cursor (AC-1, AC-4)."""
+    page1 = (
+        "Alpha needle topic opens the document.\n"
+        "\n"
+        "---\n"
+        "\n"
+        "Beta restricted filler.\n"
+        "\n"
+        "Gamma needle topic closes the document."
+    )
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("parrot.knowledge.pageindex.utils.count_tokens", lambda t, model="gpt-4o": max(1, len(t)))
+        revision, manifest = _build_fixture_doc([(1, page1)], doc_id="doc-filtered")
+        unit = manifest.units[0]
+        all_seqs = {segment.seq for segment in revision.segments}
+        hits = _hits_for_text(manifest, "needle")
+        assert len(hits) == 2
+
+        # Expansion stays inside eligible_seqs: the second topic touches a non-eligible
+        # segment, so its hit cannot expand across ownership into the full topic.
+        gamma_seqs = {
+            span.seq for span in unit.spans if span.unit_start >= unit.text.index("Gamma needle")
+        }
+        restricted = all_seqs - gamma_seqs
+        filtered = select_excerpts(
+            manifest,
+            revision,
+            hits,
+            tree_name="lib",
+            generation=5,
+            eligible_seqs=restricted,
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+        )
+        gamma_start = unit.text.index("Gamma needle")
+        for excerpt in filtered.excerpts:
+            # No range crosses into the non-eligible topic; the hit degrades to its window.
+            assert excerpt.end <= gamma_start or excerpt.start >= gamma_start
+            if "Gamma" in excerpt.text:
+                window = next(w for w in manifest.windows if w.start == excerpt.start)
+                assert (excerpt.start, excerpt.end) == (window.start, window.end)
+        assert any("needle" in excerpt.text for excerpt in filtered.excerpts)
+
+        # Unknown eligible seqs are rejected instead of silently widening permissions.
+        with pytest.raises(PartialSearchError) as exc:
+            select_excerpts(
+                manifest,
+                revision,
+                hits,
+                tree_name="lib",
+                generation=5,
+                eligible_seqs={10**6},
+                options=PartialOptions(max_chars=12000),
+            )
+        assert exc.value.code == "invalid_selection"
+
+        # Deterministic multi-hit budget: the first response stops before the candidate
+        # that does not fit and exposes a cursor bound to selection/configuration.
+        opts = PartialOptions(max_chars=150, max_passage_chars=4000, max_fragments=3)
+        part1 = select_excerpts(
+            manifest,
+            revision,
+            hits,
+            tree_name="lib",
+            generation=5,
+            eligible_seqs=all_seqs,
+            options=opts,
+        )
+        assert part1.truncated is True
+        assert part1.next_cursor is not None and part1.next_cursor.startswith("ps1:")
+        assert part1.rendered_chars <= 150
+        delivered_1 = [(excerpt.start, excerpt.end) for excerpt in part1.excerpts]
+
+        # Increasing the budget on continuation resumes the previous selection without
+        # omitting or repeating evidence (no cursor drift).
+        part2 = select_excerpts(
+            manifest,
+            revision,
+            hits,
+            tree_name="lib",
+            generation=5,
+            eligible_seqs=all_seqs,
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+            cursor=part1.next_cursor,
+        )
+        assert part2.truncated is False and part2.next_cursor is None
+        delivered_2 = [(excerpt.start, excerpt.end) for excerpt in part2.excerpts]
+        assert not set(delivered_1) & set(delivered_2)  # nothing repeated
+        full = select_excerpts(
+            manifest,
+            revision,
+            hits,
+            tree_name="lib",
+            generation=5,
+            eligible_seqs=all_seqs,
+            options=PartialOptions(max_chars=12000, max_passage_chars=4000, max_fragments=3),
+        )
+        delivered_full = [(excerpt.start, excerpt.end) for excerpt in full.excerpts]
+        assert sorted(delivered_1 + delivered_2) == delivered_full  # nothing omitted
+
+        # A cursor bound to another selection/configuration is rejected, never reinterpreted.
+        with pytest.raises(PartialSearchError) as exc:
+            select_excerpts(
+                manifest,
+                revision,
+                hits[:1],
+                tree_name="lib",
+                generation=5,
+                eligible_seqs=all_seqs,
+                options=PartialOptions(max_chars=12000),
+                cursor=part1.next_cursor,
+            )
+        assert exc.value.code == "cursor_mismatch"
+        with pytest.raises(PartialSearchError) as exc:
+            select_excerpts(
+                manifest,
+                revision,
+                hits,
+                tree_name="lib",
+                generation=5,
+                eligible_seqs=all_seqs,
+                options=PartialOptions(max_chars=100),
+                cursor=part1.next_cursor,
+            )
+        assert exc.value.code == "cursor_mismatch"
+
+        # A single minimum unit larger than the budget fails explicitly with required_chars.
+        with pytest.raises(PartialSearchError) as exc:
+            select_excerpts(
+                manifest,
+                revision,
+                hits,
+                tree_name="lib",
+                generation=5,
+                eligible_seqs=all_seqs,
+                options=PartialOptions(max_chars=10),
+            )
+        assert exc.value.code == "budget_too_small"
+        assert exc.value.details["required_chars"] > 10
 
     assert tmp_path.exists()

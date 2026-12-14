@@ -1956,3 +1956,471 @@ def extract_range(
         options=options,
         cursor=cursor,
     )
+
+
+_SENTENCE_END_RE = re.compile(r"[.?!](?=\s|$)")
+
+
+def _sentence_safe_ranges(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Split ``text[start:end]`` into complete sentences at safe punctuation boundaries.
+
+    A boundary is ``.``, ``?`` or ``!`` followed by whitespace or end of text;
+    a period between digits (a decimal) never splits. When no safe boundary
+    exists inside the range, the whole range is returned as one atomic piece.
+    """
+    if end <= start:
+        return []
+    boundaries: list[int] = []
+    for match in _SENTENCE_END_RE.finditer(text, start, end):
+        mark = match.start()
+        if text[mark] == "." and mark > start and mark + 1 < end and text[mark - 1].isdigit() and text[mark + 1].isdigit():
+            continue
+        boundaries.append(mark + 1)
+    if not boundaries:
+        return [(start, end)]
+    ranges: list[tuple[int, int]] = []
+    cursor = start
+    for boundary in boundaries:
+        if boundary > cursor:
+            ranges.append((cursor, boundary))
+        cursor = boundary
+    while cursor < end and text[cursor] in " \t":
+        cursor += 1
+    if cursor < end:
+        ranges.append((cursor, end))
+    return ranges
+
+
+def _topic_ranges(unit: CanonicalUnit) -> list[tuple[int, int]]:
+    """Document-order topic ranges of one unit, split at recognized thematic separators.
+
+    ``---`` divides prose only outside the initial frontmatter block, fenced
+    code, Setext underlines and tables (spec §2); a unit with no true
+    separator is a single topic. Separator lines inside frontmatter, fences,
+    Setext underlines or tables never split a topic.
+    """
+    if not unit.text:
+        return []
+    lines = unit.text.split("\n")
+    starts: list[int] = []
+    pos = 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    frontmatter_done = not (unit.text.startswith("---\n") or unit.text.startswith("---\r\n"))
+    in_fence: Optional[tuple[str, int]] = None
+    in_table = False
+    previous_line: Optional[str] = None
+    boundaries: list[int] = []
+    for index, line in enumerate(lines):
+        marker = _fence_marker(line)
+        if in_fence is not None:
+            if marker is not None and marker[0] == in_fence[0] and marker[1] >= in_fence[1]:
+                in_fence = None
+            previous_line = line
+            continue
+        if marker is not None:
+            in_fence = marker
+            previous_line = line
+            continue
+        if line.lstrip().startswith("|"):
+            in_table = True
+            previous_line = line
+            continue
+        if in_table:
+            in_table = False
+        if _SEPARATOR_RE.match(line) is not None:
+            if not frontmatter_done:
+                # Closing delimiter of the initial frontmatter block, not a topic split.
+                frontmatter_done = True
+                previous_line = line
+                continue
+            if previous_line is not None and previous_line.strip() and _SETEXT_RE.match(line) is not None:
+                # Setext underline immediately below its text line, not a thematic separator.
+                previous_line = line
+                continue
+            boundaries.append(starts[index])
+            previous_line = line
+            continue
+        previous_line = line
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    for boundary in boundaries:
+        if boundary > cursor:
+            ranges.append((cursor, boundary))
+        cursor = boundary
+    if cursor < len(unit.text):
+        ranges.append((cursor, len(unit.text)))
+    return ranges
+
+
+def _block_header_ranges(block: StructuralBlock) -> list[tuple[int, int]]:
+    """Deduplicated header-row ranges of a recognized table block, in document order."""
+    seen: set[tuple[int, int]] = set()
+    out: list[tuple[int, int]] = []
+    for header_start, header_end in block.header_ranges:
+        key = (header_start, header_end)
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def _select_unit_candidates(
+    unit: CanonicalUnit,
+    windows: Sequence[FragmentWindow],
+    eligible_seqs: set[int],
+    options: PartialOptions,
+) -> list[tuple[int, int, Optional[int], list[tuple[int, int]]]]:
+    """Expand verified window hits of one unit into structural candidate ranges.
+
+    Each hit expands to its topic when every segment the topic touches is
+    eligible; otherwise to the hit window's own range. Oversized topics fall
+    back to complete paragraphs, and a giant paragraph to safe sentences; a
+    range with no safe boundary stays atomic. Recognized tables keep complete
+    rows and contribute their real header rows as separate ``table_header``
+    candidates; flattened pseudo-tables are never given invented headers.
+    """
+    candidates: list[tuple[int, int, Optional[int], list[tuple[int, int]]]] = []
+    topics = _topic_ranges(unit)
+    for window in windows:
+        topic = next((t for t in topics if t[0] <= window.start and window.end <= t[1]), None)
+        if topic is not None:
+            topic_seqs = {span.seq for span in unit.spans if span.unit_start < topic[1] and topic[0] < span.unit_end}
+            base_start, base_end = topic if topic_seqs <= eligible_seqs else (window.start, window.end)
+        else:
+            base_start, base_end = window.start, window.end
+        pieces: list[tuple[int, int, Optional[int], list[tuple[int, int]]]] = []
+        if base_end - base_start <= options.max_passage_chars:
+            pieces.append((base_start, base_end, _paragraph_for_unit_range(unit, base_start, base_end), []))
+        else:
+            blocks = [
+                block
+                for block in unit.blocks
+                if block.start < base_end and base_start < block.end and block.kind in ("paragraph", "table")
+            ]
+            if not blocks:
+                pieces.append((base_start, base_end, None, []))
+            else:
+                for block in blocks:
+                    piece_start, piece_end = block.start, block.end
+                    if block.kind == "table":
+                        headers = _block_header_ranges(block)
+                        if piece_end - piece_start <= options.max_passage_chars:
+                            # Whole recognized table fits: complete rows, header inside the span.
+                            pieces.append((piece_start, piece_end, None, []))
+                        elif headers:
+                            # Oversized recognized table: keep the complete rows the hit
+                            # actually covers as evidence and re-attach the real header rows
+                            # as separate table_header spans (never invented).
+                            header_starts = {h[0] for h in headers}
+                            row_lines = unit.text[piece_start:piece_end].split("\n")
+                            row_start = piece_start
+                            for row_line in row_lines:
+                                row_end = row_start + len(row_line)
+                                if (
+                                    row_start not in header_starts
+                                    and row_line.strip()
+                                    and row_start < window.end
+                                    and window.start < row_end
+                                ):
+                                    pieces.append((row_start, row_end, None, []))
+                                row_start = row_end + 1
+                            for header in headers:
+                                pieces.append((header[0], header[1], None, [header]))
+                        else:
+                            # Flattened pseudo-table without an identifiable header: emit the
+                            # original unit; no header is invented.
+                            pieces.append((piece_start, piece_end, None, []))
+                    elif piece_end - piece_start <= options.max_passage_chars:
+                        pieces.append((piece_start, piece_end, block.paragraph, []))
+                    else:
+                        # Giant paragraph: keep only the complete safe sentences the hit
+                        # actually covers, so unrelated prose cannot crowd out the evidence.
+                        for sent_start, sent_end in _sentence_safe_ranges(unit.text, piece_start, piece_end):
+                            if sent_start < window.end and window.start < sent_end:
+                                pieces.append((sent_start, sent_end, block.paragraph, []))
+        candidates.extend(pieces)
+    return candidates
+
+
+def _merge_candidate_ranges(
+    candidates: Sequence[tuple[int, int, Optional[int], list[tuple[int, int]]]],
+) -> list[tuple[int, int, Optional[int], list[tuple[int, int]]]]:
+    """Merge overlapping or adjacent evidence candidates of one unit in document order.
+
+    ``table_header`` candidates keep their own source ranges and are never
+    merged into evidence spans; ``…`` between disjoint excerpts is
+    presentation, never a source span.
+    """
+    evidence = sorted(
+        (c for c in candidates if not c[3]),
+        key=lambda c: (c[0], c[1]),
+    )
+    merged: list[tuple[int, int, Optional[int], list[tuple[int, int]]]] = []
+    for start, end, paragraph, _headers in evidence:
+        # Merge only true overlaps; adjacent-but-distinct excerpts (e.g. separate
+        # sentences of one paragraph) stay separate so passage budgets are honored.
+        if merged and start < merged[-1][1]:
+            prev_start, prev_end, prev_paragraph, _ = merged[-1]
+            merged[-1] = (
+                prev_start,
+                max(prev_end, end),
+                prev_paragraph if prev_paragraph == paragraph else None,
+                [],
+            )
+        else:
+            merged.append((start, end, paragraph, []))
+    headers: list[tuple[int, int, Optional[int], list[tuple[int, int]]]] = []
+    seen_headers: set[tuple[int, int]] = set()
+    for start, end, _paragraph, header_ranges in candidates:
+        for header_start, header_end in header_ranges:
+            if (header_start, header_end) not in seen_headers:
+                seen_headers.add((header_start, header_end))
+                headers.append((header_start, header_end, None, [(header_start, header_end)]))
+    return sorted([*merged, *headers], key=lambda c: (c[0], c[1]))
+
+
+def _select_excerpts_with_context(
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+    hits: Sequence[FragmentHit],
+    *,
+    tree_name: str,
+    generation: int,
+    eligible_seqs: set[int],
+    options: PartialOptions,
+    cursor: Optional[str] = None,
+    source_url: Optional[str] = None,
+    server_limit: Optional[int] = None,
+    ledger: Optional[ReadLedger] = None,
+) -> PartialResult:
+    """Core implementation of ``select_excerpts`` with URL, ceiling, and ledger hooks."""
+    if not isinstance(tree_name, str) or not tree_name:
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_tree_name"})
+    if not _is_strict_int(generation) or generation < 0:
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_generation"})
+    _validate_options(options, server_limit=server_limit, check_passage_limit=True)
+    segments_by_seq = _validate_manifest_and_revision(manifest, revision)
+    if not isinstance(eligible_seqs, set) or any(not _is_strict_int(seq) for seq in eligible_seqs):
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_eligible_seqs"})
+    unknown_seqs = sorted(seq for seq in eligible_seqs if seq not in segments_by_seq)
+    if unknown_seqs:
+        raise PartialSearchError(
+            "invalid_selection",
+            {"doc_id": manifest.doc_id, "seq": unknown_seqs, "segment_count": len(revision.segments)},
+        )
+    if not isinstance(hits, Sequence) or isinstance(hits, (str, bytes)):
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_hits"})
+    for hit in hits:
+        if not isinstance(hit, FragmentHit):
+            raise PartialSearchError("invalid_selection", {"reason": "invalid_hit"})
+        if hit.doc_id != manifest.doc_id or hit.manifest_id != manifest.manifest_id:
+            raise PartialSearchError(
+                "invalid_selection",
+                {"doc_id": hit.doc_id, "manifest_id": hit.manifest_id, "reason": "hit_identity_mismatch"},
+            )
+
+    windows_by_id = {window.window_id: window for window in manifest.windows}
+    units_by_id = {unit.unit_id: unit for unit in manifest.units}
+    # Deterministic candidate selection: score desc, then unit_id/start/end (AC-4).
+    ordered_hits = sorted(
+        hits,
+        key=lambda h: (
+            -h.score,
+            windows_by_id[h.window_id].unit_id if h.window_id in windows_by_id else "",
+            windows_by_id[h.window_id].start if h.window_id in windows_by_id else 0,
+            windows_by_id[h.window_id].end if h.window_id in windows_by_id else 0,
+            h.window_id,
+        ),
+    )
+    windows_by_unit: dict[str, list[FragmentWindow]] = {}
+    for hit in ordered_hits:
+        window = windows_by_id.get(hit.window_id)
+        if window is None:
+            raise PartialSearchError(
+                "invalid_selection",
+                {"doc_id": manifest.doc_id, "window_id": hit.window_id, "reason": "unknown_window"},
+            )
+        windows_by_unit.setdefault(window.unit_id, []).append(window)
+
+    candidates: list[tuple[int, int, int, Optional[int], list[tuple[int, int]]]] = []
+    for unit_index, unit in enumerate(manifest.units):
+        unit_windows = windows_by_unit.get(unit.unit_id)
+        if not unit_windows:
+            continue
+        for start, end, paragraph, header_ranges in _select_unit_candidates(
+            unit, unit_windows, eligible_seqs, options
+        ):
+            candidates.append((unit_index, start, end, paragraph, header_ranges))
+
+    selection_digest = _digest(
+        {
+            "mode": "select",
+            "hits": [[hit.window_id, hit.score, sorted(hit.signals)] for hit in ordered_hits],
+            "eligible_seqs": sorted(eligible_seqs),
+        }
+    )
+    config_digest = _digest(
+        {
+            "mode": "search",
+            "canonical_version": manifest.canonical_version,
+            "max_passage_chars": options.max_passage_chars,
+            "max_fragments": options.max_fragments,
+            "url_digest": _digest(source_url) if source_url else None,
+        }
+    )
+    items_digest = _digest([[c[0], c[1], c[2], c[3], c[4]] for c in candidates])
+    start_index = (
+        _validate_ps1_cursor(
+            cursor,
+            kind="search",
+            tree_name=tree_name,
+            generation=generation,
+            doc_id=manifest.doc_id,
+            revision=manifest.revision,
+            manifest_id=manifest.manifest_id,
+            selection_digest=selection_digest,
+            config_digest=config_digest,
+            items_digest=items_digest,
+            total_items=len(candidates),
+            current_budget=options.max_chars,
+        )
+        if cursor is not None
+        else 0
+    )
+
+    def build_candidate_excerpt(candidate: tuple[int, int, int, Optional[int], list[tuple[int, int]]]) -> Excerpt:
+        unit_index, start, end, paragraph, header_ranges = candidate
+        unit = manifest.units[unit_index]
+        role: Literal["evidence", "table_header"] = "table_header" if header_ranges else "evidence"
+        read_entries = _reads_for_unit_range(unit, start, end, revision, segments_by_seq)
+        return _build_draft_excerpt(
+            text=unit.text[start:end],
+            unit=unit,
+            start=start,
+            end=end,
+            paragraph=paragraph,
+            role=role,
+            read_entries=read_entries,
+            revision=revision,
+            segments_by_seq=segments_by_seq,
+            source_url=source_url,
+        )
+
+    def passage_rendered(excerpts: Sequence[Excerpt]) -> str:
+        return _render_excerpts(excerpts, revision, source_url=source_url)[2]
+
+    selected: list[Excerpt] = []
+    passage_counts: dict[int, int] = {}
+    next_index = start_index
+    for candidate_index in range(start_index, len(candidates)):
+        candidate = candidates[candidate_index]
+        unit_index = candidate[0]
+        draft = build_candidate_excerpt(candidate)
+        if passage_counts.get(unit_index, 0) >= options.max_fragments:
+            continue
+        unit_excerpts = [excerpt for excerpt in selected if excerpt.unit_id == draft.unit_id]
+        candidate_passage = [*unit_excerpts, draft]
+        if len(passage_rendered(candidate_passage)) > options.max_passage_chars:
+            continue
+        candidate_all = [*selected, draft]
+        if len(passage_rendered(candidate_all)) > options.max_chars:
+            if not selected:
+                raise PartialSearchError(
+                    "budget_too_small",
+                    {
+                        "doc_id": manifest.doc_id,
+                        "required_chars": len(passage_rendered([draft])),
+                        "max_chars": options.max_chars,
+                        "server_limit": server_limit,
+                    },
+                )
+            break
+        selected = candidate_all
+        passage_counts[unit_index] = passage_counts.get(unit_index, 0) + 1
+        next_index = candidate_index + 1
+
+    truncated = next_index < len(candidates)
+    diagnostics: list[str] = []
+    next_cursor: Optional[str] = None
+    if truncated:
+        emit_cursor = True
+        if server_limit is not None:
+            next_draft = build_candidate_excerpt(candidates[next_index])
+            if len(passage_rendered([next_draft])) > server_limit:
+                emit_cursor = False
+                diagnostics.append("next_candidate_exceeds_server_limit")
+        if emit_cursor:
+            next_cursor = _encode_ps1_cursor(
+                {
+                    "v": _CURSOR_VERSION,
+                    "kind": "search",
+                    "tree": tree_name,
+                    "gen": generation,
+                    "doc": manifest.doc_id,
+                    "rev": manifest.revision,
+                    "man": manifest.manifest_id,
+                    "sel": selection_digest,
+                    "cfg": config_digest,
+                    "items": items_digest,
+                    "pos": next_index,
+                    "budget": options.max_chars,
+                }
+            )
+    return _compose_partial_result(
+        manifest=manifest,
+        revision=revision,
+        segments_by_seq=segments_by_seq,
+        tree_name=tree_name,
+        generation=generation,
+        unit_length=None,
+        paragraph_count=None,
+        excerpts=selected,
+        truncated=truncated,
+        next_cursor=next_cursor,
+        diagnostics=diagnostics,
+        source_url=source_url,
+        ledger=ledger,
+        max_chars=options.max_chars,
+        server_limit=server_limit,
+    )
+
+
+def select_excerpts(
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+    hits: Sequence[FragmentHit],
+    *,
+    tree_name: str,
+    generation: int,
+    eligible_seqs: set[int],
+    options: PartialOptions,
+    cursor: Optional[str] = None,
+) -> PartialResult:
+    """Expand eligible evidence without breaking rows, provenance or continuation progress.
+
+    Consumes verified ``FragmentHit`` candidates (never invokes search itself),
+    expands each hit to its topic only when every segment the topic touches is
+    in ``eligible_seqs``, falls back from topic to complete paragraphs and from
+    a giant paragraph to safe sentences (never splitting decimals), keeps
+    complete table rows with their real header rows as separate
+    ``role="table_header"`` excerpts, merges overlapping/adjacent evidence of
+    one unit, and presents multiple mentions in document order joined by ``…``
+    (presentation only). Budgets count rendered characters per passage
+    (``max_passage_chars``), per response (``max_chars``) and per fragment
+    count (``max_fragments``); continuation uses deterministic ``ps1:`` cursors
+    bound to selection/configuration that always advance before a unit that
+    does not fit.
+    """
+    return _select_excerpts_with_context(
+        manifest,
+        revision,
+        hits,
+        tree_name=tree_name,
+        generation=generation,
+        eligible_seqs=eligible_seqs,
+        options=options,
+        cursor=cursor,
+    )
+
