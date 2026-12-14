@@ -100,10 +100,23 @@ $sdd-fix ... --inline             # build every selected group in this session (
      one `--kind <kind>` per issue kind to `parrot sdd brief write-index`. If the research floor is not met, write
      no brief and unclaim the group's issues with that reason (step 7). Once the brief is committed and pushed,
      run `parrot sdd launch worker <issue-short-id> --tmux --detach`. Edit no source, open no PR, close nothing:
-Fast lane inline build: implement and commit the scoped fix, then run
-parrot sdd lint apply --worktree <wt> --base origin/<base_branch>.
-Read the report and validate the final post-lint HEAD; keep existing issue
-resolution/evidence requirements and tool-failure handling.
+     the hand-off rule of step 7 applies. The rest of this bullet is the inline path.
+     `parrot sdd worktree ensure --json --slug <suggested_slug> --brief-key <issue-short-id> --base-branch <base_branch>`
+     plans `fix-<issue-short-id>-<suggested_slug>` off `origin/<base_branch>` and returns `<wt>`;
+     `--base-branch <base_branch>` is what selects the `fix-` prefix. Edit inside `<wt>`, then test from `<wt>`:
+     when `sdd/config.json` sets `test_command`, run it once; otherwise run the affected package's tests, with
+     `PYTHONPATH` set to the worktree's package source when the repository's shared venv is editable-installed
+     against the main checkout (a bare `pytest` there imports the main checkout). Commit the fix with `git -C <wt> commit`, then run
+     `parrot sdd lint apply --worktree <wt> --base origin/<base_branch>` (it edits only lines you changed and
+     commits them itself); read its report (`skipped`, `errors`, `residual`, `tool_error`) and re-run the
+     tests on the final post-lint HEAD,
+     `git -C <wt> push -u origin fix-<issue-short-id>-<suggested_slug>` (the tree has no
+     upstream by design), then `gh pr create --base <base_branch> --title … --body …`.
+     ALWAYS a PR — there is no direct-push path. Once step 6 has closed the group's issues, reap
+     the tree: `/remove-worktree` for `fix-<issue-short-id>-<suggested_slug>`
+     — never `--force`, never `--delete-branch` (the PR needs the remote branch). A refusal
+     means something is uncommitted or unpushed: keep the tree and report it.
+   - **SDD lane** (`lane == "sdd"`): if any `group.parents[].open` is true, reuse that parent spec (`$sdd-task <spec> --from-issue …` per issue);
      otherwise `parrot sdd ids reserve --kind feature --count 1 --base-branch <base_branch> --label <suggested_slug>`, author
      `sdd/specs/<suggested_slug>.spec.md` from the group, `$sdd-task`, then
      `parrot sdd worktree ensure --slug <suggested_slug> --feature-id FEAT-<NNN>`. `$sdd-done <FEAT-ID>` closes it out, including the issues its verified tasks resolve.

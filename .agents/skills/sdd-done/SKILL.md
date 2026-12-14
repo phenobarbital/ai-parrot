@@ -85,16 +85,27 @@ do not run task closure again on base_branch and do not clean worktrees with unk
 4. Gather evidence per task:
    - commits matching task ID or slug in the worktree
    - files listed in each task's "Files to Create / Modify" table exist in the
-   `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`); otherwise skip it and report "lint: ruff not configured":
-
-   Normal: parrot sdd lint apply --worktree <wt> --base origin/<base_branch>
-   Dry-run: parrot sdd lint check --worktree <wt> --base origin/<base_branch>
-   Use the feature index's base_branch. The shared pass resolves files/config and
-   owns every write/commit; remove the direct formatter, staging and commit block.
-   Read skipped/tool_error even on exit 1. Exit 2, or a failure-class reason with
-   exit 1, must not be reported as a performed pass. Preserve existing tool-failure
-   handling, correctness-error issue/blocker path and validation/checkpoint refresh.
-   Unrelated pre-existing findings are residual debt, never deliberate cleanup.
+     worktree
+   - do not rerun the whole test suite here; tests should have run during task
+     execution
+4.5. Full lint pass, once per feature, through the shared diff-scoped command (never direct `ruff --fix`/`black`,
+   never your own staging or commit of formatter output). Use the feature index's own `base_branch`:
+   - normal: `parrot sdd lint apply --worktree <wt> --base origin/<base_branch>`
+   - `--dry-run`: `parrot sdd lint check --worktree <wt> --base origin/<base_branch>` (writes nothing)
+   - read `skipped`, `errors`, `residual` and `tool_error` on every exit, including exit 1; exit 2, or a
+     failure-class skip (`scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`,
+     `tool_unavailable`, `tool_failed`, `interrupted_pass`, `deadline_exceeded`), is not a performed pass
+   - findings on lines the feature did not change are residual debt, not deliberate cleanup
+   - residual `E9`, `F63`, `F7` or `F82` errors block normal closeout and enter the issues/confirmation path;
+     refresh checkpoint/review evidence after any commit the command made
+4.6. Verify E2E evidence (FEAT-581/FEAT-703), before any stamp/push/
+   merge-blocker/PR/merge/cleanup step below — the gate is code, not prose:
+   - run `parrot sdd tests e2e-closeout --spec <spec-path>
+     --feat-id <FEAT-ID> --worktree <worktree>`; it reads the spec's
+     `e2e.policy`, resolves the worktree-scoped plan at
+     `sdd/state/<FEAT-ID>/e2e-plan.md`, and runs the same read-only validator
+     the Claude twin uses — it never executes pytest or a target, only
+     validates a previously persisted verdict, and never reads an
      `e2e-exploration.json` report (exploration can never satisfy this gate)
    - exit 0: record `E2E: <policy> - <status> (gate_satisfied: <bool>)` from
      the JSON on stdout and continue; `none` is exempt (no execution expected
