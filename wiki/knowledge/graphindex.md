@@ -22,9 +22,12 @@ that references a module).
 - [Graph Schema](#graph-schema)
 - [Building Programmatically](#building-programmatically)
 - [Incremental Ingest](#incremental-ingest)
+- [Source Dates and Attributes](#source-dates-and-attributes)
 - [Persistence Backends](#persistence-backends)
+- [One Schema per Tenant](#one-schema-per-tenant)
 - [Temporal API (Postgres only)](#temporal-api-postgres-only)
 - [Hybrid Retrieval (Postgres only)](#hybrid-retrieval-postgres-only)
+- [Entity Crossing](#entity-crossing)
 - [Analytics and the Graph Report](#analytics-and-the-graph-report)
 - [The Agent Toolkit](#the-agent-toolkit)
 - [Persistent Graph Memory](#persistent-graph-memory)
@@ -240,21 +243,82 @@ The SQLite backend tracks `mtime`/`sha1` per file in a `files` table, so
 
 ---
 
+## Source Dates and Attributes
+
+A node or an edge can carry a `source_date`: the date of its source, timezone-aware (`UniversalNode.source_date`,
+`UniversalEdge.source_date`). It decides which version is current:
+
+1. The effective date is the earlier of `source_date` and now, so a wrong sender clock cannot create a version in the
+   future.
+2. Without a source date the ingestion time is used, as before.
+3. On equal dates the last ingestion wins. On Postgres the version it replaces gets an empty range.
+4. The rule applies to versions of the same node id on every write path (`persist_graph`, `replace_document_slice`,
+   `apply_update`).
+5. `source_date` survives a load and a later write. Tagging a node does not move its date to today.
+
+On Postgres a late load is inserted in its place in the history and never replaces newer content. SQLite keeps no
+history: an older load of the same node id is ignored.
+
+Attributes live in `domain_tags`, on nodes and on edges, on both backends. A node can be filtered by any scalar or list
+attribute, and edge attributes such as `roles` or `file_names` survive a save and a load. The body of a node
+(`UniversalNode.body`) is stored in both backends and is searched by text conditions, with and without accents.
+
+---
+
 ## Persistence Backends
 
-| Backend | Class | Bitemporal | Hybrid retrieval | Use it when |
-|---|---|---|---|---|
-| **SQLite** | `SQLitePersistence` | No (`t = now()` only) | No | Local-first, single file per tenant. WAL journal mode, FTS5/BM25 lexical search over nodes, incremental staleness tracking. This is what agent graph memory uses. |
-| **ArangoDB + pgvector** | `GraphIndexPersistence` | No (`t = now()` only) | No | Multi-tenant server deployments where the graph is shared, and embeddings live in pgvector. |
-| **Postgres** (FEAT-520) | `PostgresPersistence` | **Yes** — engine-enforced (`tstzrange` + `EXCLUDE`) | **Yes** — `hybrid_retrieve` | One shared `graphindex.*` schema serving BOTH the graph plane (`PostgresPersistence`) and the wiki retrieval plane (`PostgresWikiStore`, see [LLM Wiki](../wiki/llm-wiki.md)). The only backend with temporal queries and one-pass hybrid retrieval. |
+The backends share the core surface — `persist_graph()`, `replace_document_slice()`, `is_stale()` and `load_graph()` —
+so the builder accepts any of them. The newer capabilities are optional:
 
-All three expose the same core surface — `persist_graph()`,
-`replace_document_slice()`, `is_stale()`, `load_graph()` — so the builder is
-agnostic to which one it was handed (duck-typed, never `isinstance`). The
-Postgres backend ADDITIONALLY exposes `as_of()`/`history()`/`diff()`
-(temporal) and `hybrid_retrieve()` (one-pass graph+KNN+FTS) — callers
-feature-detect these via `hasattr()`; SQLite and ArangoDB do not grow them.
+| Capability | Postgres | SQLite |
+|---|---|---|
+| Filter by attributes, roles on edges | yes | yes |
+| Exhaustive entity crossing | yes | yes |
+| Search in the body | yes | yes |
+| Newest source date wins | yes, with history | yes, without history: an older load is ignored |
+| Queries at a past date | yes | no |
+| Vectors | yes | no (deferred) |
+| Tenant isolation | one schema per tenant (opt-in) | one file per tenant, as today |
 
+Each capability is a `runtime_checkable` protocol in `parrot.knowledge.graphindex.protocols`: `TemporalGraphPersistence`
+(`as_of`, `history`, `diff`), `EmbeddingPersistence` (`upsert_embeddings`), `HybridRetrievalPersistence`
+(`hybrid_retrieve`) and `EntityCrossingPersistence` (`find_by_entities`). Check a capability with `isinstance`:
+
+```python
+from parrot.knowledge.graphindex.protocols import EntityCrossingPersistence
+
+if isinstance(persistence, EntityCrossingPersistence):
+    page = await persistence.find_by_entities(ctx, query)
+```
+
+Use SQLite for a local-first graph in one file per tenant; agent graph memory uses it. Use Postgres when the graph needs
+vectors, queries at a past date or one-pass hybrid retrieval. ArangoDB (`GraphIndexPersistence`) keeps the core surface
+and does not gain these capabilities: it builds its documents field by field, so it ignores the new fields.
+
+---
+
+## One Schema per Tenant
+
+On Postgres a deployment can give each tenant its own schema, over one shared pool. Isolation is opt-in: a deployment that
+does not ask for it keeps its shared schema and its data with no action.
+
+```python
+from parrot.knowledge.graphindex.backends import create_graph_persistence
+
+persistence = await create_graph_persistence("postgres", dsn=dsn, tenant_id="acme")
+```
+
+- **Schema name.** `tenant_schema_name(tenant_id)` gives `graphindex_<name>_<hash>`: the tenant id in lower case, other
+  characters as `_` (at most 40), and the first 8 hex digits of its SHA-256. Tenants whose names look alike get different
+  schemas, and the name is at most 60 characters. An empty tenant id raises `ValueError`.
+- **Binding.** A persistence bound to a tenant refuses every call whose context is missing or names another tenant, with
+  `PermissionError`.
+- **Options.** `tenant_id` and `schema` cannot be given together (`ValueError`). In `build_graph_memory_toolkit`,
+  `isolate_tenant=True` needs `backend="postgres"`, and the `pool` you pass is shared: the instance does not close it.
+  Make the pool with `create_pg_pool`, which registers the pgvector codec.
+- **Existing data.** The shared schema keeps what it has. Data already overwritten in it cannot be copied into a tenant
+  schema, so a tenant that switches is ingested again.
+- **Cost.** The first use of a tenant creates its tables.
 ### Audited writes
 
 Agent writes do not go straight to the backend. `GraphPublisher` takes a
@@ -329,6 +393,56 @@ hybrid_search` (`ai-parrot-embeddings`, SQLAlchemy-based, dense+ColBERT),
 which this backend does not use or import from (`parrot.stores.postgres`
 is out of scope for FEAT-520 — asyncpg is the only driver, zero SQLAlchemy).
 
+### Vectors and the model
+
+Vectors are stored per node id by `upsert_embeddings(ctx, vectors, *, model="", nodes=None)`, the `EmbeddingPersistence`
+protocol. A vector is attached only to the current version of a node whose title, summary and body are the ones that were
+embedded, so a late load never receives an old vector. A new version with the same text keeps the vectors of the version
+it replaces.
+
+- **The model.** `model` names the provider and the model. `GraphIndexEmbedder.model_key` gives `"<model_type>:<model_name>"`.
+  Searches compare the vectors of one model only: `hybrid_retrieve(..., model=...)` restricts the vector leg to it.
+- **The provider.** `GraphIndexEmbedder(model_name=..., dimension=..., model_type=...)` passes `model_type` to
+  `EmbeddingRegistry`: `"huggingface"` is the default, and `"openai"` works the same way. `model_type="google"` needs the
+  separate fix to the Google embedding model constructor first.
+- **The size.** The vector size is fixed per schema (`GRAPHINDEX_EMBEDDING_DIM`). A provider with another size is refused,
+  and the agent tool then answers with the other legs only.
+- **The legs.** `graph_hybrid_retrieve` returns `candidates` and `legs`, the legs that ran (`graph`, `fts`, `vectors`), so
+  a missing vector leg is visible. `HashingGraphEmbedder` has no model key, so it never feeds the vector leg.
+
+## Entity Crossing
+
+`find_by_entities(ctx, query)` returns every current node that is linked to all the given entities. It is the
+`EntityCrossingPersistence` protocol, implemented on Postgres and on SQLite. The request is an `EntityQuery`; its parts
+are combined with AND and at least one is required:
+
+- `entities` (up to 10): each `EntityCondition` has `any_of` (node ids, up to 50; one match is enough). The node must be
+  linked to one of them, in either direction. `relation` restricts the edge kind, and `attributes` filter the edge, for
+  example `{"roles": "from"}`.
+- `attributes`: attributes of the node, for example `{"entity_type": "email"}`.
+- `text`: every word must appear in the title, the summary or the body, with or without accents.
+- `since` and `until`: the source date, inclusive and exclusive. They must be timezone-aware.
+- `limit` (1 to 200, default 25) and `cursor`.
+
+The result is an `EntityPage`: `total` counts every match, `hits` are the nodes of this page, newest first, and
+`next_cursor` is `None` on the last page. An invalid cursor raises `ValueError`.
+
+```python
+from parrot.knowledge.graphindex.crossing import EntityCondition, EntityQuery
+
+query = EntityQuery(
+    entities=[EntityCondition(any_of=["person:steven@x.com"], attributes={"roles": "from"})],
+    attributes={"entity_type": "email"},
+    text="pokemon",
+)
+page = await persistence.find_by_entities(ctx, query)
+print(page.total, [hit.node.title for hit in page.hits], page.next_cursor)
+```
+
+The agent tool `GraphIndexToolkit.find_by_entities` takes the same conditions. It has no `limit`: a page holds 25 hits. It
+is hidden when the backend does not implement the crossing protocol. The [Email graph](graphindex/email-graph.md) page
+runs the reference question, "all the emails where Steven talked about Pokemon", from MIME messages.
+
 ---
 
 ## Analytics and the Graph Report
@@ -369,6 +483,7 @@ attached.
 | `get_neighborhood(node_id, depth)` | The subgraph around a node. |
 | `traverse(...)` / `shortest_path(from_id, to_id)` | Follow typed edges explicitly. |
 | `explain(node_id)` | Natural-language explanation of a node in context. |
+| `find_by_entities(entities, attributes, text, since, until, cursor, include_body)` | Every node linked to all the given entities, newest first, with the exact total and a cursor. Works on SQLite and Postgres; see [Entity Crossing](#entity-crossing). |
 
 **Structure and analytics**
 
@@ -405,7 +520,7 @@ Building the toolkit with `build_graph_memory_toolkit(backend="postgres",
 | `graph_as_of(timestamp)` | Snapshot the graph as it existed at a point in time. |
 | `graph_concept_history(concept_id)` | Every version of ONE concept over time — distinct from `graph_history` above (durable WRITE-commit log, not per-concept version history). |
 | `graph_diff(concept_id, t1, t2)` | Structured version + incident-edge diff between two points in time. |
-| `graph_hybrid_retrieve(query, seeds)` | One-pass graph+FTS retrieval. Fusion weights and result limits are FIXED operator configuration — never exposed as tool parameters, so the agent picks WHAT to search for, never HOW (brainstorm D6). |
+| `graph_hybrid_retrieve(query, seeds)` | One-pass graph+FTS retrieval, with the vector leg when an embedder stores vectors. The result has `candidates` and `legs` (`graph`, `fts`, `vectors`: the legs that ran). Fusion weights and result limits are FIXED operator configuration — never exposed as tool parameters, so the agent picks WHAT to search for, never HOW (brainstorm D6). |
 
 ---
 
@@ -559,6 +674,7 @@ dev venv if you had them. Retrieval/MCP usage keeps working either way
 
 ## See also
 
+- [Email graph](graphindex/email-graph.md) — MIME messages into the graph, and the reference question
 - [PageIndex — Tree-Based RAG](pageindex.md)
 - [LLM Wiki — an agent-maintained knowledge repository](../wiki/llm-wiki.md)
 - [LLM Wiki — Complete Guide](https://phenobarbital.github.io/ai-parrot/docs/guides/llm-wiki-guide/)
