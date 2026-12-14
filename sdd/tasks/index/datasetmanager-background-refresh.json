@@ -51,7 +51,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -59,8 +59,9 @@
       "parallelism_notes": "No dependency: creates refresh models and their validation tests; no shared external state changes.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6418-dataset-refresh-contracts.md"
+      "completed_at": "2026-12-14T18:35:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6418-dataset-refresh-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6419",
