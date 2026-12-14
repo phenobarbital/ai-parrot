@@ -161,6 +161,24 @@
       ]
     },
     {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py",
+      "symbol": "SQLitePersistence",
+      "lines": "139",
+      "role": "second backend; one file per tenant",
+      "evidence": [
+        "F018"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py",
+      "symbol": "_make_node_id",
+      "lines": "118",
+      "role": "document id derives from the source URI; the checksum enters here",
+      "evidence": [
+        "F018"
+      ]
+    },
+    {
       "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py",
       "symbol": "UniversalNode",
       "lines": "149",
@@ -237,8 +255,8 @@
       }
     ],
     "deferred": [
-      "Hybrid retrieval on SQLite",
-      "Temporal queries on SQLite and ArangoDB",
+      "Vectors on SQLite",
+      "Version history on SQLite and ArangoDB",
       "supersedes edges between different nodes",
       "Reading mailboxes (IMAP, Office 365)",
       "Outlook .msg files"
@@ -360,6 +378,25 @@
       ],
       "confidence": "medium",
       "reasoning": "Follows from the constraint; no prototype of the writer."
+    },
+    {
+      "id": "C13",
+      "statement": "SQLite can serve attributes, roles and entity crossing for a single process and small volumes.",
+      "evidence": [
+        "F018"
+      ],
+      "confidence": "medium",
+      "reasoning": "Crossing, date filter and tenant isolation reproduced; volume and concurrency not measured."
+    },
+    {
+      "id": "C14",
+      "statement": "A checksum in the source URI gives equal files one node and one tree.",
+      "evidence": [
+        "F018",
+        "F012"
+      ],
+      "confidence": "high",
+      "reasoning": "Ids reproduced; the tree name uses the same function."
     }
   ],
   "unknowns": [
@@ -404,6 +441,16 @@
       "plausible_answers": [],
       "ask_user": true,
       "user_answer": "This feature first; FEAT-1016 waits at least for the contract fixes."
+    },
+    {
+      "id": "U5",
+      "question": "What makes two attachments the same one?",
+      "blocks_claims": [
+        "C14"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "Only the checksum. The file name does not identify an attachment."
     }
   ],
   "overall_confidence": "medium",

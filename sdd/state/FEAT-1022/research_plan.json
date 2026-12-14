@@ -219,6 +219,20 @@
           "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py"
         ]
       }
+    },
+    {
+      "id": "Q018",
+      "type": "read",
+      "intent": "Could the graph live in SQLite?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py",
+          "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+          "sdd/state/FEAT-1022/probe-sqlite-output.txt"
+        ]
+      }
     }
   ]
 }

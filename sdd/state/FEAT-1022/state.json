@@ -3,7 +3,7 @@
  "feat_id": "FEAT-1022",
  "feature_slug": "graphindex-attributes-temporal-crossing",
  "started_at": "2026-12-14T15:47:00Z",
- "updated_at": "2026-12-14T16:30:00Z",
+ "updated_at": "2026-12-14T17:30:00Z",
  "source": {
   "kind": "inline",
   "jira_key": null,
@@ -27,18 +27,18 @@
    "status": "completed",
    "started_at": "2026-12-14T15:47:00Z",
    "completed_at": "2026-12-14T15:48:00Z",
-   "queries_total": 17,
+   "queries_total": 18,
    "approved_by_user": false,
    "edited_by_user": false,
    "plan_path": "sdd/state/FEAT-1022/research_plan.json"
   },
   "research": {
    "status": "completed",
-   "queries_executed": 17,
+   "queries_executed": 18,
    "queries_skipped": 0,
    "depth_reached": 1,
-   "files_read": 17,
-   "grep_calls": 20,
+   "files_read": 19,
+   "grep_calls": 23,
    "git_calls": 8,
    "truncated": false,
    "truncation_reason": null,
@@ -52,24 +52,24 @@
    "synthesis_path": "sdd/state/FEAT-1022/synthesis.json",
    "thinking_path": null,
    "overall_confidence": "medium",
-   "claims_total": 12,
-   "claims_high_conf": 9,
-   "claims_medium_conf": 3,
+   "claims_total": 14,
+   "claims_high_conf": 10,
+   "claims_medium_conf": 4,
    "claims_low_conf": 0,
-   "unknowns_count": 4,
+   "unknowns_count": 5,
    "lint_passed": true,
    "lint_iterations": 1
   },
   "qa": {
    "status": "completed",
-   "questions_total": 4,
-   "questions_answered": 4,
+   "questions_total": 5,
+   "questions_answered": 5,
    "skipped_reason": null
   },
   "output": {
    "status": "completed",
    "proposal_path": "sdd/proposals/graphindex-attributes-temporal-crossing.proposal.md",
-   "commit_sha": null,
+   "commit_sha": "c39f0327ff",
    "next_command_recommended": "sdd-spec",
    "next_command_rationale": "The change sites are located, the owner decided the forks, and the remaining questions are design details."
   }
@@ -83,8 +83,8 @@
   "max_wall_seconds": 300
  },
  "consumed": {
-  "files_read": 17,
-  "grep_calls": 20,
+  "files_read": 19,
+  "grep_calls": 23,
   "git_calls": 8,
   "wall_seconds": 2580
  },

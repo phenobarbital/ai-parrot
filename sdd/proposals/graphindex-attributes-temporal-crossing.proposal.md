@@ -1,6 +1,6 @@
 ---
 id: FEAT-1022
-title: GraphIndex on Postgres — source-dated versions, queryable attributes, working vectors and exhaustive entity crossing
+title: GraphIndex — source-dated versions, queryable attributes, working vectors and exhaustive entity crossing
 slug: graphindex-attributes-temporal-crossing
 type: feature
 mode: enrichment
@@ -20,7 +20,7 @@ created: 2026-12-14
 updated: 2026-12-14
 ---
 
-# FEAT-1022 — GraphIndex on Postgres: source-dated versions, queryable attributes, working vectors and exhaustive entity crossing
+# FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and exhaustive entity crossing
 
 > **Mode**: enrichment
 > **Confidence**: medium
@@ -93,7 +93,9 @@ disposable Postgres unless the confidence map says otherwise.
 | 15 | `packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py` | `graph_hybrid_retrieve` | 1297 | agent tool; vector leg not wired | F009, F016 |
 | 16 | `packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py` | `GraphIndexToolkit` | 109 | home of the new crossing method | F016 |
 | 17 | `packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py` | `LoaderExtractor` | 142 | PDF to PageIndex tree, already linked to the graph | F012 |
-| 18 | `packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py` | `UniversalNode` | 149 | node model; no source date or body | F002 |
+| 18 | `packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py` | `SQLitePersistence` | 139 | second backend; one file per tenant | F018 |
+| 19 | `packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py` | `_make_node_id` | 118 | document id derives from the source URI; the checksum enters here | F018 |
+| 20 | `packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py` | `UniversalNode` | 149 | node model; no source date or body | F002 |
 
 ### 2.2 Constraints Discovered
 
@@ -153,8 +155,17 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 1. The date of the source decides. Without one, the ingestion time is used, as today.
 2. A late load is inserted in its place in the history and never replaces newer content.
 3. On equal dates, the last ingestion wins.
-4. The rule applies between versions of the **same node id**. An email never changes, so what gets versioned is what
-   emails announce or attach: a promotion, a price list, a guide.
+4. The rule applies between versions of the **same node id**. Emails and attachments never change: the Message-ID
+   identifies an email, and the checksum identifies an attachment. What gets versioned is what they announce, such as
+   a promotion, under an id the project provides.
+5. An edited attachment is therefore a different node, not a new version. To find the latest one, the crossing sorts
+   by source date.
+
+#### Rules for attachments
+
+1. The checksum is the only identity. The file name never is.
+2. The same file in ten emails is one node with ten relations, and one PageIndex tree if it is a PDF.
+3. The file name and the date it was sent belong to the relation, because they can differ in each email.  *Evidence*: F018
 
 #### Rules for entity crossing
 
@@ -162,6 +173,22 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 2. The answer carries the total and a cursor. It is never cut silently.
 3. Topics come from extraction, so an email without its topic edge is missed. The text condition covers emails that
    name the term; only the vector search can suggest those that do not ("Pikachu").
+
+#### Backends *(SQLite scope pending the owner's confirmation)*
+
+What each backend would offer once this feature is done:
+
+| Capability | Postgres | SQLite |
+|---|---|---|
+| Filter by attributes, roles on edges | yes | yes |
+| Exhaustive entity crossing | yes | yes |
+| Search in the body | yes | yes |
+| Newest source date wins | yes, with history | yes, without history: an older load is ignored |
+| Queries at a past date | yes | no |
+| Vectors | yes | no (deferred) |
+| Tenant isolation | one schema per tenant | one file per tenant, as today |
+
+Attributes live in the same field of the node in both, so choosing a backend does not change the model.  *Evidence*: F018
 
 ### What Changes
 
@@ -176,6 +203,7 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 - **`persist_postgres.py`::`load_graph`, `history`** — one definition of "current"; tolerate equal dates.  *Evidence*: F011
 - **`toolkit.py`::`graph_hybrid_retrieve`** — add the vector leg with the injected embedder.  *Evidence*: F009, F016
 - **`factory.py`** — open the tenant's own schema.  *Evidence*: F010
+- **`persist_sqlite.py`** — edge attributes, body, and ignoring older loads.  *Evidence*: F018
 - **`persistence_conformance.py`** — cases for vectors, hybrid retrieval and tenant isolation.  *Evidence*: F015
 
 ### What's Untouched (Non-Goals)
@@ -183,9 +211,9 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 - `navigator-plugins`: its refactor is a separate process in that repository.
 - The `GoogleEmbeddingModel` constructor bug: it has its own brief. Google embeddings here depend on that fix.
 - The behaviour of `PostgresWikiStore`, which shares the tables and scopes itself by namespace.
-- Deferred: hybrid retrieval on SQLite — a deployment without Postgres that needs vectors.
-- Deferred: temporal queries on SQLite and ArangoDB — a project that needs history on those backends.
-- Deferred: a "supersedes" relation between different nodes — a case where versions cannot share a node id.
+- Deferred: vectors on SQLite — a deployment without Postgres that needs them; the wiki plane shows how.  *Evidence*: F018
+- Deferred: version history on SQLite and ArangoDB — a project that needs past states on those backends.
+- Deferred: a "supersedes" relation between different nodes — a case where sorting attachments by date is not enough.
 - Deferred: reading mailboxes (IMAP, Office 365) — a project that asks ai-parrot to own the polling.
 - Deferred: Outlook `.msg` files — real messages that only exist in that format.
 
@@ -231,8 +259,10 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 | C10 | An email extractor can delegate PDFs to LoaderExtractor unchanged. | F012, F014 | medium | The link exists; the combination was not tried. |
 | C11 | One schema per tenant needs no change to table definitions. | F001, F010 | medium | The schema name is already a parameter. Pool sharing, name derivation and existing data were not prototyped. |
 | C12 | Inserting a late version between two others is possible under the exclusion constraint. | F001, F011 | medium | Follows from the constraint; no prototype of the writer. |
+| C13 | SQLite can serve attributes, roles and entity crossing for a single process and small volumes. | F018 | medium | Crossing, date filter and tenant isolation reproduced; volume and concurrency not measured. |
+| C14 | A checksum in the source URI gives equal files one node and one tree. | F018, F012 | high | Ids reproduced; the tree name uses the same function. |
 
-Distribution: **9** high, **3** medium, **0** low. The overall level is medium because the three medium claims support
+Distribution: **10** high, **4** medium, **0** low. The overall level is medium because the medium claims support
 the parts still to be designed.
 
 ---
@@ -253,21 +283,27 @@ the parts still to be designed.
 - [x] **Which goes first, this feature or FEAT-1016?** — *Resolved by the owner (2026-12-14)*: This feature first; FEAT-1016 waits at least for the contract fixes.
   *Resolves claims*: C3
 
+- [x] **What makes two attachments the same one?** — *Resolved by the owner (2026-12-14)*: Only the checksum. The file name does not identify an attachment.
+  *Resolves claims*: C14
+
 - [x] **Is entity crossing a standalone tool or part of the toolkit?** — *Resolved by the owner (2026-12-14)*: a
   method of `GraphIndexToolkit`.
   *Resolves claims*: C6
 
 ### Unresolved (defer to spec / implementation)
 
-- [ ] **What makes two attachments or announcements "the same thing" for versioning?** — *Owner*: spec
-  *Blocks claims*: C12
-  *Plausible answers*: a) the project gives the id, and without one nothing is merged (recommended) · b) sender plus file name
 - [ ] **What is the schema name of a tenant, and what happens to data already in the shared schema?** — *Owner*: spec
+  (the owner asked for a suggestion)
   *Blocks claims*: C11
-  *Plausible answers*: a) a GraphIndex-specific name derived from the tenant, opt-in, existing data stays (recommended) · b) reuse `pgvector_schema` as it is, which the ontology code also writes to
-- [ ] **Where do attributes live?** — *Owner*: spec
+  *Suggestion*: `graphindex_<readable tenant name>_<short hash of the tenant id>`. The hash keeps apart tenants whose
+  names look alike once cleaned. Isolation is opt-in per deployment. The shared schema stays as it is, and a tenant that
+  switches is ingested again: copying is not safe, because ids already overwritten cannot be recovered.
+- [ ] **Is SQLite a supported backend for this feature?** — *Owner*: Jesus Lara
+  *Blocks claims*: C13
+  *Plausible answers*: a) yes, with the capabilities in the Backends table (recommended) · b) Postgres only
+- [ ] **Do attributes stay in the existing `domain_tags`?** — *Owner*: spec
   *Blocks claims*: C1
-  *Plausible answers*: a) in the existing `domain_tags` with an index (recommended) · b) in a new column, apart from internal tags
+  *Plausible answers*: a) yes, with an index; it works the same in both backends (recommended) · b) in a new column, apart from internal tags
 
 ---
 
@@ -290,13 +326,13 @@ the remaining questions are design details.
 | State checkpoints | `sdd/state/FEAT-1022/state.json` |
 | Source (raw) | `sdd/state/FEAT-1022/source.md` |
 | Research plan | `sdd/state/FEAT-1022/research_plan.json` |
-| Findings (digests) | `sdd/state/FEAT-1022/findings/F001-*.md` … `F017-*.md` |
+| Findings (digests) | `sdd/state/FEAT-1022/findings/F001-*.md` … `F018-*.md` |
 | Synthesis (JSON) | `sdd/state/FEAT-1022/synthesis.json` |
-| Experiment and result | `sdd/state/FEAT-1022/probe.py`, `sdd/state/FEAT-1022/probe-output.txt` |
+| Experiment and result | `probe.py`, `probe-output.txt`, `probe_sqlite.py`, `probe-sqlite-output.txt` in `sdd/state/FEAT-1022/` |
 
 **Budget consumed** (approximate):
-- Files read: 17 / 40
-- Grep calls: 20 / 25
+- Files read: 19 / 40
+- Grep calls: 23 / 25
 - Git calls: 8 / 10
 - Wall time: about 43 min against a 300 s profile, because of the live experiments and the owner's answers
 - Truncated: **no**
