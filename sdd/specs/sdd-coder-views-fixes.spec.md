@@ -62,7 +62,7 @@ a decision, an outcome, a reason or a blocker/pending id") and FEAT-584 R2.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:355c4a6ff634323baae73c410e5b77a31f75ccea4927217c531095d3a20a4bd3 evaluation_digest=sha256:69c97d05597568732d55e29bd0b2f23512426b651c9e0dad501264e955057907 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f0bf76a4d9c1d07d53b67b3d7c46ab54e7e2ca0ff6ae6b5b8dbe05202ff768b0 evaluation_digest=sha256:8d51226d558142ef9ddf495121dd3d66351517e3038de7e2dc58350390836bd4 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -174,6 +174,10 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py
 markers: none
 
+### Validation Notes
+
+Inside a worktree run pytest with `PYTHONPATH=packages/ai-parrot/src`; a bare run imports the main checkout.
+
 ---
 
 ## 5. Acceptance Criteria
@@ -277,7 +281,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:355c4a6ff634323baae73c410e5b77a31f75ccea4927217c531095d3a20a4bd3 evaluation_digest=sha256:69c97d05597568732d55e29bd0b2f23512426b651c9e0dad501264e955057907 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:f0bf76a4d9c1d07d53b67b3d7c46ab54e7e2ca0ff6ae6b5b8dbe05202ff768b0 evaluation_digest=sha256:8d51226d558142ef9ddf495121dd3d66351517e3038de7e2dc58350390836bd4 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -332,10 +336,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-coder-views-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:69c97d05597568732d55e29bd0b2f23512426b651c9e0dad501264e955057907",
+  "evaluation_digest": "sha256:8d51226d558142ef9ddf495121dd3d66351517e3038de7e2dc58350390836bd4",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:355c4a6ff634323baae73c410e5b77a31f75ccea4927217c531095d3a20a4bd3",
+  "input_digest": "sha256:f0bf76a4d9c1d07d53b67b3d7c46ab54e7e2ca0ff6ae6b5b8dbe05202ff768b0",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
