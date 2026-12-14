@@ -157,7 +157,7 @@ _HOST_PAIRS = [
     (".agents/skills/sdd-done/SKILL.md", "agents/skills/sdd-done/SKILL.md"),
     (".agents/skills/sdd-fix/SKILL.md", "agents/skills/sdd-fix/SKILL.md"),
 ]
-_DIRECT_MUTATION = ("ruff check --fix", "black -q", "black <", "full lint pass\"")
+_DIRECT_MUTATION = ("ruff check --fix", "black -q", "black <", 'full lint pass"')
 
 
 @pytest.mark.parametrize("source,_twin", _HOST_PAIRS)
@@ -171,7 +171,7 @@ def test_host_lint_instructions_share_the_cli(source: str, _twin: str) -> None:
     else:
         assert "parrot sdd lint apply" in text
     if "sdd-worker" in source:
-        assert "--base <task-base-sha>" in text and "--path <file" in text
+        assert "--base <task-base-sha> --path <each-task-owned-python-path>" in text
         assert "skipped" in text and "residual" in text and "tool_error" in text
         assert text.index("git rev-parse HEAD`") < text.index("parrot sdd lint apply")
     if "sdd-done" in source:

@@ -105,8 +105,8 @@ Per-task execution:
    `git add -f <file>` for that exact file; never force-add a directory.
    Verify git diff --cached --name-only.
 8. Commit code as feat(<feature-slug>): TASK-NNN - <title>. Then run the shared
-   diff-scoped lint pass, with one --path per task-owned Python file:
-   `parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <file>`.
+   diff-scoped lint pass, repeating --path once per task-owned Python file:
+   `parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-owned-python-path>`.
    It edits only lines this task changed and commits them itself; never run
    `ruff --fix` or `black` directly. Read `skipped`, `errors`, `residual` and
    `tool_error` on every exit: exit 2, a `tool_error` or a failure-class skip is

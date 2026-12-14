@@ -606,8 +606,8 @@ If ANY check fails, fix or STOP.
 # ONLY task-scoped files — NOT sdd/ files
 git add <file1> <file2> ...
 git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
-# One --path per task-owned Python file; <task-base-sha> is the SHA noted in step (c).
-parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <file1.py> --path <file2.py>
+# Repeat --path once per task-owned Python file; <task-base-sha> is the SHA noted in step (c).
+parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-owned-python-path>
 ```
 - This path has no engine, so the shared pass above is the only lint writer: it edits only lines this task changed
   and commits them itself. Never run `ruff --fix`/`black` directly, and never stage or commit formatter output
