@@ -261,3 +261,21 @@ def test_manifest_coverage_and_identity() -> None:
     with pytest.raises(PartialSearchError) as excinfo:
         build_offset_manifest(rev, partial_units)
     assert excinfo.value.code == "source_map_mismatch"
+
+
+@pytest.mark.parametrize(
+    "page_text",
+    [
+        "# Title\r\n\r\nline one\r\nline two\r\n\r\n- a\r\n- b\r\n",
+        "same\n\nsame\n\nsame",
+        "  \n\n# A\n\n```\ncode\n\nmore\n",
+    ],
+)
+def test_units_from_pages_keep_exact_unit_spans(page_text: str) -> None:
+    """CRLF, repeated text and unclosed fences map each span verbatim into the unit text."""
+    units = _units_from_pages([(1, page_text)])
+    segments = segment_pages([(1, page_text)])
+    by_seq = {segment.seq: segment.text for segment in segments}
+    assert units[0].spans
+    for span in units[0].spans:
+        assert page_text[span.unit_start : span.unit_end] == by_seq[span.seq][span.segment_start : span.segment_end]

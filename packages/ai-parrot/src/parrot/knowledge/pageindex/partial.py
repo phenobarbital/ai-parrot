@@ -479,65 +479,56 @@ def _unit_from_text(
     spans: list[SourceSpan] = []
     blocks: list[StructuralBlock] = []
     paragraph_no = 0
-    cursor = 0
-    for segment in segments:
-        # Locate this segment's text inside the unit by traversal, not str.find.
-        seg_start = text.find(segment.text, cursor)
-        if seg_start < 0:
+    traversed = split_blocks_with_spans(text)
+    if len(traversed) != len(segments):
+        raise PartialSearchError(
+            "source_map_mismatch",
+            {"unit_id": unit_id, "seq": segments[0].seq if segments else 0, "limit": len(text)},
+        )
+    for segment, (block_kind, block_text, _level, pieces) in zip(segments, traversed):
+        # ``pieces`` are already expressed in unit (original text) coordinates.
+        if block_text != segment.text:
             raise PartialSearchError(
                 "source_map_mismatch",
-                {"unit_id": unit_id, "seq": segment.seq, "limit": len(text)},
+                {"unit_id": unit_id, "seq": segment.seq, "limit": len(segment.text)},
             )
-        seg_end = seg_start + len(segment.text)
-        cursor = seg_end
-        for kind, block_text, _level, pieces in split_blocks_with_spans(segment.text):
-            if block_text != segment.text:
+        if block_kind == "table" and not _is_table_block(block_text):
+            block_kind = "other"
+        ordinal: Optional[int] = None
+        if block_kind == "paragraph":
+            paragraph_no += 1
+            ordinal = paragraph_no
+        header_ranges: list[tuple[int, int]] = []
+        if block_kind == "table":
+            lines = block_text.split("\n")
+            if len(lines) >= 2 and _TABLE_ALIGN_RE.match(lines[1]) is not None:
+                header_end = len(lines[0])
+                align_end = header_end + 1 + len(lines[1])
+                header_ranges = [(0, header_end), (header_end + 1, align_end)]
+        blocks.append(
+            StructuralBlock(
+                kind=block_kind,
+                start=min(piece[0] for piece in pieces),
+                end=max(piece[1] for piece in pieces),
+                paragraph=ordinal,
+                header_ranges=header_ranges,
+            )
+        )
+        for unit_start, unit_end, block_piece_start, block_piece_end in pieces:
+            if segment.text[block_piece_start:block_piece_end] != text[unit_start:unit_end]:
                 raise PartialSearchError(
                     "source_map_mismatch",
-                    {"unit_id": unit_id, "seq": segment.seq, "limit": len(segment.text)},
+                    {"unit_id": unit_id, "seq": segment.seq, "limit": len(text)},
                 )
-            block_kind = kind
-            if block_kind == "table" and not _is_table_block(block_text):
-                block_kind = "other"
-            ordinal: Optional[int] = None
-            if block_kind == "paragraph":
-                paragraph_no += 1
-                ordinal = paragraph_no
-            header_ranges: list[tuple[int, int]] = []
-            if block_kind == "table":
-                lines = block_text.split("\n")
-                if len(lines) >= 2 and _TABLE_ALIGN_RE.match(lines[1]) is not None:
-                    header_end = len(lines[0])
-                    align_end = header_end + 1 + len(lines[1])
-                    header_ranges = [(0, header_end), (header_end + 1, align_end)]
-            block_start = seg_start + min(piece[0] for piece in pieces)
-            block_end = seg_start + max(piece[1] for piece in pieces)
-            blocks.append(
-                StructuralBlock(
-                    kind=block_kind,
-                    start=block_start,
-                    end=block_end,
-                    paragraph=ordinal,
-                    header_ranges=header_ranges,
+            spans.append(
+                SourceSpan(
+                    seq=segment.seq,
+                    unit_start=unit_start,
+                    unit_end=unit_end,
+                    segment_start=block_piece_start,
+                    segment_end=block_piece_end,
                 )
             )
-            for original_start, original_end, block_piece_start, block_piece_end in pieces:
-                unit_start = seg_start + original_start
-                unit_end = seg_start + original_end
-                if segment.text[block_piece_start:block_piece_end] != text[unit_start:unit_end]:
-                    raise PartialSearchError(
-                        "source_map_mismatch",
-                        {"unit_id": unit_id, "seq": segment.seq, "limit": len(text)},
-                    )
-                spans.append(
-                    SourceSpan(
-                        seq=segment.seq,
-                        unit_start=unit_start,
-                        unit_end=unit_end,
-                        segment_start=block_piece_start,
-                        segment_end=block_piece_end,
-                    )
-                )
     return CanonicalUnit(
         unit_id=unit_id,
         page=page,
