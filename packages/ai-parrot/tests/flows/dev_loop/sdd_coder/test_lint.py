@@ -10,9 +10,14 @@ import pytest
 
 from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.lint import (
+    _JOURNAL_NAME,
     _apply_scoped_fixes,
+    _blob_id,
     _changes_within_scope,
+    _git_dir,
+    _lint_deadline,
     _ruff_config,
+    _write_journal,
     detect_formatter,
     parse_unified_hunks,
     resolve_bin,
@@ -247,20 +252,24 @@ async def test_black_formats_only_changed_lines(tmp_path):
     report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(), commit_message="style", diff_base=base_sha)
 
     assert report.formatter == "black"
-    assert report.fixed_files == ["t.py"] and report.commit and report.tool_error == ""
+    assert report.fixed_files == ["t.py"] and report.commit and report.tool_error == "", report
     assert (repo / "t.py").read_text() == _UNCLEAN_BASE + 'x = {"a": 1}\n'
 
 
-async def test_unusable_diff_base_falls_back_to_whole_file(tmp_path):
+async def test_unusable_diff_base_authorizes_no_writes(tmp_path: Path) -> None:
     repo, _base_sha = await _repo_with_unclean_base(tmp_path, "ruff.toml", _RUFF_CFG)
+    before = (repo / "t.py").read_bytes()
+    head = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
 
     report = await run_lint_pass(
         str(repo), ["t.py"], config=LintConfig(), commit_message="style", diff_base="not-a-ref"
     )
 
-    assert report.fixed_files == ["t.py"] and report.commit
-    assert "line ranges unavailable for t.py" in report.tool_error
-    assert (repo / "t.py").read_text() == 'y = {"b": 2}\nx = {"a": 1}\n'
+    assert report.fixed_files == [] and report.commit == ""
+    assert any("scope_unavailable" in reason for reason in report.skipped)
+    assert (repo / "t.py").read_bytes() == before
+    assert (await _git("rev-parse", "HEAD", cwd=repo))[1].strip() == head
+    assert (await _git("status", "--porcelain", cwd=repo))[1] == ""
 
 
 def _real_findings(tmp_path: Path, source: str, rules: str, extra: str = "") -> list[dict]:
@@ -594,7 +603,7 @@ def test_lint_config_autofix_unfixable_default():
 async def test_autofix_keeps_unused_import_and_reports_it(tmp_path):
     repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
 
-    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(), commit_message="style")
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
 
     # The re-export-shaped import survives; formatting (incl. the blank line after imports) is committed.
     assert (repo / "t.py").read_text() == 'from os import path\n\nx = {"a": 1}\n'
@@ -606,7 +615,12 @@ async def test_autofix_keeps_unused_import_and_reports_it(tmp_path):
 async def test_autofix_unfixable_empty_restores_removal(tmp_path):
     repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
 
-    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(autofix_unfixable=[]), commit_message="style")
+    report = await run_lint_pass(
+        str(repo),
+        ["t.py"],
+        config=LintConfig(autofix_unfixable=[], format_scope="file"),
+        commit_message="style",
+    )
 
     assert (repo / "t.py").read_text() == 'x = {"a": 1}\n'
     assert report.commit and report.tool_error == ""
@@ -619,7 +633,7 @@ async def test_autofix_unfixable_keeps_repo_unfixable(tmp_path):
     content = 'from os import path\ny = f"a"\n'
     repo = await _repo_with_python_file(tmp_path, cfg, content)
 
-    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(), commit_message="style")
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
 
     # `--unfixable F401` adds to the repo's `unfixable = ["F541"]`; it never re-enables the F541 fix.
     assert (repo / "t.py").read_text() == content
@@ -631,10 +645,143 @@ async def test_autofix_unknown_unfixable_code_is_reported(tmp_path):
     repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
 
     report = await run_lint_pass(
-        str(repo), ["t.py"], config=LintConfig(autofix_unfixable=["BOGUS"]), commit_message="style"
+        str(repo),
+        ["t.py"],
+        config=LintConfig(autofix_unfixable=["BOGUS"], format_scope="file"),
+        commit_message="style",
     )
 
     # ruff rejects the selector and fixes nothing: the pass records it instead of reporting a clean run.
-    assert "ruff --fix exit 2" in report.tool_error
+    assert "ruff exit 2" in report.tool_error
     assert "from os import path" in (repo / "t.py").read_text()
     assert any(r.startswith("t.py:1:") and "F401" in r for r in report.residual)
+
+
+# --- FEAT-1025: immutable delivery scope and exact-path transaction -------------------------
+
+
+async def test_lint_pass_preserves_unrelated_original_bytes(tmp_path: Path) -> None:
+    """A task-owned annotation changes while old import/datetime bytes remain exact."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert (await _git("init", "-q", "-b", "main", cwd=repo))[0] == 0
+    await _git("config", "user.email", "test@example.com", cwd=repo)
+    await _git("config", "user.name", "Test", cwd=repo)
+    cfg = 'target-version = "py312"\n[lint]\nselect = ["UP006", "UP017", "I"]\n'
+    await _write_and_commit(repo, "ruff.toml", cfg, "ruff config")
+    old = "from typing import List\nimport datetime\n\nold = datetime.timezone.utc\nvalue: List[int] = []\n"
+    await _write_and_commit(repo, "t.py", old, "old source")
+    base = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    changed = old.replace("value: List[int]", "value: List[str]")
+    await _write_and_commit(repo, "t.py", changed, "task annotation")
+
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(formatter="none"), commit_message="style", diff_base=base
+    )
+
+    assert (repo / "t.py").read_text() == changed.replace("List[str]", "list[str]")
+    assert "from typing import List\nimport datetime\n" in (repo / "t.py").read_text()
+    assert "datetime.timezone.utc" in (repo / "t.py").read_text()
+    assert report.fixed_files == ["t.py"] and report.commit
+    assert any("out_of_scope" in reason and "UP017" in reason for reason in report.skipped)
+
+
+async def test_lint_pass_recovers_interrupted_write(tmp_path: Path) -> None:
+    """An owned partial write is restored; foreign bytes make recovery refuse."""
+    repo = await _repo_with_python_file(tmp_path, '[lint]\nselect = ["F821"]\n', "value = 1\n")
+    head = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    before, candidate = b"value = 1\n", b"value = 2\n"
+    journal, error = await _write_journal(str(repo), head, [("t.py", before, candidate)])
+    assert journal is not None and error == ""
+    (repo / "t.py").write_bytes(candidate)
+    assert (await _git("add", "--", "t.py", cwd=repo))[0] == 0
+
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(formatter="none", format_scope="file"), commit_message="style"
+    )
+
+    assert report.commit == "" and (repo / "t.py").read_bytes() == before
+    assert (await _git("status", "--porcelain", cwd=repo))[1] == ""
+    assert journal is not None and not journal.exists()
+
+    journal, error = await _write_journal(str(repo), head, [("t.py", before, candidate)])
+    assert journal is not None and error == ""
+    foreign = b"value = 3\n"
+    assert _blob_id(foreign) not in {_blob_id(before), _blob_id(candidate)}
+    (repo / "t.py").write_bytes(foreign)
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(formatter="none", format_scope="file"), commit_message="style"
+    )
+    assert any("interrupted_pass" in reason for reason in report.skipped)
+    assert (repo / "t.py").read_bytes() == foreign and journal.exists()
+
+
+async def test_lint_pass_nested_config_and_remerge(tmp_path: Path) -> None:
+    """Nested policy is anchored locally and a sibling branch cannot grant ownership."""
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    assert (await _git("init", "-q", "-b", "main", cwd=repo))[0] == 0
+    await _git("config", "user.email", "test@example.com", cwd=repo)
+    await _git("config", "user.name", "Test", cwd=repo)
+    nested = '[lint]\nselect = ["UP006"]\nper-file-ignores = { "ignored.py" = ["UP006"] }\n'
+    await _write_and_commit(repo, "sub/ruff.toml", nested, "nested config")
+    source = "from typing import List\na: List[int] = []\nb: List[int] = []\n"
+    await _write_and_commit(repo, "sub/ignored.py", source, "common source")
+    common = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    assert (await _git("switch", "-q", "-c", "sibling", cwd=repo))[0] == 0
+    sibling_source = source.replace("a: List[int]", "a: List[str]")
+    await _write_and_commit(repo, "sub/ignored.py", sibling_source, "sibling edit")
+    sibling = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    assert (await _git("switch", "-q", "main", cwd=repo))[0] == 0
+    task_source = source.replace("b: List[int]", "b: List[str]")
+    await _write_and_commit(repo, "sub/ignored.py", task_source, "task edit")
+
+    ignored = await run_lint_pass(
+        str(repo),
+        ["sub/ignored.py"],
+        config=LintConfig(formatter="none"),
+        commit_message="style",
+        diff_base=sibling,
+    )
+    assert ignored.commit == "" and ignored.residual == []
+    assert (repo / "sub/ignored.py").read_text() == task_source
+
+    (repo / "sub/ruff.toml").write_text('[lint]\nselect = ["UP006"]\n')
+    assert (await _git("add", "sub/ruff.toml", cwd=repo))[0] == 0
+    assert (await _git("commit", "-m", "enable UP006", cwd=repo))[0] == 0
+    report = await run_lint_pass(
+        str(repo),
+        ["sub/ignored.py"],
+        config=LintConfig(formatter="none"),
+        commit_message="style",
+        diff_base=sibling,
+    )
+    assert report.commit
+    assert (repo / "sub/ignored.py").read_text() == source.replace("b: List[int]", "b: list[str]")
+    assert "a: List[int]" in (repo / "sub/ignored.py").read_text()
+    assert common != sibling
+
+
+async def test_lint_pass_dirty_and_expired_are_read_only(tmp_path: Path) -> None:
+    """Dirty state and an elapsed overall deadline cannot start a transaction."""
+    repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "x = {'a':1}\n")
+    before = (repo / "t.py").read_bytes()
+    head = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    (repo / "other.txt").write_text("staged\n")
+    assert (await _git("add", "other.txt", cwd=repo))[0] == 0
+    dirty = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
+    assert any("dirty_worktree" in reason for reason in dirty.skipped)
+    assert (repo / "t.py").read_bytes() == before
+    assert (await _git("diff", "--cached", "--name-only", cwd=repo))[1].strip() == "other.txt"
+    assert (await _git("reset", "--quiet", "HEAD", "--", "other.txt", cwd=repo))[0] == 0
+    (repo / "other.txt").unlink()
+
+    with _lint_deadline(0):
+        expired = await run_lint_pass(
+            str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style"
+        )
+    assert expired.skipped == [".: deadline_exceeded deadline elapsed before planning"]
+    assert (repo / "t.py").read_bytes() == before
+    assert (await _git("rev-parse", "HEAD", cwd=repo))[1].strip() == head
+    git_dir, error = await _git_dir(str(repo))
+    assert error == "" and git_dir is not None and not (git_dir / _JOURNAL_NAME).exists()
