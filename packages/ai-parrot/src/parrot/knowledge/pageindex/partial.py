@@ -662,64 +662,53 @@ def build_offset_manifest(revision: DocumentRevision, units: list[CanonicalUnit]
             "source_map_mismatch",
             {"doc_id": revision.doc_id, "revision": revision.revision, "limit": 0},
         )
-    # Validate that every segment is covered by exactly one unit.
-    covered: set[int] = set()
-    for unit in units:
-        for span in unit.spans:
-            if span.seq in covered:
-                raise PartialSearchError(
-                    "source_map_mismatch",
-                    {"doc_id": revision.doc_id, "revision": revision.revision, "limit": span.seq},
-                )
-            covered.add(span.seq)
-    expected = {segment.seq for segment in revision.segments}
-    if covered != expected:
-        raise PartialSearchError(
-            "source_map_mismatch",
-            {"doc_id": revision.doc_id, "revision": revision.revision, "limit": len(expected)},
+    def mismatch(**extra: Any) -> PartialSearchError:
+        return PartialSearchError(
+            "source_map_mismatch", {"doc_id": revision.doc_id, "revision": revision.revision, **extra}
         )
-    # Validate that every unit's spans cover its segments completely.
+
+    segments_by_seq = {segment.seq: segment for segment in revision.segments}
+    # Every segment belongs to exactly one unit (several spans of one segment are fine).
+    owner: dict[int, str] = {}
     for unit in units:
-        unit_seqs = {span.seq for span in unit.spans}
-        unit_segments = [s for s in revision.segments if s.seq in unit_seqs]
-        for segment in unit_segments:
-            seg_spans = [span for span in unit.spans if span.seq == segment.seq]
-            if not seg_spans:
-                raise PartialSearchError(
-                    "source_map_mismatch",
-                    {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
-                )
-            # Check that spans cover the whole segment text.
-            total_len = sum(span.segment_end - span.segment_start for span in seg_spans)
-            if total_len != len(segment.text):
-                raise PartialSearchError(
-                    "source_map_mismatch",
-                    {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
-                )
-            # Check that spans are contiguous and ordered within the segment.
-            seg_spans.sort(key=lambda s: s.segment_start)
-            for prev, cur in zip(seg_spans, seg_spans[1:]):
-                if cur.segment_start != prev.segment_end:
-                    raise PartialSearchError(
-                        "source_map_mismatch",
-                        {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
-                    )
-    # Validate that unit text matches the concatenation of its segments.
+        for seq in {span.seq for span in unit.spans}:
+            if seq in owner:
+                raise mismatch(limit=seq)
+            owner[seq] = unit.unit_id
+    if set(owner) != set(segments_by_seq):
+        raise mismatch(limit=len(segments_by_seq))
+    # Every span is a verbatim slice of its unit text and its segment; spans of a segment tile it.
     for unit in units:
-        unit_segments = [s for s in revision.segments if s.seq in {span.seq for span in unit.spans}]
-        if not unit_segments:
+        if not unit.spans:
             if unit.text != "":
-                raise PartialSearchError(
-                    "source_map_mismatch",
-                    {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
-                )
+                raise mismatch(unit_id=unit.unit_id)
             continue
-        expected_text = "\n\n".join(segment.text for segment in unit_segments)
-        if unit.text != expected_text:
-            raise PartialSearchError(
-                "source_map_mismatch",
-                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
-            )
+        by_seq: dict[int, list[SourceSpan]] = {}
+        for span in unit.spans:
+            segment = segments_by_seq[span.seq]
+            if not (0 <= span.unit_start <= span.unit_end <= len(unit.text)) or not (
+                0 <= span.segment_start <= span.segment_end <= len(segment.text)
+            ):
+                raise mismatch(unit_id=unit.unit_id)
+            if unit.text[span.unit_start : span.unit_end] != segment.text[span.segment_start : span.segment_end]:
+                raise mismatch(unit_id=unit.unit_id)
+            by_seq.setdefault(span.seq, []).append(span)
+        for seq, seg_spans in by_seq.items():
+            seg_spans.sort(key=lambda item: item.segment_start)
+            segment_text = segments_by_seq[seq].text
+            if seg_spans[0].segment_start != 0 or seg_spans[-1].segment_end != len(segment_text):
+                raise mismatch(unit_id=unit.unit_id)
+            for prev, cur in zip(seg_spans, seg_spans[1:]):
+                # Per-line pieces: only the line terminator sits between them, and it is a
+                # single "\n" in the segment text ("\n" or "\r\n" in the original unit text).
+                if segment_text[prev.segment_end : cur.segment_start] != "\n" or unit.text[
+                    prev.unit_end : cur.unit_start
+                ] not in ("\n", "\r\n"):
+                    raise mismatch(unit_id=unit.unit_id)
+        ordered = sorted(unit.spans, key=lambda item: item.unit_start)
+        for prev, cur in zip(ordered, ordered[1:]):
+            if cur.unit_start < prev.unit_end:
+                raise mismatch(unit_id=unit.unit_id)
     windows: list[FragmentWindow] = []
     for unit in units:
         windows.extend(_build_windows(unit))

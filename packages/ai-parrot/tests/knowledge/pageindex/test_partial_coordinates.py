@@ -279,3 +279,28 @@ def test_units_from_pages_keep_exact_unit_spans(page_text: str) -> None:
     assert units[0].spans
     for span in units[0].spans:
         assert page_text[span.unit_start : span.unit_end] == by_seq[span.seq][span.segment_start : span.segment_end]
+
+
+@pytest.mark.parametrize(
+    "page_text",
+    [
+        "First line of para\nsecond line of para\n\nNext para here.",
+        "# T\r\n\r\nline one\r\nline two\r\n\r\n- a\r\n- b\r\n",
+        "  \n\n```\ncode\n\nmore\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |",
+    ],
+)
+def test_manifest_accepts_multiline_segments_with_original_layout(page_text: str) -> None:
+    """Segments rebuilt from several per-line spans (LF/CRLF, irregular whitespace) build a manifest."""
+    units = _units_from_pages([(1, page_text)])
+    segments = segment_pages([(1, page_text)])
+    revision = DocumentRevision(
+        doc_id="doc",
+        revision=canonical_revision_id(segments, units),
+        source=SourceInfo(name="doc", kind="markdown"),
+        segmenter="v2",
+        created_at="2026-01-01T00:00:00Z",
+        segments=segments,
+    )
+    manifest = build_offset_manifest(revision, units)
+    assert manifest.units[0].text == page_text
+    assert manifest.windows
