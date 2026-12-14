@@ -18,7 +18,12 @@ class HoobaLookupError(LookupError):
 
 
 class InvoiceLineDraft(BaseModel):
-    """One product line of a sales-invoice draft."""
+    """One product line of a sales-invoice draft.
+
+    ``product_id`` links the line to a Hooba catalogue product. Hooba then takes the line name from the
+    product and rejects a non-null ``name`` (HTTP 422), so the toolkit sends ``name: null``; ``name`` is still
+    required here because it is how an existing line is recognised when a draft is re-synced.
+    """
 
     name: str
     price: Decimal
@@ -26,16 +31,32 @@ class InvoiceLineDraft(BaseModel):
     discount: Decimal = Decimal("0")
     tax_code: str = "IVA21"
     income_tax_code: Optional[str] = None
+    product_id: Optional[int] = None
     notes: Optional[str] = None
 
 
 class InvoiceDraft(BaseModel):
-    """A sales invoice to create in ``draft`` state."""
+    """A sales invoice to create in ``draft`` state.
+
+    Hooba rejects a sales-invoice header without ``currencyId`` and ``languageId`` (HTTP 422), so both are
+    always sent: ``currency_id`` defaults to EUR and ``language_id`` to the toolkit's ``HoobaSettings.language``.
+
+    ``period_start``/``period_end`` are the service period, both INCLUSIVE. Hooba's PDF treats the stored
+    ``periodEnd`` as exclusive (it prints ``periodEnd - 1 day``), so the toolkit stores ``period_end + 1 day``
+    for the invoice to show the period exactly as given here.
+    """
 
     contact_id: Optional[int] = None
     contact_query: Optional[str] = None
     invoice_serie_code: Optional[str] = None
+    date: Optional[dt.date] = None
     operation_date: Optional[dt.date] = None
+    period_start: Optional[dt.date] = None
+    period_end: Optional[dt.date] = None
+    currency_id: str = "EUR"
+    language_id: Optional[str] = None
+    payment_method_id: Optional[int] = None
+    payment_term_id: Optional[int] = None
     reference: Optional[str] = None
     notes: Optional[str] = None
     simplified: bool = False
@@ -44,9 +65,13 @@ class InvoiceDraft(BaseModel):
 
     @model_validator(mode="after")
     def validate_contact_selector(self) -> "InvoiceDraft":
-        """Require exactly one contact selector."""
+        """Require exactly one contact selector and a complete, ordered service period."""
         if (self.contact_id is None) == (self.contact_query is None):
             raise ValueError("exactly one of contact_id or contact_query is required")
+        if (self.period_start is None) != (self.period_end is None):
+            raise ValueError("period_start and period_end must be given together")
+        if self.period_start is not None and self.period_end < self.period_start:
+            raise ValueError("period_end must not be before period_start")
         return self
 
 
