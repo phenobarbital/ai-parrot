@@ -130,7 +130,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -140,8 +140,9 @@
       "parallelism_notes": "Consumes NodeEmbeddingStore.load_fragment_matrix from TASK-6449 to validate publication; OffsetManifest comes transitively from TASK-6447.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6450-pageindex-partial-publication.md"
+      "completed_at": "2026-12-14T21:53:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6450-pageindex-partial-publication.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6451",
