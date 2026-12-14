@@ -6,15 +6,14 @@
 exactly (duck-typed, same as the SQLite sibling) so ``GraphPublisher`` and
 the builder pipeline work unchanged.
 
-Writes are bitemporal and append-only from day one (spec D1/D2): a
-correction to an existing node closes the current ``node_versions`` row's
-``validity`` range and inserts a new row in the same transaction — content
-columns are NEVER ``UPDATE``d. Reads in this module are current-time only
-(``upper_inf(validity)``); the temporal contract (``as_of``/``history``/
-``diff``) is added by TASK-2767 in the same file.
+Writes are bitemporal and append-only (spec D1/D2): a correction truncates
+the version covering its source date and inserts a new row in that temporal
+slot in the same transaction — content columns are NEVER ``UPDATE``d. The
+default read path is current-time (``upper_inf(validity)``); ``as_of``,
+``history`` and ``diff`` expose the temporal contract.
 
-Two schema fields on ``UniversalNode`` (``parent_id``, ``embedding_ref``)
-have no dedicated column in the shared ``graphindex.*`` schema (spec §2 DDL
+Three schema fields on ``UniversalNode`` (``parent_id``, ``embedding_ref``,
+``source_date``) have no dedicated column in the shared ``graphindex.*`` schema (spec §2 DDL
 — Module 1 intentionally keeps the identity/state tables lean). They round
 -trip through a private ``"_pg_extra"`` key nested inside the existing
 ``node_versions.domain_tags`` jsonb column instead of widening the schema
@@ -38,10 +37,10 @@ per-tenant ``asyncio.Lock`` is needed (matches sibling ``seq`` ordering
 via the ``commits.seq`` IDENTITY column). "Removal" (``removed_nodes``/
 ``removed_edges``) never physically deletes — it closes the ``validity``
 range (tombstone-by-range), so history/temporal reads (TASK-2767) still
-see it; ``revert_commit`` restores a pre-image by inserting a FRESH
-version row (never re-opening a past range, which would violate the
-append-only/EXCLUDE invariant), the same close-and-insert discipline as
-every other write path in this module.
+see it. New commits record every range they move, and ``revert_commit``
+restores those exact ranges and their attached vectors after checking that
+no later write moved them. Legacy commit items without range undo retain
+the original fresh-row pre-image path.
 
 FEAT-520 Module 4 adds the temporal READ contract (``as_of``/``history``/
 ``diff``, spec D5) — Postgres-only in v1. ``SQLitePersistence`` and
@@ -77,15 +76,25 @@ import hashlib
 import logging
 import math
 import uuid
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import asyncpg
 import orjson
 from pydantic import BaseModel, Field
 
+from parrot.knowledge.graphindex.crossing import (
+    EntityHit,
+    EntityPage,
+    EntityQuery,
+    decode_cursor,
+    encode_cursor,
+    fts_document,
+)
 from parrot.knowledge.graphindex.pg_schema import (
+    GRAPHINDEX_FTS_REGCONFIG,
     create_pg_pool,
     ensure_schema,
     resolve_regconfig,
@@ -152,11 +161,22 @@ class HybridCandidate(BaseModel):
     signals: dict[str, float] = Field(default_factory=dict)
     body_ref: Optional[str] = None
     evidence: list[dict] = Field(default_factory=list)
+    snippet: str = ""
 
 
-#: Private key nesting ``parent_id``/``embedding_ref`` inside the
-#: ``node_versions.domain_tags`` jsonb blob (see module docstring).
+#: Private key nesting source dates and node-only fields inside each
+#: versioned row's ``domain_tags`` jsonb blob (see module docstring).
 _PG_EXTRA_KEY = "_pg_extra"
+
+#: One entry per touched row: (row id, lower before, upper before, lower after, upper after). "Before" is
+#: ``(None, None)`` for a row that the write created.
+Undo = list[tuple[int, Optional[datetime], Optional[datetime], Optional[datetime], Optional[datetime]]]
+
+#: table -> (primary key, columns that identify the item, columns compared to detect a no-op)
+_VERSIONED: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "node_versions": ("version_id", ("concept_id",), "content_hash"),
+    "edges": ("edge_id", ("src", "dst", "rel"), "provenance, confidence, assertion, evidence_ref, domain_tags"),
+}
 
 
 def _edge_key(source_id: str, target_id: str, kind: str) -> str:
@@ -171,17 +191,71 @@ def _assertion_json(item: UniversalNode | UniversalEdge) -> Optional[str]:
     return orjson.dumps(item.assertion.model_dump(exclude_none=True)).decode()
 
 
+def _tags_json(tags: dict[str, Any], item: UniversalNode | UniversalEdge, **extra: Optional[str]) -> Optional[str]:
+    """Serialize tags with source-date and private fields.
+
+    Args:
+        tags: Public domain tags.
+        item: Node or edge that owns the tags.
+        **extra: Optional private values stored under ``_PG_EXTRA_KEY``.
+
+    Returns:
+        Serialized JSON, or ``None`` when no public or private tags exist.
+    """
+    private = {key: value for key, value in extra.items() if value is not None}
+    if item.source_date is not None:
+        private["source_date"] = item.source_date.isoformat()
+    tags = {**tags, _PG_EXTRA_KEY: private} if private else tags
+    return orjson.dumps(tags).decode() if tags else None
+
+
+def _same_slot(
+    covering: Optional[asyncpg.Record], end: Optional[datetime], when: Optional[datetime], at: datetime
+) -> bool:
+    """Tell whether a new version would take exactly an existing row's slot.
+
+    Args:
+        covering: Existing row covering the effective date, if any.
+        end: End of the new validity range.
+        when: Requested source date, or ``None`` for ingestion time.
+        at: Effective source date after future-date clamping.
+
+    Returns:
+        Whether ``covering`` already occupies the same temporal slot.
+    """
+    if covering is None or covering["up"] != end:
+        return False
+    return when is None or when > at or covering["lo"] == at
+
+
+def _undo_to_json(undo: Undo) -> str:
+    """Serialize the undo of one item, keeping for each row its first "before" and its last "after"."""
+    merged: dict[int, list[Any]] = {}
+    for row_id, lo, up, new_lo, new_up in undo:
+        before = merged[row_id][:2] if row_id in merged else [lo, up]
+        merged[row_id] = [*before, new_lo, new_up]
+    return orjson.dumps([[row_id, *dates] for row_id, dates in merged.items()]).decode()
+
+
+def _undo_from_json(text: str) -> Undo:
+    """Read what :func:`_undo_to_json` wrote."""
+    return [
+        (row_id, *(datetime.fromisoformat(date) if date else None for date in dates))
+        for row_id, *dates in orjson.loads(text)
+    ]
+
+
 def _node_content_hash(node: UniversalNode) -> str:
     """Compute the stable no-op-detection hash for a node's persisted fields.
 
     Covers every field ``_upsert_node`` actually writes to
     ``node_versions`` — title/summary/content_ref alone under-hashes: a
     node written with identical title/summary/content_ref but changed
-    ``domain_tags``/``parent_id``/``embedding_ref``/``provenance``/
-    ``assertion`` would otherwise be treated as a no-op and silently
-    dropped (a real gap for ``apply_update``/durable agent-memory writes,
-    where metadata-only edits are common — e.g. ``tag_node``,
-    ``attach_summary``'s provenance stamping).
+    ``domain_tags``/``parent_id``/``provenance``/``assertion`` would
+    otherwise be treated as a no-op and silently dropped. ``body`` is
+    included when present. ``embedding_ref`` is deliberately omitted:
+    vectors are versioned separately, and omitting it keeps hashes of
+    rows written before source-dated persistence stable.
 
     Args:
         node: The node whose persisted-field snapshot to hash.
@@ -189,23 +263,23 @@ def _node_content_hash(node: UniversalNode) -> str:
     Returns:
         A hex sha1 digest.
     """
-    raw = "|".join(
-        [
-            node.title,
-            node.summary or "",
-            node.content_ref or "",
-            node.provenance.value,
-            str(node.parent_id or ""),
-            str(node.embedding_ref or ""),
-            orjson.dumps(node.domain_tags, option=orjson.OPT_SORT_KEYS).decode(),
-            _assertion_json(node) or "",
-        ]
-    ).encode("utf-8")
-    return hashlib.sha1(raw).hexdigest()
+    parts = [
+        node.title,
+        node.summary or "",
+        node.content_ref or "",
+        node.provenance.value,
+        str(node.parent_id or ""),
+        "",  # place of embedding_ref: rows without one keep their hash
+        orjson.dumps(node.domain_tags, option=orjson.OPT_SORT_KEYS).decode(),
+        _assertion_json(node) or "",
+    ]
+    if node.body:
+        parts.append(node.body)
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
 
 
 class PostgresPersistence:
-    """Postgres-backed GraphIndex persistence over the shared ``graphindex.*`` schema.
+    """Postgres-backed GraphIndex persistence over one configured schema.
 
     Public API mirrors ``ArangoPersistence`` (``persist_arango.py``) — duck
     -typed, same as ``SQLitePersistence`` — plus the temporal (TASK-2767)
@@ -214,13 +288,11 @@ class PostgresPersistence:
     Args:
         dsn: asyncpg-compatible DSN. Ignored when ``pool`` is supplied.
         pool: An existing asyncpg pool to reuse instead of creating one.
-            KNOWN LIMITATION (code-review finding): unlike a pool built by
-            ``create_pg_pool``, an externally-supplied pool does NOT get
-            the pgvector codec registered automatically — callers passing
-            ``pool=`` must register it themselves (``pgvector.asyncpg.
-            register_vector``) on that pool's own ``init`` callback, or
-            embedding reads/writes through this instance will fail.
+            It must have the pgvector codec registered; ``create_pg_pool``
+            returns a correctly configured pool.
         schema: The Postgres schema name housing the GraphIndex tables.
+        tenant_id: Optional tenant binding. Bound instances reject calls
+            whose context is absent or names a different tenant.
     """
 
     def __init__(
@@ -229,7 +301,9 @@ class PostgresPersistence:
         *,
         pool: Optional[asyncpg.Pool] = None,
         schema: str = "graphindex",
+        tenant_id: Optional[str] = None,
     ) -> None:
+        self._tenant_id = tenant_id
         self._dsn = dsn
         self._external_pool = pool
         self._schema = schema
@@ -237,13 +311,24 @@ class PostgresPersistence:
         self._pool_lock = asyncio.Lock()
         self._owns_pool = pool is None
 
-    async def _ensure_pool(self) -> asyncpg.Pool:
+    async def _ensure_pool(self, ctx: Optional[TenantContext] = None) -> asyncpg.Pool:
         """Lazily create (or reuse) the connection pool and ensure the schema.
+
+        Args:
+            ctx: Context of the call. Required when the instance is bound to a tenant.
 
         Returns:
             A ready-to-use asyncpg pool with the ``graphindex.*`` schema
             already migrated.
+
+        Raises:
+            PermissionError: When the instance is bound to a tenant and ``ctx`` is missing or names another one.
         """
+        if self._tenant_id is not None and getattr(ctx, "tenant_id", None) != self._tenant_id:
+            raise PermissionError(
+                f"PostgresPersistence is bound to tenant {self._tenant_id!r}; "
+                f"refused a call for {getattr(ctx, 'tenant_id', None)!r}"
+            )
         if self._pool is not None:
             return self._pool
         async with self._pool_lock:
@@ -306,146 +391,317 @@ class PostgresPersistence:
                 indexed_at,
             )
 
-    async def _upsert_node(self, conn: asyncpg.Connection, ctx: TenantContext, node: UniversalNode) -> None:
-        """Upsert one node's identity row and (append-only) state row.
+    async def _slot(
+        self,
+        conn: asyncpg.Connection,
+        table: Literal["node_versions", "edges"],
+        key: tuple[str, ...],
+        when: Optional[datetime],
+    ) -> tuple[datetime, Optional[datetime], Optional[asyncpg.Record]]:
+        """Find the temporal slot in which to place a version.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table to inspect.
+            key: Values identifying the versioned item.
+            when: Requested source date, or ``None`` for ingestion time.
+
+        Returns:
+            Effective date, range end, and the row covering that date, if any.
+        """
+        pk, columns, compared = _VERSIONED[table]
+        where = " AND ".join(f"{column} = ${i}" for i, column in enumerate(columns, 1))
+        at_ph = f"${len(columns) + 1}"
+        at = await conn.fetchval("SELECT least(coalesce($1::timestamptz, now()), now())", when)
+        covering = await conn.fetchrow(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up, {compared}
+            FROM {self._schema}.{table} WHERE {where} AND validity @> {at_ph}::timestamptz
+            """,
+            *key,
+            at,
+        )
+        end = await conn.fetchval(
+            f"SELECT min(lower(validity)) FROM {self._schema}.{table} WHERE {where} AND lower(validity) > {at_ph}",
+            *key,
+            at,
+        )
+        return at, end, covering
+
+    async def _truncate(
+        self, conn: asyncpg.Connection, table: str, row: asyncpg.Record, at: datetime, undo: Undo
+    ) -> None:
+        """End a versioned row at a given date and record the range change.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table containing the row.
+            row: Row and original range returned by ``_slot`` or ``_close_current``.
+            at: New upper bound.
+            undo: Range changes to append to.
+        """
+        pk = _VERSIONED[table][0]
+        after = await conn.fetchrow(
+            f"""
+            UPDATE {self._schema}.{table}
+            SET validity = tstzrange(lower(validity), greatest(lower(validity), $2))
+            WHERE {pk} = $1
+            RETURNING lower(validity) AS lo, upper(validity) AS up
+            """,
+            row["row_id"],
+            at,
+        )
+        undo.append((row["row_id"], row["lo"], row["up"], after["lo"], after["up"]))
+
+    async def _close_current(
+        self, conn: asyncpg.Connection, table: str, condition: str, *args: Any
+    ) -> list[tuple[tuple[str, ...], Undo]]:
+        """Close current rows matching a trusted SQL condition.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table to update.
+            condition: Internally supplied SQL predicate with parameter placeholders.
+            *args: Values for the predicate placeholders.
+
+        Returns:
+            Each closed item's identity key and recorded range change.
+        """
+        pk, columns, _ = _VERSIONED[table]
+        names = ", ".join(columns)
+        rows = await conn.fetch(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up, {names}
+            FROM {self._schema}.{table} WHERE upper_inf(validity) AND ({condition}) ORDER BY {names}
+            """,
+            *args,
+        )
+        now = await conn.fetchval("SELECT now()")
+        closed: list[tuple[tuple[str, ...], Undo]] = []
+        for row in rows:
+            undo: Undo = []
+            await self._truncate(conn, table, row, now, undo)
+            closed.append((tuple(row[column] for column in columns), undo))
+        return closed
+
+    async def _moved(self, conn: asyncpg.Connection, table: str, undo: Undo) -> bool:
+        """Lock the rows of ``undo`` and tell whether a later write depends on them.
+
+        True when a row no longer has the range that the commit left. Also when the commit created an item at a date
+        that nothing covered and an older load now ends there: undoing would leave that load without a current version.
+        """
+        pk, columns, _ = _VERSIONED[table]
+        ids = [entry[0] for entry in undo]
+        rows = await conn.fetch(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up
+            FROM {self._schema}.{table} WHERE {pk} = ANY($1::bigint[]) ORDER BY {pk} FOR UPDATE
+            """,
+            ids,
+        )
+        now = {row["row_id"]: (row["lo"], row["up"]) for row in rows}
+        if any(now.get(row_id) != (lo, up) for row_id, _, _, lo, up in undo):
+            return True
+        before = [(lo, up) for _, lo, up, _, _ in undo if lo is not None]
+        uncovered = [
+            row_id
+            for row_id, lo, _, start, _ in undo
+            if lo is None
+            and start
+            and not any(b_lo <= start and (b_up is None or start < b_up) for b_lo, b_up in before)
+        ]
+        return await conn.fetchval(
+            f"""
+            SELECT EXISTS (
+                SELECT 1 FROM {self._schema}.{table} made
+                JOIN {self._schema}.{table} other USING ({", ".join(columns)})
+                WHERE made.{pk} = ANY($1::bigint[]) AND other.{pk} <> ALL($2::bigint[])
+                  AND upper(other.validity) = lower(made.validity))
+            """,
+            uncovered,
+            ids,
+        )
+
+    async def _undo(self, conn: asyncpg.Connection, table: Literal["node_versions", "edges"], undo: Undo) -> bool:
+        """Restore the recorded ranges. Return ``False``, changing nothing, when any row has moved since."""
+        if not undo:
+            return True
+        if await self._moved(conn, table, undo):
+            return False
+        pk = _VERSIONED[table][0]
+        # Empty every range first: restoring them one by one would overlap for a moment.
+        await conn.execute(
+            f"UPDATE {self._schema}.{table} SET validity = 'empty'::tstzrange WHERE {pk} = ANY($1::bigint[])",
+            [entry[0] for entry in undo],
+        )
+        for row_id, lo, up, _, _ in undo:
+            if lo is not None:
+                await conn.execute(
+                    f"UPDATE {self._schema}.{table} SET validity = tstzrange($2, $3) WHERE {pk} = $1", row_id, lo, up
+                )
+        return True
+
+    async def _upsert_node(self, conn: asyncpg.Connection, ctx: TenantContext, node: UniversalNode) -> Undo:
+        """Write one node version at its source date.
 
         Args:
             conn: Open connection (within the caller's transaction).
             ctx: Tenant context.
             node: The node to persist.
+
+        Returns:
+            Range changes made by the write, or an empty list for a no-op.
         """
         namespace = self._node_namespace(ctx, node)
         regconfig = resolve_regconfig(namespace)
-
+        # The no-op update locks the identity row: two writers of one node wait here instead of racing on its ranges.
         await conn.execute(
             f"""
             INSERT INTO {self._schema}.nodes (concept_id, namespace, category, lang)
             VALUES ($1, $2, $3, $4)
-            ON CONFLICT (concept_id) DO UPDATE
-                SET namespace = EXCLUDED.namespace, category = EXCLUDED.category, lang = EXCLUDED.lang
+            ON CONFLICT (concept_id) DO UPDATE SET concept_id = EXCLUDED.concept_id
             """,
             node.node_id,
             namespace,
             node.kind.value,
             regconfig,
         )
-
-        content_hash = _node_content_hash(node)
-        current = await conn.fetchrow(
-            f"""
-            SELECT version_id, content_hash FROM {self._schema}.node_versions
-            WHERE concept_id = $1 AND upper_inf(validity)
-            """,
-            node.node_id,
-        )
-        if current is not None and current["content_hash"] == content_hash:
-            return  # no-op: identical content
-
-        if current is not None:
+        at, end, covering = await self._slot(conn, "node_versions", (node.node_id,), node.source_date)
+        if end is None:  # only the current version decides the identity fields
             await conn.execute(
-                f"""
-                UPDATE {self._schema}.node_versions
-                SET validity = tstzrange(lower(validity), now())
-                WHERE version_id = $1
-                """,
-                current["version_id"],
+                f"UPDATE {self._schema}.nodes SET namespace = $2, category = $3, lang = $4 WHERE concept_id = $1",
+                node.node_id,
+                namespace,
+                node.kind.value,
+                regconfig,
             )
-
-        extra: dict[str, Any] = {}
-        if node.parent_id is not None:
-            extra["parent_id"] = node.parent_id
-        if node.embedding_ref is not None:
-            extra["embedding_ref"] = node.embedding_ref
-        domain_tags = dict(node.domain_tags)
-        if extra:
-            domain_tags[_PG_EXTRA_KEY] = extra
-        domain_tags_json = orjson.dumps(domain_tags).decode() if domain_tags else None
-
-        await conn.execute(
+        content_hash = _node_content_hash(node)
+        if _same_slot(covering, end, node.source_date, at) and covering["content_hash"] == content_hash:
+            return []
+        undo: Undo = []
+        if covering is not None:  # before the insert: the exclusion constraint is checked per statement
+            await self._truncate(conn, "node_versions", covering, at, undo)
+        version_id = await conn.fetchval(
             f"""
             INSERT INTO {self._schema}.node_versions
-                (concept_id, title, summary, body, body_ref, source_id,
-                 content_hash, fts, provenance, assertion, domain_tags)
-            VALUES (
-                $1, $2, $3, $4, $5, $6, $7,
-                to_tsvector($8::regconfig, $2 || ' ' || coalesce($3, '') || ' ' || coalesce($4, '')),
-                $9, $10::jsonb, $11::jsonb
-            )
+                (concept_id, title, summary, body, body_ref, source_id, content_hash, fts, provenance, assertion,
+                 domain_tags, validity)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, to_tsvector($8::regconfig, $9), $10, $11::jsonb, $12::jsonb,
+                    tstzrange($13, $14))
+            RETURNING version_id
             """,
             node.node_id,
             node.title,
             node.summary or "",
-            None,  # body — graph plane stores content on disk via body_ref (wiki plane sets body, TASK-2768)
+            node.body,
             node.content_ref,
             node.source_uri,
             content_hash,
             regconfig,
+            fts_document(node.title, node.summary, node.body),
             node.provenance.value,
             _assertion_json(node),
-            domain_tags_json,
+            _tags_json(node.domain_tags, node, parent_id=node.parent_id, embedding_ref=node.embedding_ref),
+            at,
+            end,
+        )
+        undo.append((version_id, None, None, at, end))
+        if covering is not None:
+            await self._copy_vectors(conn, covering["row_id"], version_id)
+        return undo
+
+    async def _copy_vectors(self, conn: asyncpg.Connection, old_id: int, new_id: int) -> None:
+        """Copy vectors when old and new versions contain identical text.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            old_id: Version whose vectors may be reused.
+            new_id: Newly inserted version receiving reusable vectors.
+        """
+        await conn.execute(
+            f"""
+            INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
+            SELECT new.concept_id, new.version_id, emb.model, emb.embedding
+            FROM {self._schema}.node_versions new
+            JOIN {self._schema}.node_versions old ON old.version_id = $1
+            JOIN {self._schema}.embeddings emb ON emb.version_id = old.version_id
+            WHERE new.version_id = $2
+              AND (old.title, old.summary, old.body) IS NOT DISTINCT FROM (new.title, new.summary, new.body)
+            """,
+            old_id,
+            new_id,
         )
 
     async def _upsert_edge(
-        self,
-        conn: asyncpg.Connection,
-        edge: UniversalEdge,
-        *,
-        source_id: Optional[str] = None,
-    ) -> None:
-        """Upsert one edge (close-and-insert on change, no-op when identical).
+        self, conn: asyncpg.Connection, edge: UniversalEdge, *, source_id: Optional[str] = None
+    ) -> Undo:
+        """Write one edge version at its source date.
 
         Args:
             conn: Open connection (within the caller's transaction).
             edge: The edge to persist.
-            source_id: Optional document/source scoping stamp (set by
-                ``replace_document_slice``; ``None`` for plain ``persist_graph``).
+            source_id: Document that owns the edge when replacing a slice.
+
+        Returns:
+            Range changes made by the write, or an empty list for a no-op.
         """
-        evidence_ref = edge.domain_tags.get("evidence_ref")
-        assertion_json = _assertion_json(edge)
-        evidence_json = orjson.dumps(evidence_ref).decode() if evidence_ref is not None else None
-
-        current = await conn.fetchrow(
-            f"""
-            SELECT edge_id, provenance, confidence, assertion, evidence_ref
-            FROM {self._schema}.edges
-            WHERE src = $1 AND dst = $2 AND rel = $3 AND upper_inf(validity)
-            """,
-            edge.source_id,
-            edge.target_id,
-            edge.kind.value,
-        )
-        if current is not None:
-            same = (
-                current["provenance"] == edge.provenance.value
-                and current["confidence"] == edge.confidence
-                and current["assertion"] == assertion_json
-                and current["evidence_ref"] == evidence_json
-            )
-            if same:
-                return  # no-op: identical content
-            await conn.execute(
-                f"""
-                UPDATE {self._schema}.edges
-                SET validity = tstzrange(lower(validity), now())
-                WHERE edge_id = $1
-                """,
-                current["edge_id"],
-            )
-
-        await conn.execute(
+        key = (edge.source_id, edge.target_id, edge.kind.value)
+        tags = dict(edge.domain_tags)
+        evidence = tags.pop("evidence_ref", None)
+        at, end, covering = await self._slot(conn, "edges", key, edge.source_date)
+        if _same_slot(covering, end, edge.source_date, at) and self._same_edge(covering, edge, tags, evidence):
+            return []
+        undo: Undo = []
+        if covering is not None:
+            await self._truncate(conn, "edges", covering, at, undo)
+        edge_id = await conn.fetchval(
             f"""
             INSERT INTO {self._schema}.edges
-                (src, dst, rel, provenance, confidence, assertion, evidence_ref, source_id)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+                (src, dst, rel, provenance, confidence, assertion, evidence_ref, source_id, domain_tags, validity)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9::jsonb, tstzrange($10, $11))
+            RETURNING edge_id
             """,
-            edge.source_id,
-            edge.target_id,
-            edge.kind.value,
+            *key,
             edge.provenance.value,
             edge.confidence,
-            assertion_json,
-            evidence_json,
+            _assertion_json(edge),
+            orjson.dumps(evidence).decode() if evidence is not None else None,
             source_id,
+            _tags_json(tags, edge),
+            at,
+            end,
+        )
+        undo.append((edge_id, None, None, at, end))
+        return undo
+
+    @staticmethod
+    def _same_edge(row: asyncpg.Record, edge: UniversalEdge, tags: dict[str, Any], evidence: Any) -> bool:
+        """Compare a stored edge with a new edge by value.
+
+        Args:
+            row: Stored edge row returned by ``_slot``.
+            edge: New edge model.
+            tags: Public tags with evidence removed.
+            evidence: Evidence value split into its dedicated column.
+
+        Returns:
+            Whether every persisted edge value is unchanged.
+        """
+
+        def load(text: Optional[str]) -> Any:
+            return orjson.loads(text) if text else None
+
+        stored = load(row["domain_tags"]) or {}
+        stored.pop(_PG_EXTRA_KEY, None)
+        both = (row["confidence"], edge.confidence)
+        # The column is a 4-byte float: 0.83 comes back as 0.8299999833106995.
+        same_confidence = both == (None, None) or (None not in both and math.isclose(*both, rel_tol=1e-6))
+        return (
+            same_confidence
+            and row["provenance"] == edge.provenance.value
+            and load(row["assertion"]) == load(_assertion_json(edge))
+            and load(row["evidence_ref"]) == evidence
+            and stored == orjson.loads(orjson.dumps(tags))
         )
 
     # ------------------------------------------------------------------
@@ -468,6 +724,8 @@ class PostgresPersistence:
                 source_uri=row["source_id"] or "",
                 content_ref=row["body_ref"],
                 summary=row["summary"],
+                body=row["body"],
+                source_date=extra.get("source_date"),
                 embedding_ref=extra.get("embedding_ref"),
                 domain_tags=raw_tags,
                 parent_id=extra.get("parent_id"),
@@ -489,7 +747,8 @@ class PostgresPersistence:
             assertion = None
             if row["assertion"]:
                 assertion = AssertionMeta(**orjson.loads(row["assertion"]))
-            domain_tags: dict[str, Any] = {}
+            domain_tags: dict[str, Any] = orjson.loads(row["domain_tags"]) if row["domain_tags"] else {}
+            extra = domain_tags.pop(_PG_EXTRA_KEY, {})
             if row["evidence_ref"]:
                 domain_tags["evidence_ref"] = orjson.loads(row["evidence_ref"])
             return UniversalEdge(
@@ -500,6 +759,7 @@ class PostgresPersistence:
                 confidence=row["confidence"],
                 assertion=assertion,
                 domain_tags=domain_tags,
+                source_date=extra.get("source_date"),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -533,13 +793,13 @@ class PostgresPersistence:
         Returns:
             ``{"nodes_persisted": N, "edges_persisted": M}``
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await self._upsert_files(conn, nodes)
-                for node in nodes:
+                for node in sorted(nodes, key=lambda n: n.node_id):
                     await self._upsert_node(conn, ctx, node)
-                for edge in edges:
+                for edge in sorted(edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
                     await self._upsert_edge(conn, edge)
 
         logger.info(
@@ -583,7 +843,7 @@ class PostgresPersistence:
         Returns:
             ``{"nodes_replaced": N, "edges_replaced": M}``
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 old_rows = await conn.fetch(
@@ -595,44 +855,32 @@ class PostgresPersistence:
                     document_uri,
                 )
                 old_ids = [r["concept_id"] for r in old_rows]
-                await conn.execute(
-                    f"""
-                    UPDATE {self._schema}.node_versions
-                    SET validity = tstzrange(lower(validity), now())
-                    WHERE source_id = $1 AND upper_inf(validity)
-                      AND source_id NOT LIKE 'odoo-model://%'
-                    """,
-                    document_uri,
-                )
-                await conn.execute(
-                    f"""
-                    UPDATE {self._schema}.edges
-                    SET validity = tstzrange(lower(validity), now())
-                    WHERE source_id = $1 AND upper_inf(validity)
-                    """,
-                    document_uri,
-                )
 
                 await self._upsert_files(conn, nodes)
-                for node in nodes:
+                for node in sorted(nodes, key=lambda n: n.node_id):
                     await self._upsert_node(conn, ctx, node)
 
-                new_ids = {n.node_id for n in nodes}
-                removed_ids = [cid for cid in old_ids if cid not in new_ids]
-                if removed_ids:
-                    await conn.execute(
-                        f"""
-                        UPDATE {self._schema}.edges
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE (src = ANY($1::text[]) OR dst = ANY($1::text[])) AND upper_inf(validity)
-                        """,
-                        removed_ids,
-                    )
+                removed_ids = sorted(set(old_ids) - {n.node_id for n in nodes})
+                await self._close_current(conn, "node_versions", "concept_id = ANY($1::text[])", removed_ids)
+                keys = [(e.source_id, e.target_id, e.kind.value) for e in edges]
+                await self._close_current(
+                    conn,
+                    "edges",
+                    """
+                    src = ANY($1::text[]) OR dst = ANY($1::text[]) OR (source_id = $2 AND NOT EXISTS (
+                        SELECT 1 FROM unnest($3::text[], $4::text[], $5::text[]) AS kept(s, d, r)
+                        WHERE (kept.s, kept.d, kept.r) = (src, dst, rel)))
+                    """,
+                    removed_ids,
+                    document_uri,
+                    [key[0] for key in keys],
+                    [key[1] for key in keys],
+                    [key[2] for key in keys],
+                )
 
                 node_uri_by_id = {n.node_id: n.source_uri for n in nodes}
-                for edge in edges:
-                    src_uri = node_uri_by_id.get(edge.source_id)
-                    await self._upsert_edge(conn, edge, source_id=src_uri)
+                for edge in sorted(edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
+                    await self._upsert_edge(conn, edge, source_id=node_uri_by_id.get(edge.source_id))
 
         logger.info(
             "PostgresPersistence.replace_document_slice: %s -> %d nodes, %d edges",
@@ -645,16 +893,15 @@ class PostgresPersistence:
     async def file_hashes(self, ctx: TenantContext) -> list[tuple[str, str]]:
         """Return every ``(source_uri, sha1)`` from ``{schema}.files``, sorted by ``source_uri``.
 
-        The v1 schema is not tenant-partitioned: ``files`` is keyed by ``source_uri`` alone, so ``ctx`` is
-        accepted for contract parity and not used to filter.
+        ``files`` is keyed by ``source_uri`` within this instance's schema.
 
         Args:
-            ctx: Tenant context (unused).
+            ctx: Tenant context, validated when this instance is bound.
 
         Returns:
             The sorted pairs.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(f"SELECT source_uri, sha1 FROM {self._schema}.files ORDER BY source_uri")
         return [(row["source_uri"], row["sha1"]) for row in rows]
@@ -669,9 +916,7 @@ class PostgresPersistence:
         """Check whether a source file needs re-extraction.
 
         Args:
-            ctx: Tenant context (unused — files are keyed by source_uri
-                within the shared schema, parity with the SQLite sibling's
-                per-tenant-file semantics).
+            ctx: Tenant context, validated when this instance is bound.
             source_uri: The file's source URI as stored in ``files``.
             mtime: Current filesystem modification time.
             sha1: SHA-1 hex digest of the current file content.
@@ -680,7 +925,7 @@ class PostgresPersistence:
             ``True`` if the file should be re-extracted; ``False`` if the
             stored snapshot is still valid.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"SELECT mtime, sha1 FROM {self._schema}.files WHERE source_uri = $1",
@@ -706,18 +951,17 @@ class PostgresPersistence:
         warning (forward-compat, sibling parity).
 
         Args:
-            ctx: Tenant context (unused — the schema is shared, not
-                per-tenant partitioned in v1).
+            ctx: Tenant context, validated when this instance is bound.
 
         Returns:
             ``(nodes, edges)`` lists of validated models.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         nodes: list[UniversalNode] = []
         edges: list[UniversalEdge] = []
         async with pool.acquire() as conn:
             node_rows = await conn.fetch(f"""
-                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body_ref,
+                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref,
                        nv.source_id, nv.provenance, nv.assertion, nv.domain_tags
                 FROM {self._schema}.nodes n
                 JOIN {self._schema}.node_versions nv ON nv.concept_id = n.concept_id
@@ -729,7 +973,7 @@ class PostgresPersistence:
                     nodes.append(node)
 
             edge_rows = await conn.fetch(f"""
-                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref
+                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref, domain_tags
                 FROM {self._schema}.edges
                 WHERE upper_inf(validity)
                 """)
@@ -853,12 +1097,11 @@ class PostgresPersistence:
 
         Captures the pre-image of every touched node/edge (including
         implicit incident edges of ``removed_nodes``) into
-        ``commit_items``, records the commit row, then applies the
-        writes: node/edge upserts reuse the TASK-2765 close-and-insert
-        helpers; removals close the ``validity`` range rather than
-        deleting (tombstone-by-range — history stays intact for
-        TASK-2767's temporal reads). See the module docstring for the
-        "one transaction" deviation from the ArangoDB sibling.
+        ``commit_items``, records the commit row, then applies the writes.
+        Each item also records every validity range moved by its writes,
+        including repeated writes and removals in the same commit, so an
+        exact revert can restore those ranges and their attached vectors.
+        Removals close the ``validity`` range rather than deleting it.
 
         Args:
             ctx: Tenant context.
@@ -870,7 +1113,7 @@ class PostgresPersistence:
         commit_id = uuid.uuid4().hex[:16]
         committed_at = datetime.now(tz=timezone.utc)
         warnings: list[str] = []
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
 
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -947,30 +1190,40 @@ class PostgresPersistence:
                         orjson.dumps(prior).decode() if prior is not None else None,
                     )
 
-                # --- apply writes -----------------------------------------
-                for node in update.nodes:
-                    await self._upsert_node(conn, ctx, node)
-                for edge in update.edges:
-                    await self._upsert_edge(conn, edge)
-                for src, tgt, kind in sorted(removed_edge_set):
+                # --- apply writes, keeping what each one moved --------------
+                moved: dict[tuple[str, str], Undo] = {}
+
+                def record(table: str, item_key: str, undo: Undo) -> None:
+                    moved.setdefault((table, item_key), []).extend(undo)
+
+                for node in sorted(update.nodes, key=lambda n: n.node_id):
+                    record("node_versions", node.node_id, await self._upsert_node(conn, ctx, node))
+                for edge in sorted(update.edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
+                    key = _edge_key(edge.source_id, edge.target_id, edge.kind.value)
+                    record("edges", key, await self._upsert_edge(conn, edge))
+                for triple in sorted(removed_edge_set):
+                    closed = await self._close_current(conn, "edges", "src = $1 AND dst = $2 AND rel = $3", *triple)
+                    for key, undo in closed:
+                        record("edges", _edge_key(*key), undo)
+                closed = await self._close_current(
+                    conn, "node_versions", "concept_id = ANY($1::text[])", list(update.removed_nodes)
+                )
+                for (node_id,), undo in closed:
+                    record("node_versions", node_id, undo)
+
+                # An item updated and removed in the same commit has two rows here: the first one carries the undo.
+                recorded = [(item_type, node_id, "node_versions") for node_id, item_type, _ in node_items]
+                recorded += [(item_type, _edge_key(*key), "edges") for key, item_type, _ in edge_items]
+                for item_type, item_key, table in dict.fromkeys(recorded):
                     await conn.execute(
                         f"""
-                        UPDATE {self._schema}.edges
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE src = $1 AND dst = $2 AND rel = $3 AND upper_inf(validity)
+                        UPDATE {self._schema}.commit_items SET undo = $4::jsonb
+                        WHERE commit_id = $1 AND item_type = $2 AND item_key = $3
                         """,
-                        src,
-                        tgt,
-                        kind,
-                    )
-                for node_id in update.removed_nodes:
-                    await conn.execute(
-                        f"""
-                        UPDATE {self._schema}.node_versions
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE concept_id = $1 AND upper_inf(validity)
-                        """,
-                        node_id,
+                        commit_id,
+                        item_type,
+                        item_key,
+                        _undo_to_json(moved.pop((table, item_key), [])),
                     )
 
         logger.info(
@@ -994,15 +1247,14 @@ class PostgresPersistence:
         """Return a recorded commit with its decoded payload and items.
 
         Args:
-            ctx: Tenant context (unused — the schema is shared, not
-                per-tenant partitioned in v1).
+            ctx: Tenant context, validated when this instance is bound.
             commit_id: The commit to fetch.
 
         Returns:
             A dict with the commit row, decoded ``payload``, and its
             ``items``, or ``None`` when unknown.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             row = await conn.fetchrow(f"SELECT * FROM {self._schema}.commits WHERE commit_id = $1", commit_id)
             if row is None:
@@ -1029,7 +1281,7 @@ class PostgresPersistence:
         """List recorded commits, newest (highest ``seq``) first.
 
         Args:
-            ctx: Tenant context (unused — see ``get_commit``).
+            ctx: Tenant context, validated when this instance is bound.
             run_id: Optional filter on the producing run.
             agent_id: Optional filter on the producing agent.
             limit: Maximum rows returned.
@@ -1038,7 +1290,7 @@ class PostgresPersistence:
             Commit summary rows (payload omitted) as dicts; ``[]`` when
             the schema has no commits yet.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         clauses: list[str] = []
         params: list[Any] = []
         if run_id is not None:
@@ -1061,11 +1313,14 @@ class PostgresPersistence:
         return [dict(r) for r in rows]
 
     async def revert_commit(self, ctx: TenantContext, commit_id: str) -> dict[str, Any]:
-        """Restore the pre-images captured by a commit.
+        """Restore the ranges or pre-images captured by a commit.
 
         Refused when a LATER, non-reverted commit (higher ``seq``)
         touched any of the same item keys — reverting would silently
-        clobber the newer write.
+        clobber the newer write. Commits with range undo also refuse when
+        a non-commit write moved one of those ranges; all items are checked
+        before any range is restored. Legacy items with ``NULL`` undo keep
+        the pre-image restoration path.
 
         Args:
             ctx: Tenant context.
@@ -1075,7 +1330,7 @@ class PostgresPersistence:
             ``{"status": "reverted", ...}`` on success or
             ``{"error": ...}`` on refusal/unknown commit.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 commit_row = await conn.fetchrow(
@@ -1089,7 +1344,7 @@ class PostgresPersistence:
 
                 items = await conn.fetch(
                     f"""
-                    SELECT item_type, item_key, prior FROM {self._schema}.commit_items
+                    SELECT item_type, item_key, prior, undo FROM {self._schema}.commit_items
                     WHERE commit_id = $1
                     """,
                     commit_id,
@@ -1118,8 +1373,32 @@ class PostgresPersistence:
                         "conflicts": sorted(set(conflicts)),
                     }
 
+                exact = [
+                    (
+                        item,
+                        "node_versions" if item["item_type"].startswith("node") else "edges",
+                        _undo_from_json(item["undo"]),
+                    )
+                    for item in items
+                    if item["undo"] is not None
+                ]
+                changed = [
+                    item["item_key"] for item, table, undo in exact if undo and await self._moved(conn, table, undo)
+                ]
+                if changed:
+                    return {
+                        "error": "revert_commit: these items changed after the commit",
+                        "conflicts": sorted(set(changed)),
+                    }
+
                 restored = deleted = 0
+                for item, table, undo in exact:
+                    await self._undo(conn, table, undo)
+                    restored += item["prior"] is not None
+                    deleted += item["prior"] is None
                 for item in items:
+                    if item["undo"] is not None:
+                        continue  # Commits recorded before FEAT-1022 have no undo: use today's pre-image path.
                     prior = orjson.loads(item["prior"]) if item["prior"] else None
                     if item["item_type"] in ("node", "node_removed"):
                         if prior is None:
@@ -1201,20 +1480,20 @@ class PostgresPersistence:
         differently (``upper_inf(validity)`` vs. ``validity @> $t``).
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             t: The point in time to snapshot (must be timezone-aware).
 
         Returns:
             ``(nodes, edges)`` valid at ``t``.
         """
         self._require_aware(t)
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         nodes: list[UniversalNode] = []
         edges: list[UniversalEdge] = []
         async with pool.acquire() as conn:
             node_rows = await conn.fetch(
                 f"""
-                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body_ref,
+                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref,
                        nv.source_id, nv.provenance, nv.assertion, nv.domain_tags
                 FROM {self._schema}.nodes n
                 JOIN {self._schema}.node_versions nv ON nv.concept_id = n.concept_id
@@ -1229,7 +1508,7 @@ class PostgresPersistence:
 
             edge_rows = await conn.fetch(
                 f"""
-                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref
+                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref, domain_tags
                 FROM {self._schema}.edges
                 WHERE validity @> $1::timestamptz
                 """,
@@ -1246,14 +1525,14 @@ class PostgresPersistence:
         """Return every version row of a concept, ordered oldest first.
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             concept_id: The concept to list version history for.
 
         Returns:
             Ordered ``NodeVersionRow`` list (including closed ranges);
             ``[]`` for an unknown ``concept_id``.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
@@ -1261,7 +1540,7 @@ class PostgresPersistence:
                        upper(validity) AS valid_to, tx_from, title, summary,
                        body, body_ref, provenance, derived
                 FROM {self._schema}.node_versions
-                WHERE concept_id = $1
+                WHERE concept_id = $1 AND NOT isempty(validity)
                 ORDER BY lower(validity), version_id
                 """,
                 concept_id,
@@ -1281,7 +1560,7 @@ class PostgresPersistence:
         comparison.
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             concept_id: The concept to diff.
             t1: Start of the comparison window (timezone-aware).
             t2: End of the comparison window (timezone-aware).
@@ -1292,7 +1571,7 @@ class PostgresPersistence:
         """
         self._require_aware(t1)
         self._require_aware(t2)
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             version_rows = await conn.fetch(
                 f"""
@@ -1348,66 +1627,65 @@ class PostgresPersistence:
     async def upsert_embeddings(
         self,
         ctx: TenantContext,
-        items: list[tuple[str, list[float]]],
+        vectors: Mapping[str, Sequence[float]] | Sequence[tuple[str, Sequence[float]]],
         *,
         model: str = "",
+        nodes: Optional[Sequence[UniversalNode]] = None,
     ) -> int:
-        """Batch-upsert embeddings for the CURRENT version of each concept.
-
-        The seam the graphindex embed stage (``embed.py``) writes
-        through: ``(concept_id, vector)`` pairs, keyed in storage by
-        ``(version_id, model)`` with ``concept_id`` denormalized (spec
-        §3 Module 6). Concept ids with no current version are skipped
-        (not an error — the embed stage may race a not-yet-persisted
-        node; callers persist the graph first).
+        """Attach vectors to the current version of each concept.
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
-            items: ``(concept_id, vector)`` pairs.
+            ctx: Tenant context, validated when this instance is bound.
+            vectors: Concept-id mapping or sequence of ``(concept_id, vector)`` pairs.
             model: Embedding model identifier.
+            nodes: Nodes whose text produced the vectors. When provided, a vector is
+                written only if the current title, summary, and body still match.
 
         Returns:
             Number of embedding rows actually written.
 
         Raises:
-            ValueError: When any vector's length does not match
-                ``GRAPHINDEX_EMBEDDING_DIM``.
+            ValueError: When a vector does not have ``GRAPHINDEX_EMBEDDING_DIM`` numbers.
         """
-        if not items:
-            return 0
-        for _, vector in items:
+        items = dict(vectors)
+        for vector in items.values():
             validate_embedding_dim(vector)
+        embedded = {node.node_id: node for node in nodes} if nodes is not None else None
 
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         written = 0
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                for concept_id, vector in items:
-                    version_id = await conn.fetchval(
-                        f"""
-                        SELECT version_id FROM {self._schema}.node_versions
-                        WHERE concept_id = $1 AND upper_inf(validity)
-                        """,
-                        concept_id,
+        async with pool.acquire() as conn, conn.transaction():
+            for concept_id in sorted(items):
+                current = await conn.fetchrow(
+                    f"""
+                    SELECT version_id, title, coalesce(summary, '') AS summary, coalesce(body, '') AS body
+                    FROM {self._schema}.node_versions WHERE concept_id = $1 AND upper_inf(validity)
+                    """,
+                    concept_id,
+                )
+                node = embedded.get(concept_id) if embedded is not None else None
+                if current is None or (
+                    embedded is not None
+                    and (
+                        node is None
+                        or (current["title"], current["summary"], current["body"])
+                        != (node.title, node.summary or "", getattr(node, "body", None) or "")
                     )
-                    if version_id is None:
-                        logger.warning(
-                            "PostgresPersistence.upsert_embeddings: no current version for %r, skipped",
-                            concept_id,
-                        )
-                        continue
-                    await conn.execute(
-                        f"""
-                        INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
-                        VALUES ($1, $2, $3, $4)
-                        ON CONFLICT (version_id, model) DO UPDATE SET embedding = EXCLUDED.embedding
-                        """,
-                        concept_id,
-                        version_id,
-                        model,
-                        vector,
-                    )
-                    written += 1
+                ):
+                    logger.warning("upsert_embeddings: %r has no current version with that text, skipped", concept_id)
+                    continue
+                await conn.execute(
+                    f"""
+                    INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (version_id, model) DO UPDATE SET embedding = EXCLUDED.embedding
+                    """,
+                    concept_id,
+                    current["version_id"],
+                    model,
+                    [float(value) for value in items[concept_id]],
+                )
+                written += 1
         return written
 
     # ------------------------------------------------------------------
@@ -1443,6 +1721,7 @@ class PostgresPersistence:
         query_text: str,
         candidates: list[HybridCandidate],
         top_n: int,
+        bodies: Mapping[str, str],
     ) -> list[HybridCandidate]:
         """Re-rank fused candidates, falling back to fused order on failure/NaN.
 
@@ -1456,13 +1735,14 @@ class PostgresPersistence:
             query_text: The text to re-rank against (``fts_terms``).
             candidates: Fused candidates, already score-ordered.
             top_n: Maximum results to return.
+            bodies: Full inline bodies keyed by concept id.
 
         Returns:
             Re-ranked (or, on fallback, fused-order) candidates.
         """
         docs: list[SearchResult] = []
         for cand in candidates:
-            body = await self._read_body_ref(cand.body_ref)
+            body = bodies.get(cand.concept_id) or await self._read_body_ref(cand.body_ref)
             content = "\n".join(part for part in (cand.title, body) if part)
             docs.append(
                 SearchResult(
@@ -1502,7 +1782,8 @@ class PostgresPersistence:
         self,
         ctx: TenantContext,
         *,
-        query_embedding: Optional[list[float]] = None,
+        query_embedding: Optional[Sequence[float]] = None,
+        model: Optional[str] = None,
         fts_terms: Optional[str] = None,
         seeds: Optional[list[str]] = None,
         as_of: Optional[datetime] = None,
@@ -1534,11 +1815,12 @@ class PostgresPersistence:
                 call has no per-row namespace to key off of, unlike the
                 write paths).
             query_embedding: KNN leg query vector.
+            model: Optional embedding model restriction for the KNN leg.
             fts_terms: FTS leg query text (``websearch_to_tsquery``
                 syntax) — also the re-ranking query text.
             seeds: Graph leg seed ``concept_id``s.
-            as_of: Point in time for all three legs; ``None`` → ``now()``.
-                Must be timezone-aware.
+            as_of: Point in time for all three legs; ``None`` selects current
+                open-ended versions. Must be timezone-aware.
             weights: Per-leg RRF weight overrides
                 (``{"graph": ..., "knn": ..., "fts": ...}``).
             limit: Maximum fused candidates returned.
@@ -1552,11 +1834,14 @@ class PostgresPersistence:
             ValueError: When none of ``query_embedding``/``fts_terms``/
                 ``seeds`` is given, or ``as_of`` is a naive datetime.
         """
+        if query_embedding is not None:
+            query_embedding = [float(value) for value in query_embedding]
         if not (query_embedding or fts_terms or seeds):
             raise ValueError("hybrid_retrieve: at least one of query_embedding / fts_terms / seeds must be provided")
         if as_of is not None:
             self._require_aware(as_of)
-        as_of_t = as_of or datetime.now(tz=timezone.utc)
+        from parrot.knowledge.retrieval.lexicon import normalize_text
+
         w = {**_DEFAULT_HYBRID_WEIGHTS, **(weights or {})}
         max_depth = 5
 
@@ -1566,7 +1851,11 @@ class PostgresPersistence:
             params.append(value)
             return f"${len(params)}"
 
-        as_of_ph = ph(as_of_t)
+        as_of_ph = ph(as_of) if as_of is not None else None
+
+        def valid(alias: str) -> str:
+            return f"{alias}.validity @> {as_of_ph}::timestamptz" if as_of_ph else f"upper_inf({alias}.validity)"
+
         cte_parts: list[str] = []
         candidate_sources: list[str] = []
 
@@ -1578,10 +1867,10 @@ class PostgresPersistence:
                     SELECT s AS concept_id, 0 AS depth, NULL::jsonb AS evidence_ref
                     FROM unnest({seeds_ph}::text[]) AS s
                     UNION
-                    SELECT e.dst, h.depth + 1, e.evidence_ref
+                    SELECT CASE WHEN e.src = h.concept_id THEN e.dst ELSE e.src END, h.depth + 1, e.evidence_ref
                     FROM hood h
                     JOIN {self._schema}.edges e
-                        ON e.src = h.concept_id AND e.validity @> {as_of_ph}::timestamptz
+                        ON (e.src = h.concept_id OR (h.depth = 0 AND e.dst = h.concept_id)) AND {valid("e")}
                     WHERE h.depth < {max_depth_ph}::int
                 ),
                 hood_dedup AS (
@@ -1601,14 +1890,16 @@ class PostgresPersistence:
             qvec_ph = ph(query_embedding)
             knn_limit_ph = ph(max(limit * 5, 50))
             hood_filter = "AND nv.concept_id IN (SELECT concept_id FROM graph_leg)" if seeds else ""
+            model_filter = f"AND emb.model = {ph(model)}" if model is not None else ""
             cte_parts.append(f"""
                 knn_leg AS (
                     SELECT nv.concept_id, emb.embedding <=> {qvec_ph} AS dist,
                            row_number() OVER (ORDER BY emb.embedding <=> {qvec_ph}) AS rnk
                     FROM {self._schema}.embeddings emb
                     JOIN {self._schema}.node_versions nv ON nv.version_id = emb.version_id
-                    WHERE nv.validity @> {as_of_ph}::timestamptz
+                    WHERE {valid("nv")}
                     {hood_filter}
+                    {model_filter}
                     ORDER BY dist LIMIT {knn_limit_ph}::int
                 )
                 """)
@@ -1619,17 +1910,19 @@ class PostgresPersistence:
             regconfig = resolve_regconfig(namespace)
             reg_ph = ph(regconfig)
             terms_ph = ph(fts_terms)
+            folded_ph = ph(normalize_text(fts_terms))
+            tsquery = (
+                f"(websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})"
+                f" || websearch_to_tsquery({reg_ph}::regconfig, {folded_ph}))"
+            )
             fts_limit_ph = ph(max(limit * 5, 50))
             cte_parts.append(f"""
                 fts_leg AS (
                     SELECT nv.concept_id,
-                           ts_rank_cd(nv.fts, websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})) AS raw_score,
-                           row_number() OVER (
-                               ORDER BY ts_rank_cd(nv.fts, websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})) DESC
-                           ) AS rnk
+                           ts_rank_cd(nv.fts, {tsquery}) AS raw_score,
+                           row_number() OVER (ORDER BY ts_rank_cd(nv.fts, {tsquery}) DESC) AS rnk
                     FROM {self._schema}.node_versions nv
-                    WHERE nv.validity @> {as_of_ph}::timestamptz
-                      AND nv.fts @@ websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})
+                    WHERE {valid("nv")} AND nv.fts @@ {tsquery}
                     ORDER BY raw_score DESC LIMIT {fts_limit_ph}::int
                 )
                 """)
@@ -1671,12 +1964,13 @@ class PostgresPersistence:
             WITH RECURSIVE
             {",".join(cte_parts)},
             candidates AS ({candidates_sql})
-            SELECT c.concept_id, nv.version_id, nv.title, nv.body_ref,
+            SELECT c.concept_id, nv.version_id, nv.title, nv.body_ref, {"nv.body" if reranker else "NULL"} AS body,
+                   left(coalesce(nullif(nv.body, ''), nv.summary, ''), 300) AS snippet,
                    ({score_expr}) AS score,
                    {", ".join(select_extra)}
             FROM candidates c
             JOIN {self._schema}.node_versions nv
-                ON nv.concept_id = c.concept_id AND nv.validity @> {as_of_ph}::timestamptz
+                ON nv.concept_id = c.concept_id AND {valid("nv")}
             {join_graph}
             {join_knn}
             {join_fts}
@@ -1684,7 +1978,7 @@ class PostgresPersistence:
             LIMIT {limit_ph}::int
         """
 
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(query, *params)
 
@@ -1714,10 +2008,98 @@ class PostgresPersistence:
                     signals=signals,
                     body_ref=row["body_ref"],
                     evidence=evidence,
+                    snippet=row["snippet"],
                 )
             )
 
         if reranker is not None and fts_terms and candidates:
-            candidates = await self._apply_hybrid_reranker(reranker, fts_terms, candidates, rerank_top_k)
+            bodies = {row["concept_id"]: row["body"] for row in rows if row["body"]}
+            candidates = await self._apply_hybrid_reranker(reranker, fts_terms, candidates, rerank_top_k, bodies)
 
         return candidates
+
+    async def find_by_entities(self, ctx: TenantContext, query: EntityQuery) -> EntityPage:
+        """Return the current nodes that satisfy every part of ``query``, newest first, with the exact total.
+
+        Args:
+            ctx: Tenant context.
+            query: The validated request. Every value travels as a parameter.
+
+        Raises:
+            ValueError: When ``query.cursor`` is not valid.
+        """
+        after = decode_cursor(query.cursor) if query.cursor else None
+        params: list[Any] = []
+
+        def ph(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        def has(column: str, attributes: Mapping[str, Any]) -> list[str]:
+            """A scalar equal to the value, or a list that contains it. Both forms use the GIN index."""
+            return [
+                f"({column} @> {ph(orjson.dumps({name: value}).decode())}::jsonb"
+                f" OR {column} @> {ph(orjson.dumps({name: [value]}).decode())}::jsonb)"
+                for name, value in attributes.items()
+            ]
+
+        where = ["upper_inf(nv.validity)"]
+        for condition in query.entities:
+            ids = ph(condition.any_of)
+            tail = [f"e.rel = {ph(condition.relation.value)}"] if condition.relation else []
+            extra = "".join(f" AND {part}" for part in tail + has("e.domain_tags", condition.attributes))
+            where.append(f"""nv.concept_id IN (
+                    SELECT e.src FROM {self._schema}.edges e
+                    WHERE e.dst = ANY({ids}::text[]) AND upper_inf(e.validity){extra}
+                    UNION
+                    SELECT e.dst FROM {self._schema}.edges e
+                    WHERE e.src = ANY({ids}::text[]) AND upper_inf(e.validity){extra})""")
+        where += has("nv.domain_tags", query.attributes)
+        if query.text:
+            where.append(self._text_condition(query.text, ph))
+        if query.since:
+            where.append(f"lower(nv.validity) >= {ph(query.since)}")
+        if query.until:
+            where.append(f"lower(nv.validity) < {ph(query.until)}")
+        matches = f"""
+            FROM {self._schema}.node_versions nv JOIN {self._schema}.nodes n USING (concept_id)
+            WHERE {" AND ".join(where)}"""
+        count_params = list(params)
+        page = (
+            f" AND (lower(nv.validity), nv.concept_id) < ({ph(after[0])}::timestamptz, {ph(after[1])}::text)"
+            if after
+            else ""
+        )
+        limit = ph(query.limit + 1)
+
+        pool = await self._ensure_pool(ctx)
+        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            total = await conn.fetchval(f"SELECT count(*) {matches}", *count_params)
+            rows = await conn.fetch(
+                f"""
+                SELECT nv.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref, nv.source_id,
+                       nv.provenance, nv.assertion, nv.domain_tags, lower(nv.validity) AS date
+                {matches}{page}
+                ORDER BY lower(nv.validity) DESC, nv.concept_id DESC LIMIT {limit}::int
+                """,
+                *params,
+            )
+        more, rows = len(rows) > query.limit, rows[: query.limit]
+        hits = [EntityHit(node=node, date=row["date"]) for row in rows if (node := self._row_to_node(row)) is not None]
+        cursor = encode_cursor(rows[-1]["date"], rows[-1]["concept_id"]) if more else None
+        return EntityPage(total=total, hits=hits, next_cursor=cursor)
+
+    @staticmethod
+    def _text_condition(text: str, ph: Callable[[Any], str]) -> str:
+        """Every word of ``text``, as written or without accents, in the language each node was indexed with."""
+        from parrot.knowledge.retrieval.lexicon import normalize_text  # its package loads about 200 modules
+
+        raw, folded = ph(text), ph(normalize_text(text))
+        legs = []
+        for language in sorted({"simple", *GRAPHINDEX_FTS_REGCONFIG.values()}):
+            name = f"{ph(language)}::text"
+            legs.append(
+                f"(n.lang = {name} AND nv.fts @@ (plainto_tsquery(({name})::regconfig, {raw}::text)"
+                f" || plainto_tsquery(({name})::regconfig, {folded}::text)))"
+            )
+        return f"({' OR '.join(legs)})"

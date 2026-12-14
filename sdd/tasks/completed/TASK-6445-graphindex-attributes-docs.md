@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6441, TASK-6444
@@ -231,10 +231,15 @@ See `test_example_runs` above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6445
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: be7b33267258bee35843e1d1145b09f640be628e
+- Closed at (UTC): 2026-12-14T23:14:12+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku (native) · Backend: native · Model: haiku · Attempts: 1 · Duration: 244s · Tokens: 230980 total |

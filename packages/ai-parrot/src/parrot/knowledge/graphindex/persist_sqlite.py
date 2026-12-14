@@ -14,6 +14,8 @@ Public API mirrors ``ArangoPersistence``:
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +26,14 @@ import uuid
 import aiosqlite
 import orjson
 
+from parrot.knowledge.graphindex.crossing import (
+    AttributeValue,
+    EntityHit,
+    EntityPage,
+    EntityQuery,
+    decode_cursor,
+    encode_cursor,
+)
 from parrot.knowledge.graphindex.schema import (
     AssertionMeta,
     CommitReceipt,
@@ -108,10 +118,61 @@ CREATE INDEX IF NOT EXISTS idx_commit_items_key ON graph_commit_items(item_type,
 # IF NOT EXISTS`` silently skips existing databases, so ``_migrate`` ALTERs
 # these in when missing (idempotent, no data rewrite).
 _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
-    "nodes": [("assertion", "TEXT")],
-    "edges": [("assertion", "TEXT")],
+    "nodes": [("assertion", "TEXT"), ("body", "TEXT"), ("source_date", "TEXT"), ("valid_from", "TEXT")],
+    "edges": [("assertion", "TEXT"), ("domain_tags", "TEXT"), ("source_date", "TEXT"), ("valid_from", "TEXT")],
     "graph_commits": [("reverted_at", "TEXT")],
 }
+
+
+_NODE_COLUMNS = (
+    "node_id",
+    "kind",
+    "title",
+    "source_uri",
+    "parent_id",
+    "summary",
+    "content_ref",
+    "embedding_ref",
+    "provenance",
+    "domain_tags",
+    "assertion",
+    "body",
+    "source_date",
+    "valid_from",
+)
+_EDGE_COLUMNS = (
+    "source_id",
+    "target_id",
+    "kind",
+    "provenance",
+    "confidence",
+    "source_uri",
+    "assertion",
+    "domain_tags",
+    "source_date",
+    "valid_from",
+)
+
+
+def _dated_upsert(table: str, key: tuple[str, ...], columns: tuple[str, ...]) -> str:
+    """Upsert that keeps the stored row when it has a newer date. Rows without a date lose to any write."""
+    updates = ", ".join(f"{column} = excluded.{column}" for column in columns if column not in key)
+    return (
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
+        f" ON CONFLICT ({', '.join(key)}) DO UPDATE SET {updates}"
+        f" WHERE {table}.valid_from IS NULL OR excluded.valid_from >= {table}.valid_from"
+    )
+
+
+def _utc_text(date: datetime) -> str:
+    """Return UTC with a fixed width, so that text order is date order."""
+    return date.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _dates(item: UniversalNode | UniversalEdge, now: datetime) -> tuple[Optional[str], str]:
+    """Return ``(source_date, valid_from)``: the given date and the effective date, never in the future."""
+    given = item.source_date
+    return (given.isoformat() if given else None, _utc_text(min(given or now, now)))
 
 
 def _now_iso() -> str:
@@ -119,9 +180,9 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
 
 
-def _tags_json(node: UniversalNode) -> str:
-    """Serialize a node's domain_tags to a JSON string via orjson."""
-    return orjson.dumps(node.domain_tags).decode()
+def _tags_json(item: UniversalNode | UniversalEdge) -> str:
+    """Serialize the domain_tags of a node or an edge to a JSON string via orjson."""
+    return orjson.dumps(item.domain_tags).decode()
 
 
 def _assertion_json(item: UniversalNode | UniversalEdge) -> str | None:
@@ -134,6 +195,24 @@ def _assertion_json(item: UniversalNode | UniversalEdge) -> str | None:
 def _edge_key(source_id: str, target_id: str, kind: str) -> str:
     """Compose the canonical ``item_key`` string for an edge."""
     return edge_key(source_id, target_id, kind)
+
+
+#: Date of the rows written before source dates existed.
+_NO_DATE = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _attribute_condition(column: str, name: str, value: AttributeValue) -> tuple[str, list[Any]]:
+    """SQL and parameters for "a scalar equal to ``value``, or a list that contains it".
+
+    ``json_each`` gives 1 for ``true``, so booleans are compared by type; the members of an object never match.
+    """
+    path = f'$."{name}"'
+    if isinstance(value, bool):
+        match, bound = "type = ?", ["true" if value else "false"]
+    else:
+        match, bound = "type NOT IN ('true', 'false') AND value = ?", [value]
+    clause = f"(json_type({column}, ?) <> 'object'" f" AND EXISTS (SELECT 1 FROM json_each({column}, ?) WHERE {match}))"
+    return clause, [path, path, *bound]
 
 
 class SQLitePersistence:
@@ -237,20 +316,74 @@ class SQLitePersistence:
                 (n.source_uri, mtime, sha1, indexed_at),
             )
 
-    async def _insert_nodes_fts(
-        self,
-        conn: aiosqlite.Connection,
-        nodes: list[UniversalNode],
+    async def _insert_nodes_fts(self, conn: aiosqlite.Connection, node_ids: list[str]) -> None:
+        """Replace text index entries of ``node_ids`` with what the ``nodes`` table holds now.
+
+        ``summary`` receives summary and body, so the virtual table keeps its columns. One statement deletes all the
+        entries: ``node_id`` is not indexed there, and each separate ``DELETE`` would read the whole index.
+        """
+        ids = orjson.dumps(node_ids).decode()
+        await conn.execute("DELETE FROM nodes_fts WHERE node_id IN (SELECT value FROM json_each(?))", (ids,))
+        await conn.execute(
+            "INSERT INTO nodes_fts(node_id, title, summary)"
+            " SELECT node_id, title, trim(coalesce(summary, '') || ' ' || coalesce(body, ''))"
+            " FROM nodes WHERE node_id IN (SELECT value FROM json_each(?))",
+            (ids,),
+        )
+
+    async def _write_nodes(self, conn: aiosqlite.Connection, nodes: list[UniversalNode]) -> None:
+        """Upsert nodes while preserving rows with a newer effective date and refresh their text index."""
+        now = datetime.now(tz=timezone.utc)
+        await conn.executemany(
+            _dated_upsert("nodes", ("node_id",), _NODE_COLUMNS),
+            [
+                (
+                    n.node_id,
+                    n.kind.value,
+                    n.title,
+                    n.source_uri,
+                    n.parent_id,
+                    n.summary,
+                    n.content_ref,
+                    n.embedding_ref,
+                    n.provenance.value,
+                    _tags_json(n),
+                    _assertion_json(n),
+                    n.body,
+                    *_dates(n, now),
+                )
+                for n in nodes
+            ],
+        )
+        await self._insert_nodes_fts(conn, [n.node_id for n in nodes])
+
+    async def _write_edges(
+        self, conn: aiosqlite.Connection, edges: list[UniversalEdge], uri_by_id: Mapping[str, str] | None = None
     ) -> None:
-        """Populate the FTS5 index for the given nodes.
+        """Upsert edges while preserving rows with a newer effective date and all edge attributes.
 
         Args:
-            conn: Open database connection.
-            nodes: Nodes to index.
+            conn: Open connection within the caller's transaction.
+            edges: Edges to write.
+            uri_by_id: Source URI of each node of the document that owns the edges.
         """
+        now = datetime.now(tz=timezone.utc)
         await conn.executemany(
-            "INSERT OR REPLACE INTO nodes_fts(node_id, title, summary)" " VALUES (?, ?, ?)",
-            [(n.node_id, n.title, n.summary or "") for n in nodes],
+            _dated_upsert("edges", ("source_id", "target_id", "kind"), _EDGE_COLUMNS),
+            [
+                (
+                    e.source_id,
+                    e.target_id,
+                    e.kind.value,
+                    e.provenance.value,
+                    e.confidence,
+                    (uri_by_id or {}).get(e.source_id),
+                    _assertion_json(e),
+                    _tags_json(e),
+                    *_dates(e, now),
+                )
+                for e in edges
+            ],
         )
 
     # ------------------------------------------------------------------
@@ -265,8 +398,8 @@ class SQLitePersistence:
     ) -> dict[str, Any]:
         """Persist all nodes and edges for a tenant graph.
 
-        Applies an ``INSERT OR REPLACE`` strategy so repeated calls are
-        idempotent.  The FTS5 index and ``files`` table are also updated.
+        Applies dated upserts so an older source cannot replace a newer row.
+        The FTS5 index and ``files`` table are also updated.
 
         Args:
             ctx: Tenant context.
@@ -279,51 +412,8 @@ class SQLitePersistence:
         async with self._connect(ctx) as conn:
             await self._upsert_files(conn, nodes)
 
-            await conn.executemany(
-                "INSERT OR REPLACE INTO nodes"
-                " (node_id, kind, title, source_uri, parent_id, summary,"
-                "  content_ref, embedding_ref, provenance, domain_tags, assertion)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        n.node_id,
-                        n.kind.value,
-                        n.title,
-                        n.source_uri,
-                        n.parent_id,
-                        n.summary,
-                        n.content_ref,
-                        n.embedding_ref,
-                        n.provenance.value,
-                        _tags_json(n),
-                        _assertion_json(n),
-                    )
-                    for n in nodes
-                ],
-            )
-
-            await conn.executemany(
-                "INSERT OR REPLACE INTO edges"
-                " (source_id, target_id, kind, provenance, confidence,"
-                "  source_uri, assertion)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        e.source_id,
-                        e.target_id,
-                        e.kind.value,
-                        e.provenance.value,
-                        e.confidence,
-                        None,
-                        _assertion_json(e),
-                    )
-                    for e in edges
-                ],
-            )
-
-            # Populate FTS5 index
-            await conn.execute("DELETE FROM nodes_fts")
-            await self._insert_nodes_fts(conn, nodes)
+            await self._write_nodes(conn, nodes)
+            await self._write_edges(conn, edges)
 
             await conn.commit()
 
@@ -344,8 +434,8 @@ class SQLitePersistence:
     ) -> dict[str, Any]:
         """Atomically replace all nodes/edges for a single document.
 
-        Deletes existing nodes and edges whose ``source_uri`` matches
-        ``document_uri``, then inserts the new ones.  Canonical nodes
+        Deletes nodes and owned edges absent from the replacement slice, then
+        dated-upserts the supplied items. Canonical nodes
         (``source_uri`` starting with ``odoo-model://``) are NEVER deleted
         even if their ``source_uri`` is passed as ``document_uri``.
 
@@ -362,88 +452,32 @@ class SQLitePersistence:
             ``{"nodes_replaced": N, "edges_replaced": M}``
         """
         async with self._connect(ctx) as conn:
-            # Count what we're replacing
             async with conn.execute(
-                "SELECT COUNT(*) FROM nodes WHERE source_uri = ?" " AND source_uri NOT LIKE 'odoo-model://%'",
+                "SELECT node_id FROM nodes WHERE source_uri = ? AND source_uri NOT LIKE 'odoo-model://%'",
                 (document_uri,),
             ) as cur:
-                row = await cur.fetchone()
-                old_node_count = row[0] if row else 0
+                old_ids = {row["node_id"] for row in await cur.fetchall()}
 
-            # Delete nodes (preserve canonical nodes)
+            # Remove only what the new slice does not bring: relations that other documents have with nodes that stay
+            # are retained.
+            removed = orjson.dumps(sorted(old_ids - {n.node_id for n in nodes})).decode()
+            in_removed = "IN (SELECT value FROM json_each(?))"
+            await conn.execute(f"DELETE FROM nodes WHERE node_id {in_removed}", (removed,))
+            await conn.execute(f"DELETE FROM nodes_fts WHERE node_id {in_removed}", (removed,))
             await conn.execute(
-                "DELETE FROM nodes WHERE source_uri = ?" " AND source_uri NOT LIKE 'odoo-model://%'",
-                (document_uri,),
+                f"DELETE FROM edges WHERE source_id {in_removed} OR target_id {in_removed}", (removed, removed)
             )
-            # Delete edges stamped with the document_uri
+            kept = orjson.dumps([[e.source_id, e.target_id, e.kind.value] for e in edges]).decode()
             await conn.execute(
-                "DELETE FROM edges WHERE source_uri = ?",
-                (document_uri,),
-            )
-            # Also remove edges whose source/target nodes no longer exist
-            # (orphan cleanup from deleted nodes)
-            await conn.execute(
-                "DELETE FROM edges WHERE source_id NOT IN (SELECT node_id FROM nodes)"
-                " OR target_id NOT IN (SELECT node_id FROM nodes)"
+                "DELETE FROM edges WHERE source_uri = ? AND (source_id, target_id, kind) NOT IN"
+                " (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')"
+                " FROM json_each(?))",
+                (document_uri, kept),
             )
 
             await self._upsert_files(conn, nodes)
-
-            await conn.executemany(
-                "INSERT OR REPLACE INTO nodes"
-                " (node_id, kind, title, source_uri, parent_id, summary,"
-                "  content_ref, embedding_ref, provenance, domain_tags, assertion)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        n.node_id,
-                        n.kind.value,
-                        n.title,
-                        n.source_uri,
-                        n.parent_id,
-                        n.summary,
-                        n.content_ref,
-                        n.embedding_ref,
-                        n.provenance.value,
-                        _tags_json(n),
-                        _assertion_json(n),
-                    )
-                    for n in nodes
-                ],
-            )
-
-            # Stamp edges with the source_uri of their source node
-            edge_rows = []
-            node_uri_by_id = {n.node_id: n.source_uri for n in nodes}
-            for e in edges:
-                src_uri = node_uri_by_id.get(e.source_id)
-                edge_rows.append(
-                    (
-                        e.source_id,
-                        e.target_id,
-                        e.kind.value,
-                        e.provenance.value,
-                        e.confidence,
-                        src_uri,
-                        _assertion_json(e),
-                    )
-                )
-
-            await conn.executemany(
-                "INSERT OR REPLACE INTO edges"
-                " (source_id, target_id, kind, provenance, confidence,"
-                "  source_uri, assertion)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                edge_rows,
-            )
-
-            # Update FTS5 for the replaced nodes
-            await conn.execute(
-                "DELETE FROM nodes_fts WHERE node_id IN" " (SELECT node_id FROM nodes WHERE source_uri = ?)",
-                (document_uri,),
-            )
-            await self._insert_nodes_fts(conn, nodes)
-
+            await self._write_nodes(conn, nodes)
+            await self._write_edges(conn, edges, {n.node_id: n.source_uri for n in nodes})
             await conn.commit()
 
             logger.info(
@@ -453,7 +487,7 @@ class SQLitePersistence:
                 len(edges),
             )
             return {
-                "nodes_replaced": old_node_count,
+                "nodes_replaced": len(old_ids),
                 "edges_replaced": len(edges),
             }
 
@@ -519,6 +553,73 @@ class SQLitePersistence:
                 return True
             return False
 
+    async def find_by_entities(self, ctx: TenantContext, query: EntityQuery) -> EntityPage:
+        """Return the nodes that satisfy every part of ``query``, newest first, with the exact total.
+
+        Args:
+            ctx: Tenant context. An unknown tenant reads as an empty page.
+            query: The validated request. Every value travels as a parameter, attribute names included.
+
+        Raises:
+            ValueError: When ``query.cursor`` is not valid.
+        """
+        after = decode_cursor(query.cursor) if query.cursor else None
+        if not self._db_path(ctx).exists():
+            return EntityPage(total=0)
+
+        date = f"coalesce(n.valid_from, '{_utc_text(_NO_DATE)}')"
+        where: list[str] = ["1"]
+        params: list[Any] = []
+        for condition in query.entities:
+            ids = orjson.dumps(condition.any_of).decode()
+            extra, values = "", []
+            if condition.relation:
+                extra, values = " AND e.kind = ?", [condition.relation.value]
+            for name, value in condition.attributes.items():
+                clause, bound = _attribute_condition("e.domain_tags", name, value)
+                extra, values = f"{extra} AND {clause}", [*values, *bound]
+            where.append(
+                "n.node_id IN ("
+                f"SELECT e.source_id FROM edges e WHERE e.target_id IN (SELECT value FROM json_each(?)){extra}"
+                f" UNION SELECT e.target_id FROM edges e WHERE e.source_id IN (SELECT value FROM json_each(?)){extra})"
+            )
+            params += [ids, *values, ids, *values]
+        # shortcut: json_each reads the candidate nodes; index an attribute when a crossing shows up in profiling
+        for name, value in query.attributes.items():
+            clause, bound = _attribute_condition("n.domain_tags", name, value)
+            where.append(clause)
+            params += bound
+        if query.text:
+            words = re.findall(r"\w+", query.text)
+            where.append("n.node_id IN (SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?)" if words else "0")
+            params += [" AND ".join(f'"{word}"' for word in words)] if words else []
+        for operator, limit in ((">=", query.since), ("<", query.until)):
+            if limit:
+                where.append(f"{date} {operator} ?")
+                params.append(_utc_text(limit))
+        matches = f"FROM nodes n WHERE {' AND '.join(where)}"
+        page, page_params = (
+            ("", []) if after is None else (f" AND ({date}, n.node_id) < (?, ?)", [_utc_text(after[0]), after[1]])
+        )
+
+        async with self._connect(ctx) as conn:
+            await conn.execute("BEGIN")  # one snapshot for the total and the page
+            async with conn.execute(f"SELECT count(*) {matches}", params) as cur:
+                total = (await cur.fetchone())[0]
+            async with conn.execute(
+                f"SELECT n.*, {date} AS date {matches}{page} ORDER BY date DESC, n.node_id DESC LIMIT ?",
+                [*params, *page_params, query.limit + 1],
+            ) as cur:
+                rows = list(await cur.fetchall())
+        more, rows = len(rows) > query.limit, rows[: query.limit]
+        hits = [
+            EntityHit(node=node, date=datetime.fromisoformat(row["date"]))
+            for row in rows
+            if (node := self._row_to_node(row)) is not None
+        ]
+        cursor = encode_cursor(datetime.fromisoformat(rows[-1]["date"]), rows[-1]["node_id"]) if more else None
+        return EntityPage(total=total, hits=hits, next_cursor=cursor)
+
     # ------------------------------------------------------------------
     # Agent write path — GraphUpdate commits (durable graph memory)
     # ------------------------------------------------------------------
@@ -545,6 +646,8 @@ class SQLitePersistence:
                 summary=row["summary"],
                 content_ref=row["content_ref"],
                 embedding_ref=row["embedding_ref"],
+                body=row["body"],
+                source_date=row["source_date"],
                 provenance=row["provenance"],
                 domain_tags=orjson.loads(row["domain_tags"]) if row["domain_tags"] else {},
                 assertion=assertion,
@@ -575,6 +678,8 @@ class SQLitePersistence:
                 provenance=row["provenance"],
                 confidence=row["confidence"],
                 assertion=assertion,
+                domain_tags=orjson.loads(row["domain_tags"]) if row["domain_tags"] else {},
+                source_date=row["source_date"],
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -685,51 +790,8 @@ class SQLitePersistence:
                 )
 
             # --- apply writes -----------------------------------------
-            if update.nodes:
-                await conn.executemany(
-                    "INSERT OR REPLACE INTO nodes"
-                    " (node_id, kind, title, source_uri, parent_id, summary,"
-                    "  content_ref, embedding_ref, provenance, domain_tags,"
-                    "  assertion)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        (
-                            n.node_id,
-                            n.kind.value,
-                            n.title,
-                            n.source_uri,
-                            n.parent_id,
-                            n.summary,
-                            n.content_ref,
-                            n.embedding_ref,
-                            n.provenance.value,
-                            _tags_json(n),
-                            _assertion_json(n),
-                        )
-                        for n in update.nodes
-                    ],
-                )
-                # Partial FTS refresh — only the nodes in this update.
-                await self._insert_nodes_fts(conn, update.nodes)
-            if update.edges:
-                await conn.executemany(
-                    "INSERT OR REPLACE INTO edges"
-                    " (source_id, target_id, kind, provenance, confidence,"
-                    "  source_uri, assertion)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        (
-                            e.source_id,
-                            e.target_id,
-                            e.kind.value,
-                            e.provenance.value,
-                            e.confidence,
-                            None,
-                            _assertion_json(e),
-                        )
-                        for e in update.edges
-                    ],
-                )
+            await self._write_nodes(conn, update.nodes)
+            await self._write_edges(conn, update.edges)
             for src, tgt, kind in sorted(removed_edge_set):
                 await conn.execute(
                     "DELETE FROM edges WHERE source_id = ? AND target_id = ?" " AND kind = ?",
@@ -927,14 +989,7 @@ class SQLitePersistence:
                             f" VALUES ({', '.join('?' for _ in columns)})",
                             [prior[c] for c in columns],
                         )
-                        await conn.execute(
-                            "INSERT OR REPLACE INTO nodes_fts" " (node_id, title, summary) VALUES (?, ?, ?)",
-                            (
-                                prior.get("node_id"),
-                                prior.get("title", ""),
-                                prior.get("summary") or "",
-                            ),
-                        )
+                        await self._insert_nodes_fts(conn, [item["item_key"]])
                         restored += 1
                 else:  # edge / edge_removed
                     src, tgt, kind = item["item_key"].split("|", 2)

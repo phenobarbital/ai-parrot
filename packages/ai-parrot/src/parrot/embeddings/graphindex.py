@@ -22,6 +22,9 @@ import faiss  # noqa: E402 — must follow quiet_faiss_loader()
 
 logger = logging.getLogger(__name__)
 
+#: Characters of title and body that are embedded. Longer texts exceed the input of the supported models.
+_EMBED_TEXT_CHARS = 8_000
+
 
 class GraphIndexEmbedder:
     """Batch-embed UniversalNode summaries and manage vector indices.
@@ -34,19 +37,29 @@ class GraphIndexEmbedder:
             ``EmbeddingRegistry``.
         dimension: Embedding vector dimension.  Must match the model output.
             Defaults to 384 (all-MiniLM-L6-v2 style).
+        model_type: Embedding provider passed to ``EmbeddingRegistry``
+            (``"huggingface"``, ``"openai"``, ``"google"``...).
     """
 
     def __init__(
         self,
         model_name: str = "default",
         dimension: int = 384,
+        *,
+        model_type: str = "huggingface",
     ) -> None:
         self._model_name = model_name
+        self._model_type = model_type
         self.dimension = dimension
 
-        self.model = EmbeddingRegistry.instance().get_or_create_sync(model_name)
+        self.model = EmbeddingRegistry.instance().get_or_create_sync(model_name, model_type)
         self.index: faiss.IndexFlatL2 = faiss.IndexFlatL2(dimension)
         self._node_id_map: list[str] = []  # FAISS int position → node_id
+
+    @property
+    def model_key(self) -> str:
+        """``"<model_type>:<model_name>"`` — the ``model`` stored with each vector."""
+        return f"{self._model_type}:{self._model_name}"
 
     # ------------------------------------------------------------------
     # Public interface
@@ -75,14 +88,11 @@ class GraphIndexEmbedder:
             texts = [self._get_embed_text(n) for n in batch]
 
             try:
-                vectors = await self.model.encode(texts)
+                vectors = np.asarray(await self.model.encode(texts), dtype=np.float32)
 
                 # Validate output shape
                 if vectors.ndim == 1:
                     vectors = vectors.reshape(1, -1)
-
-                # Ensure float32 for FAISS
-                vectors = vectors.astype(np.float32)
 
                 # Normalise for cosine similarity (L2-normalise)
                 norms = np.linalg.norm(vectors, axis=1, keepdims=True)
@@ -127,7 +137,7 @@ class GraphIndexEmbedder:
         k = min(top_k, self.index.ntotal)
 
         try:
-            query_vec = (await self.model.encode([query_text])).astype(np.float32)
+            query_vec = np.asarray(await self.model.encode([query_text]), dtype=np.float32)
             if query_vec.ndim == 1:
                 query_vec = query_vec.reshape(1, -1)
             # Normalise
@@ -173,6 +183,8 @@ class GraphIndexEmbedder:
         Returns:
             The text string to encode.
         """
+        if node.body:
+            return f"{node.title}\n{node.body}"[:_EMBED_TEXT_CHARS]
         return node.summary or node.title
 
     def vectors(self) -> dict[str, np.ndarray]:
