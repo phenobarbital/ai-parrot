@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
 import math
 import re
+import urllib.parse
 from typing import Any, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from parrot.knowledge.pageindex.citations import Citation
+from parrot.knowledge.pageindex.framing import frame_segments, frame_text
+from parrot.knowledge.pageindex.read_ledger import ReadLedger
 from parrot.knowledge.pageindex.segments import (
     DocumentRevision,
+    ReadResult,
     Segment,
+    SegmentAddress,
     SegmentRead,
     segment_pages,
     split_blocks_with_spans,
@@ -901,3 +908,1047 @@ class PartialResult(BaseModel):
         if self.payload_chars < 0:
             raise ValueError("payload_chars must be non-negative")
         return self
+
+
+_CURSOR_PREFIX = "ps1:"
+_CURSOR_MAX_BYTES = 8192
+_CURSOR_VERSION = 1
+_CURSOR_B64_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
+_CURSOR_KEYS = frozenset({"v", "kind", "tree", "gen", "doc", "rev", "man", "sel", "cfg", "items", "pos", "budget"})
+
+
+def _is_strict_int(value: Any) -> bool:
+    """Return True only for plain ``int`` instances, excluding ``bool``."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _digest(payload: Any) -> str:
+    """Full SHA-256 hex digest of a deterministically serialized JSON payload."""
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _build_selection(
+    *,
+    page: Any = None,
+    paragraph: Any = None,
+    seq: Any = None,
+    start: Any = None,
+    end: Any = None,
+) -> ExtractSelection:
+    """Validate raw selector arguments strictly and raise ``PartialSearchError`` on mismatch."""
+    for field_name, raw_val in (("page", page), ("paragraph", paragraph), ("seq", seq)):
+        if raw_val is not None and not _is_strict_int(raw_val):
+            raise PartialSearchError("invalid_selection", {"field": field_name})
+    for field_name, raw_val in (("start", start), ("end", end)):
+        if raw_val is not None and not _is_strict_int(raw_val):
+            raise PartialSearchError("invalid_range", {"field": field_name})
+    if page is not None and seq is not None:
+        raise PartialSearchError("invalid_selection", {"page": page, "seq": seq})
+    if page is None and seq is None:
+        raise PartialSearchError("invalid_selection", {"reason": "missing_selector"})
+    if paragraph is not None and page is None:
+        raise PartialSearchError("invalid_selection", {"paragraph": paragraph})
+    if page is not None and page < 1:
+        raise PartialSearchError("invalid_selection", {"page": page, "min_page": 1})
+    if paragraph is not None and paragraph < 1:
+        raise PartialSearchError("invalid_selection", {"paragraph": paragraph, "min_paragraph": 1})
+    if seq is not None and seq < 0:
+        raise PartialSearchError("invalid_selection", {"seq": seq, "min_seq": 0})
+    if (start is None) != (end is None):
+        raise PartialSearchError("invalid_range", {"reason": "unpaired_bounds"})
+    if start is not None:
+        if start < 0 or end < 0 or start > end:
+            raise PartialSearchError("invalid_range", {"start": start, "end": end})
+    return ExtractSelection(page=page, paragraph=paragraph, seq=seq, start=start, end=end)
+
+
+def _validate_selection(selection: ExtractSelection) -> None:
+    """Re-validate an ``ExtractSelection`` instance against coercion or constructed bypasses."""
+    if not isinstance(selection, ExtractSelection):
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_type"})
+    _build_selection(
+        page=selection.page,
+        paragraph=selection.paragraph,
+        seq=selection.seq,
+        start=selection.start,
+        end=selection.end,
+    )
+
+
+def _build_options(
+    *,
+    max_chars: Any = 12000,
+    max_passage_chars: Any = 4000,
+    max_fragments: Any = 3,
+    server_limit: Optional[int] = None,
+    check_passage_limit: bool = True,
+) -> PartialOptions:
+    """Validate raw budget parameters strictly against positive bounds and optional server ceiling."""
+    if server_limit is not None and (not _is_strict_int(server_limit) or server_limit < 1):
+        raise PartialSearchError("invalid_budget", {"reason": "invalid_server_limit"})
+    for field_name, raw_val in (
+        ("max_chars", max_chars),
+        ("max_passage_chars", max_passage_chars),
+        ("max_fragments", max_fragments),
+    ):
+        if not _is_strict_int(raw_val) or raw_val < 1:
+            details: dict[str, Any] = {"field": field_name, "min": 1}
+            if server_limit is not None and field_name in ("max_chars", "max_passage_chars"):
+                details["server_limit"] = server_limit
+            raise PartialSearchError("invalid_budget", details)
+    if server_limit is not None:
+        if max_chars > server_limit:
+            raise PartialSearchError(
+                "invalid_budget",
+                {"field": "max_chars", "max_chars": max_chars, "server_limit": server_limit},
+            )
+        if check_passage_limit and max_passage_chars > server_limit:
+            raise PartialSearchError(
+                "invalid_budget",
+                {"field": "max_passage_chars", "max_passage_chars": max_passage_chars, "server_limit": server_limit},
+            )
+    return PartialOptions(
+        max_chars=max_chars,
+        max_passage_chars=max_passage_chars,
+        max_fragments=max_fragments,
+    )
+
+
+def _validate_options(
+    options: PartialOptions,
+    *,
+    server_limit: Optional[int] = None,
+    check_passage_limit: bool = True,
+) -> None:
+    """Re-validate a ``PartialOptions`` instance against strict integer and server-ceiling rules."""
+    if not isinstance(options, PartialOptions):
+        raise PartialSearchError("invalid_budget", {"reason": "invalid_type"})
+    _build_options(
+        max_chars=options.max_chars,
+        max_passage_chars=options.max_passage_chars,
+        max_fragments=options.max_fragments,
+        server_limit=server_limit,
+        check_passage_limit=check_passage_limit,
+    )
+
+
+def _validate_manifest_and_revision(
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+) -> dict[int, Segment]:
+    """Verify manifest/revision identity alignment and manifest SHA-256 integrity."""
+    if not isinstance(manifest, OffsetManifest) or not isinstance(revision, DocumentRevision):
+        raise PartialSearchError("source_map_mismatch", {"reason": "invalid_artifact_type"})
+    if manifest.doc_id != revision.doc_id or manifest.revision != revision.revision:
+        raise PartialSearchError(
+            "revision_mismatch",
+            {
+                "doc_id": manifest.doc_id,
+                "revision": manifest.revision,
+                "expected_doc_id": revision.doc_id,
+                "expected_revision": revision.revision,
+            },
+        )
+    expected_manifest_id = _manifest_id(
+        manifest.doc_id,
+        manifest.revision,
+        manifest.units,
+        manifest.windows,
+        manifest.matrix_id,
+        manifest.embedding_model,
+        manifest.embedding_dimension,
+    )
+    if manifest.manifest_id != expected_manifest_id:
+        raise PartialSearchError(
+            "source_map_mismatch",
+            {"doc_id": manifest.doc_id, "revision": manifest.revision, "manifest_id": manifest.manifest_id},
+        )
+    segments_by_seq: dict[int, Segment] = {}
+    for segment in revision.segments:
+        if segment.seq in segments_by_seq:
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "seq": segment.seq},
+            )
+        segments_by_seq[segment.seq] = segment
+    return segments_by_seq
+
+
+def _format_citation_url(source_url: Optional[str], page: Optional[int]) -> Optional[str]:
+    """Return a credential-free HTTP(S) URL with ``#page=N`` fragment, or ``None``."""
+    if not source_url or not isinstance(source_url, str):
+        return None
+    raw = source_url.strip()
+    if not raw or any(ord(ch) < 32 or ch.isspace() for ch in raw):
+        return None
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    fragment = f"page={page}" if page is not None else parsed.fragment
+    return urllib.parse.urlunsplit((scheme, parsed.netloc, parsed.path, parsed.query, fragment))
+
+
+def _paragraph_for_unit_range(unit: CanonicalUnit, start: int, end: int) -> Optional[int]:
+    """Return the v2 prose paragraph ordinal when ``[start, end)`` stays inside one prose block."""
+    for block in unit.blocks:
+        if block.kind == "paragraph" and block.paragraph is not None:
+            if block.start <= start and end <= block.end:
+                return block.paragraph
+    return None
+
+
+def _citation_label(unit: CanonicalUnit, segment: Segment, paragraph: Optional[int]) -> str:
+    """Build a human citation label using v2 prose ``paragraph`` when available."""
+    if paragraph is not None:
+        unit_part = f"¶{paragraph}"
+    else:
+        unit_part = f"{segment.kind} #{segment.ordinal + 1}"
+    if unit.page is not None:
+        return f"p. {unit.page} {unit_part}"
+    if unit.section:
+        return f"{' > '.join(unit.section)} {unit_part}"
+    return unit_part
+
+
+def _is_allowed_unmapped_gap(unit: CanonicalUnit, gap_start: int, gap_end: int) -> bool:
+    """Unmapped canonical text may only be whitespace or known structural separators (spec §2)."""
+    if gap_end <= gap_start:
+        return True
+    gap_text = unit.text[gap_start:gap_end]
+    if not gap_text.strip():
+        return True
+    for block in unit.blocks:
+        if block.kind == "separator" and block.start <= gap_start and gap_end <= block.end:
+            return True
+    return all(not line.strip() or _SEPARATOR_RE.match(line) is not None for line in gap_text.splitlines())
+
+
+def _reads_for_unit_range(
+    unit: CanonicalUnit,
+    u_start: int,
+    u_end: int,
+    revision: DocumentRevision,
+    segments_by_seq: dict[int, Segment],
+) -> list[tuple[SegmentRead, int, int]]:
+    """Map canonical ``[u_start, u_end)`` to delivered ``SegmentRead``s and their unit bounds.
+
+    Each span piece is verified verbatim against ``revision.segments``; unmapped
+    regions must be whitespace or known separators. Consecutive pieces of the
+    same segment separated only by an internal newline (LF or CRLF) merge into
+    one contiguous ``SegmentRead``.
+    """
+    if u_end <= u_start:
+        return []
+    ordered_spans = sorted(unit.spans, key=lambda s: (s.unit_start, s.unit_end))
+    overlaps: list[tuple[int, int, int, int, int]] = []
+    cursor = u_start
+    for span in ordered_spans:
+        if span.unit_end <= u_start:
+            continue
+        if span.unit_start >= u_end:
+            break
+        segment = segments_by_seq.get(span.seq)
+        if segment is None or span.segment_end > len(segment.text):
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": span.seq},
+            )
+        if unit.text[span.unit_start : span.unit_end] != segment.text[span.segment_start : span.segment_end]:
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": span.seq},
+            )
+        ov_u_start = max(u_start, span.unit_start)
+        ov_u_end = min(u_end, span.unit_end)
+        if ov_u_start > cursor and not _is_allowed_unmapped_gap(unit, cursor, ov_u_start):
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
+            )
+        if ov_u_start < ov_u_end:
+            delta_start = ov_u_start - span.unit_start
+            delta_end = ov_u_end - span.unit_start
+            seg_start = span.segment_start + delta_start
+            seg_end = span.segment_start + delta_end
+            overlaps.append((span.seq, seg_start, seg_end, ov_u_start, ov_u_end))
+        cursor = max(cursor, ov_u_end)
+    if cursor < u_end and not _is_allowed_unmapped_gap(unit, cursor, u_end):
+        raise PartialSearchError(
+            "source_map_mismatch",
+            {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id},
+        )
+    merged: list[tuple[int, int, int, int, int]] = []
+    for item in overlaps:
+        seq, seg_start, seg_end, ov_u_start, ov_u_end = item
+        if merged and merged[-1][0] == seq:
+            p_seq, p_seg_start, p_seg_end, p_u_start, p_u_end = merged[-1]
+            segment = segments_by_seq[seq]
+            seg_gap = segment.text[p_seg_end:seg_start]
+            unit_gap = unit.text[p_u_end:ov_u_start]
+            if (
+                p_seg_end <= seg_start
+                and not seg_gap.strip()
+                and unit_gap.replace("\r\n", "\n") == seg_gap
+            ):
+                merged[-1] = (p_seq, p_seg_start, seg_end, p_u_start, ov_u_end)
+                continue
+        merged.append(item)
+    reads: list[tuple[SegmentRead, int, int]] = []
+    for seq, seg_start, seg_end, ov_u_start, ov_u_end in merged:
+        segment = segments_by_seq[seq]
+        address = SegmentAddress(
+            doc_id=revision.doc_id,
+            revision=revision.revision,
+            seq=segment.seq,
+            page=unit.page if unit.page is not None else segment.page,
+            ordinal=segment.ordinal,
+            section=unit.section if unit.section is not None else segment.section,
+        )
+        reads.append(
+            (
+                SegmentRead(
+                    address=address,
+                    seq=segment.seq,
+                    kind=segment.kind,
+                    text=segment.text[seg_start:seg_end],
+                    start=seg_start,
+                    end=seg_end,
+                    truncated=(seg_start > 0 or seg_end < len(segment.text)),
+                    flags=list(segment.flags),
+                ),
+                ov_u_start,
+                ov_u_end,
+            )
+        )
+    return reads
+
+
+def _validate_and_map_segment_range(
+    unit: CanonicalUnit,
+    segment: Segment,
+    seg_start: int,
+    seg_end: int,
+    revision: DocumentRevision,
+) -> tuple[list[tuple[SegmentRead, int, int]], int, int]:
+    """Validate ``segment`` spans in ``unit`` and map ``[seg_start, seg_end)`` to read/unit coordinates."""
+    seg_spans = sorted((span for span in unit.spans if span.seq == segment.seq), key=lambda s: s.segment_start)
+    if not seg_spans:
+        raise PartialSearchError(
+            "source_map_mismatch",
+            {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": segment.seq},
+        )
+    prev_end = 0
+    prev_u_end: Optional[int] = None
+    for span in seg_spans:
+        if span.segment_end > len(segment.text) or span.segment_start < prev_end:
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": segment.seq},
+            )
+        if unit.text[span.unit_start : span.unit_end] != segment.text[span.segment_start : span.segment_end]:
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": segment.seq},
+            )
+        if span.segment_start > prev_end:
+            seg_gap = segment.text[prev_end : span.segment_start]
+            if seg_gap.strip() or (
+                prev_u_end is not None and unit.text[prev_u_end : span.unit_start].replace("\r\n", "\n") != seg_gap
+            ):
+                raise PartialSearchError(
+                    "source_map_mismatch",
+                    {
+                        "doc_id": revision.doc_id,
+                        "revision": revision.revision,
+                        "unit_id": unit.unit_id,
+                        "seq": segment.seq,
+                    },
+                )
+        prev_end = span.segment_end
+        prev_u_end = span.unit_end
+    if prev_end < len(segment.text) and segment.text[prev_end:].strip():
+        raise PartialSearchError(
+            "source_map_mismatch",
+            {"doc_id": revision.doc_id, "revision": revision.revision, "unit_id": unit.unit_id, "seq": segment.seq},
+        )
+    if seg_end <= seg_start:
+        return [], seg_spans[0].unit_start, seg_spans[0].unit_start
+
+    def _seg_offset_to_unit(offset: int) -> int:
+        prev_span: Optional[SourceSpan] = None
+        for span in seg_spans:
+            if span.segment_start <= offset <= span.segment_end:
+                return span.unit_start + (offset - span.segment_start)
+            if offset < span.segment_start:
+                if prev_span is None:
+                    return span.unit_start
+                return min(span.unit_start, prev_span.unit_end + (offset - prev_span.segment_end))
+            prev_span = span
+        return seg_spans[-1].unit_end
+
+    unit_start = _seg_offset_to_unit(seg_start)
+    unit_end = _seg_offset_to_unit(seg_end)
+    if unit_end < unit_start:
+        unit_end = unit_start
+    address = SegmentAddress(
+        doc_id=revision.doc_id,
+        revision=revision.revision,
+        seq=segment.seq,
+        page=unit.page if unit.page is not None else segment.page,
+        ordinal=segment.ordinal,
+        section=unit.section if unit.section is not None else segment.section,
+    )
+    read = SegmentRead(
+        address=address,
+        seq=segment.seq,
+        kind=segment.kind,
+        text=segment.text[seg_start:seg_end],
+        start=seg_start,
+        end=seg_end,
+        truncated=(seg_start > 0 or seg_end < len(segment.text)),
+        flags=list(segment.flags),
+    )
+    return [(read, unit_start, unit_end)], unit_start, unit_end
+
+
+def _render_excerpt_presentation(
+    excerpt: Excerpt,
+    *,
+    source_url: Optional[str] = None,
+) -> tuple[Excerpt, str]:
+    """Attach aligned ``citation_urls`` (if changed) and render one excerpt's presentation text."""
+    urls = [_format_citation_url(source_url, citation.page) for citation in excerpt.citations]
+    updated = excerpt if urls == excerpt.citation_urls else excerpt.model_copy(update={"citation_urls": urls})
+    cite_parts: list[str] = []
+    for citation, url in zip(updated.citations, updated.citation_urls, strict=True):
+        base = f"[{citation.document}, {citation.label}]"
+        cite_parts.append(f"{base}({url})" if url is not None else base)
+    prefix = "[table_header]\n" if updated.role == "table_header" else ""
+    if cite_parts:
+        rendered = f"{prefix}{updated.text}\n{'; '.join(cite_parts)}"
+    else:
+        rendered = f"{prefix}{updated.text}"
+    return updated, rendered
+
+
+def _render_excerpts(
+    excerpts: Sequence[Excerpt],
+    revision: DocumentRevision,
+    *,
+    source_url: Optional[str] = None,
+) -> tuple[list[Excerpt], str, str, str]:
+    """Render ``excerpts`` into ``(updated_excerpts, text, rendered_text, framed)``."""
+    if not excerpts:
+        return [], "", "", ""
+    updated_excerpts: list[Excerpt] = []
+    rendered_parts: list[str] = []
+    all_reads: list[SegmentRead] = []
+    for excerpt in excerpts:
+        updated, rendered = _render_excerpt_presentation(excerpt, source_url=source_url)
+        updated_excerpts.append(updated)
+        rendered_parts.append(rendered)
+        all_reads.extend(updated.reads)
+    text = updated_excerpts[0].text if len(updated_excerpts) == 1 else "\n…\n".join(e.text for e in updated_excerpts)
+    rendered_text = rendered_parts[0] if len(rendered_parts) == 1 else "\n…\n".join(rendered_parts)
+    source_attr = f"{revision.doc_id}@{revision.revision}"
+    if all_reads:
+        framed = frame_segments(all_reads, source=source_attr)
+    else:
+        framed = frame_text(text, source=source_attr, flagged=False)
+    return updated_excerpts, text, rendered_text, framed
+
+
+def _compute_payload_chars(result: PartialResult) -> int:
+    """Measure compact JSON serialization with ``ensure_ascii=False`` excluding ``payload_chars``."""
+    dumped = result.model_dump(mode="json")
+    dumped.pop("payload_chars", None)
+    return len(json.dumps(dumped, ensure_ascii=False, separators=(",", ":")))
+
+
+def _build_draft_excerpt(
+    *,
+    text: str,
+    unit: CanonicalUnit,
+    start: int,
+    end: int,
+    paragraph: Optional[int],
+    role: Literal["evidence", "table_header"],
+    read_entries: Sequence[tuple[SegmentRead, int, int]],
+    revision: DocumentRevision,
+    segments_by_seq: dict[int, Segment],
+    source_url: Optional[str] = None,
+) -> Excerpt:
+    """Build an ``Excerpt`` with exact-range citations aligned to ``read_entries``."""
+    reads: list[SegmentRead] = []
+    citations: list[Citation] = []
+    citation_urls: list[Optional[str]] = []
+    for read, read_u_start, read_u_end in read_entries:
+        if read.end <= read.start:
+            continue
+        segment = segments_by_seq[read.seq]
+        read_paragraph = paragraph if paragraph is not None else _paragraph_for_unit_range(unit, read_u_start, read_u_end)
+        cite_page = unit.page if unit.page is not None else segment.page
+        reads.append(read)
+        citations.append(
+            Citation(
+                doc_id=revision.doc_id,
+                revision=revision.revision,
+                seq=segment.seq,
+                page=cite_page,
+                ordinal=segment.ordinal,
+                section=unit.section if unit.section is not None else segment.section,
+                start=read.start,
+                end=read.end,
+                excerpt=read.text,
+                label=_citation_label(unit, segment, read_paragraph),
+                document=revision.source.name,
+            )
+        )
+        citation_urls.append(_format_citation_url(source_url, cite_page))
+    return Excerpt(
+        text=text,
+        unit_id=unit.unit_id,
+        start=start,
+        end=end,
+        page=unit.page,
+        paragraph=paragraph,
+        role=role,
+        reads=reads,
+        citations=citations,
+        citation_urls=citation_urls,
+    )
+
+
+def _record_and_verify_ledger(
+    *,
+    excerpts: Sequence[Excerpt],
+    tree_name: str,
+    revision: DocumentRevision,
+    generation: int,
+    truncated: bool,
+    next_cursor: Optional[str],
+    framed: str,
+    segments_by_seq: dict[int, Segment],
+    ledger: Optional[ReadLedger] = None,
+) -> ReadLedger:
+    """Record only final delivered reads in ``ReadLedger`` and verify every citation range."""
+    delivered_reads = [read for excerpt in excerpts for read in excerpt.reads if read.end > read.start]
+    total_chars = sum(read.end - read.start for read in delivered_reads)
+    active_ledger = ledger if ledger is not None else ReadLedger(
+        budget_chars=max(1, total_chars),
+        max_reads=max(1, len(excerpts)),
+    )
+    if delivered_reads:
+        active_ledger.record(
+            ReadResult(
+                tree_name=tree_name,
+                doc_id=revision.doc_id,
+                revision=revision.revision,
+                generation=generation,
+                segments=delivered_reads,
+                truncated=truncated,
+                next_cursor=next_cursor,
+                framed=framed,
+            )
+        )
+    for excerpt in excerpts:
+        for citation in excerpt.citations:
+            covered = active_ledger.covered(citation.doc_id, citation.revision, citation.seq)
+            if not any(c_start <= citation.start and citation.end <= c_end for c_start, c_end in covered):
+                raise PartialSearchError(
+                    "source_map_mismatch",
+                    {"doc_id": citation.doc_id, "revision": citation.revision, "seq": citation.seq},
+                )
+            segment = segments_by_seq.get(citation.seq)
+            if segment is None or segment.text[citation.start : citation.end] != citation.excerpt:
+                raise PartialSearchError(
+                    "source_map_mismatch",
+                    {"doc_id": citation.doc_id, "revision": citation.revision, "seq": citation.seq},
+                )
+    return active_ledger
+
+
+def _compose_partial_result(
+    *,
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+    segments_by_seq: dict[int, Segment],
+    tree_name: str,
+    generation: int,
+    unit_length: Optional[int],
+    paragraph_count: Optional[int],
+    excerpts: Sequence[Excerpt],
+    truncated: bool,
+    next_cursor: Optional[str],
+    diagnostics: Sequence[str],
+    source_url: Optional[str] = None,
+    ledger: Optional[ReadLedger] = None,
+    max_chars: Optional[int] = None,
+    server_limit: Optional[int] = None,
+) -> PartialResult:
+    """Compose a ``PartialResult``, record delivered spans in ``ReadLedger``, and compute exact counts.
+
+    Reusable by ``extract_range``, ``select_excerpts`` and API-level URL wiring:
+    changing ``source_url`` recomputes ``rendered_text``, ``rendered_chars`` and
+    ``payload_chars`` without ever clipping cited strings.
+    """
+    updated_excerpts, text, rendered_text, framed = _render_excerpts(excerpts, revision, source_url=source_url)
+    rendered_chars = len(rendered_text)
+    if max_chars is not None and rendered_chars > max_chars:
+        raise PartialSearchError(
+            "budget_too_small",
+            {
+                "doc_id": manifest.doc_id,
+                "required_chars": rendered_chars,
+                "max_chars": max_chars,
+                "server_limit": server_limit,
+            },
+        )
+    _record_and_verify_ledger(
+        excerpts=updated_excerpts,
+        tree_name=tree_name,
+        revision=revision,
+        generation=generation,
+        truncated=truncated,
+        next_cursor=next_cursor,
+        framed=framed,
+        segments_by_seq=segments_by_seq,
+        ledger=ledger,
+    )
+    source_chars = sum(len(excerpt.text) for excerpt in updated_excerpts)
+    draft = PartialResult(
+        tree_name=tree_name,
+        doc_id=manifest.doc_id,
+        revision=manifest.revision,
+        manifest_id=manifest.manifest_id,
+        generation=generation,
+        canonical_version=manifest.canonical_version,
+        unit_length=unit_length,
+        paragraph_count=paragraph_count,
+        excerpts=updated_excerpts,
+        text=text,
+        rendered_text=rendered_text,
+        framed=framed,
+        truncated=truncated,
+        next_cursor=next_cursor,
+        source_chars=source_chars,
+        rendered_chars=rendered_chars,
+        payload_chars=0,
+        diagnostics=list(diagnostics),
+    )
+    return draft.model_copy(update={"payload_chars": _compute_payload_chars(draft)})
+
+
+def _encode_ps1_cursor(payload: dict[str, Any]) -> str:
+    """Encode a bounded ``ps1:`` URL-safe JSON cursor (at most 8 KiB, never paths or text)."""
+    if set(payload.keys()) != _CURSOR_KEYS:
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_payload_keys"})
+    raw = _canonical_json(payload).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    token = f"{_CURSOR_PREFIX}{encoded}"
+    if len(token.encode("utf-8")) > _CURSOR_MAX_BYTES:
+        raise PartialSearchError("cursor_mismatch", {"reason": "cursor_too_large", "limit": _CURSOR_MAX_BYTES})
+    return token
+
+
+def _decode_ps1_cursor(cursor: str) -> dict[str, Any]:
+    """Strictly decode and structurally validate a ``ps1:`` cursor token."""
+    if not isinstance(cursor, str) or not cursor:
+        raise PartialSearchError("cursor_mismatch", {"reason": "empty_cursor"})
+    if len(cursor.encode("utf-8")) > _CURSOR_MAX_BYTES:
+        raise PartialSearchError("cursor_mismatch", {"reason": "cursor_too_large", "limit": _CURSOR_MAX_BYTES})
+    if not cursor.startswith(_CURSOR_PREFIX):
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_prefix"})
+    body = cursor[len(_CURSOR_PREFIX) :]
+    if not body or not _CURSOR_B64_RE.fullmatch(body):
+        raise PartialSearchError("cursor_mismatch", {"reason": "malformed_encoding"})
+    padded = body + ("=" * ((-len(body)) % 4))
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (ValueError, binascii.Error):
+        raise PartialSearchError("cursor_mismatch", {"reason": "malformed_encoding"}) from None
+    # Reject non-canonical trailing bits in URL-safe base64.
+    if base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != body.rstrip("="):
+        raise PartialSearchError("cursor_mismatch", {"reason": "malformed_encoding"})
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise PartialSearchError("cursor_mismatch", {"reason": "malformed_json"}) from None
+    if not isinstance(data, dict) or set(data.keys()) != _CURSOR_KEYS:
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_payload_keys"})
+    if not _is_strict_int(data["v"]) or data["v"] != _CURSOR_VERSION:
+        raise PartialSearchError("cursor_mismatch", {"reason": "unsupported_version"})
+    if data["kind"] not in ("extract", "search"):
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_kind"})
+    for key in ("tree", "doc", "rev", "man", "sel", "cfg", "items"):
+        if not isinstance(data[key], str) or not data[key]:
+            raise PartialSearchError("cursor_mismatch", {"reason": "invalid_field", "field": key})
+    if not _is_strict_int(data["gen"]) or data["gen"] < 0:
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_field", "field": "gen"})
+    if not _is_strict_int(data["pos"]) or data["pos"] < 1:
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_field", "field": "pos"})
+    if not _is_strict_int(data["budget"]) or data["budget"] < 1:
+        raise PartialSearchError("cursor_mismatch", {"reason": "invalid_field", "field": "budget"})
+    return data
+
+
+def _validate_ps1_cursor(
+    cursor: str,
+    *,
+    kind: Literal["extract", "search"],
+    tree_name: str,
+    generation: int,
+    doc_id: str,
+    revision: str,
+    manifest_id: str,
+    selection_digest: str,
+    config_digest: str,
+    items_digest: str,
+    total_items: int,
+    current_budget: int,
+) -> int:
+    """Validate a decoded ``ps1:`` cursor against the current snapshot/selection and return ``pos``."""
+    data = _decode_ps1_cursor(cursor)
+    if data["kind"] != kind:
+        raise PartialSearchError("cursor_mismatch", {"reason": "kind_mismatch"})
+    if data["tree"] != tree_name:
+        raise PartialSearchError("cursor_mismatch", {"reason": "tree_mismatch"})
+    if data["gen"] != generation:
+        raise PartialSearchError(
+            "cursor_mismatch",
+            {"reason": "generation_mismatch", "expected_generation": generation, "cursor_generation": data["gen"]},
+        )
+    if data["doc"] != doc_id:
+        raise PartialSearchError("cursor_mismatch", {"reason": "doc_mismatch", "doc_id": doc_id})
+    if data["rev"] != revision:
+        raise PartialSearchError("cursor_mismatch", {"reason": "revision_mismatch", "revision": revision})
+    if data["man"] != manifest_id:
+        raise PartialSearchError("cursor_mismatch", {"reason": "manifest_mismatch", "manifest_id": manifest_id})
+    if data["sel"] != selection_digest:
+        raise PartialSearchError("cursor_mismatch", {"reason": "selection_mismatch"})
+    if data["cfg"] != config_digest:
+        raise PartialSearchError("cursor_mismatch", {"reason": "config_mismatch"})
+    if data["items"] != items_digest:
+        raise PartialSearchError("cursor_mismatch", {"reason": "items_mismatch"})
+    if current_budget < data["budget"]:
+        raise PartialSearchError(
+            "cursor_mismatch",
+            {"reason": "budget_decreased", "min_budget": data["budget"], "max_chars": current_budget},
+        )
+    pos = data["pos"]
+    if pos >= total_items:
+        raise PartialSearchError("cursor_mismatch", {"reason": "position_out_of_range", "total": total_items})
+    return pos
+
+
+def _extract_range_with_context(
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+    selection: ExtractSelection,
+    *,
+    tree_name: str,
+    generation: int,
+    options: PartialOptions,
+    cursor: Optional[str] = None,
+    source_url: Optional[str] = None,
+    server_limit: Optional[int] = None,
+    ledger: Optional[ReadLedger] = None,
+) -> PartialResult:
+    """Core implementation of ``extract_range`` with optional URL, ceiling, and ledger hooks."""
+    if not isinstance(tree_name, str) or not tree_name:
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_tree_name"})
+    if not _is_strict_int(generation) or generation < 0:
+        raise PartialSearchError("invalid_selection", {"reason": "invalid_generation"})
+    _validate_selection(selection)
+    _validate_options(options, server_limit=server_limit, check_passage_limit=False)
+    segments_by_seq = _validate_manifest_and_revision(manifest, revision)
+
+    def compose(
+        excerpts: Sequence[Excerpt],
+        *,
+        unit_length: int,
+        paragraph_count: int,
+        truncated: bool = False,
+        next_cursor: Optional[str] = None,
+        diagnostics: Sequence[str] = (),
+    ) -> PartialResult:
+        return _compose_partial_result(
+            manifest=manifest,
+            revision=revision,
+            segments_by_seq=segments_by_seq,
+            tree_name=tree_name,
+            generation=generation,
+            unit_length=unit_length,
+            paragraph_count=paragraph_count,
+            excerpts=excerpts,
+            truncated=truncated,
+            next_cursor=next_cursor,
+            diagnostics=diagnostics,
+            source_url=source_url,
+            ledger=ledger,
+            max_chars=options.max_chars,
+            server_limit=server_limit,
+        )
+
+    def make_excerpt(
+        unit: CanonicalUnit,
+        text: str,
+        start: int,
+        end: int,
+        paragraph: Optional[int],
+        read_entries: Sequence[tuple[SegmentRead, int, int]],
+    ) -> Excerpt:
+        return _build_draft_excerpt(
+            text=text,
+            unit=unit,
+            start=start,
+            end=end,
+            paragraph=paragraph,
+            role="evidence",
+            read_entries=read_entries,
+            revision=revision,
+            segments_by_seq=segments_by_seq,
+            source_url=source_url,
+        )
+
+    # Branch 1: Segment-addressed extraction (offsets relative to Segment.text).
+    if selection.seq is not None:
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "cursor_not_supported_for_atomic_selection"})
+        segment = segments_by_seq.get(selection.seq)
+        if segment is None:
+            raise PartialSearchError(
+                "invalid_selection",
+                {"doc_id": manifest.doc_id, "seq": selection.seq, "segment_count": len(revision.segments)},
+            )
+        target_unit = next((u for u in manifest.units if any(s.seq == segment.seq for s in u.spans)), None)
+        if target_unit is None:
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": manifest.doc_id, "revision": manifest.revision, "seq": segment.seq},
+            )
+        seg_len = len(segment.text)
+        paragraph_count = sum(1 for b in target_unit.blocks if b.kind == "paragraph" and b.paragraph is not None)
+        seg_start = 0 if selection.start is None else selection.start
+        seg_end = seg_len if selection.end is None else selection.end
+        if seg_start > seg_len or seg_end > seg_len:
+            raise PartialSearchError("invalid_range", {"start": seg_start, "end": seg_end, "unit_length": seg_len})
+        read_entries, unit_start, unit_end = _validate_and_map_segment_range(
+            target_unit, segment, seg_start, seg_end, revision
+        )
+        if seg_start == seg_end:
+            return compose([], unit_length=seg_len, paragraph_count=paragraph_count)
+        para_ord = _paragraph_for_unit_range(target_unit, unit_start, unit_end)
+        excerpt = make_excerpt(
+            target_unit, segment.text[seg_start:seg_end], unit_start, unit_end, para_ord, read_entries
+        )
+        return compose([excerpt], unit_length=seg_len, paragraph_count=paragraph_count)
+
+    # Branch 2: Physical page (and optional page-local prose paragraph) extraction.
+    page_unit = next((u for u in manifest.units if u.page == selection.page), None)
+    if page_unit is None:
+        paged_count = sum(1 for u in manifest.units if u.page is not None)
+        raise PartialSearchError("page_not_found", {"doc_id": manifest.doc_id, "page": selection.page, "pages": paged_count})
+    prose_blocks = [b for b in page_unit.blocks if b.kind == "paragraph" and b.paragraph is not None]
+    paragraph_count = len(prose_blocks)
+
+    # Branch 2a: Page + prose paragraph (whole paragraph or slice relative to paragraph).
+    if selection.paragraph is not None:
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "cursor_not_supported_for_atomic_selection"})
+        target_block = next((b for b in prose_blocks if b.paragraph == selection.paragraph), None)
+        if target_block is None:
+            raise PartialSearchError(
+                "paragraph_not_found",
+                {
+                    "doc_id": manifest.doc_id,
+                    "page": selection.page,
+                    "paragraph": selection.paragraph,
+                    "paragraph_count": paragraph_count,
+                },
+            )
+        para_len = target_block.end - target_block.start
+        rel_start = 0 if selection.start is None else selection.start
+        rel_end = para_len if selection.end is None else selection.end
+        if rel_start > para_len or rel_end > para_len:
+            raise PartialSearchError("invalid_range", {"start": rel_start, "end": rel_end, "unit_length": para_len})
+        u_start, u_end = target_block.start + rel_start, target_block.start + rel_end
+        if u_start == u_end:
+            return compose([], unit_length=para_len, paragraph_count=paragraph_count)
+        read_entries = _reads_for_unit_range(page_unit, u_start, u_end, revision, segments_by_seq)
+        excerpt = make_excerpt(
+            page_unit, page_unit.text[u_start:u_end], u_start, u_end, selection.paragraph, read_entries
+        )
+        return compose([excerpt], unit_length=para_len, paragraph_count=paragraph_count)
+
+    # Branch 2b: Explicit character slice [start:end] of physical page.
+    unit_len = len(page_unit.text)
+    if selection.start is not None:
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "cursor_not_supported_for_atomic_selection"})
+        u_start, u_end = selection.start, selection.end
+        assert u_end is not None
+        if u_start > unit_len or u_end > unit_len:
+            raise PartialSearchError("invalid_range", {"start": u_start, "end": u_end, "unit_length": unit_len})
+        if u_start == u_end:
+            return compose([], unit_length=unit_len, paragraph_count=paragraph_count)
+        read_entries = _reads_for_unit_range(page_unit, u_start, u_end, revision, segments_by_seq)
+        para_ord = _paragraph_for_unit_range(page_unit, u_start, u_end)
+        excerpt = make_excerpt(page_unit, page_unit.text[u_start:u_end], u_start, u_end, para_ord, read_entries)
+        return compose([excerpt], unit_length=unit_len, paragraph_count=paragraph_count)
+
+    # Branch 2c: Whole physical page with complete-block continuation.
+    if not page_unit.blocks:
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "empty_page_no_cursor"})
+        if unit_len == 0:
+            return compose([], unit_length=0, paragraph_count=0)
+        if not _is_allowed_unmapped_gap(page_unit, 0, unit_len):
+            raise PartialSearchError(
+                "source_map_mismatch",
+                {"doc_id": manifest.doc_id, "revision": manifest.revision, "unit_id": page_unit.unit_id},
+            )
+        ws_excerpt = make_excerpt(page_unit, page_unit.text, 0, unit_len, None, [])
+        return compose([ws_excerpt], unit_length=unit_len, paragraph_count=0)
+
+    selection_digest = _digest(
+        {
+            "page": selection.page,
+            "paragraph": selection.paragraph,
+            "seq": selection.seq,
+            "start": selection.start,
+            "end": selection.end,
+        }
+    )
+    config_digest = _digest(
+        {
+            "mode": "extract",
+            "canonical_version": manifest.canonical_version,
+            "url_digest": _digest(source_url) if source_url else None,
+        }
+    )
+    items_digest = _digest([[b.kind, b.start, b.end, b.paragraph] for b in page_unit.blocks])
+    start_index = (
+        _validate_ps1_cursor(
+            cursor,
+            kind="extract",
+            tree_name=tree_name,
+            generation=generation,
+            doc_id=manifest.doc_id,
+            revision=manifest.revision,
+            manifest_id=manifest.manifest_id,
+            selection_digest=selection_digest,
+            config_digest=config_digest,
+            items_digest=items_digest,
+            total_items=len(page_unit.blocks),
+            current_budget=options.max_chars,
+        )
+        if cursor is not None
+        else 0
+    )
+
+    selected_excerpts: list[Excerpt] = []
+    next_index = start_index
+    for block_idx in range(start_index, len(page_unit.blocks)):
+        block = page_unit.blocks[block_idx]
+        read_entries = _reads_for_unit_range(page_unit, block.start, block.end, revision, segments_by_seq)
+        draft_excerpt = make_excerpt(
+            page_unit, page_unit.text[block.start : block.end], block.start, block.end, block.paragraph, read_entries
+        )
+        candidate = [*selected_excerpts, draft_excerpt]
+        _, _, candidate_rendered, _ = _render_excerpts(candidate, revision, source_url=source_url)
+        if len(candidate_rendered) <= options.max_chars:
+            selected_excerpts.append(draft_excerpt)
+            next_index = block_idx + 1
+        else:
+            if not selected_excerpts:
+                raise PartialSearchError(
+                    "budget_too_small",
+                    {
+                        "doc_id": manifest.doc_id,
+                        "required_chars": len(candidate_rendered),
+                        "max_chars": options.max_chars,
+                        "server_limit": server_limit,
+                    },
+                )
+            break
+
+    truncated = next_index < len(page_unit.blocks)
+    diagnostics: list[str] = []
+    next_cursor: Optional[str] = None
+    if truncated:
+        emit_cursor = True
+        if server_limit is not None:
+            next_block = page_unit.blocks[next_index]
+            next_reads = _reads_for_unit_range(page_unit, next_block.start, next_block.end, revision, segments_by_seq)
+            next_draft = make_excerpt(
+                page_unit,
+                page_unit.text[next_block.start : next_block.end],
+                next_block.start,
+                next_block.end,
+                next_block.paragraph,
+                next_reads,
+            )
+            _, _, next_rendered, _ = _render_excerpts([next_draft], revision, source_url=source_url)
+            if len(next_rendered) > server_limit:
+                emit_cursor = False
+                diagnostics.append("next_block_exceeds_server_limit")
+        if emit_cursor:
+            next_cursor = _encode_ps1_cursor(
+                {
+                    "v": _CURSOR_VERSION,
+                    "kind": "extract",
+                    "tree": tree_name,
+                    "gen": generation,
+                    "doc": manifest.doc_id,
+                    "rev": manifest.revision,
+                    "man": manifest.manifest_id,
+                    "sel": selection_digest,
+                    "cfg": config_digest,
+                    "items": items_digest,
+                    "pos": next_index,
+                    "budget": options.max_chars,
+                }
+            )
+    return compose(
+        selected_excerpts,
+        unit_length=unit_len,
+        paragraph_count=paragraph_count,
+        truncated=truncated,
+        next_cursor=next_cursor,
+        diagnostics=diagnostics,
+    )
+
+
+def extract_range(
+    manifest: OffsetManifest,
+    revision: DocumentRevision,
+    selection: ExtractSelection,
+    *,
+    tree_name: str,
+    generation: int,
+    options: PartialOptions,
+    cursor: Optional[str] = None,
+) -> PartialResult:
+    """Return an exact canonical slice or whole-unit continuation with strict provenance.
+
+    Validates snapshot/revision/manifest identity, selector bounds, and
+    rendered-character budget strictly. Explicit ``[start:end]`` slices, single
+    paragraphs, and single segments are atomic (returned verbatim or rejected
+    with ``budget_too_small``); whole-page selections continue across complete
+    structural blocks via bounded ``ps1:`` cursors.
+    """
+    return _extract_range_with_context(
+        manifest,
+        revision,
+        selection,
+        tree_name=tree_name,
+        generation=generation,
+        options=options,
+        cursor=cursor,
+    )
