@@ -1217,9 +1217,7 @@ def test_table_header_provenance(tmp_path: Path) -> None:
         # An oversized recognized table falls back to complete rows and re-attaches the
         # real header rows as a separate table_header span with its own source range.
         # Hit only the needle row's window so the whole-table window does not crowd it out.
-        needle_window = next(
-            w for w in manifest.windows if "needle row" in unit.text[w.start : w.end]
-        )
+        needle_window = next(w for w in manifest.windows if "needle row" in unit.text[w.start : w.end])
         targeted_hit = [
             FragmentHit(
                 doc_id=manifest.doc_id,
@@ -1297,9 +1295,7 @@ def test_filtered_excerpt_progress(tmp_path: Path) -> None:
 
         # Expansion stays inside eligible_seqs: the second topic touches a non-eligible
         # segment, so its hit cannot expand across ownership into the full topic.
-        gamma_seqs = {
-            span.seq for span in unit.spans if span.unit_start >= unit.text.index("Gamma needle")
-        }
+        gamma_seqs = {span.seq for span in unit.spans if span.unit_start >= unit.text.index("Gamma needle")}
         restricted = all_seqs - gamma_seqs
         filtered = select_excerpts(
             manifest,

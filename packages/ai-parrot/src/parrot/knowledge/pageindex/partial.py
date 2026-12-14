@@ -1973,7 +1973,13 @@ def _sentence_safe_ranges(text: str, start: int, end: int) -> list[tuple[int, in
     boundaries: list[int] = []
     for match in _SENTENCE_END_RE.finditer(text, start, end):
         mark = match.start()
-        if text[mark] == "." and mark > start and mark + 1 < end and text[mark - 1].isdigit() and text[mark + 1].isdigit():
+        if (
+            text[mark] == "."
+            and mark > start
+            and mark + 1 < end
+            and text[mark - 1].isdigit()
+            and text[mark + 1].isdigit()
+        ):
             continue
         boundaries.append(mark + 1)
     if not boundaries:
@@ -2249,9 +2255,7 @@ def _select_excerpts_with_context(
         unit_windows = windows_by_unit.get(unit.unit_id)
         if not unit_windows:
             continue
-        for start, end, paragraph, header_ranges in _select_unit_candidates(
-            unit, unit_windows, eligible_seqs, options
-        ):
+        for start, end, paragraph, header_ranges in _select_unit_candidates(unit, unit_windows, eligible_seqs, options):
             candidates.append((unit_index, start, end, paragraph, header_ranges))
 
     selection_digest = _digest(
@@ -2423,4 +2427,3 @@ def select_excerpts(
         options=options,
         cursor=cursor,
     )
-
