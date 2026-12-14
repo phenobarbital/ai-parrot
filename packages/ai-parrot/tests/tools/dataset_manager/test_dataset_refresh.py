@@ -1036,6 +1036,23 @@ class _FakeStore:
                 activity="idle",
             )
             return self._flat(control)
+        if script is module._RETIRE_SCRIPT:
+            if not live or control["generation"] != text[0]:
+                return 0
+            token = control["attempt_token"]
+            if token and self.leases.get(lease) == token:
+                del self.leases[lease]
+            control.update(
+                config_revision=str(int(control["config_revision"]) + 1),
+                retired="1",
+                attempt_token="",
+                activity="idle",
+                due_at="",
+                current_version="",
+                snapshot_meta="",
+            )
+            self.payloads.pop(keys[2], None)
+            return 1
         raise AssertionError("unexpected script")
 
 
@@ -1852,3 +1869,453 @@ class TestRefreshAdoption:
         release.set()
         assert await task == ["orders"]
         await reader.close()
+
+
+# ---------------------------------------------------------------------------
+# Toolkit routing and protection of bound entries (TASK-6423)
+# ---------------------------------------------------------------------------
+
+LEGACY_FETCH_KEYS = {
+    "status",
+    "dataset",
+    "python_variable",
+    "python_alias",
+    "usage_hint",
+    "shape",
+    "columns",
+    "column_schema",
+    "data",
+    "complete",
+}
+
+
+async def _bind_table(
+    store: _FakeStore, fetcher: _Fetcher
+) -> tuple[refresh_module.DatasetRefreshService, DatasetManager]:
+    """Bind an exact TableSource whose recipe fixes the SQL and whose fetch is scripted."""
+    from parrot.tools.dataset_manager.sources.table import TableSource
+
+    service = _make_service(store)
+    manager = DatasetManager(generate_guide=False)
+    source = TableSource(table="public.orders", driver="pg", dsn="postgresql://test.invalid/db")
+    manager._datasets["orders"] = DatasetEntry(name="orders", source=source, protected=True)
+    await service.bind(manager, "orders", _recipe_config(sql="SELECT order_id FROM public.orders"))
+    source.fetch = fetcher.fetch
+    return service, manager
+
+
+def _session_of(owner: DatasetManager) -> DatasetManager:
+    """A session catalog that holds the owner's entry itself, as the default chat catalog does."""
+    session = DatasetManager(generate_guide=False)
+    session._datasets["orders"] = owner._datasets["orders"]
+    return session
+
+
+class TestRefreshToolkit:
+    """Bound toolkit compatibility without operation-level pinning."""
+
+    @pytest.mark.asyncio
+    async def test_first_fetch_then_unforced_read(self) -> None:
+        """Only the first unforced call may fetch a source version; the entry stores no frame."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(3))
+        service, manager = await _bind(store, fetcher)
+        entry = manager._datasets["orders"]
+
+        first = await manager.fetch_dataset("orders")
+        second = await manager.fetch_dataset("orders")
+
+        assert len(fetcher.calls) == 1
+        assert first["status"] == "materialized" and LEGACY_FETCH_KEYS <= set(first)
+        assert first["shape"] == {"rows": 3, "columns": 2}
+        assert first["refresh"]["version"] == second["refresh"]["version"]
+        assert first["refresh"]["freshness"] == "fresh"
+        assert entry._frame is None and entry._frame_types is None
+        assert entry._df is service._snapshots[entry._refresh_binding.identity].frame
+        assert entry._column_types == service._snapshots[entry._refresh_binding.identity].column_types
+
+        forced = await manager.fetch_dataset("orders", force_refresh=True)
+        assert len(fetcher.calls) == 2
+        assert forced["refresh"]["version"].endswith(":2")
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_table_route_skips_llm_sql_checks_and_legacy_cache(self) -> None:
+        """A bound table needs no SQL, applies no SELECT * rule and never reads the legacy cache."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders())
+        service, manager = await _bind_table(store, fetcher)
+
+        async def legacy_cache(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("legacy cache must not be read")
+
+        manager._get_cached_df = legacy_cache  # type: ignore[method-assign]
+        result = await manager.fetch_dataset("orders")
+
+        assert result["status"] == "materialized"
+        assert fetcher.calls == [{"sql": "SELECT order_id FROM public.orders"}]
+        matching = await manager.fetch_dataset("orders", sql="SELECT order_id FROM public.orders")
+        assert matching["status"] == "materialized" and len(fetcher.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_recipe_mismatch_fails_without_fetching(self) -> None:
+        """Different SQL or conditions return the stable code and never reach the source."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders())
+        service, manager = await _bind(store, fetcher)
+
+        wrong_sql = await manager.fetch_dataset("orders", sql="SELECT 1")
+        wrong_conditions = await manager.fetch_dataset("orders", conditions={"region": "US"})
+        forced = await manager.fetch_dataset("orders", force_refresh=True, conditions={"region": "US", "x": 1})
+
+        for result in (wrong_sql, wrong_conditions, forced):
+            assert result["status"] == "error" and result["error_code"] == "refresh_recipe_mismatch"
+            assert "only the dataset name" in result["hint"] or "only the dataset name" in result["error"]
+            assert "EU" not in repr(result)
+            assert "data" not in result
+        assert fetcher.calls == []
+
+        with pytest.raises(DatasetRefreshError) as materialized:
+            await manager.materialize("orders", region="US")
+        assert materialized.value.code == "refresh_recipe_mismatch"
+        assert fetcher.calls == []
+
+        # Unknown extra keys are conditions too: they must never reach the source (e.g. a connection override).
+        hostile = {"region": "EU", "dsn": "postgresql://evil.invalid/db"}
+        with pytest.raises(DatasetRefreshError) as extra:
+            await manager.materialize("orders", **hostile)
+        assert extra.value.code == "refresh_recipe_mismatch"
+        blocked = await manager.fetch_dataset("orders", conditions=hostile)
+        assert blocked["error_code"] == "refresh_recipe_mismatch"
+        assert fetcher.calls == []
+
+        equal = await manager.fetch_dataset("orders", conditions={"region": "EU"})
+        assert equal["status"] == "materialized" and len(fetcher.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_fetch_runs_one_attempt_and_failure_can_retry(self) -> None:
+        """Two first fetches share one lease: one publishes, the other reports progress; a failure can be retried."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(RuntimeError("down"), _orders(), gate=gate)
+        service, manager = await _bind(store, fetcher)
+        session = _session_of(manager)
+
+        first = asyncio.create_task(manager.fetch_dataset("orders"))
+        await fetcher.started.wait()
+        second = await session.fetch_dataset("orders")
+        assert second["error_code"] == "refresh_in_progress" and "data" not in second
+        gate.set()
+        failed = await first
+        assert failed["error_code"] == "refresh_fetch_failed" and len(fetcher.calls) == 1
+
+        retried = await session.fetch_dataset("orders")
+        assert retried["status"] == "materialized" and len(fetcher.calls) == 2
+        assert (await manager.fetch_dataset("orders"))["refresh"]["version"] == retried["refresh"]["version"]
+        assert len(fetcher.calls) == 2
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_materialize_routes_through_the_service(self) -> None:
+        """``materialize`` returns the snapshot frame and honours the unforced/forced contract."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(2), _orders(5))
+        service, manager = await _bind(store, fetcher)
+
+        first = await manager.materialize("orders")
+        again = await manager.materialize("orders")
+        forced = await manager.materialize("orders", force_refresh=True)
+
+        assert len(first) == 2 and again is first and len(forced) == 5
+        assert len(fetcher.calls) == 2
+        assert manager._datasets["orders"]._frame is None
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_metadata_unloaded_and_loaded_report_the_same_version(self) -> None:
+        """Metadata describes managed data, keeps legacy keys and reports the served version."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+
+        unloaded = await manager.get_metadata("orders")
+        assert unloaded["loaded"] is False
+        assert unloaded["refresh"]["freshness"] == "unloaded" and unloaded["refresh"]["version"] is None
+        assert "Do not pass SQL" in unloaded["message"]
+        assert {"name", "alias", "loaded", "source_type", "source_description", "message"} <= set(unloaded)
+
+        fetched = await manager.fetch_dataset("orders")
+        loaded = await manager.get_metadata("orders")
+        column = await manager.get_metadata("orders", column="region")
+
+        assert {"dataframe", "alias", "description", "shape", "columns", "column_types", "is_active"} <= set(loaded)
+        assert loaded["refresh"]["version"] == fetched["refresh"]["version"]
+        assert loaded["column_types"] == manager._datasets["orders"]._column_types
+        assert column["refresh"]["version"] == fetched["refresh"]["version"]
+        info = manager._datasets["orders"].to_info()
+        assert info.refresh is not None and info.refresh.version == fetched["refresh"]["version"]
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_metadata_applies_column_permission_filtering(self) -> None:
+        """Refresh status never reintroduces columns a policy hides."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        await manager.fetch_dataset("orders")
+
+        class _Guard:
+            async def filter_columns(self, ctx: Any, name: str, columns: list[str]) -> list[str]:
+                return [column for column in columns if column != "region"]
+
+        manager._policy_guard = _Guard()  # type: ignore[assignment]
+        manager._get_current_pctx = lambda: object()  # type: ignore[method-assign]
+        metadata = await manager.get_metadata("orders", include_samples=True)
+        fetched = await manager.fetch_dataset("orders")
+
+        assert "region" not in metadata["columns"] and "region" not in metadata["column_types"]
+        assert all("region" not in row for row in metadata["sample_rows"])
+        assert "refresh" in metadata and "region" not in fetched["columns"] and "refresh" in fetched
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_failures_are_safe_and_never_mark_the_entry_unavailable(self) -> None:
+        """A first failure returns no rows with its code; a later one keeps the last good rows readable."""
+        store = _FakeStore()
+        clock = _Clock()
+        fetcher = _Fetcher(RuntimeError("postgresql://user:hunter2@db/prod exploded"))
+        service, manager = await _bind(store, fetcher, clock=clock)
+        entry = manager._datasets["orders"]
+
+        failed = await manager.fetch_dataset("orders")
+
+        assert failed["status"] == "error" and failed["error_code"] == "refresh_fetch_failed"
+        assert "hunter2" not in repr(failed) and "data" not in failed
+        assert failed["refresh"]["version"] is None and failed["refresh"]["activity"] == "error"
+        assert entry.unavailable_reason is None and entry.to_info().available is True
+
+        fetcher.results = [_orders(2), RuntimeError("boom")]
+        good = await manager.fetch_dataset("orders")
+        clock.advance(10)
+        retained = await manager.fetch_dataset("orders", force_refresh=True)
+
+        assert good["status"] == "materialized" and retained["error_code"] == "refresh_fetch_failed"
+        assert retained["refresh"]["version"] == good["refresh"]["version"]
+        assert retained["refresh"]["age_seconds"] == 10
+        assert entry.unavailable_reason is None and entry._df is not None and len(entry._df) == 2
+        metadata = await manager.get_metadata("orders")
+        assert metadata["shape"] == {"rows": 2, "columns": 2}
+        assert metadata["refresh"]["error_code"] == "refresh_fetch_failed"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_in_progress_reports_last_known_status_without_rows(self) -> None:
+        """A forced call that loses the lease reports ``refresh_in_progress`` and no new success."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher)
+        running = asyncio.create_task(service.refresh(manager, "orders"))
+        await fetcher.started.wait()
+
+        busy = await manager.fetch_dataset("orders", force_refresh=True)
+
+        assert busy["error_code"] == "refresh_in_progress" and "data" not in busy
+        assert busy["refresh"]["activity"] == "running" and busy["refresh"]["version"] is None
+        gate.set()
+        await running
+        assert len(fetcher.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_expired_and_newer_versions_are_reported_honestly(self) -> None:
+        """Old data stays readable with an explicit notice; an unadopted newer version is ``latest_version``."""
+        store = _FakeStore()
+        clock = _Clock()
+        service, manager = await _bind(store, _Fetcher(_orders(2)), clock=clock)
+        await manager.fetch_dataset("orders")
+        clock.advance(2000)
+
+        expired = await manager.fetch_dataset("orders")
+        metadata = await manager.get_metadata("orders")
+
+        assert expired["refresh"]["freshness"] == "expired" and expired["status"] == "materialized"
+        assert any("expired" in warning for warning in expired["warnings"])
+        assert "expired" in metadata["refresh_notice"]
+        assert metadata["refresh"]["age_seconds"] == 2000
+
+        binding = manager._datasets["orders"]._refresh_binding
+        control = store.controls[service._keys(binding.identity)[0]]
+        control["current_version"] = "newer:9"
+        status = await manager._refresh_status(manager._datasets["orders"])
+        assert status is not None and status.latest_version == "newer:9"
+        assert status.version == service._snapshots[binding.identity].version
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_bound_setters_and_direct_materialize_fail_loudly(self) -> None:
+        """No legacy write path may silently modify or copy the shared rows."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders())
+        service, manager = await _bind(store, fetcher)
+        entry = manager._datasets["orders"]
+        await manager.fetch_dataset("orders")
+        rows = entry._df.copy()
+
+        for write in (
+            lambda: setattr(entry, "_df", pd.DataFrame({"x": [1]})),
+            lambda: setattr(entry, "_column_types", {"x": "integer"}),
+            lambda: setattr(entry, "df", pd.DataFrame({"x": [1]})),
+        ):
+            with pytest.raises(DatasetRefreshError) as rejected:
+                write()
+            assert rejected.value.code == "refresh_config_conflict"
+        with pytest.raises(DatasetRefreshError):
+            await entry.materialize(force=True)
+        pd.testing.assert_frame_equal(entry._df, rows)
+        assert entry._frame is None and len(fetcher.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_computed_column_mutation_is_rejected(self) -> None:
+        """The definition of a bound entry is fixed."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        await manager.fetch_dataset("orders")
+        entry = manager._datasets["orders"]
+
+        message = await manager.add_computed_column(
+            "orders", "double", "math_operation", ["order_id", "order_id"], operation="add"
+        )
+
+        assert "refresh_config_conflict" in message
+        assert entry._computed_columns == [] and "double" not in entry._df.columns
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_eviction_is_harmless_for_bound_entries(self) -> None:
+        """Entry, manager, per-turn table and bulk eviction never drop a shared version."""
+        store = _FakeStore()
+        service, manager = await _bind_table(store, _Fetcher(_orders()))
+        session = _session_of(manager)
+        await manager.fetch_dataset("orders")
+        entry = manager._datasets["orders"]
+        rows = entry._df
+
+        entry.evict()
+        assert manager.evict_table_sources() == 0 and session.evict_table_sources() == 0
+        assert "managed" in manager.evict("orders") and "managed" in await manager.evict_dataset("orders")
+        manager.deactivate("orders")
+        assert manager.evict_unactive() == "Evicted 0 inactive datasets from memory."
+        assert manager.evict_all() == "Evicted 0 datasets from memory."
+
+        assert entry._df is rows and session._datasets["orders"]._df is rows
+        again = await session.fetch_dataset("orders")
+        assert again["status"] == "materialized"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_two_managers_share_one_snapshot_without_copying(self) -> None:
+        """Sessions share the agent's entry; one session's fetch is seen by all, no frame is stored per session."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(4))
+        service, manager = await _bind(store, fetcher)
+        session = _session_of(manager)
+
+        result = await session.fetch_dataset("orders")
+
+        assert result["status"] == "materialized" and len(fetcher.calls) == 1
+        assert manager._datasets["orders"]._df is session._datasets["orders"]._df
+        assert (await manager.fetch_dataset("orders"))["refresh"]["version"] == result["refresh"]["version"]
+        assert len(fetcher.calls) == 1
+        assert manager._datasets["orders"]._frame is None
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_owner_remove_requires_unbind_but_session_remove_is_local(self) -> None:
+        """The owner cannot drop a still-bound dataset synchronously; sessions only forget their reference."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        session = _session_of(manager)
+        binding = manager._datasets["orders"]._refresh_binding
+
+        assert session.remove("orders") == "Dataset 'orders' removed"
+        assert "orders" not in session._datasets
+        assert manager._datasets["orders"]._refresh_binding is binding
+
+        with pytest.raises(DatasetRefreshError) as rejected:
+            manager.remove("orders")
+        assert rejected.value.code == "refresh_config_conflict"
+        assert "await service.unbind(manager, name)" in str(rejected.value)
+        assert "orders" in manager._datasets and service._bindings[binding.identity] is binding
+        manager._datasets["orders"].protected = False  # the tool refuses protected entries before ``remove``
+        assert (await manager.remove_dataset("orders")).startswith("Error:")
+
+        await service.unbind(manager, "orders")
+        assert manager.remove("orders") == "Dataset 'orders' removed"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_lazy_loaders_use_the_snapshot_not_the_legacy_loader(self) -> None:
+        """``get_active_dataframes_lazy`` never calls the query loader for a bound entry."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        calls: list[Any] = []
+
+        async def loader(slugs: Any) -> dict[str, pd.DataFrame]:
+            calls.append(slugs)
+            return {"orders": pd.DataFrame({"legacy": [1]})}
+
+        manager.set_query_loader(loader)
+        assert await manager.get_active_dataframes_lazy() == {}
+        await manager.fetch_dataset("orders")
+        frames = await manager.get_active_dataframes_lazy()
+
+        assert calls == [] and list(frames) == ["orders"]
+        assert frames["orders"] is manager._datasets["orders"]._df
+        assert manager.get_active_dataframes()["orders"] is frames["orders"]
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_guide_describes_bound_tables_as_managed_data(self) -> None:
+        """The prompt guide never tells the LLM to write SQL for a bound table."""
+        store = _FakeStore()
+        service, manager = await _bind_table(store, _Fetcher(_orders()))
+
+        unloaded = manager._generate_dataframe_guide()
+        assert "Managed data" in unloaded and "Do NOT write SQL" in unloaded
+        assert "SELECT col1" not in unloaded and "AGGREGATION REQUIRED" not in unloaded
+
+        await manager.fetch_dataset("orders")
+        loaded = manager._generate_dataframe_guide()
+        assert "Managed data" in loaded and "Freshness" in loaded
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_unbound_entries_keep_legacy_behavior_without_a_service(self) -> None:
+        """An unconfigured manager needs no service or Redis and returns no refresh state."""
+        manager = DatasetManager(generate_guide=False)
+        manager.add_dataframe("sales", pd.DataFrame({"amount": [1, 2, 3]}))
+        entry = manager._datasets["sales"]
+
+        fetched = await manager.fetch_dataset("sales")
+        metadata = await manager.get_metadata("sales")
+
+        assert fetched["status"] == "materialized" and "refresh" not in fetched
+        assert "refresh" not in metadata and entry.to_info().refresh is None
+        assert entry._frame is not None and entry._refresh_bound() is None
+        entry.evict()
+        assert entry._frame is None
+        assert await manager.add_computed_column("sales", "x", "nope", ["amount"]) != ""
+        assert manager.remove("sales") == "Dataset 'sales' removed"
+
+    def test_lifecycle_methods_are_never_tools(self) -> None:
+        """No refresh lifecycle or snapshot method is exposed, even with admin tools enabled."""
+        forbidden = ("refresh", "bind", "unbind", "set_policy", "adopt", "snapshot", "run_due", "close")
+        for manager in (
+            DatasetManager(generate_guide=False),
+            DatasetManager(generate_guide=False, expose_admin_tools=True),
+        ):
+            names = [tool.name for tool in manager.get_tools()]
+            assert "dataset_fetch_dataset" in names or any(name.endswith("fetch_dataset") for name in names)
+            assert not [name for name in names if any(word in name for word in forbidden)]
