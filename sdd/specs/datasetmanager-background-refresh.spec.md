@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1027
 **Date**: 2026-12-14
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release
 **Input**: accepted design discussion in this session; no separate brainstorm or proposal. Revised after a code-grounded review (§9).
 
