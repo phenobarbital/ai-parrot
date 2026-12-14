@@ -1,4 +1,5 @@
 """Application lifecycle adapter for process-local dataset refresh polling."""
+
 from __future__ import annotations
 
 import logging
@@ -74,9 +75,7 @@ class DatasetRefreshScheduler:
         if self._job_id is not None:
             existing_jobs = self.scheduler.scheduler.get_jobs(job_id=self._job_id)
             if existing_jobs:
-                raise RuntimeError(
-                    f"Job-ID collision: {self._job_id} already exists in scheduler"
-                )
+                raise RuntimeError(f"Job-ID collision: {self._job_id} already exists in scheduler")
 
         # Register with coordinated=False using the stable auto_{name}_refresh_due ID
         self._job_id = f"auto_{self.name}_refresh_due"
@@ -87,9 +86,7 @@ class DatasetRefreshScheduler:
         )
 
         if registered != 1:
-            raise RuntimeError(
-                f"Expected exactly 1 job to be registered, got {registered}"
-            )
+            raise RuntimeError(f"Expected exactly 1 job to be registered, got {registered}")
 
         self._registered = True
         self.logger.info(

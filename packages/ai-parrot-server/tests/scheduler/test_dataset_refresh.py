@@ -227,6 +227,7 @@ class TestDatasetRefreshScheduler:
     @pytest.mark.asyncio
     async def test_start_rejects_uninstalled_scheduler(self) -> None:
         """Start must fail if the scheduler is not installed on an application."""
+
         class MockService:
             async def run_due(self) -> None:
                 pass
@@ -521,6 +522,7 @@ class TestDatasetRefreshScheduler:
     @pytest.mark.asyncio
     async def test_no_constructor_tasks(self) -> None:
         """The constructor should not perform any async operations."""
+
         class MockService:
             async def run_due(self) -> None:
                 pass
