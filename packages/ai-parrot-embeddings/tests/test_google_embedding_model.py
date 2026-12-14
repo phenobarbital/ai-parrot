@@ -4,6 +4,7 @@ Covers construction (direct and through the registry), the lazy per-instance
 client, output-dimensionality reporting and the subclass that bypasses the
 constructor. No network: ``google.genai.Client`` is replaced by a fake.
 """
+
 from types import SimpleNamespace
 
 import pytest
@@ -24,9 +25,7 @@ class _FakeModels:
         self._client = client
 
     def embed_content(self, *, model, contents, config=None):
-        self._client.embed_calls.append(
-            {"model": model, "contents": list(contents), "config": config}
-        )
+        self._client.embed_calls.append({"model": model, "contents": list(contents), "config": config})
         embeddings = [SimpleNamespace(values=[3.0, 4.0]) for _ in contents]
         return SimpleNamespace(embeddings=embeddings)
 
@@ -38,9 +37,7 @@ class _FakeAioModels:
         self._client = client
 
     async def embed_content(self, *, model, contents, config=None):
-        self._client.embed_calls.append(
-            {"model": model, "contents": list(contents), "config": config}
-        )
+        self._client.embed_calls.append({"model": model, "contents": list(contents), "config": config})
         embeddings = [SimpleNamespace(values=[3.0, 4.0]) for _ in contents]
         return SimpleNamespace(embeddings=embeddings)
 
