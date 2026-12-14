@@ -97,7 +97,9 @@ async def _call(manager, name, params):
 @pytest.mark.asyncio
 async def test_read_pages_gives_one_source_per_page(paged_toolkit, manager):
     """AC-1: two pages with several segments give two sources with name, page, doc_id, label."""
-    result, collected = await _call(manager, "pageindex_read_pages", {"tree_name": "t", "doc_id": "doc", "pages": "1-2"})
+    result, collected = await _call(
+        manager, "pageindex_read_pages", {"tree_name": "t", "doc_id": "doc", "pages": "1-2"}
+    )
     assert isinstance(result, dict) and result["segments"]  # model sees the plain ReadResult dict
     assert len(collected) == 2
     by_page = {s["page_number"]: s for s in collected}
@@ -215,9 +217,7 @@ async def test_library_calls_and_model_value_unchanged(paged_toolkit, manager):
 
     via_tool, _ = await _call(manager, "pageindex_read_pages", {"tree_name": "t", "doc_id": "doc", "pages": "1"})
     # The model gets the same value as today (the manager's envelope strips next_cursor=None).
-    assert {k: v for k, v in via_tool.items() if v is not None} == {
-        k: v for k, v in direct.items() if v is not None
-    }
+    assert {k: v for k, v in via_tool.items() if v is not None} == {k: v for k, v in direct.items() if v is not None}
     via_tool_text, _ = await _call(manager, "pageindex_retrieve", {"tree_name": "t", "query": "scope", "top_k": 1})
     assert via_tool_text == direct_text
 
@@ -240,7 +240,9 @@ async def test_legacy_tree_and_missing_revision_give_sources_without_error(paged
     toolkit._store.save("legacy", tree)
     toolkit._trees.pop("legacy", None)
     toolkit._tree_sigs.pop("legacy", None)
-    result, collected = await _call(manager, "pageindex_retrieve", {"tree_name": "legacy", "query": "legacy", "top_k": 1})
+    result, collected = await _call(
+        manager, "pageindex_retrieve", {"tree_name": "legacy", "query": "legacy", "top_k": 1}
+    )
     assert "legacy body text" in result
     assert len(collected) == 1
     source = collected[0]
