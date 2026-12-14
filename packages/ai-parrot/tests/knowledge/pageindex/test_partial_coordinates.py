@@ -2,14 +2,22 @@
 
 import pytest
 
+from parrot.knowledge.pageindex.partial import (
+    PartialSearchError,
+    build_offset_manifest,
+    canonical_revision_id,
+    _units_from_pages,
+    _units_from_revision,
+)
 from parrot.knowledge.pageindex.segments import (
+    DocumentRevision,
+    SourceInfo,
     revision_id,
     segment_pages,
     segment_text,
     split_blocks,
     split_blocks_with_spans,
 )
-
 
 @pytest.fixture(autouse=True)
 def _stub_tiktoken(monkeypatch):
@@ -113,3 +121,143 @@ def test_legacy_split_projection() -> None:
     # Empty and whitespace-only inputs stay empty.
     assert split_blocks("") == [] and split_blocks_with_spans("") == []
     assert split_blocks(" \n\t\n") == [] and split_blocks_with_spans(" \n\t\n") == []
+
+
+def _make_revision(doc_id: str, segments) -> DocumentRevision:
+    """Build a minimal DocumentRevision for coordinate tests."""
+    return DocumentRevision(
+        doc_id=doc_id,
+        revision="r1",
+        source=SourceInfo(name="test", kind="pdf"),
+        created_at="2024-01-01T00:00:00Z",
+        segments=segments,
+    )
+
+
+def test_page_paragraph_mapping() -> None:
+    """Physical page 36 exposes only prose ordinals and retains empty pages (AC-1)."""
+    page36 = (
+        "# Chapter Title\n"
+        "\n"
+        "First prose paragraph.\n"
+        "\n"
+        "- item one\n"
+        "- item two\n"
+        "\n"
+        "| a | b |\n"
+        "|---|---|\n"
+        "| 1 | 2 |\n"
+        "\n"
+        "```py\n"
+        "x = 1\n"
+        "```\n"
+        "\n"
+        "![caption](img.png)\n"
+        "\n"
+        "Second prose paragraph.\n"
+        "\n"
+        "Third prose paragraph.\n"
+    )
+    segs = segment_pages([(36, page36)])
+    rev = _make_revision("doc1", segs)
+    units = _units_from_revision(rev)
+    assert len(units) == 1
+    unit = units[0]
+    assert unit.unit_id == "page:36"
+    assert unit.page == 36
+    prose = [b for b in unit.blocks if b.kind == "paragraph"]
+    assert [b.paragraph for b in prose] == [1, 2, 3]
+    assert prose[0].start == unit.text.index("First prose paragraph.")
+    assert prose[1].start == unit.text.index("Second prose paragraph.")
+    assert prose[2].start == unit.text.index("Third prose paragraph.")
+    # Non-prose blocks carry no paragraph ordinal.
+    for block in unit.blocks:
+        if block.kind != "paragraph":
+            assert block.paragraph is None
+    # Empty page is preserved as an empty unit.
+    segs_with_empty = segment_pages([(1, "A."), (2, ""), (3, "B.")])
+    rev2 = _make_revision("doc2", segs_with_empty)
+    units2 = _units_from_revision(rev2)
+    assert [u.unit_id for u in units2] == ["page:1", "page:2", "page:3"]
+    assert units2[1].text == ""
+    assert units2[1].spans == []
+    assert units2[1].blocks == []
+
+
+def test_layout_changes_revision() -> None:
+    """Layout or whitespace changes v2 identity while v1 remains stable (AC-2)."""
+    text_a = "Hello world.\n\nSecond paragraph."
+    text_b = "Hello world.\n\n\nSecond paragraph."  # extra blank line
+    text_c = "Hello world.\r\n\r\nSecond paragraph."  # CRLF
+    segs_a = segment_pages([(1, text_a)])
+    segs_b = segment_pages([(1, text_b)])
+    segs_c = segment_pages([(1, text_c)])
+    units_a = _units_from_pages([(1, text_a)])
+    units_b = _units_from_pages([(1, text_b)])
+    units_c = _units_from_pages([(1, text_c)])
+    id_a = canonical_revision_id(segs_a, units_a)
+    id_b = canonical_revision_id(segs_b, units_b)
+    id_c = canonical_revision_id(segs_c, units_c)
+    # v2 identity changes with layout/whitespace.
+    assert id_a != id_b
+    assert id_a != id_c
+    assert id_b != id_c
+    # v1 identity is unchanged (texts are identical after block splitting).
+    assert revision_id(segs_a) == revision_id(segs_b) == revision_id(segs_c)
+    # Flags and timestamps do not affect v2 identity.
+    segs_d = segment_pages([(1, text_a)])
+    segs_d[0].flags.append("scanned")
+    units_d = _units_from_pages([(1, text_a)])
+    assert canonical_revision_id(segs_d, units_d) == id_a
+
+
+def test_manifest_coverage_and_identity() -> None:
+    """Windows cover long tails and reject inconsistent mappings or hashes (AC-4)."""
+    long_text = "x" * 5000
+    segs = segment_pages([(1, long_text)])
+    rev = _make_revision("doc", segs)
+    units = _units_from_revision(rev)
+    manifest = build_offset_manifest(rev, units)
+    # Every character is covered by at least one window.
+    covered = [False] * len(long_text)
+    for window in manifest.windows:
+        for i in range(window.start, window.end):
+            covered[i] = True
+    assert all(covered)
+    # Windows respect the 1200/200 contract.
+    for window in manifest.windows:
+        assert window.end - window.start <= 1200
+    # Overlap on long blocks.
+    starts = sorted(w.start for w in manifest.windows)
+    assert starts[0] == 0
+    for prev, cur in zip(starts, starts[1:]):
+        assert cur - prev == 1000  # 1200 - 200 overlap
+    # Manifest identity is deterministic.
+    manifest2 = build_offset_manifest(rev, units)
+    assert manifest.manifest_id == manifest2.manifest_id
+    # Tampered unit text is rejected.
+    bad_units = _units_from_revision(rev)
+    bad_units[0].text = "tampered"
+    with pytest.raises(PartialSearchError) as excinfo:
+        build_offset_manifest(rev, bad_units)
+    assert excinfo.value.code == "source_map_mismatch"
+    # Missing segment coverage is rejected.
+    partial_units = _units_from_revision(rev)
+    # Remove the last span of the only segment to create incomplete coverage.
+    if len(partial_units[0].spans) > 1:
+        partial_units[0].spans = partial_units[0].spans[:-1]
+    else:
+        # Single span: truncate it so it no longer covers the whole segment.
+        span = partial_units[0].spans[0]
+        partial_units[0].spans = [
+            type(span)(
+                seq=span.seq,
+                unit_start=span.unit_start,
+                unit_end=span.unit_end - 1,
+                segment_start=span.segment_start,
+                segment_end=span.segment_end - 1,
+            )
+        ]
+    with pytest.raises(PartialSearchError) as excinfo:
+        build_offset_manifest(rev, partial_units)
+    assert excinfo.value.code == "source_map_mismatch"
