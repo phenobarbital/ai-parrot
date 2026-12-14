@@ -193,7 +193,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -203,8 +203,9 @@
       "parallelism_notes": "Reuses extraction render/ledger/cursor helpers and serializes partial.py/test_partial_extraction.py from TASK-6452.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6453-pageindex-structural-excerpts.md"
+      "completed_at": "2026-12-14T21:48:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6453-pageindex-structural-excerpts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6454",
