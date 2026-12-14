@@ -19,14 +19,14 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "creates parrot/tools/sources.py, which tasks 2 and 3 use",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T17:14:00+00:00",
       "completed_at": null,
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-1-collect-and-return.md"
     },
@@ -37,7 +37,7 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -46,7 +46,7 @@
       "parallel": true,
       "parallelism_notes": "shares no file with task 3",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T17:14:00+00:00",
       "completed_at": null,
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-2-vector-store-tool.md"
     },
@@ -57,7 +57,7 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": true,
       "parallelism_notes": "shares no file with task 2",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T17:14:00+00:00",
       "completed_at": null,
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-3-pageindex.md"
     }
