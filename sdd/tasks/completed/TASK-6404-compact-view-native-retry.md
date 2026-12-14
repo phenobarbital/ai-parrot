@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1023 — sdd-coder views fixes (the compact job view keeps the native retry reservation)
 **Spec**: `sdd/specs/sdd-coder-views-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -344,10 +344,15 @@ See the `test_compact_views.py` block in the blueprint and spec §4.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6404
+- Feature: sdd-coder-views-fixes
+- Implementation SHA: 9a51787e8d5507d7b693741bd5feda23010e8ab6
+- Closed at (UTC): 2026-12-14T16:05:53+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 156.6s · Tokens: 604645 in / 6191 out |
