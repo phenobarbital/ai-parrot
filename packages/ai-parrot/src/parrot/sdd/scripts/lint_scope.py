@@ -4,9 +4,27 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 from pathlib import Path
 
 import click
+
+
+def _positive_finite(value: str) -> float:
+    """Parse a finite, strictly positive number of seconds."""
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"must be finite and > 0: {value!r}")
+    return seconds
+
+
+def _skip_reason(entry: str) -> str:
+    """Return the reason code of a ``<path>: <reason> <detail>`` skip entry."""
+    head, sep, rest = entry.partition(": ")
+    return rest.split(" ", 1)[0] if sep else ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--worktree", required=True)
         sub.add_argument("--base", required=True)
         sub.add_argument("--path", action="append", default=[])
-        sub.add_argument("--deadline-s", type=float)
+        sub.add_argument("--deadline-s", type=_positive_finite)
         if verb == "apply":
             sub.add_argument("--commit-message", default="style: apply diff-scoped SDD lint")
     args = parser.parse_args(argv)
@@ -104,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                 feedback=kwargs.get("feedback") or {},
                 suspension_policy=kwargs.get("suspension_policy") or {},
             )
-        except Exception as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             report = LintReport(skipped=[f".: invalid_config {exc}"])
             click.echo(report.model_dump_json())
             return 2
@@ -150,10 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         "interrupted_pass",
         "deadline_exceeded",
     }
-    if report.tool_error or any(
-        any(f" {reason} " in entry or entry.endswith(f" {reason}") for reason in failure_reasons)
-        for entry in report.skipped
-    ):
+    if report.tool_error or any(_skip_reason(entry) in failure_reasons for entry in report.skipped):
         return 2
     return 0
 

@@ -716,6 +716,25 @@ async def test_lint_pass_recovers_interrupted_write(tmp_path: Path) -> None:
     assert (repo / "t.py").read_bytes() == foreign and journal.exists()
 
 
+async def test_lint_pass_drops_journal_after_landed_commit(tmp_path: Path) -> None:
+    """A journal left behind after its commit landed is dropped instead of blocking every later pass."""
+    repo = await _repo_with_python_file(tmp_path, '[lint]\nselect = ["F821"]\n', "value = 1\n")
+    before, candidate = b"value = 1\n", b"value = 2\n"
+    old_head = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
+    journal, error = await _write_journal(str(repo), old_head, [("t.py", before, candidate)])
+    assert journal is not None and error == ""
+    (repo / "t.py").write_bytes(candidate)
+    assert (await _git("add", "--", "t.py", cwd=repo))[0] == 0
+    assert (await _git("commit", "-q", "-m", "landed", cwd=repo))[0] == 0
+
+    report = await run_lint_pass(
+        str(repo), ["t.py"], config=LintConfig(formatter="none", format_scope="file"), commit_message="style"
+    )
+
+    assert not any("interrupted_pass" in reason for reason in report.skipped)
+    assert not journal.exists() and (repo / "t.py").read_bytes() == candidate
+
+
 async def test_lint_pass_nested_config_and_remerge(tmp_path: Path) -> None:
     """Nested policy is anchored locally and a sibling branch cannot grant ownership."""
     repo = tmp_path / "repo"

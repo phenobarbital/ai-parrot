@@ -818,6 +818,25 @@ async def _git_dir(cwd: str) -> Tuple[Optional[Path], str]:
     return (path if path.is_absolute() else Path(cwd, path)).resolve(), ""
 
 
+async def _commit_landed(cwd: str, entries: List[dict]) -> bool:
+    """True when HEAD holds every journaled candidate blob and the worktree matches it."""
+    root = Path(cwd).resolve()
+    try:
+        for entry in entries:
+            rel = entry["path"]
+            target = root / rel
+            if Path(rel).is_absolute() or ".." in Path(rel).parts or target.is_symlink():
+                return False
+            rc, out, _err = await _run(["git", "--literal-pathspecs", "rev-parse", f"HEAD:{rel}"], cwd)
+            if rc != 0 or out.strip() != entry["candidate_blob"]:
+                return False
+            if _blob_id(await asyncio.to_thread(target.read_bytes)) != entry["candidate_blob"]:
+                return False
+    except (OSError, KeyError, TypeError):
+        return False
+    return True
+
+
 async def _recover_journal(cwd: str) -> Tuple[bool, str]:
     """Recover a provably owned interrupted write; leave ambiguous state untouched."""
     git_dir, error = await _git_dir(cwd)
@@ -837,8 +856,14 @@ async def _recover_journal(cwd: str) -> Tuple[bool, str]:
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return False, f"journal is unreadable ({type(exc).__name__})"
     head, error = await _head(cwd)
-    if error or head != expected_head:
-        return False, "HEAD no longer matches the interrupted pass"
+    if error:
+        return False, error
+    if head != expected_head:
+        if await _commit_landed(cwd, entries):
+            # The commit landed and only the journal unlink was lost: nothing to restore.
+            await asyncio.to_thread(journal_path.unlink)
+            return True, ""
+        return False, f"HEAD no longer matches the interrupted pass (stale journal: {journal_path})"
     restore: List[Tuple[Path, bytes, str]] = []
     root = Path(cwd).resolve()
     try:
@@ -1039,7 +1064,8 @@ async def run_lint_pass(
                     if config.format_scope == "file":
                         scopes[path] = None
                         continue
-                    assert ownership_base is not None
+                    if ownership_base is None:
+                        continue
                     ranges, scope_error = await _path_scope(cwd, ownership_base, head, path)
                     scopes[path] = ranges
                     if scope_error:

@@ -214,3 +214,20 @@ def test_host_lint_instruction_mirrors_match(source: str, twin: str) -> None:
 
     src = (_REPO / source).read_bytes()
     assert packaged_bytes(src) == (_ASSETS / twin).read_bytes()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1", "0", "abc"])
+def test_lint_cli_rejects_non_finite_or_non_positive_deadline(tmp_path: Path, value: str) -> None:
+    """--deadline-s must be a finite, positive number."""
+    with pytest.raises(SystemExit) as exc_info:
+        main(["check", "--worktree", str(tmp_path), "--base", "HEAD", f"--deadline-s={value}"])
+    assert exc_info.value.code == 2
+
+
+def test_lint_cli_skip_reason_ignores_detail_text() -> None:
+    """Only the reason code decides the class, never words inside the detail."""
+    from parrot.sdd.scripts.lint_scope import _skip_reason
+
+    assert _skip_reason("a.py: out_of_scope saw tool_failed text") == "out_of_scope"
+    assert _skip_reason(".: tool_failed boom") == "tool_failed"
+    assert _skip_reason("garbage") == ""
