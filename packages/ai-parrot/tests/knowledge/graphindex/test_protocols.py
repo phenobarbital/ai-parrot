@@ -1,5 +1,6 @@
 """Structural conformance of concrete providers/backends (FEAT-540 M2/M7)."""
 
+import inspect
 import subprocess
 import sys
 
@@ -8,6 +9,8 @@ import pytest
 from parrot.knowledge.graphindex.protocols import (
     CapabilityUnavailable,
     Embedder,
+    EmbeddingPersistence,
+    EntityCrossingPersistence,
     GraphPersistence,
     HybridRetrievalPersistence,
     IncrementalPersistence,
@@ -103,6 +106,52 @@ def test_postgres_temporal_and_hybrid() -> None:
 def test_runtime_protocols_are_exported() -> None:
     for proto in (IncrementalPersistence, TemporalGraphPersistence, HybridRetrievalPersistence):
         assert getattr(proto, "_is_runtime_protocol", False)
+
+
+def test_embedding_contract_signature() -> None:
+    params = list(inspect.signature(EmbeddingPersistence.upsert_embeddings).parameters.values())
+    names = [p.name for p in params]
+    assert names == ["self", "ctx", "vectors", "model", "nodes"]
+    by_name = {p.name: p for p in params}
+    assert by_name["model"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert by_name["model"].default == ""
+    assert by_name["nodes"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert by_name["nodes"].default is None
+
+
+def test_hybrid_contract_signature() -> None:
+    params = list(inspect.signature(HybridRetrievalPersistence.hybrid_retrieve).parameters.values())
+    names = [p.name for p in params]
+    assert names == [
+        "self", "ctx", "query_embedding", "model", "fts_terms", "seeds",
+        "as_of", "weights", "limit", "reranker", "rerank_top_k",
+    ]
+    by_name = {p.name: p for p in params}
+    for name in names[2:]:
+        assert by_name[name].kind is inspect.Parameter.KEYWORD_ONLY, name
+    assert by_name["query_embedding"].default is None
+    assert by_name["model"].default is None
+    assert by_name["fts_terms"].default is None
+    assert by_name["seeds"].default is None
+    assert by_name["as_of"].default is None
+    assert by_name["weights"].default is None
+    assert by_name["limit"].default == 20
+    assert by_name["reranker"].default is None
+    assert by_name["rerank_top_k"].default == 10
+
+
+def test_crossing_protocol_is_runtime_checkable() -> None:
+    assert getattr(EntityCrossingPersistence, "_is_runtime_protocol", False)
+
+    class _Backend:
+        async def find_by_entities(self, ctx, query):
+            return None
+
+    class _NotBackend:
+        pass
+
+    assert isinstance(_Backend(), EntityCrossingPersistence)
+    assert not isinstance(_NotBackend(), EntityCrossingPersistence)
 
 
 def test_import_loads_no_framework_modules() -> None:

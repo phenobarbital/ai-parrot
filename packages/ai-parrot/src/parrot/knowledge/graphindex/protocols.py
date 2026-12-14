@@ -5,7 +5,13 @@ Runtime imports are stdlib-only. Framework classes satisfy these Protocols struc
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from parrot.knowledge.graphindex.crossing import EntityPage, EntityQuery
 
 
 def edge_key(source_id: str, target_id: str, kind: str) -> str:
@@ -172,14 +178,40 @@ class TemporalGraphPersistence(Protocol):
 class EmbeddingPersistence(Protocol):
     """Backends that durably store vectors (durable vectors live here, not in the embedder)."""
 
-    async def upsert_embeddings(self, ctx: Any, vectors: dict[str, Any], *, model: str = "") -> int: ...
+    async def upsert_embeddings(
+        self, ctx: Any, vectors: Mapping[str, Sequence[float]], *, model: str = "", nodes: Sequence[Any] | None = None
+    ) -> int:
+        """Attach vectors to the current version of each node id; return the rows written.
+
+        With ``nodes``, a vector is stored only when the current version has the same title, summary and body as the
+        node that was embedded. Ids without a current version are skipped.
+        """
+        ...
 
 
 @runtime_checkable
 class HybridRetrievalPersistence(Protocol):
     """Backends that implement hybrid (vector + lexical) retrieval."""
 
-    async def hybrid_retrieve(self, ctx: Any, query: str, *, top_k: int = 10, **options: Any) -> list[Any]: ...
+    async def hybrid_retrieve(
+        self, ctx: Any, *, query_embedding: Sequence[float] | None = None, model: str | None = None,
+        fts_terms: str | None = None, seeds: list[str] | None = None, as_of: datetime | None = None,
+        weights: dict[str, float] | None = None, limit: int = 20, reranker: Any = None, rerank_top_k: int = 10,
+    ) -> list[Any]:
+        """Fuse graph, vector and text legs over one snapshot. ``model`` restricts the vector leg to that model."""
+        ...
+
+
+@runtime_checkable
+class EntityCrossingPersistence(Protocol):
+    """Backends that answer an exhaustive entity crossing."""
+
+    async def find_by_entities(self, ctx: Any, query: EntityQuery) -> EntityPage:
+        """Return one page of every current node that satisfies ``query``, newest first, with the exact total.
+
+        Raises ``ValueError`` on an invalid cursor. A tenant without data reads as an empty page.
+        """
+        ...
 
 
 @runtime_checkable
