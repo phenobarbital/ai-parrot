@@ -1,7 +1,11 @@
 """Contract and candidate-preparation regression tests for FEAT-1027."""
 
+import asyncio
 import os
-from datetime import date, datetime, timezone
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
 from typing import Any
@@ -27,6 +31,7 @@ from parrot.tools.dataset_manager.refresh import (
 )
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 from parrot.tools.dataset_manager.tool import DatasetEntry, DatasetManager
+
 
 class TestRefreshContracts:
     """Boundary cases for the Python-only registration contract."""
@@ -855,3 +860,995 @@ class TestRefreshFencing:
             if service is not None and identity:
                 await _delete_identity(client, service, identity)
             await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Execution and adoption doubles
+# ---------------------------------------------------------------------------
+
+
+def _decoded(value: Any) -> str:
+    """Decode a Redis-shaped scalar without failing on binary payloads."""
+    return value.decode(errors="replace") if isinstance(value, bytes) else str(value)
+
+
+class _FakeStore:
+    """In-memory Redis double that mirrors the semantics of the service's Lua scripts.
+
+    It proves the service's own control flow deterministically; Lua atomicity itself is covered by the
+    real-Redis ``TestRefreshFencing`` tests, which are an explicit environmental skip when no backend exists.
+    """
+
+    connection_pool = _Pool()
+
+    def __init__(self) -> None:
+        self.controls: dict[str, dict[str, str]] = {}
+        self.leases: dict[str, str] = {}
+        self.payloads: dict[str, bytes] = {}
+        self.down = False
+        self.closed = False
+
+    async def aclose(self) -> None:
+        """Record that the borrowed connection was (wrongly) closed."""
+        self.closed = True
+
+    def pipeline(self, transaction: bool = False) -> "_FakePipeline":
+        """Return a queueing pipeline."""
+        return _FakePipeline(self)
+
+    async def hgetall(self, key: Any) -> dict[bytes, bytes]:
+        """Return one control hash."""
+        if self.down:
+            raise ConnectionError("store down")
+        return {k.encode(): v.encode() for k, v in self.controls.get(_decoded(key), {}).items()}
+
+    @staticmethod
+    def _flat(control: dict[str, str]) -> list[bytes]:
+        return [part for key, value in control.items() for part in (key.encode(), value.encode())]
+
+    async def eval(self, script: str, nkeys: int, *args: Any) -> Any:
+        """Execute one scripted operation."""
+        if self.down:
+            raise ConnectionError("store down")
+        keys = [_decoded(arg) for arg in args[:nkeys]]
+        argv = list(args[nkeys:])
+        text = [_decoded(arg) for arg in argv]
+        control = self.controls.get(keys[0])
+        live = control is not None and control.get("retired") != "1"
+        lease = keys[1] if len(keys) > 1 else ""
+        module = refresh_module
+
+        if script is module._REGISTER_SCRIPT:
+            if control is None or control.get("retired") == "1":
+                self.payloads.pop(keys[2], None)
+                self.controls[keys[0]] = control = {
+                    "descriptor_hash": text[0],
+                    "generation": text[1],
+                    "config_revision": "1",
+                    "sequence": "0",
+                    "policy": text[2],
+                    "mode": text[3],
+                    "interval_seconds": text[4],
+                    "due_at": text[5],
+                    "last_attempt_at": "",
+                    "last_success_at": "",
+                    "attempt_token": "",
+                    "activity": "idle",
+                    "error_code": "",
+                    "last_error": "",
+                    "current_version": "",
+                    "snapshot_meta": "",
+                    "retired": "0",
+                }
+            elif control["descriptor_hash"] != text[0]:
+                return [b"__conflict__"]
+            return self._flat(control)
+        if script is module._CONTROL_SCRIPT:
+            return self._flat(control or {})
+        if script is module._READ_SCRIPT:
+            if control is None:
+                return [b"missing"]
+            fields = self._flat(control)
+            version = control.get("current_version", "")
+            if version and version != text[0] and keys[1] in self.payloads:
+                fields += [b"__payload__", self.payloads[keys[1]]]
+            return fields
+        if script is module._CLAIM_SCRIPT:
+            if not live:
+                return [b"missing"]
+            if control["generation"] != text[0]:
+                return [b"superseded"]
+            due = control["due_at"]
+            if text[4] == "1" and (control["mode"] != "interval" or due == "" or float(due) > float(text[2])):
+                return [b"not_due"]
+            if lease in self.leases:
+                return [b"busy"]
+            self.leases[lease] = text[1]
+            if control["mode"] == "interval":
+                control["due_at"] = str(float(text[2]) + float(control["interval_seconds"]))
+            control.update(
+                last_attempt_at=text[2], attempt_token=text[1], activity="running", error_code="", last_error=""
+            )
+            return [
+                b"claimed",
+                control["generation"].encode(),
+                control["config_revision"].encode(),
+                control["sequence"].encode(),
+                control["policy"].encode(),
+            ]
+        if script is module._PUBLISH_SCRIPT:
+            if not live:
+                return [b"missing"]
+            if self.leases.get(lease) != text[0]:
+                return [b"lost"]
+            if (
+                control["generation"] != text[1]
+                or control["config_revision"] != text[2]
+                or control["sequence"] != text[3]
+                or control["attempt_token"] != text[0]
+            ):
+                return [b"superseded"]
+            sequence = int(text[3]) + 1
+            version = f"{text[1]}:{sequence}"
+            self.payloads[keys[2]] = bytes(argv[4])
+            control.update(
+                sequence=str(sequence),
+                current_version=version,
+                snapshot_meta=text[5],
+                last_success_at=text[6],
+                attempt_token="",
+                activity="idle",
+                error_code="",
+                last_error="",
+            )
+            del self.leases[lease]
+            return [b"published", version.encode()]
+        if script in (module._RELEASE_SCRIPT, module._FAIL_SCRIPT):
+            if self.leases.get(lease) != text[0] or not live:
+                return 0
+            if (
+                control["generation"] != text[1]
+                or control["config_revision"] != text[2]
+                or control["attempt_token"] != text[0]
+            ):
+                return 0
+            del self.leases[lease]
+            if script is module._FAIL_SCRIPT:
+                control.update(attempt_token="", activity="error", error_code=text[3], last_error=text[4])
+            elif control["activity"] == "running":
+                control.update(activity="idle", attempt_token="")
+            return 1
+        if script is module._SET_POLICY_SCRIPT:
+            if not live:
+                return [b"__missing__"]
+            if control["generation"] != text[0]:
+                return [b"__superseded__"]
+            token = control["attempt_token"]
+            if token and self.leases.get(lease) == token:
+                del self.leases[lease]
+            control.update(
+                config_revision=str(int(control["config_revision"]) + 1),
+                policy=text[1],
+                mode=text[2],
+                interval_seconds=text[3],
+                due_at=text[4],
+                attempt_token="",
+                activity="idle",
+            )
+            return self._flat(control)
+        raise AssertionError("unexpected script")
+
+
+class _FakePipeline:
+    """Queueing pipeline double, shaped like ``redis.asyncio`` (queue calls are synchronous)."""
+
+    def __init__(self, store: _FakeStore) -> None:
+        self.store = store
+        self.operations: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def __aenter__(self) -> "_FakePipeline":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+    def eval(self, *args: Any) -> None:
+        """Queue a script call."""
+        self.operations.append(("eval", args))
+
+    def hgetall(self, key: Any) -> None:
+        """Queue a hash read."""
+        self.operations.append(("hgetall", (key,)))
+
+    async def execute(self, raise_on_error: bool = True) -> list[Any]:
+        """Run every queued call, returning exceptions in place as redis-py does."""
+        if self.store.down:
+            raise ConnectionError("store down")
+        results: list[Any] = []
+        for kind, args in self.operations:
+            try:
+                results.append(await getattr(self.store, kind)(*args))
+            except Exception as exc:  # noqa: BLE001 - mirrors raise_on_error=False
+                results.append(exc)
+        return results
+
+
+class _Clock:
+    """Injectable private clock for deterministic cadence and freshness."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        """Move time forward."""
+        self.now += timedelta(seconds=seconds)
+
+
+class _Fetcher:
+    """Scripted source fetch with an optional barrier; the last result repeats."""
+
+    def __init__(self, *results: Any, gate: asyncio.Event | None = None) -> None:
+        self.results = list(results)
+        self.gate = gate
+        self.calls: list[dict[str, Any]] = []
+        self.started = asyncio.Event()
+        self.on_complete: Any = None
+
+    async def fetch(self, **params: Any) -> pd.DataFrame:
+        """Record the call, wait on the barrier, then return or raise the next result."""
+        self.calls.append(params)
+        self.started.set()
+        if self.gate is not None:
+            await self.gate.wait()
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if self.on_complete is not None:
+            self.on_complete()
+        if isinstance(result, BaseException):
+            raise result
+        return result.copy() if isinstance(result, pd.DataFrame) else result
+
+
+INTERVAL_POLICY = DatasetRefreshPolicy(mode="interval", interval_seconds=60, timeout_seconds=10, max_stale_seconds=200)
+
+
+def _orders(rows: int = 2) -> pd.DataFrame:
+    """A small typed frame with a non-default index."""
+    return pd.DataFrame(
+        {"order_id": list(range(1, rows + 1)), "region": ["EU"] * rows},
+        index=pd.Index([f"row-{i}" for i in range(rows)]),
+    )
+
+
+def _slug_manager(name: str = "orders") -> DatasetManager:
+    """An exact unloaded single-slug registration."""
+    manager = DatasetManager(generate_guide=False)
+    manager.add_query(name, "orders")
+    return manager
+
+
+def _make_service(
+    store: _FakeStore,
+    clock: _Clock | None = None,
+    *,
+    namespace: str = "ns",
+    max_concurrency: int = 4,
+) -> refresh_module.DatasetRefreshService:
+    """Build a service whose CPU worker is an in-process thread, keeping tests fast and deterministic."""
+    service = refresh_module.DatasetRefreshService(store, namespace=namespace, max_concurrency=max_concurrency)
+    service._executor_factory = lambda: ThreadPoolExecutor(max_workers=1)
+    if clock is not None:
+        service._clock = clock
+    return service
+
+
+async def _bind(
+    store: _FakeStore,
+    fetcher: _Fetcher,
+    *,
+    policy: DatasetRefreshPolicy | None = None,
+    clock: _Clock | None = None,
+    namespace: str = "ns",
+    max_concurrency: int = 4,
+) -> tuple[refresh_module.DatasetRefreshService, DatasetManager]:
+    """Bind a slug dataset whose source fetch is the scripted fetcher."""
+    service = _make_service(store, clock, namespace=namespace, max_concurrency=max_concurrency)
+    manager = _slug_manager()
+    await service.bind(manager, "orders", _recipe_config(conditions={"region": "EU"}, policy=policy))
+    manager._datasets["orders"].source.fetch = fetcher.fetch
+    return service, manager
+
+
+def _control(
+    store: _FakeStore, service: refresh_module.DatasetRefreshService, manager: DatasetManager
+) -> dict[str, str]:
+    """The stored control hash of the manager's bound dataset."""
+    binding = manager._datasets["orders"]._refresh_binding
+    return store.controls[service._keys(binding.identity)[0]]
+
+
+async def _drain(service: refresh_module.DatasetRefreshService) -> None:
+    """Wait for every tracked attempt of a service."""
+    await asyncio.gather(*list(service._tasks), return_exceptions=True)
+
+
+async def _wait_for(condition: Any, seconds: float = 5.0) -> None:
+    """Poll a plain condition without wall-clock assertions beyond a generous ceiling."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition():
+        assert asyncio.get_running_loop().time() < deadline, "condition was not reached"
+        await asyncio.sleep(0.005)
+
+
+class TestRefreshExecution:
+    """Service execution, retention, capacity and non-blocking polling."""
+
+    @pytest.mark.asyncio
+    async def test_poll_returns_while_fetch_is_blocked(self) -> None:
+        """A blocked fetch must not block or duplicate polling work."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY)
+
+        await asyncio.wait_for(service.run_due(), 5)
+        await fetcher.started.wait()
+        await asyncio.wait_for(service.run_due(), 5)
+
+        assert len(fetcher.calls) == 1
+        assert len(service._active) == 1
+        gate.set()
+        await _drain(service)
+        assert _control(store, service, manager)["current_version"].endswith(":1")
+        assert service._active == {}
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_run_due_respects_capacity_and_leaves_excess_due(self) -> None:
+        """One slot starts one attempt; the other due identity waits for the next poll."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        first = _Fetcher(_orders(), gate=gate)
+        second = _Fetcher(_orders(), gate=gate)
+        service = _make_service(store, max_concurrency=1)
+        managers = []
+        for fetcher, scope in ((first, "scope-a"), (second, "scope-b")):
+            manager = _slug_manager()
+            await service.bind(manager, "orders", _recipe_config(scope_id=scope, policy=INTERVAL_POLICY))
+            manager._datasets["orders"].source.fetch = fetcher.fetch
+            managers.append(manager)
+
+        await service.run_due()
+        await _wait_for(lambda: len(first.calls) + len(second.calls) == 1)
+        await service.run_due()
+        assert len(first.calls) + len(second.calls) == 1
+        assert len(service._active) == 1
+        gate.set()
+        await _drain(service)
+        await service.run_due()
+        await _drain(service)
+        assert len(first.calls) == 1 and len(second.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_refresh_bypasses_cache_and_tracks_fetch_completion(self) -> None:
+        """Every attempt forwards the cache bypass; last success is the fetch completion time."""
+        store = _FakeStore()
+        clock = _Clock()
+        fetcher = _Fetcher(_orders())
+        fetcher.on_complete = lambda: clock.advance(5)
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY, clock=clock)
+        started = clock.now
+
+        status = await service.refresh(manager, "orders")
+
+        assert fetcher.calls == [{"force_refresh": True, "region": "EU"}]
+        assert status.version is not None and status.version.endswith(":1")
+        assert status.last_success_at == started + timedelta(seconds=5)
+        assert status.last_attempt_at == started
+        assert status.freshness == "fresh"
+        assert status.activity == "idle"
+        snapshot = service._snapshots[manager._datasets["orders"]._refresh_binding.identity]
+        assert list(snapshot.frame.index) == ["row-0", "row-1"]
+        assert snapshot.version == status.version
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_failure_retains_last_good_and_sanitizes(self) -> None:
+        """A failed attempt leaves the version, rows and success time alone and leaks nothing."""
+        store = _FakeStore()
+        clock = _Clock()
+        fetcher = _Fetcher(_orders(), RuntimeError("postgresql://user:hunter2@db/prod exploded"))
+        service, manager = await _bind(store, fetcher, clock=clock)
+        good = await service.refresh(manager, "orders")
+        clock.advance(30)
+
+        with pytest.raises(DatasetRefreshError) as failed:
+            await service.refresh(manager, "orders")
+
+        assert failed.value.code == "refresh_fetch_failed"
+        assert "hunter2" not in str(failed.value)
+        control = _control(store, service, manager)
+        assert control["current_version"] == good.version
+        assert control["activity"] == "error" and control["error_code"] == "refresh_fetch_failed"
+        assert "hunter2" not in repr(control)
+        assert failed.value.status.version == good.version  # type: ignore[attr-defined]
+        assert failed.value.status.last_success_at == good.last_success_at  # type: ignore[attr-defined]
+        assert failed.value.status.age_seconds == 30  # type: ignore[attr-defined]
+        assert store.leases == {}
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_first_failure_has_no_rows(self) -> None:
+        """Without a good version the failure carries its code and nothing is published."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(RuntimeError("boom")))
+
+        with pytest.raises(DatasetRefreshError) as failed:
+            await service.refresh(manager, "orders")
+
+        assert failed.value.code == "refresh_fetch_failed"
+        assert failed.value.status.version is None  # type: ignore[attr-defined]
+        assert failed.value.status.freshness == "unloaded"  # type: ignore[attr-defined]
+        assert service._snapshots == {}
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_invalid_result_and_schema_change_are_rejected(self) -> None:
+        """A non-frame result and a changed column set never publish."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(), "not a frame", _orders().rename(columns={"region": "area"}))
+        service, manager = await _bind(store, fetcher)
+        good = await service.refresh(manager, "orders")
+
+        with pytest.raises(DatasetRefreshError) as invalid:
+            await service.refresh(manager, "orders")
+        assert invalid.value.code == "refresh_invalid_result"
+        with pytest.raises(DatasetRefreshError) as changed:
+            await service.refresh(manager, "orders")
+        assert changed.value.code == "refresh_schema_changed"
+        assert _control(store, service, manager)["current_version"] == good.version
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_timeout_fences_result_and_cpu_backlog_is_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A timed-out job keeps counting until the worker finishes, bounding the canceled backlog."""
+        real_prepare = refresh_module._prepare_candidate
+        release = threading.Event()
+        entered = threading.Event()
+
+        def blocking(candidate: _CandidateInput) -> _PreparedCandidate:
+            entered.set()
+            release.wait(10)
+            return real_prepare(candidate)
+
+        monkeypatch.setattr(refresh_module, "_prepare_candidate", blocking)
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders())
+        policy = DatasetRefreshPolicy(timeout_seconds=1)
+        service, manager = await _bind(store, fetcher, policy=policy, max_concurrency=1)
+
+        with pytest.raises(DatasetRefreshError) as timed_out:
+            await service.refresh(manager, "orders")
+        assert timed_out.value.code == "refresh_timeout"
+        assert entered.is_set()
+        assert service._cpu_pending == 1
+        assert _control(store, service, manager)["current_version"] == ""
+        assert _control(store, service, manager)["error_code"] == "refresh_timeout"
+
+        calls_before = len(fetcher.calls)
+        with pytest.raises(DatasetRefreshError) as full:
+            await service.refresh(manager, "orders")
+        assert full.value.code == "refresh_unavailable"
+        assert len(fetcher.calls) == calls_before  # rejected before any source query
+
+        release.set()
+        await _wait_for(lambda: service._cpu_pending == 0)
+        status = await service.refresh(manager, "orders")
+        assert status.version is not None
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_slow_fetch_timeout(self) -> None:
+        """A fetch that exceeds the policy timeout fails with refresh_timeout and publishes nothing."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(), gate=asyncio.Event())
+        service, manager = await _bind(store, fetcher, policy=DatasetRefreshPolicy(timeout_seconds=1))
+
+        with pytest.raises(DatasetRefreshError) as timed_out:
+            await service.refresh(manager, "orders")
+
+        assert timed_out.value.code == "refresh_timeout"
+        assert store.leases == {}
+        assert _control(store, service, manager)["sequence"] == "0"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_cancellation_releases_lease_and_keeps_data(self) -> None:
+        """Cancellation propagates after the owned lease is released; nothing is published."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(), gate=asyncio.Event())
+        service, manager = await _bind(store, fetcher)
+        task = asyncio.create_task(service.refresh(manager, "orders"))
+        await fetcher.started.wait()
+        assert len(store.leases) == 1
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _drain(service)
+
+        assert store.leases == {}
+        control = _control(store, service, manager)
+        assert control["sequence"] == "0" and control["activity"] == "idle"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_empty_results_are_data_and_slug_not_found_is_failure(self) -> None:
+        """Zero-column frames and DataNotFound publish empty rows; SlugNotFound stays a failure."""
+        exceptions = pytest.importorskip("querysource.exceptions")
+        store = _FakeStore()
+        original = _orders().astype({"order_id": "int64"})
+        fetcher = _Fetcher(
+            original,
+            pd.DataFrame(),
+            exceptions.DataNotFound("no rows"),
+            exceptions.SlugNotFound("missing slug"),
+            _orders(3),
+        )
+        service, manager = await _bind(store, fetcher)
+        identity = manager._datasets["orders"]._refresh_binding.identity
+
+        await service.refresh(manager, "orders")
+        for _ in range(2):
+            status = await service.refresh(manager, "orders")
+            snapshot = service._snapshots[identity]
+            assert snapshot.version == status.version
+            assert len(snapshot.frame) == 0
+            assert list(snapshot.frame.columns) == ["order_id", "region"]
+            assert snapshot.dtypes["order_id"] == "int64"
+        before = service._snapshots[identity].version
+
+        with pytest.raises(DatasetRefreshError) as missing:
+            await service.refresh(manager, "orders")
+        assert missing.value.code == "refresh_fetch_failed"
+        assert service._snapshots[identity].version == before
+
+        recovered = await service.refresh(manager, "orders")
+        assert len(service._snapshots[identity].frame) == 3
+        assert recovered.version != before
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_empty_first_version_accepts_any_first_schema(self) -> None:
+        """An empty first publication establishes no schema; the first real result establishes it."""
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(pd.DataFrame(), _orders()))
+        identity = manager._datasets["orders"]._refresh_binding.identity
+
+        await service.refresh(manager, "orders")
+        assert len(service._snapshots[identity].frame.columns) == 0
+        await service.refresh(manager, "orders")
+        assert list(service._snapshots[identity].frame.columns) == ["order_id", "region"]
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_store_failure_prevents_fetch_and_polling_survives(self) -> None:
+        """No coordination means no fetch; run_due never raises and status keeps the true age."""
+        store = _FakeStore()
+        clock = _Clock()
+        fetcher = _Fetcher(_orders())
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY, clock=clock)
+        await service.refresh(manager, "orders")
+        fetches = len(fetcher.calls)
+        clock.advance(120)
+        store.down = True
+
+        for _ in range(5):
+            await service.run_due()
+        with pytest.raises(DatasetRefreshError) as unavailable:
+            await service.refresh(manager, "orders")
+
+        assert unavailable.value.code == "refresh_unavailable"
+        assert len(fetcher.calls) == fetches
+        status = unavailable.value.status  # type: ignore[attr-defined]
+        assert status.activity == "error" and status.error_code == "refresh_unavailable"
+        assert status.age_seconds == 120 and status.freshness == "stale"
+        assert service._tasks == set()
+
+        store.down = False
+        await service.run_due()
+        await _drain(service)
+        assert len(fetcher.calls) == fetches + 1  # exactly one overdue attempt after recovery
+        recovered = await service._binding_status(manager._datasets["orders"]._refresh_binding)
+        assert recovered.error_code is None and recovered.age_seconds == 0
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_cadence_and_freshness_with_injected_clock(self) -> None:
+        """Attempt-start cadence, coalesced misses and exact fresh/stale/expired thresholds."""
+        store = _FakeStore()
+        clock = _Clock()
+        fetcher = _Fetcher(_orders())
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY, clock=clock)
+        binding = manager._datasets["orders"]._refresh_binding
+        start = clock.now
+
+        await service.run_due()  # first attempt of a new identity is due on registration
+        await _drain(service)
+        assert len(fetcher.calls) == 1
+        assert _control(store, service, manager)["due_at"] == str((start + timedelta(seconds=60)).timestamp())
+        await service.run_due()
+        await _drain(service)
+        assert len(fetcher.calls) == 1  # not due yet
+
+        for age, expected in ((70, "fresh"), (71, "stale"), (200, "stale"), (201, "expired")):
+            clock.now = start + timedelta(seconds=age)
+            status = await service._binding_status(binding)
+            assert (status.age_seconds, status.freshness) == (age, expected)
+
+        await service.run_due()  # ten missed intervals coalesce into one attempt
+        await _drain(service)
+        assert len(fetcher.calls) == 2
+        assert _control(store, service, manager)["due_at"] == str((clock.now + timedelta(seconds=60)).timestamp())
+        await service.run_due()
+        await _drain(service)
+        assert len(fetcher.calls) == 2
+
+        manual = _slug_manager()
+        manual_service = _make_service(_FakeStore(), clock)
+        await manual_service.bind(manual, "orders", _recipe_config(policy=DatasetRefreshPolicy(max_stale_seconds=100)))
+        manual._datasets["orders"].source.fetch = _Fetcher(_orders()).fetch
+        await manual_service.refresh(manual, "orders")
+        manual_binding = manual._datasets["orders"]._refresh_binding
+        clock.advance(100)
+        assert (await manual_service._binding_status(manual_binding)).freshness == "fresh"
+        clock.advance(1)
+        assert (await manual_service._binding_status(manual_binding)).freshness == "expired"
+        await manual_service.close()
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_manual_and_automatic_race_has_one_owner(self) -> None:
+        """A forced request that loses to a running automatic attempt reports refresh_in_progress."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY)
+        await service.run_due()
+        await fetcher.started.wait()
+
+        with pytest.raises(DatasetRefreshError) as busy:
+            await service.refresh(manager, "orders")
+
+        assert busy.value.code == "refresh_in_progress"
+        assert busy.value.status.activity == "running"  # type: ignore[attr-defined]
+        gate.set()
+        await _drain(service)
+        assert len(fetcher.calls) == 1
+        assert _control(store, service, manager)["sequence"] == "1"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_two_services_share_one_lease(self) -> None:
+        """Two workers race one identity: one fetch publishes and the other reports in-progress."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        first_fetch = _Fetcher(_orders(), gate=gate)
+        second_fetch = _Fetcher(_orders(), gate=gate)
+        first, first_manager = await _bind(store, first_fetch)
+        second, second_manager = await _bind(store, second_fetch)
+
+        winner = asyncio.create_task(first.refresh(first_manager, "orders"))
+        await first_fetch.started.wait()
+        with pytest.raises(DatasetRefreshError) as busy:
+            await second.refresh(second_manager, "orders")
+        assert busy.value.code == "refresh_in_progress"
+        gate.set()
+        await winner
+
+        assert second_fetch.calls == []
+        assert await second.adopt(second_manager) == ["orders"]
+        identity = second_manager._datasets["orders"]._refresh_binding.identity
+        assert second._snapshots[identity].version == first._snapshots[identity].version
+        await first.close()
+        await second.close()
+
+    @pytest.mark.asyncio
+    async def test_replaced_entry_fences_publication(self) -> None:
+        """Replacing the bound entry mid-fetch records a conflict and publishes nothing."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher)
+        binding = manager._datasets["orders"]._refresh_binding
+        task = asyncio.create_task(service.refresh(manager, "orders"))
+        await fetcher.started.wait()
+
+        manager._datasets["orders"] = DatasetEntry(name="orders", df=pd.DataFrame({"x": [1]}))
+        gate.set()
+        with pytest.raises(DatasetRefreshError) as conflict:
+            await task
+
+        assert conflict.value.code == "refresh_config_conflict"
+        assert store.controls[service._keys(binding.identity)[0]]["sequence"] == "0"
+        assert binding.identity not in service._bindings
+        assert (await service._binding_status(binding)).error_code == "refresh_config_conflict"
+        await service.run_due()  # a fenced binding is never polled again
+        assert len(fetcher.calls) == 1
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_policy_change_fences_manual_attempt(self) -> None:
+        """A policy revision during a manual attempt prevents that attempt's publication."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher)
+        task = asyncio.create_task(service.refresh(manager, "orders"))
+        await fetcher.started.wait()
+
+        await service.set_policy(manager, "orders", DatasetRefreshPolicy(max_stale_seconds=120))
+        gate.set()
+        with pytest.raises(DatasetRefreshError) as fenced:
+            await task
+
+        assert fenced.value.code == "refresh_superseded"
+        assert _control(store, service, manager)["sequence"] == "0"
+        assert service._snapshots == {}
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_broken_pool_is_replaced_on_next_attempt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A broken worker fails that attempt and the next one builds a fresh executor."""
+        real_prepare = refresh_module._prepare_candidate
+
+        def broken(candidate: _CandidateInput) -> _PreparedCandidate:
+            raise BrokenProcessPool("worker died")
+
+        monkeypatch.setattr(refresh_module, "_prepare_candidate", broken)
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        created: list[ThreadPoolExecutor] = []
+
+        def factory() -> ThreadPoolExecutor:
+            created.append(ThreadPoolExecutor(max_workers=1))
+            return created[-1]
+
+        service._executor_factory = factory
+        with pytest.raises(DatasetRefreshError) as failed:
+            await service.refresh(manager, "orders")
+        assert failed.value.code == "refresh_unavailable"
+        assert service._executor is None
+
+        monkeypatch.setattr(refresh_module, "_prepare_candidate", real_prepare)
+        status = await service.refresh(manager, "orders")
+        assert status.version is not None and len(created) == 2
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_event_loop_progresses_during_prepare(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Candidate preparation blocks a worker, never the event loop."""
+        real_prepare = refresh_module._prepare_candidate
+        release = threading.Event()
+        entered = threading.Event()
+
+        def blocking(candidate: _CandidateInput) -> _PreparedCandidate:
+            entered.set()
+            release.wait(10)
+            return real_prepare(candidate)
+
+        monkeypatch.setattr(refresh_module, "_prepare_candidate", blocking)
+        store = _FakeStore()
+        service, manager = await _bind(store, _Fetcher(_orders()))
+        task = asyncio.create_task(service.refresh(manager, "orders"))
+        assert await asyncio.to_thread(entered.wait, 10)
+
+        ticks = 0
+        for _ in range(5):
+            await asyncio.sleep(0)
+            ticks += 1
+        assert ticks == 5 and not task.done()
+
+        release.set()
+        assert (await task).version is not None
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_real_spawned_worker_and_error_codes_cross_process(self) -> None:
+        """The default executor is a spawned process; typed errors survive the process boundary."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(), _orders().rename(columns={"region": "area"}))
+        service, manager = await _bind(store, fetcher, policy=DatasetRefreshPolicy(timeout_seconds=120))
+        service._executor_factory = refresh_module._spawn_executor
+
+        status = await service.refresh(manager, "orders")
+        assert status.version is not None
+        assert service._executor is not None
+        assert service._executor._mp_context.get_start_method() == "spawn"  # type: ignore[attr-defined]
+        with pytest.raises(DatasetRefreshError) as changed:
+            await service.refresh(manager, "orders")
+        assert changed.value.code == "refresh_schema_changed"
+
+        await service.close()
+        assert service._executor is None
+
+    @pytest.mark.asyncio
+    async def test_close_drains_work_and_keeps_borrowed_redis_open(self) -> None:
+        """Close cancels attempts, releases owned leases, is idempotent and never closes Redis."""
+        store = _FakeStore()
+        gate = asyncio.Event()
+        fetcher = _Fetcher(_orders(), gate=gate)
+        service, manager = await _bind(store, fetcher, policy=INTERVAL_POLICY)
+        await service.run_due()
+        await fetcher.started.wait()
+        manual = asyncio.create_task(service.refresh(_slug_manager(), "orders"))
+        with pytest.raises(DatasetRefreshError):
+            await manual  # an unbound manager is rejected without disturbing the running attempt
+        assert len(store.leases) == 1
+
+        await asyncio.gather(service.close(), service.close())
+
+        assert service._tasks == set() and service._active == {} and service._claims == {}
+        assert store.leases == {}
+        assert store.closed is False
+        assert _control(store, service, manager)["sequence"] == "0"
+        await service.run_due()  # no new claims after close
+        assert len(fetcher.calls) == 1
+        with pytest.raises(DatasetRefreshError) as closed:
+            await service.refresh(manager, "orders")
+        assert closed.value.code == "refresh_unavailable"
+        await service.close()
+
+    @pytest.mark.asyncio
+    async def test_close_while_manual_refresh_is_waiting(self) -> None:
+        """Closing during a manual refresh surfaces refresh_unavailable, not a stray cancellation."""
+        store = _FakeStore()
+        fetcher = _Fetcher(_orders(), gate=asyncio.Event())
+        service, manager = await _bind(store, fetcher)
+        waiting = asyncio.create_task(service.refresh(manager, "orders"))
+        await fetcher.started.wait()
+
+        await service.close()
+
+        with pytest.raises(DatasetRefreshError) as closed:
+            await waiting
+        assert closed.value.code == "refresh_unavailable"
+        assert store.leases == {}
+
+
+class TestRefreshAdoption:
+    """Published snapshot coherence and one decoded version per process."""
+
+    @staticmethod
+    async def _publish(store: _FakeStore, frame: pd.DataFrame, clock: _Clock | None = None) -> None:
+        """Publish through an independent worker, as another process would."""
+        worker, manager = await _bind(store, _Fetcher(frame), clock=clock, namespace="shared")
+        await worker.refresh(manager, "orders")
+        await worker.close()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_adoption_shares_one_decode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Concurrent adopters decode a version once and report it new once per manager."""
+        store = _FakeStore()
+        clock = _Clock()
+        await self._publish(store, _orders(), clock)
+        reader, first = await _bind(store, _Fetcher(_orders()), clock=clock, namespace="shared")
+        second = DatasetManager(generate_guide=False)
+        second._datasets["orders"] = first._datasets["orders"]  # a session catalog sharing the agent's entry
+        decodes = 0
+        real_decode = refresh_module._decode_snapshot
+
+        def counting(payload: bytes) -> pd.DataFrame:
+            nonlocal decodes
+            decodes += 1
+            return real_decode(payload)
+
+        monkeypatch.setattr(refresh_module, "_decode_snapshot", counting)
+        sequence_before = next(iter(store.controls.values()))["sequence"]
+
+        results = await asyncio.gather(reader.adopt(first), reader.adopt(second), reader.adopt(first))
+
+        assert decodes == 1
+        assert results[0] == ["orders"] and results[1] == ["orders"]
+        assert await reader.adopt(first) == [] and await reader.adopt(second) == []
+        assert next(iter(store.controls.values()))["sequence"] == sequence_before  # reads never publish
+        assert store.leases == {} and len(reader._snapshots) == 1
+        await reader.close()
+
+    @pytest.mark.asyncio
+    async def test_snapshot_is_coherent_with_published_metadata(self) -> None:
+        """Frame, index, dtypes, types, version and fetch time all belong to one publication."""
+        store = _FakeStore()
+        clock = _Clock()
+        frame = _orders()
+        frame["ratio"] = [0.5, None]
+        await self._publish(store, frame, clock)
+        reader, manager = await _bind(store, _Fetcher(frame), clock=clock, namespace="shared")
+
+        assert await reader.adopt(manager) == ["orders"]
+
+        binding = manager._datasets["orders"]._refresh_binding
+        control = _control(store, reader, manager)
+        snapshot = reader._snapshots[binding.identity]
+        assert snapshot.version == control["current_version"]
+        assert snapshot.last_success_at == clock.now
+        assert list(snapshot.frame.columns) == ["order_id", "region", "ratio"]
+        assert list(snapshot.frame.index) == ["row-0", "row-1"]
+        assert snapshot.dtypes == {column: str(dtype) for column, dtype in snapshot.frame.dtypes.items()}
+        assert snapshot.column_types["order_id"] == "integer" and snapshot.column_types["ratio"] == "float"
+        assert snapshot.families["ratio"] == "number"
+        await reader.close()
+
+    @pytest.mark.asyncio
+    async def test_newer_version_replaces_snapshot_without_mutating_old_frame(self) -> None:
+        """A new version is adopted at the next call; a held frame reference is never mutated."""
+        store = _FakeStore()
+        await self._publish(store, _orders(2))
+        reader, manager = await _bind(store, _Fetcher(_orders()), namespace="shared")
+        await reader.adopt(manager)
+        identity = manager._datasets["orders"]._refresh_binding.identity
+        pinned = reader._snapshots[identity].frame
+        first_version = reader._snapshots[identity].version
+
+        await self._publish(store, _orders(4))
+        assert await reader.adopt(manager) == ["orders"]
+
+        assert reader._snapshots[identity].version != first_version
+        assert len(reader._snapshots[identity].frame) == 4
+        assert len(pinned) == 2
+        await reader.close()
+
+    @pytest.mark.asyncio
+    async def test_store_error_keeps_local_snapshot_with_honest_status(self) -> None:
+        """An outage never replaces local data or increments a version; status shows the true age."""
+        store = _FakeStore()
+        clock = _Clock()
+        await self._publish(store, _orders(), clock)
+        reader, manager = await _bind(store, _Fetcher(_orders()), clock=clock, namespace="shared")
+        await reader.adopt(manager)
+        binding = manager._datasets["orders"]._refresh_binding
+        version = reader._snapshots[binding.identity].version
+        sequence = _control(store, reader, manager)["sequence"]
+        clock.advance(45)
+
+        store.down = True
+        assert await reader.adopt(manager) == []
+        status = await reader._binding_status(binding)
+
+        assert reader._snapshots[binding.identity].version == version
+        assert status.version == version and status.age_seconds == 45
+        assert status.activity == "error" and status.error_code == "refresh_unavailable"
+        store.down = False
+        assert _control(store, reader, manager)["sequence"] == sequence
+        assert await reader.adopt(manager) == []
+        assert (await reader._binding_status(binding)).error_code is None
+        await reader.close()
+
+    @pytest.mark.asyncio
+    async def test_event_loop_progresses_during_decode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Decoding a payload runs in a thread so the loop keeps turning."""
+        store = _FakeStore()
+        await self._publish(store, _orders())
+        reader, manager = await _bind(store, _Fetcher(_orders()), namespace="shared")
+        real_decode = refresh_module._decode_snapshot
+        release = threading.Event()
+        entered = threading.Event()
+
+        def blocking(payload: bytes) -> pd.DataFrame:
+            entered.set()
+            release.wait(10)
+            return real_decode(payload)
+
+        monkeypatch.setattr(refresh_module, "_decode_snapshot", blocking)
+        task = asyncio.create_task(reader.adopt(manager))
+        assert await asyncio.to_thread(entered.wait, 10)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not task.done()
+
+        release.set()
+        assert await task == ["orders"]
+        await reader.close()
