@@ -12,12 +12,12 @@ import pytest
 from parrot.knowledge.graphindex.factory import make_stub_tenant_context
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 
-from .persistence_conformance import ALL_CASES, EMBEDDING_CASES
+from .persistence_conformance import ALL_CASES, DATED_CASES, EMBEDDING_CASES
 
 PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs a disposable pgvector database in GRAPHINDEX_PG_DSN")
 
-CASES = [*ALL_CASES, *EMBEDDING_CASES]
+CASES = [*ALL_CASES, *DATED_CASES, *EMBEDDING_CASES]
 
 
 @pytest.fixture
