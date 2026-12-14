@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1029 — Test-scope guard recognises a wrapped lone runner command
 **Spec**: `sdd/specs/test-scope-guard-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -322,10 +322,15 @@ blueprint, run the Validation Commands, commit only the listed files and close t
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6463
+- Feature: test-scope-guard-fixes
+- Implementation SHA: 79c35c637499d2fa53cc8fa5aca8d3d96d28e5e6
+- Closed at (UTC): 2026-12-14T23:43:10+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: ~1m · Tokens: n/a |
