@@ -142,6 +142,30 @@ def test_lint_cli_literal_paths_and_base(tmp_path: Path) -> None:
     assert _git(repo, "rev-parse", "HEAD") == head_after
 
 
+def test_lint_cli_discovers_changed_python_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Without --path, as the hook and /sdd-done call it, every changed Python file is linted and no other."""
+    repo = _init_repo(tmp_path)
+    _commit(repo, "ruff.toml", '[lint]\nselect = ["E713"]\n', "ruff config")
+    _commit(repo, "old.py", "y = not 1 in (1, 2)\n", "pre-existing debt")
+    base = _git(repo, "rev-parse", "HEAD")
+    changed = ["root.py", "pkg/sub/nested.py", "pkg/odd[1].py"]
+    for name in changed:
+        _commit(repo, name, "x = not 1 in (1, 2)\n", f"add {name}")
+    _commit(repo, "notes.md", "not 1 in prose\n", "add notes")
+
+    assert main(["check", "--worktree", str(repo), "--base", base]) == 0
+    residual = json.loads(capsys.readouterr().out)["residual"]
+    assert sorted(entry.rsplit(":", 2)[0] for entry in residual) == sorted(changed)
+
+    assert main(["apply", "--worktree", str(repo), "--base", base]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert sorted(report["fixed_files"]) == sorted(changed)
+    assert report["commit"] and _git(repo, "rev-parse", "HEAD").startswith(report["commit"])
+    for name in changed:
+        assert (repo / name).read_text(encoding="utf-8") == "x = 1 not in (1, 2)\n"
+    assert (repo / "old.py").read_text(encoding="utf-8") == "y = not 1 in (1, 2)\n"
+
+
 _REPO = Path(__file__).resolve().parents[4]
 _ASSETS = _REPO / "packages/ai-parrot/src/parrot/sdd/_assets"
 # (source, packaged twin) pairs this feature edits and regenerates.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 from pathlib import Path
 
 import click
@@ -50,14 +49,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     merge_base = mb_out.strip()
 
-    # NUL-delimited changed-Python-file discovery when paths are omitted.
+    # NUL-delimited changed-Python-file discovery when paths are omitted. "*.py" must stay a glob here:
+    # under --literal-pathspecs it names one file called "*.py", so the pass silently lints nothing.
     paths: list[str] = list(args.path)
     if not paths:
         rc, diff_out, diff_err = asyncio.run(
             run_bounded(
                 [
                     "git",
-                    "--literal-pathspecs",
                     "diff",
                     "--name-only",
                     "-z",
