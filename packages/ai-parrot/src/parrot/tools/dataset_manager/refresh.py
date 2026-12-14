@@ -19,10 +19,19 @@ Stable error codes recorded here (spec §2, no new public enum):
 
 from __future__ import annotations
 
+from io import BytesIO
 from datetime import datetime
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
+import pandas as pd
+from pandas.api.types import infer_dtype
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+
+from parrot.tools.dataset_manager.computed import (
+    _builtin_concatenate,
+    _builtin_math_operation,
+    get_computed_function,
+)
 
 # Stable §2 error codes carried by ``DatasetRefreshError.code``. Recorded as
 # data, not as a new public enum or API.
@@ -222,3 +231,207 @@ class DatasetRefreshError(RuntimeError):
         """
         self.code = code
         super().__init__(message)
+
+
+class _CandidateInput(BaseModel):
+    """Serializable worker inputs without clients or authorization contexts."""
+
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+
+    frame: pd.DataFrame
+    previous_frame: pd.DataFrame | None
+    previous_families: dict[str, str]
+    computed_columns: list[dict[str, Any]]
+
+
+class _PreparedCandidate(BaseModel):
+    """Verified payload and schema metadata for a single publication."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payload: bytes
+    columns: list[str]
+    families: dict[str, str]
+    column_types: dict[str, str]
+    dtypes: dict[str, str]
+
+
+def _column_family(series: pd.Series) -> str:
+    """Return the stable schema family for the non-null values in a series."""
+    non_null = series[series.notna()]
+    if non_null.empty:
+        return "unknown"
+
+    inferred = infer_dtype(non_null, skipna=True)
+    if inferred in {"integer", "floating", "mixed-integer-float"}:
+        return "number"
+    if inferred not in {"datetime", "datetime64"}:
+        return inferred
+
+    awareness: set[bool] = set()
+    for value in non_null:
+        tzinfo = getattr(value, "tzinfo", None)
+        try:
+            aware = tzinfo is not None and value.utcoffset() is not None
+        except (AttributeError, TypeError, ValueError):
+            aware = False
+        awareness.add(aware)
+    if len(awareness) != 1:
+        return "mixed"
+    return "datetime-aware" if awareness.pop() else "datetime-naive"
+
+
+def _resolved_families(
+    frame: pd.DataFrame,
+    previous_frame: pd.DataFrame | None,
+    previous_families: dict[str, str],
+) -> dict[str, str]:
+    """Validate ordered schema compatibility and retain resolved families."""
+    columns = list(frame.columns)
+    if previous_frame is not None and len(previous_frame.columns) > 0:
+        if columns != list(previous_frame.columns):
+            raise DatasetRefreshError("refresh_schema_changed", "dataset columns changed")
+
+    families: dict[str, str] = {}
+    for column in columns:
+        current = _column_family(frame[column])
+        previous = previous_families.get(column, "unknown")
+        if previous == "unknown" and previous_frame is not None and column in previous_frame:
+            previous = _column_family(previous_frame[column])
+        if current != "unknown" and previous != "unknown" and current != previous:
+            raise DatasetRefreshError("refresh_schema_changed", "dataset column family changed")
+        families[column] = previous if current == "unknown" else current
+    return families
+
+
+def _apply_computed_columns(frame: pd.DataFrame, definitions: list[dict[str, Any]]) -> pd.DataFrame:
+    """Apply only intact deterministic built-ins, propagating every failure."""
+    result = frame
+    expected_functions = {
+        "math_operation": _builtin_math_operation,
+        "concatenate": _builtin_concatenate,
+    }
+    for definition in definitions:
+        try:
+            function_name = definition["func"]
+            expected = expected_functions.get(function_name)
+            function = get_computed_function(function_name)
+            if expected is None or function is not expected:
+                raise ValueError("computed function is not an intact supported built-in")
+            result = function(
+                result,
+                definition["name"],
+                definition["columns"],
+                **definition.get("kwargs", {}),
+            )
+            if not isinstance(result, pd.DataFrame):
+                raise TypeError("computed function did not return a DataFrame")
+        except Exception as exc:
+            raise DatasetRefreshError("refresh_transform_failed", "dataset transformation failed") from exc
+    return result
+
+
+def _is_forbidden_container(value: Any) -> bool:
+    """Return whether a cell contains a container forbidden by the v1 shortcut."""
+    if isinstance(value, (dict, list, tuple, set, pd.api.extensions.ExtensionArray)):
+        return True
+    value_type = type(value)
+    return (value_type.__module__, value_type.__name__) in {
+        ("array", "array"),
+        ("numpy", "ndarray"),
+    }
+
+
+def _reject_container_cells(frame: pd.DataFrame) -> None:
+    """Reject non-scalar cells before Arrow can normalize them silently."""
+    # shortcut: v1 requires JSON and array values to be cast to scalar text by the query.
+    for column in frame.columns:
+        if any(_is_forbidden_container(value) for value in frame[column]):
+            raise DatasetRefreshError("refresh_unserializable", "dataset contains unsupported container values")
+
+
+def _values_equal(left: Any, right: Any) -> bool:
+    """Compare two non-null scalar values without lossy numeric coercion."""
+    try:
+        equal = left == right
+        if isinstance(equal, bool):
+            return equal
+        if type(equal).__module__ == "numpy":
+            return bool(equal)
+        return False
+    except (TypeError, ValueError):
+        return False
+
+
+def _verify_round_trip(candidate: pd.DataFrame, read_back: pd.DataFrame) -> None:
+    """Require equal indexed values, nulls and type families after Parquet."""
+    if list(candidate.columns) != list(read_back.columns) or not candidate.index.equals(read_back.index):
+        raise DatasetRefreshError("refresh_unserializable", "dataset structure changed during serialization")
+    if len(candidate) != len(read_back):
+        raise DatasetRefreshError("refresh_unserializable", "dataset row count changed during serialization")
+
+    for column in candidate.columns:
+        before = candidate[column]
+        after = read_back[column]
+        if before.isna().tolist() != after.isna().tolist():
+            raise DatasetRefreshError("refresh_unserializable", "dataset nulls changed during serialization")
+        if _column_family(before) != _column_family(after):
+            raise DatasetRefreshError("refresh_unserializable", "dataset type family changed during serialization")
+        for left, right, is_null in zip(before, after, before.isna(), strict=True):
+            if not is_null and not _values_equal(left, right):
+                raise DatasetRefreshError("refresh_unserializable", "dataset values changed during serialization")
+
+
+def _categorize_columns(frame: pd.DataFrame) -> dict[str, str]:
+    """Build DatasetManager-compatible semantic types from the read-back frame."""
+    column_types: dict[str, str] = {}
+    for column in frame.columns:
+        series = frame[column]
+        if pd.api.types.is_bool_dtype(series):
+            column_types[column] = "boolean"
+        elif pd.api.types.is_numeric_dtype(series):
+            column_types[column] = "integer" if pd.api.types.is_integer_dtype(series) else "float"
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            column_types[column] = "datetime"
+        elif isinstance(series.dtype, pd.CategoricalDtype):
+            column_types[column] = "categorical"
+        else:
+            try:
+                unique_count = series.nunique()
+                unique_ratio = unique_count / len(frame) if len(frame) > 0 else 0
+                column_types[column] = "categorical_text" if unique_ratio < 0.1 and unique_count < 50 else "text"
+            except TypeError:
+                column_types[column] = "text"
+    return column_types
+
+
+def _prepare_candidate(candidate: _CandidateInput) -> _PreparedCandidate:
+    """Transform, validate and round-trip one isolated candidate in a spawned worker."""
+    frame = candidate.frame.copy(deep=True)
+    frame = _apply_computed_columns(frame, candidate.computed_columns)
+
+    if len(frame.columns) == 0 and candidate.previous_frame is not None:
+        frame = candidate.previous_frame.iloc[0:0].copy(deep=True)
+
+    families = _resolved_families(frame, candidate.previous_frame, candidate.previous_families)
+    _reject_container_cells(frame)
+
+    try:
+        buffer = BytesIO()
+        frame.to_parquet(buffer, index=True)
+        payload = buffer.getvalue()
+        read_back = pd.read_parquet(BytesIO(payload))
+        _verify_round_trip(frame, read_back)
+    except DatasetRefreshError:
+        raise
+    except Exception as exc:
+        raise DatasetRefreshError("refresh_unserializable", "dataset could not be serialized losslessly") from exc
+
+    read_back_families = _resolved_families(read_back, candidate.previous_frame, families)
+    return _PreparedCandidate(
+        payload=payload,
+        columns=list(read_back.columns),
+        families=read_back_families,
+        column_types=_categorize_columns(read_back),
+        dtypes={column: str(dtype) for column, dtype in read_back.dtypes.items()},
+    )
