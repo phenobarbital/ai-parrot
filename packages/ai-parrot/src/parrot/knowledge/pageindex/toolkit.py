@@ -588,6 +588,16 @@ class PageIndexToolkit(AbstractToolkit):
         """True when an LLM adapter is configured (LLM walk and ingest tools available)."""
         return self._adapter is not None
 
+    @staticmethod
+    def _whole_parts_kept(parts: list[str], limit: int) -> int:
+        """How many leading ``parts`` fit whole in ``limit`` characters once joined by a blank line."""
+        kept = 0
+        for index in range(len(parts)):
+            if len("\n\n".join(parts[: index + 1])) > limit:
+                break
+            kept = index + 1
+        return kept
+
     def _bound_text(self, parts: list[str]) -> str:
         """Join ``parts`` and apply ``max_result_chars``.
 
@@ -602,12 +612,7 @@ class PageIndexToolkit(AbstractToolkit):
         limit = self._max_result_chars
         if limit is None or len(joined) <= limit:
             return joined
-        kept_parts: list[str] = []
-        for part in parts:
-            candidate = "\n\n".join([*kept_parts, part])
-            if len(candidate) > limit:
-                break
-            kept_parts.append(part)
+        kept_parts = parts[: self._whole_parts_kept(parts, limit)]
         first_cut = not kept_parts
         if kept_parts:
             kept = "\n\n".join(kept_parts)
@@ -1915,6 +1920,9 @@ class PageIndexToolkit(AbstractToolkit):
         back to summary text only when the content sidecar is missing
         (e.g. a tree imported before this feature).
         """
+        # Nodes of an earlier call in this context must never outlive it: a call
+        # that returns nothing (or fails) leaves no sources behind.
+        _retrieve_nodes.set(None)
         engine = self._search_for(tree_name)
         tree = engine._tree
         candidates = await engine.search(
@@ -1944,15 +1952,15 @@ class PageIndexToolkit(AbstractToolkit):
         text = self._bound_text(parts)
         # A section _bound_text dropped was not read, so it gives no source.
         # ``_bound_text`` keeps whole sections from the start, so the kept
-        # sections are a prefix of ``part_nodes``; count the kept ``## title``
-        # headers instead of comparing against the joined text (a body may
-        # itself contain lines starting with ``## ``).
-        if self._max_result_chars is None or text == "\n\n".join(parts):
+        # sections are a prefix of ``part_nodes``. Count them with the same rule
+        # ``_bound_text`` applies, never by re-parsing its text: a body may
+        # itself contain ``## `` headings. When the first section alone exceeds
+        # the bound it is returned cut, so it was still (partly) read.
+        limit = self._max_result_chars
+        if limit is None or len("\n\n".join(parts)) <= limit:
             kept = len(part_nodes)
-        elif text.startswith("## "):
-            kept = text.count("\n\n## ") + 1
         else:
-            kept = 0
+            kept = self._whole_parts_kept(parts, limit) or 1
         _retrieve_nodes.set(part_nodes[:kept])
         return text
 

@@ -209,6 +209,50 @@ async def test_retrieve_sources_match_returned_sections(paged_toolkit, manager):
 
 
 @pytest.mark.asyncio
+async def test_retrieve_bound_ignores_headings_inside_a_kept_body(paged_toolkit, manager, monkeypatch):
+    """A kept body that contains its own ``## `` heading must not make a dropped section count as read."""
+    tk = paged_toolkit
+
+    def _body(_tree, node):
+        return f"body-{node['node_id']}\n\n## inner-{node['node_id']}\nend"
+
+    monkeypatch.setattr(tk._content_store, "load_node", _body)
+    full, _ = await _call(manager, "pageindex_retrieve", {"tree_name": "t", "query": "scope", "top_k": 2})
+    first_title = next(line[3:] for line in full.splitlines() if line.startswith("## ") and "inner-" not in line)
+    first_node_id = "0000" if first_title == "Ch 1" else "0001"
+    first_part = f"## {first_title}\n{_body('t', {'node_id': first_node_id})}"
+
+    tk._max_result_chars = len(first_part) + 3  # the second section does not fit
+    try:
+        bounded, collected = await _call(
+            manager, "pageindex_retrieve", {"tree_name": "t", "query": "scope", "top_k": 2}
+        )
+    finally:
+        tk._max_result_chars = None
+    assert "[truncated:" in bounded
+    assert [s["metadata"]["title"] for s in collected] == [first_title]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_leaves_no_stale_nodes_for_the_next_call(paged_toolkit, manager, monkeypatch):
+    """A direct library call must not leak its nodes into a later empty tool call in the same context."""
+    tk = paged_toolkit
+    direct = await tk.retrieve("t", "scope", top_k=2)  # library call: no _post_execute clears its nodes
+    assert direct
+
+    class _EmptyEngine:
+        _tree = {"structure": []}
+
+        async def search(self, **_kwargs):
+            return []
+
+    monkeypatch.setattr(tk, "_search_for", lambda _tree_name: _EmptyEngine())
+    result, collected = await _call(manager, "pageindex_retrieve", {"tree_name": "t", "query": "scope"})
+    assert result == ""
+    assert collected == []
+
+
+@pytest.mark.asyncio
 async def test_library_calls_and_model_value_unchanged(paged_toolkit, manager):
     """AC-5: library calls return what they return today; tool calls give the model the same value."""
     tk = paged_toolkit
