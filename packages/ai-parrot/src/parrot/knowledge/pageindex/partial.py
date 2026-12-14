@@ -2255,7 +2255,9 @@ def _select_excerpts_with_context(
         unit_windows = windows_by_unit.get(unit.unit_id)
         if not unit_windows:
             continue
-        for start, end, paragraph, header_ranges in _select_unit_candidates(unit, unit_windows, eligible_seqs, options):
+        unit_candidates = _select_unit_candidates(unit, unit_windows, eligible_seqs, options)
+        # Overlapping evidence merges and everything is presented in document order.
+        for start, end, paragraph, header_ranges in _merge_candidate_ranges(unit_candidates):
             candidates.append((unit_index, start, end, paragraph, header_ranges))
 
     selection_digest = _digest(
@@ -2322,12 +2324,29 @@ def _select_excerpts_with_context(
         candidate = candidates[candidate_index]
         unit_index = candidate[0]
         draft = build_candidate_excerpt(candidate)
-        if passage_counts.get(unit_index, 0) >= options.max_fragments:
-            continue
+        required_alone = len(passage_rendered([draft]))
+        if required_alone > options.max_passage_chars:
+            # A minimal unit that can never fit is an explicit error, never a silent skip
+            # nor a continuation that does not progress.
+            if not selected:
+                raise PartialSearchError(
+                    "budget_too_small",
+                    {
+                        "doc_id": manifest.doc_id,
+                        "required_chars": required_alone,
+                        "max_chars": options.max_passage_chars,
+                        "server_limit": server_limit,
+                    },
+                )
+            break
         unit_excerpts = [excerpt for excerpt in selected if excerpt.unit_id == draft.unit_id]
         candidate_passage = [*unit_excerpts, draft]
-        if len(passage_rendered(candidate_passage)) > options.max_passage_chars:
-            continue
+        if (
+            passage_counts.get(unit_index, 0) >= options.max_fragments
+            or len(passage_rendered(candidate_passage)) > options.max_passage_chars
+        ):
+            # Stop before the unit that does not fit; continuation resumes exactly here.
+            break
         candidate_all = [*selected, draft]
         if len(passage_rendered(candidate_all)) > options.max_chars:
             if not selected:

@@ -1162,6 +1162,25 @@ def test_structural_boundaries(tmp_path: Path) -> None:
             options=PartialOptions(max_chars=12000, max_passage_chars=100, max_fragments=3),
         )
         dec_texts = [excerpt.text for excerpt in dec_result.excerpts]
+        assert dec_result.truncated and dec_result.next_cursor, "sentences beyond the passage budget continue"
+        dec_cursor = dec_result.next_cursor
+        for _ in range(10):
+            if dec_cursor is None:
+                break
+            dec_page = select_excerpts(
+                dec_manifest,
+                dec_revision,
+                dec_hits,
+                tree_name="lib",
+                generation=1,
+                eligible_seqs={segment.seq for segment in dec_revision.segments},
+                options=PartialOptions(max_chars=12000, max_passage_chars=100, max_fragments=3),
+                cursor=dec_cursor,
+            )
+            assert dec_page.excerpts, "continuation always makes progress"
+            dec_texts.extend(excerpt.text for excerpt in dec_page.excerpts)
+            dec_cursor = dec_page.next_cursor
+        assert dec_cursor is None
         assert any("needle" in text for text in dec_texts)
         assert all("3.1" not in text or "3.14" in text for text in dec_texts)
         assert all(text.endswith((".", "?", "!")) for text in dec_texts)
@@ -1170,16 +1189,18 @@ def test_structural_boundaries(tmp_path: Path) -> None:
         atomic_page = "needle " + ("x" * 200)
         atomic_revision, atomic_manifest = _build_fixture_doc([(1, atomic_page)], doc_id="doc-atomic")
         atomic_hits = _hits_for_text(atomic_manifest, "needle")
-        atomic_result = select_excerpts(
-            atomic_manifest,
-            atomic_revision,
-            atomic_hits,
-            tree_name="lib",
-            generation=1,
-            eligible_seqs={segment.seq for segment in atomic_revision.segments},
-            options=PartialOptions(max_chars=12000, max_passage_chars=50, max_fragments=3),
-        )
-        assert [excerpt.text for excerpt in atomic_result.excerpts] == [atomic_page]
+        with pytest.raises(PartialSearchError) as atomic_error:
+            select_excerpts(
+                atomic_manifest,
+                atomic_revision,
+                atomic_hits,
+                tree_name="lib",
+                generation=1,
+                eligible_seqs={segment.seq for segment in atomic_revision.segments},
+                options=PartialOptions(max_chars=12000, max_passage_chars=50, max_fragments=3),
+            )
+        assert atomic_error.value.code == "budget_too_small"
+        assert atomic_error.value.details["required_chars"] > 50
 
     assert tmp_path.exists()
 
@@ -1214,46 +1235,58 @@ def test_table_header_provenance(tmp_path: Path) -> None:
         assert [excerpt.role for excerpt in small.excerpts] == ["evidence"]
         assert small.excerpts[0].text == page1  # complete rows, header included in the span
 
-        # An oversized recognized table falls back to complete rows and re-attaches the
-        # real header rows as a separate table_header span with its own source range.
-        # Hit only the needle row's window so the whole-table window does not crowd it out.
-        needle_window = next(w for w in manifest.windows if "needle row" in unit.text[w.start : w.end])
-        targeted_hit = [
-            FragmentHit(
-                doc_id=manifest.doc_id,
-                manifest_id=manifest.manifest_id,
-                window_id=needle_window.window_id,
-                score=1.0,
-                signals=["lexical"],
-            )
-        ]
+        # An oversized recognized table falls back to complete rows and keeps the real
+        # header rows as separate table_header spans (never invented). Hits only identify
+        # windows, so rows follow in document order and continuation reaches the rest.
+        whole_hit = _hits_for_text(manifest, "needle row")
+        eligible = {segment.seq for segment in revision.segments}
+        options = PartialOptions(max_chars=12000, max_passage_chars=200, max_fragments=10)
         result = select_excerpts(
-            manifest,
-            revision,
-            targeted_hit,
-            tree_name="lib",
-            generation=1,
-            eligible_seqs={segment.seq for segment in revision.segments},
-            options=PartialOptions(max_chars=12000, max_passage_chars=200, max_fragments=10),
+            manifest, revision, whole_hit, tree_name="lib", generation=1, eligible_seqs=eligible, options=options
         )
         headers = [excerpt for excerpt in result.excerpts if excerpt.role == "table_header"]
         evidence = [excerpt for excerpt in result.excerpts if excerpt.role == "evidence"]
         # The recognized table's real header rows (header + alignment) are separate spans.
         assert [h.text for h in headers] == [header_line, align_line]
-        assert evidence, "the needle row must be delivered as a complete row"
+        assert evidence, "complete rows follow the header rows"
         header = headers[0]
         # Header and rows keep separate, non-overlapping source ranges with their own citations.
-        assert all(header.end <= row.start for row in evidence)
-        needle_excerpt = next(row for row in evidence if "needle row" in row.text)
-        assert needle_excerpt.text == needle_row  # complete row, never clipped
-        assert header.citations and needle_excerpt.citations
+        assert all(headers[-1].end <= row.start for row in evidence)
+        assert all(row.text.startswith("| ") and row.text.endswith(" |") and "\n" not in row.text for row in evidence)
+        assert header.citations and evidence[0].citations
         header_cite = header.citations[0]
-        row_cite = needle_excerpt.citations[0]
+        row_cite = evidence[0].citations[0]
         assert (header_cite.start, header_cite.end) != (row_cite.start, row_cite.end)
         assert header_cite.excerpt == revision.segments[header_cite.seq].text[header_cite.start : header_cite.end]
         # The header excerpt is rendered with its role label, counted in the presentation budget.
         assert "[table_header]" in result.rendered_text
         assert result.rendered_chars == len(result.rendered_text)
+        assert result.truncated and result.next_cursor
+
+        # Continuation advances monotonically and finally delivers the needle row whole.
+        seen_rows = [excerpt.text for excerpt in evidence]
+        last_start = evidence[-1].start
+        cursor = result.next_cursor
+        for _ in range(20):
+            if cursor is None:
+                break
+            page = select_excerpts(
+                manifest,
+                revision,
+                whole_hit,
+                tree_name="lib",
+                generation=1,
+                eligible_seqs=eligible,
+                options=options,
+                cursor=cursor,
+            )
+            assert page.excerpts, "a continuation page always makes progress"
+            assert page.excerpts[0].start > last_start
+            last_start = page.excerpts[-1].start
+            seen_rows.extend(excerpt.text for excerpt in page.excerpts if excerpt.role == "evidence")
+            cursor = page.next_cursor
+        assert cursor is None
+        assert needle_row in seen_rows
 
         # A flattened pseudo-table (no valid alignment row) never gets an invented header.
         flat_revision, flat_manifest = _build_fixture_doc([(1, flattened)], doc_id="doc-flat")
