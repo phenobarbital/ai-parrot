@@ -44,6 +44,10 @@ Fuente autoritativa: `sdd/proposals/pageindex-partial-search.brainstorm.md`, opc
 - Deferred: `generative-excerpt-rewriting` — no satisface extracción fiel; requeriría un producto de resumen distinto.
 - No cambios de UI, endpoint HTTP específico, proveedor nuevo ni reindexación implícita durante búsqueda. No adaptar un backend externo desconocido de `char_range`.
 
+## Governing Decisions
+
+<!-- decision-audit: input_digest=sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1 evaluation_digest=sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2 rules_version=1 status=pass -->
+
 ## 2. Architectural Design
 
 ### Overview
@@ -621,6 +625,88 @@ Docstrings de estos módulos deben indicar el límite; implementar comentarios `
 - **Shared files:** `partial.py` M1/M4, `toolkit.py` M2/M5. Serializar tareas que escriban el mismo archivo, sin convertir toda la feature en cadena artificial.
 - **Exclusive resources:** migración real sobre una biblioteca compartida, `parallel: false`; la implementación y tests con tmp_path no requieren mutar bibliotecas reales. No lockfile ni reconstrucción de extensiones.
 - **Cross-feature dependencies:** PageIndex segment-store, generation-publication y embedding-router ya presentes en base verificada. El hallazgo `TASK-5469 done-with-issues` del brainstorm es contexto de revisión para PDF; no se declara dependencia bloqueante sin evidencia de defecto relevante. Revalidar fuentes antes de generar tareas.
+
+## Consequences
+
+<!-- decision-audit: input_digest=sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1 evaluation_digest=sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2 rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- none
+
+Diagnostics:
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/pageindex-partial-search.spec.md; message: no fenced yaml block under '## Decisions'
+
+Coverage:
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
+- Unmapped tags: character-slices, citations, paragraphs, partial-search
+- Targets resolved: 0/0
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "outputs",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 0,
+    "targets_total": 0,
+    "unmapped_tags": [
+      "character-slices",
+      "citations",
+      "paragraphs",
+      "partial-search"
+    ]
+  },
+  "diagnostics": [
+    {
+      "code": "SPEC_BLOCK_MISSING",
+      "decision_id": null,
+      "message": "no fenced yaml block under '## Decisions'",
+      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/pageindex-partial-search.spec.md"
+    }
+  ],
+  "evaluation_digest": "sha256:dd3ae0969959da1fb59eae090d824cda2b02ef7445abc72bab4e976e8d31e8f2",
+  "exit_code": 0,
+  "findings": [],
+  "input_digest": "sha256:62e8e6e9e32559d03126e800a08a1dec7ac5f3465166aed1913b244aa75e2ff1",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
+    "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
+  },
+  "status": "pass"
+}
+```
 
 ## 8. Open Questions
 
