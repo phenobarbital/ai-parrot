@@ -17,117 +17,97 @@ class DatasetRefreshScheduler:
 
         Args:
             service: The dataset refresh service to poll.
-            scheduler: The scheduler manager to register the job with.
-            name: Application-unique name for this adapter instance.
+            scheduler: The scheduler manager that runs the polling job.
+            name: Application-unique name; the job id is ``auto_{name}_refresh_due``.
         """
         self.logger = logging.getLogger(__name__)
         self.service = service
         self.scheduler = scheduler
         self.name = name
-        # Private idempotency/ownership state
-        self._job_id: str | None = None
-        self._registered = False
+        self._job_id = f"auto_{name}_refresh_due"
+        self._owns_job = False
+        self._installed_on: web.Application | None = None
 
     def install(self, app: web.Application) -> None:
-        """Attach ordered lifecycle hooks after scheduler.setup(app).
+        """Attach ordered lifecycle hooks; call it after ``scheduler.setup(app)``.
+
+        Startup is appended after the scheduler's own handler (so the scheduler runs first) and
+        shutdown is inserted at the front (so polling and claims stop before the scheduler does).
+        ``app.cleanup_ctx`` is never used: aiohttp enters it before every startup handler, when the
+        scheduler is not running yet.
 
         Args:
-            app: The aiohttp application to register hooks with.
+            app: The aiohttp application the scheduler was set up on.
 
-        The scheduler starts first and the adapter stops first.
+        Raises:
+            RuntimeError: If the scheduler was not set up on ``app``, or this adapter is already
+                installed on a different application.
         """
-        # Record the service in the app for later access
-        app["dataset_refresh_scheduler"] = self
+        if self.scheduler.app is not app:
+            raise RuntimeError("DatasetRefreshScheduler.install() requires scheduler.setup(app) on the same app first")
+        if self._installed_on is app:
+            return
+        if self._installed_on is not None:
+            raise RuntimeError("DatasetRefreshScheduler is already installed on another application")
+        self._installed_on = app
+        app.on_startup.append(self._on_startup)
+        app.on_shutdown.insert(0, self._on_shutdown)
 
-        # Append startup after scheduler setup
-        if "on_startup" not in app:
-            app["on_startup"] = []
-        app["on_startup"].append(self._startup)
-
-        # Prepend shutdown before scheduler stop
-        if "on_cleanup" not in app:
-            app["on_cleanup"] = []
-        app["on_cleanup"].insert(0, self._shutdown)
-
-    async def _startup(self) -> None:
-        """Register the polling job on scheduler start."""
+    async def _on_startup(self, app: web.Application) -> None:
+        """Aiohttp startup hook: register the polling job."""
         await self.start()
 
-    async def _shutdown(self) -> None:
-        """Remove the polling job on scheduler stop."""
+    async def _on_shutdown(self, app: web.Application) -> None:
+        """Aiohttp shutdown hook: stop polling and drain the service."""
         await self.stop()
 
     async def start(self) -> None:
         """Register one stable process-local polling job on a running scheduler.
 
+        Idempotent after a successful start. Also usable by a headless host.
+
         Raises:
-            RuntimeError: If the scheduler is not running, a job-ID collision exists,
-                or the registration count is not exactly one.
+            RuntimeError: If the scheduler is not running, the job id is already taken, or the
+                registration count is not exactly one (the owned partial registration is removed).
         """
-        if not self.scheduler.app:
-            raise RuntimeError("Cannot start: scheduler is not installed on an application")
-
-        if self._registered:
-            self.logger.info("DatasetRefreshScheduler '%s' already registered, skipping", self.name)
+        if self._owns_job:
             return
-
-        # Check for job-ID collision
-        if self._job_id is not None:
-            existing_jobs = self.scheduler.scheduler.get_jobs(job_id=self._job_id)
-            if existing_jobs:
-                raise RuntimeError(f"Job-ID collision: {self._job_id} already exists in scheduler")
-
-        # Register with coordinated=False using the stable auto_{name}_refresh_due ID
-        self._job_id = f"auto_{self.name}_refresh_due"
-        registered = self.scheduler.register_object_schedules(
-            self,
-            self.name,
-            coordinated=False,
-        )
-
+        if not self.scheduler.scheduler.running:
+            raise RuntimeError("DatasetRefreshScheduler.start() requires a running scheduler")
+        if self._job_id in self.scheduler._code_jobs or self.scheduler.scheduler.get_job(self._job_id) is not None:
+            raise RuntimeError(f"scheduler job id {self._job_id!r} is already registered")
+        try:
+            registered = self.scheduler.register_object_schedules(self, self.name, coordinated=False)
+        except BaseException:
+            self._remove_owned_job()
+            raise
         if registered != 1:
-            raise RuntimeError(f"Expected exactly 1 job to be registered, got {registered}")
-
-        self._registered = True
-        self.logger.info(
-            "DatasetRefreshScheduler '%s' registered polling job '%s' with local executor",
-            self.name,
-            self._job_id,
-        )
+            self._remove_owned_job()
+            raise RuntimeError(f"expected exactly one polling job for {self.name!r}, registered {registered}")
+        self._owns_job = True
+        self.logger.info("Dataset refresh polling job %s registered", self._job_id)
 
     @schedule(ScheduleType.INTERVAL, seconds=5)
     async def refresh_due(self) -> None:
         """Dispatch due bindings without awaiting their source fetches."""
         await self.service.run_due()
 
+    def _remove_owned_job(self) -> None:
+        """Remove only this adapter's job and record, tolerating a stopped scheduler."""
+        try:
+            self.scheduler.unregister_object_schedules(self.name)
+        except Exception as exc:  # noqa: BLE001 - shutdown must continue
+            self.logger.warning("Dataset refresh polling job could not be removed (%s)", type(exc).__name__)
+
     async def stop(self) -> None:
         """Remove the owned polling job and drain the service, leaving borrowed resources open.
 
-        The method is idempotent and tolerates a stopped scheduler.
+        Idempotent; tolerates a scheduler that already stopped. The service is closed even when
+        the job was never registered or its removal failed.
         """
-        if not self._registered:
-            self.logger.info("DatasetRefreshScheduler '%s' not registered, nothing to stop", self.name)
-            return
-
-        # Remove only the owned job/record
-        if self._job_id is not None:
-            try:
-                self.scheduler.unregister_object_schedules(self.name)
-            except Exception as exc:  # noqa: BLE001
-                self.logger.warning(
-                    "Failed to unregister job '%s' for scheduler '%s': %s",
-                    self._job_id,
-                    self.name,
-                    exc,
-                )
-            finally:
-                self._job_id = None
-
-        self._registered = False
-        self.logger.info("DatasetRefreshScheduler '%s' stopped", self.name)
-
-        # Drain service work in finally block
         try:
+            if self._owns_job:
+                self._owns_job = False
+                self._remove_owned_job()
+        finally:
             await self.service.close()
-        except Exception as exc:  # noqa: BLE001
-            self.logger.warning("Error draining service '%s': %s", self.name, exc)

@@ -148,392 +148,214 @@ class TestProcessLocalSchedules:
         assert manager._code_jobs == {}
 
 
+class _RecordingService:
+    """Stand-in for DatasetRefreshService that records the adapter's calls."""
+
+    def __init__(self, events: list[str] | None = None) -> None:
+        self.events = events if events is not None else []
+        self.polls = 0
+        self.closed = 0
+
+    async def run_due(self) -> None:
+        self.polls += 1
+
+    async def close(self) -> None:
+        self.closed += 1
+        self.events.append("adapter-stop")
+
+
+def _job_id(name: str) -> str:
+    return f"auto_{name}_refresh_due"
+
+
+async def _started_manager() -> SchedulerManager:
+    manager = SchedulerManager()
+    manager.scheduler.start()
+    return manager
+
+
 class TestDatasetRefreshScheduler:
     """Real aiohttp lifecycle order and scheduler ownership."""
 
     @pytest.mark.asyncio
     async def test_install_orders_real_application_hooks(self) -> None:
-        """The scheduler starts first and the adapter stops first."""
-        # Create a real web.Application
+        """The scheduler starts first and the adapter stops first, on a real aiohttp lifecycle."""
+        events: list[str] = []
+        manager = SchedulerManager()
         app = web.Application()
+        manager.app = app  # what scheduler.setup(app) records
 
-        # Create a mock service
-        class MockService:
-            async def run_due(self) -> None:
-                pass
+        async def scheduler_start(_app: web.Application) -> None:
+            manager.scheduler.start()
+            events.append("scheduler-start")
 
-            async def close(self) -> None:
-                pass
+        async def scheduler_stop(_app: web.Application) -> None:
+            events.append("scheduler-stop")
+            manager.scheduler.shutdown(wait=False)
 
-        service = MockService()
-        manager = SchedulerManager()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
+        app.on_startup.append(scheduler_start)
+        app.on_shutdown.append(scheduler_stop)
+        service = _RecordingService(events)
+        adapter = DatasetRefreshScheduler(service, manager, name="orders")
+        adapter.install(app)
+        assert not app.cleanup_ctx
 
-        # Install the adapter
-        scheduler.install(app)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            job = manager.scheduler.get_job(_job_id("orders"))
+            assert job is not None
+            assert job.executor == "local"
+            assert set(manager._code_jobs) == {_job_id("orders")}
+        finally:
+            await runner.cleanup()
 
-        # Verify the service is stored in the app
-        assert "dataset_refresh_scheduler" in app
-        assert app["dataset_refresh_scheduler"] is scheduler
-
-        # Verify hooks are registered
-        assert "on_startup" in app
-        assert "on_cleanup" in app
-
-        # The adapter's shutdown should be first (prepended)
-        assert app["on_cleanup"][0] is scheduler._shutdown
-
-        # The scheduler's setup should be registered
-        assert "on_startup" in app
-        assert len(app["on_startup"]) == 1
-
-        # Start the scheduler
-        app = manager.setup(app)
-
-        # Verify the job is registered
-        assert scheduler._registered
-        assert scheduler._job_id is not None
-        jobs = manager.scheduler.get_jobs(job_ids=[scheduler._job_id])
-        assert len(jobs) == 1
-        assert jobs[0].executor == "local"
-
-        # Verify the service is accessible
-        assert app["dataset_refresh_scheduler"] is scheduler
+        assert events == ["scheduler-start", "adapter-stop", "scheduler-stop"]
+        assert service.closed == 1
+        assert manager._code_jobs == {}
 
     @pytest.mark.asyncio
-    async def test_install_rejects_wrong_app(self) -> None:
-        """Install must fail if the scheduler is not on the given app."""
-        app1 = web.Application()
-        app2 = web.Application()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
+    async def test_install_rejects_scheduler_not_set_up_on_app(self) -> None:
+        """install() before scheduler.setup(app), or on another app, fails and adds no hook."""
         manager = SchedulerManager()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        # Install on app1
-        scheduler.install(app1)
-
-        # Try to install on app2 (wrong app)
-        with pytest.raises(RuntimeError, match="can only be installed on the scheduler's app"):
-            scheduler.install(app2)
-
-    @pytest.mark.asyncio
-    async def test_start_rejects_uninstalled_scheduler(self) -> None:
-        """Start must fail if the scheduler is not installed on an application."""
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        manager = SchedulerManager()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        # Try to start without install
-        with pytest.raises(RuntimeError, match="Cannot start: scheduler is not installed on an application"):
-            await scheduler.start()
-
-    @pytest.mark.asyncio
-    async def test_start_idempotent(self) -> None:
-        """Start can be called multiple times without error."""
         app = web.Application()
-        manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        scheduler.install(app)
-        app = manager.setup(app)
-
-        # Start once
-        await scheduler.start()
-        assert scheduler._registered
-
-        # Start again (should be idempotent)
-        await scheduler.start()
-        assert scheduler._registered
+        startup, shutdown = len(app.on_startup), len(app.on_shutdown)
+        adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="early")
+        with pytest.raises(RuntimeError, match="setup"):
+            adapter.install(app)
+        manager.app = web.Application()
+        with pytest.raises(RuntimeError, match="setup"):
+            adapter.install(app)
+        assert (len(app.on_startup), len(app.on_shutdown)) == (startup, shutdown)
 
     @pytest.mark.asyncio
-    async def test_start_rejects_job_id_collision(self) -> None:
-        """Start must fail if a job with the same ID already exists."""
-        app = web.Application()
+    async def test_install_is_idempotent_per_app_and_rejects_a_second_app(self) -> None:
+        """Duplicate installation on one app adds hooks once; a second app is refused."""
         manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler1 = DatasetRefreshScheduler(service, manager, name="test_adapter")
-        scheduler2 = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        scheduler1.install(app)
-        app = manager.setup(app)
-
-        # Register the first scheduler's job
-        await scheduler1.start()
-        job_id = scheduler1._job_id
-
-        # Verify the first scheduler is registered
-        assert scheduler1._registered
-        assert scheduler1._job_id == job_id
-
-        # Try to start the second scheduler (should collide)
-        with pytest.raises(RuntimeError, match="Job-ID collision"):
-            await scheduler2.start()
-
-        # Verify the first scheduler is still registered and the second is not
-        assert scheduler1._registered
-        assert scheduler2._registered is False
+        app = web.Application()
+        manager.app = app
+        startup, shutdown = len(app.on_startup), len(app.on_shutdown)
+        adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="dup")
+        adapter.install(app)
+        adapter.install(app)
+        assert len(app.on_startup) == startup + 1
+        assert len(app.on_shutdown) == shutdown + 1
+        other = web.Application()
+        manager.app = other
+        with pytest.raises(RuntimeError, match="another application"):
+            adapter.install(other)
 
     @pytest.mark.asyncio
-    async def test_start_rejects_wrong_registration_count(self) -> None:
-        """Start must fail if the registration count is not exactly one."""
-        app = web.Application()
+    async def test_start_requires_a_running_scheduler(self) -> None:
+        """A scheduler that has not started is rejected and nothing is registered."""
         manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        # Manually register 2 jobs (should fail)
-        manager.register_object_schedules(scheduler, "test_adapter", coordinated=False)
-        manager.register_object_schedules(scheduler, "test_adapter", coordinated=False)
-
-        scheduler.install(app)
-        app = manager.setup(app)
-
-        with pytest.raises(RuntimeError, match="Expected exactly 1 job to be registered"):
-            await scheduler.start()
-
-        # Verify no jobs were registered
-        assert scheduler._registered is False
-        assert scheduler._job_id is None
+        adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="idle")
+        with pytest.raises(RuntimeError, match="running"):
+            await adapter.start()
+        assert manager._code_jobs == {}
 
     @pytest.mark.asyncio
-    async def test_stop_idempotent(self) -> None:
-        """Stop can be called multiple times without error."""
-        app = web.Application()
-        manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        scheduler.install(app)
-        app = manager.setup(app)
-        await scheduler.start()
-
-        # Stop once
-        await scheduler.stop()
-        assert not scheduler._registered
-
-        # Stop again (should be idempotent)
-        await scheduler.stop()
-        assert not scheduler._registered
+    async def test_headless_start_and_stop_are_idempotent(self) -> None:
+        """Without any aiohttp app, repeated start/stop keep exactly one owned job."""
+        manager = await _started_manager()
+        service = _RecordingService()
+        adapter = DatasetRefreshScheduler(service, manager, name="headless")
+        try:
+            await adapter.start()
+            await adapter.start()
+            assert [job.id for job in manager.scheduler.get_jobs()] == [_job_id("headless")]
+            await adapter.stop()
+            await adapter.stop()
+            assert manager.scheduler.get_jobs() == []
+            assert manager._code_jobs == {}
+            assert manager.scheduler.running  # the borrowed scheduler is left running
+        finally:
+            manager.scheduler.shutdown(wait=False)
 
     @pytest.mark.asyncio
-    async def test_stop_tolerates_stopped_scheduler(self) -> None:
-        """Stop must tolerate a stopped scheduler."""
-        app = web.Application()
-        manager = SchedulerManager()
+    async def test_start_rejects_job_id_collision_without_replacing_it(self) -> None:
+        """A foreign job with the stable id survives start() and stop() untouched."""
+        manager = await _started_manager()
+        try:
+            foreign = manager.scheduler.add_job(
+                lambda: None, trigger="interval", hours=1, id=_job_id("clash"), name="foreign"
+            )
+            adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="clash")
+            with pytest.raises(RuntimeError, match="already registered"):
+                await adapter.start()
+            await adapter.stop()
+            survivor = manager.scheduler.get_job(_job_id("clash"))
+            assert survivor is not None
+            assert survivor.name == foreign.name == "foreign"
+        finally:
+            manager.scheduler.shutdown(wait=False)
 
-        class MockService:
-            async def run_due(self) -> None:
-                pass
+    @pytest.mark.asyncio
+    async def test_start_cleans_up_a_wrong_registration_count(self) -> None:
+        """If registration reports a count other than one, the owned job is removed again."""
+        manager = await _started_manager()
+        try:
+            real = manager.register_object_schedules
 
-            async def close(self) -> None:
-                pass
+            def two_jobs(obj, name, *, coordinated=True) -> int:
+                real(obj, name, coordinated=coordinated)
+                return 2
 
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
+            manager.register_object_schedules = two_jobs  # type: ignore[method-assign]
+            adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="count")
+            with pytest.raises(RuntimeError, match="exactly one"):
+                await adapter.start()
+            assert manager.scheduler.get_jobs() == []
+            assert manager._code_jobs == {}
 
-        scheduler.install(app)
-        app = manager.setup(app)
-        await scheduler.start()
+            manager.register_object_schedules = lambda *a, **k: 0  # type: ignore[method-assign]
+            with pytest.raises(RuntimeError, match="exactly one"):
+                await adapter.start()
+        finally:
+            manager.scheduler.shutdown(wait=False)
 
-        # Stop the scheduler
+    @pytest.mark.asyncio
+    async def test_unrelated_jobs_survive_start_and_stop(self) -> None:
+        """The adapter removes only its own job."""
+        manager = await _started_manager()
+        try:
+            manager.register_object_schedules(_Daily(), "other", coordinated=False)
+            adapter = DatasetRefreshScheduler(_RecordingService(), manager, name="mine")
+            await adapter.start()
+            await adapter.stop()
+            assert set(manager._code_jobs) == {"auto_other_task1", "auto_other_task2"}
+            assert {job.id for job in manager.scheduler.get_jobs()} == {"auto_other_task1", "auto_other_task2"}
+        finally:
+            manager.scheduler.shutdown(wait=False)
+
+    @pytest.mark.asyncio
+    async def test_stop_tolerates_a_scheduler_that_already_stopped(self) -> None:
+        """Shutdown order races are fine: stop() still drains the service."""
+        manager = await _started_manager()
+        service = _RecordingService()
+        adapter = DatasetRefreshScheduler(service, manager, name="late")
+        await adapter.start()
         manager.scheduler.shutdown(wait=False)
-
-        # Stop should still work (tolerates stopped scheduler)
-        await scheduler.stop()
-        assert not scheduler._registered
-
-    @pytest.mark.asyncio
-    async def test_stop_tolerates_missing_job(self) -> None:
-        """Stop must tolerate a missing job."""
-        app = web.Application()
-        manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        scheduler.install(app)
-        app = manager.setup(app)
-        await scheduler.start()
-
-        # Remove the job manually
-        if scheduler._job_id:
-            manager.scheduler.remove_job(scheduler._job_id)
-
-        # Stop should still work (tolerates missing job)
-        await scheduler.stop()
-        assert not scheduler._registered
+        await adapter.stop()
+        assert service.closed == 1
+        assert manager._code_jobs == {}
 
     @pytest.mark.asyncio
-    async def test_refresh_due_calls_service(self) -> None:
-        """The refresh_due method should call the service's run_due method."""
-        app = web.Application()
+    async def test_stop_without_start_still_drains_the_service(self) -> None:
+        """A partially started adapter closes the service and removes nothing."""
         manager = SchedulerManager()
-
-        service_run_due_called = asyncio.Event()
-
-        class MockService:
-            async def run_due(self) -> None:
-                service_run_due_called.set()
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        scheduler.install(app)
-        app = manager.setup(app)
-        await scheduler.start()
-
-        # Trigger the refresh_due method
-        await scheduler.refresh_due()
-
-        # Verify the service was called
-        assert service_run_due_called.is_set()
+        service = _RecordingService()
+        adapter = DatasetRefreshScheduler(service, manager, name="never")
+        await adapter.stop()
+        assert service.closed == 1
 
     @pytest.mark.asyncio
-    async def test_headless_start_stop(self) -> None:
-        """Start/stop should work in headless mode without an app."""
-        manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-
-        # Start in headless mode
-        await manager.start_headless()
-        # In headless mode, we can't use the app check, so we need to bypass it
-        # by setting the app directly
-        scheduler.scheduler.app = manager.app
-        await scheduler.start()
-        assert scheduler._registered
-
-        # Stop in headless mode
-        await scheduler.stop()
-        await manager.stop_headless()
-        assert not scheduler._registered
-
-    @pytest.mark.asyncio
-    async def test_dynamic_bindings(self) -> None:
-        """Multiple adapters can be installed with different names."""
-        app = web.Application()
-        manager = SchedulerManager()
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        scheduler1 = DatasetRefreshScheduler(service, manager, name="adapter1")
-        scheduler2 = DatasetRefreshScheduler(service, manager, name="adapter2")
-
-        scheduler1.install(app)
-        scheduler2.install(app)
-        app = manager.setup(app)
-
-        # Start both adapters
-        await scheduler1.start()
-        await scheduler2.start()
-
-        # Verify both are registered
-        assert scheduler1._registered
-        assert scheduler2._registered
-        assert scheduler1._job_id != scheduler2._job_id
-
-        # Verify both jobs exist by checking all jobs
-        all_jobs = manager.scheduler.get_jobs()
-        job_ids = {job.id for job in all_jobs}
-        assert scheduler1._job_id in job_ids
-        assert scheduler2._job_id in job_ids
-
-        # Stop both adapters
-        await scheduler1.stop()
-        await scheduler2.stop()
-
-        # Verify both are unregistered
-        assert not scheduler1._registered
-        assert not scheduler2._registered
-
-    @pytest.mark.asyncio
-    async def test_no_constructor_tasks(self) -> None:
-        """The constructor should not perform any async operations."""
-
-        class MockService:
-            async def run_due(self) -> None:
-                pass
-
-            async def close(self) -> None:
-                pass
-
-        service = MockService()
-        manager = SchedulerManager()
-
-        # Constructor should not await anything
-        scheduler = DatasetRefreshScheduler(service, manager, name="test_adapter")
-        assert scheduler._registered is False
-        assert scheduler._job_id is None
+    async def test_polling_delegates_to_the_service_and_constructor_starts_no_task(self) -> None:
+        """refresh_due only calls run_due; building the adapter creates no background task."""
+        before = set(asyncio.all_tasks())
+        service = _RecordingService()
+        adapter = DatasetRefreshScheduler(service, SchedulerManager(), name="poll")
+        assert set(asyncio.all_tasks()) == before
+        for _ in range(4):
+            await adapter.refresh_due()
+        assert service.polls == 4
