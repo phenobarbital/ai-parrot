@@ -22,6 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import multiprocessing
+import re
+import threading
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 import numpy as np
@@ -29,6 +35,7 @@ import numpy as np
 from parrot._imports import lazy_import
 from .llm_adapter import PageIndexLLMAdapter
 from .llm_walk import LLMWalkSettings
+from .partial import FragmentHit, OffsetManifest, PartialSearchError
 from .retriever import PageIndexRetriever
 from .utils import find_node_by_id, get_nodes, structure_to_list
 
@@ -48,6 +55,157 @@ for _jax_logger in ("jax", "jax._src", "jax._src.xla_bridge", "jax._src.interpre
 _RRF_K = 60
 _RERANK_TEXT_LIMIT = 2000
 _BM25_TEXT_LIMIT = 4000
+_FRAGMENT_CACHE_SIZE = 8
+
+_fragment_pool: Optional[ProcessPoolExecutor] = None
+_fragment_pool_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _FragmentToken:
+    """Case-folded token plus its exact span in the original window text."""
+
+    value: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class _FragmentCandidate:
+    """One eligible canonical window prepared for deterministic ranking."""
+
+    doc_id: str
+    manifest_id: str
+    window_id: str
+    unit_id: str
+    start: int
+    end: int
+    text: str
+    tokens: tuple[_FragmentToken, ...]
+
+
+@dataclass(frozen=True)
+class _FragmentCorpus:
+    """Cached eligible windows and per-document term sets for one snapshot/filter."""
+
+    candidates: tuple[_FragmentCandidate, ...]
+    document_terms: tuple[tuple[str, frozenset[str]], ...]
+
+
+def _fragment_executor() -> ProcessPoolExecutor:
+    """Return the process pool used by fragment-only CPU work."""
+    global _fragment_pool
+    with _fragment_pool_lock:
+        if _fragment_pool is None:
+            _fragment_pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+        return _fragment_pool
+
+
+def _tokenize_fragment(text: str) -> tuple[_FragmentToken, ...]:
+    """Tokenize Unicode words with case folding while retaining original spans."""
+    return tuple(
+        _FragmentToken(value=match.group(0).casefold(), start=match.start(), end=match.end())
+        for match in re.finditer(r"\w+", text)
+    )
+
+
+def _prepare_fragment_corpus(
+    raw_candidates: tuple[tuple[str, str, str, str, int, int, str], ...],
+) -> _FragmentCorpus:
+    """Tokenize eligible windows and collect document-frequency inputs in a worker process."""
+    candidates = tuple(
+        _FragmentCandidate(
+            doc_id=doc_id,
+            manifest_id=manifest_id,
+            window_id=window_id,
+            unit_id=unit_id,
+            start=start,
+            end=end,
+            text=text,
+            tokens=_tokenize_fragment(text),
+        )
+        for doc_id, manifest_id, window_id, unit_id, start, end, text in raw_candidates
+    )
+    by_document: dict[str, set[str]] = {}
+    for candidate in candidates:
+        by_document.setdefault(candidate.doc_id, set()).update(token.value for token in candidate.tokens)
+    document_terms = tuple((doc_id, frozenset(terms)) for doc_id, terms in sorted(by_document.items()))
+    return _FragmentCorpus(candidates=candidates, document_terms=document_terms)
+
+
+def _lexical_fragment_ranking(corpus: _FragmentCorpus, query: str) -> list[int]:
+    """Rank windows by distinct-term rarity coverage with BM25 as the tie-break."""
+    query_terms = frozenset(token.value for token in _tokenize_fragment(query))
+    if not query_terms or not corpus.candidates:
+        return []
+
+    document_count = len(corpus.document_terms)
+    document_frequency = {term: sum(term in terms for _, terms in corpus.document_terms) for term in query_terms}
+    candidate_term_sets = [frozenset(token.value for token in candidate.tokens) for candidate in corpus.candidates]
+    window_count = len(corpus.candidates)
+    average_length = sum(len(candidate.tokens) for candidate in corpus.candidates) / window_count
+    window_frequency = {term: sum(term in terms for terms in candidate_term_sets) for term in query_terms}
+
+    ranked: list[tuple[int, float, float]] = []
+    for index, (candidate, candidate_terms) in enumerate(zip(corpus.candidates, candidate_term_sets, strict=True)):
+        matched_terms = query_terms.intersection(candidate_terms)
+        if not matched_terms:
+            continue
+        coverage = sum(
+            math.log(1.0 + (document_count + 1.0) / (document_frequency[term] + 1.0)) for term in matched_terms
+        )
+        token_values = [token.value for token in candidate.tokens]
+        length_ratio = len(token_values) / average_length if average_length else 0.0
+        bm25_score = 0.0
+        for term in query_terms:
+            frequency = token_values.count(term)
+            if not frequency:
+                continue
+            inverse_document_frequency = math.log(
+                1.0 + (window_count - window_frequency[term] + 0.5) / (window_frequency[term] + 0.5)
+            )
+            denominator = frequency + 1.5 * (1.0 - 0.75 + 0.75 * length_ratio)
+            bm25_score += inverse_document_frequency * (frequency * 2.5) / denominator
+        ranked.append((index, coverage, bm25_score))
+
+    ranked.sort(
+        key=lambda item: (
+            -item[1],
+            -item[2],
+            corpus.candidates[item[0]].doc_id,
+            corpus.candidates[item[0]].unit_id,
+            corpus.candidates[item[0]].start,
+        )
+    )
+    return [index for index, _, _ in ranked]
+
+
+def _semantic_fragment_ranking(
+    corpus: _FragmentCorpus,
+    matrix: np.ndarray,
+    candidate_indices: tuple[int, ...],
+    query_vector: np.ndarray,
+) -> list[int]:
+    """Rank exact eligible matrix rows by finite positive cosine similarity."""
+    query_norm = float(np.linalg.norm(query_vector))
+    if query_norm <= 0.0 or not math.isfinite(query_norm):
+        return []
+    row_norms = np.linalg.norm(matrix, axis=1)
+    scores = (matrix @ (query_vector / query_norm)) / np.where(row_norms > 0.0, row_norms, 1.0)
+    ranked = [
+        (candidate_index, float(score))
+        for candidate_index, score in zip(candidate_indices, scores, strict=True)
+        if float(score) > 0.0 and math.isfinite(float(score))
+    ]
+    ranked.sort(
+        key=lambda item: (
+            -item[1],
+            corpus.candidates[item[0]].doc_id,
+            corpus.candidates[item[0]].unit_id,
+            corpus.candidates[item[0]].start,
+        )
+    )
+    return [candidate_index for candidate_index, _ in ranked]
 
 
 def key_item_text(node: dict) -> str:
@@ -118,6 +276,8 @@ class HybridPageIndexSearch:
         self._bm25_index = None
         self._corpus_node_ids: list[str] = []
         self._dirty = True
+        self._fragment_corpus_cache: dict[tuple[Any, ...], _FragmentCorpus] = {}
+        self._fragment_cache_lock = asyncio.Lock()
 
     @property
     def tree_name(self) -> Optional[str]:
@@ -324,6 +484,278 @@ class HybridPageIndexSearch:
                     continue
                 scores[node_id] = scores.get(node_id, 0.0) + 1.0 / (k + rank + 1)
         return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+
+    # ---- Fragment ranking ---------------------------------------------
+
+    def _fragment_cache_key(
+        self,
+        manifests: Sequence[OffsetManifest],
+        eligible_seqs: dict[str, set[int]],
+    ) -> tuple[Any, ...]:
+        """Key the lexical corpus by snapshot, exact manifests, and ownership filter."""
+        manifest_keys = tuple(
+            sorted(
+                (
+                    manifest.doc_id,
+                    manifest.revision,
+                    manifest.manifest_id,
+                    tuple(sorted(eligible_seqs.get(manifest.manifest_id, set()))),
+                )
+                for manifest in manifests
+            )
+        )
+        return self._generation_id, manifest_keys
+
+    @staticmethod
+    def _eligible_fragment_inputs(
+        manifests: Sequence[OffsetManifest],
+        eligible_seqs: dict[str, set[int]],
+    ) -> tuple[tuple[str, str, str, str, int, int, str], ...]:
+        """Resolve window eligibility from source spans before corpus statistics."""
+        raw_candidates: list[tuple[str, str, str, str, int, int, str]] = []
+        for manifest in manifests:
+            allowed = eligible_seqs.get(manifest.manifest_id, set())
+            if not allowed:
+                continue
+            units = {unit.unit_id: unit for unit in manifest.units}
+            for window in manifest.windows:
+                unit = units[window.unit_id]
+                if window.end > len(unit.text):
+                    raise PartialSearchError(
+                        "source_map_mismatch",
+                        {"doc_id": manifest.doc_id, "manifest_id": manifest.manifest_id},
+                    )
+                overlapping_spans = [
+                    span for span in unit.spans if span.unit_start < window.end and window.start < span.unit_end
+                ]
+                if not overlapping_spans or any(span.seq not in allowed for span in overlapping_spans):
+                    continue
+                raw_candidates.append(
+                    (
+                        manifest.doc_id,
+                        manifest.manifest_id,
+                        window.window_id,
+                        window.unit_id,
+                        window.start,
+                        window.end,
+                        unit.text[window.start : window.end],
+                    )
+                )
+        raw_candidates.sort(key=lambda item: (item[0], item[3], item[4], item[2]))
+        return tuple(raw_candidates)
+
+    async def _fragment_corpus(
+        self,
+        manifests: Sequence[OffsetManifest],
+        eligible_seqs: dict[str, set[int]],
+    ) -> _FragmentCorpus:
+        """Return the cached eligible lexical corpus, building it in a process once."""
+        cache_key = self._fragment_cache_key(manifests, eligible_seqs)
+        cached = self._fragment_corpus_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        async with self._fragment_cache_lock:
+            cached = self._fragment_corpus_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            raw_candidates = self._eligible_fragment_inputs(manifests, eligible_seqs)
+            loop = asyncio.get_running_loop()
+            corpus = await loop.run_in_executor(_fragment_executor(), _prepare_fragment_corpus, raw_candidates)
+            if len(self._fragment_corpus_cache) >= _FRAGMENT_CACHE_SIZE:
+                self._fragment_corpus_cache.pop(next(iter(self._fragment_corpus_cache)))
+            self._fragment_corpus_cache[cache_key] = corpus
+            return corpus
+
+    async def _semantic_fragment_rank(
+        self,
+        query: str,
+        manifests: Sequence[OffsetManifest],
+        corpus: _FragmentCorpus,
+    ) -> tuple[list[int], str]:
+        """Load exact matrices, embed only the query, and return semantic candidate order."""
+        if self._embedding_store is None or self._embed_fn is None:
+            return [], "not_configured"
+        tree_name = self._index_name()
+        if not tree_name:
+            logger.warning("Fragment vectors unavailable: tree has no index name")
+            return [], "unavailable"
+
+        candidate_indices = {
+            (candidate.manifest_id, candidate.window_id): index for index, candidate in enumerate(corpus.candidates)
+        }
+        rows: list[np.ndarray] = []
+        row_candidates: list[int] = []
+        dimension: Optional[int] = None
+        store_model = getattr(self._embedding_store, "_model_id", None)
+        store_dimension = getattr(self._embedding_store, "_dimension", None)
+        for manifest in sorted(manifests, key=lambda item: (item.doc_id, item.manifest_id)):
+            manifest_candidates = {
+                window_id: index
+                for (manifest_id, window_id), index in candidate_indices.items()
+                if manifest_id == manifest.manifest_id
+            }
+            if not manifest_candidates:
+                continue
+            if (
+                manifest.matrix_id is None
+                or manifest.embedding_model is None
+                or manifest.embedding_dimension is None
+                or manifest.embedding_model != store_model
+                or manifest.embedding_dimension != store_dimension
+            ):
+                logger.warning("Fragment matrix metadata unavailable for manifest %s", manifest.manifest_id)
+                return [], "unavailable"
+            try:
+                loaded = await asyncio.to_thread(
+                    self._embedding_store.load_fragment_matrix,
+                    tree_name,
+                    manifest.matrix_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - corrupt/incompatible artifacts degrade explicitly.
+                logger.warning("Fragment matrix unavailable for manifest %s: %s", manifest.manifest_id, exc)
+                return [], "unavailable"
+            if loaded is None:
+                logger.warning("Fragment matrix missing for manifest %s", manifest.manifest_id)
+                return [], "unavailable"
+            matrix, window_ids = loaded
+            expected_window_ids = [window.window_id for window in manifest.windows]
+            if window_ids != expected_window_ids or matrix.shape != (
+                len(expected_window_ids),
+                manifest.embedding_dimension,
+            ):
+                logger.warning("Fragment matrix order or shape mismatch for manifest %s", manifest.manifest_id)
+                return [], "unavailable"
+            if dimension is None:
+                dimension = manifest.embedding_dimension
+            elif dimension != manifest.embedding_dimension:
+                logger.warning("Fragment matrices use incompatible dimensions")
+                return [], "unavailable"
+            for row, window_id in zip(matrix, window_ids, strict=True):
+                candidate_index = manifest_candidates.get(window_id)
+                if candidate_index is not None:
+                    rows.append(np.asarray(row, dtype=np.float32))
+                    row_candidates.append(candidate_index)
+
+        if not rows or dimension is None:
+            return [], "unavailable"
+        try:
+            query_vectors = await asyncio.to_thread(self._embed_fn, [query])
+            query_matrix = np.asarray(query_vectors, dtype=np.float32)
+            if (
+                query_matrix.shape != (1, dimension)
+                or not np.isfinite(query_matrix).all()
+                or float(np.linalg.norm(query_matrix[0])) <= 0.0
+            ):
+                raise ValueError("query embedding is not a finite nonzero vector of the configured dimension")
+        except Exception as exc:  # noqa: BLE001 - provider/query failures are an explicit status.
+            logger.warning("Fragment query embedding failed: %s", exc)
+            return [], "failed"
+
+        try:
+            loop = asyncio.get_running_loop()
+            ranking = await loop.run_in_executor(
+                _fragment_executor(),
+                _semantic_fragment_ranking,
+                corpus,
+                np.ascontiguousarray(np.stack(rows), dtype=np.float32),
+                tuple(row_candidates),
+                np.ascontiguousarray(query_matrix[0], dtype=np.float32),
+            )
+        except Exception as exc:  # noqa: BLE001 - numerical worker failures degrade explicitly.
+            logger.warning("Fragment semantic ranking failed: %s", exc)
+            return [], "failed"
+        return ranking, "available"
+
+    async def search_fragments(
+        self,
+        query: str,
+        manifests: Sequence[OffsetManifest],
+        *,
+        eligible_seqs: dict[str, set[int]],
+        top_k: int,
+        use_bm25: bool = True,
+        use_vec: bool = True,
+    ) -> tuple[list[FragmentHit], str]:
+        """Rank eligible source windows without rebuilding persisted indexes.
+
+        Args:
+            query: User query used for lexical and optional semantic ranking.
+            manifests: Snapshot-pinned canonical manifests to search.
+            eligible_seqs: Allowed source segment sequences keyed by manifest id.
+            top_k: Maximum number of fragment hits to return.
+            use_bm25: Enable distinct-term lexical coverage with BM25 tie-breaking.
+            use_vec: Enable exact fragment-matrix cosine ranking.
+
+        Returns:
+            Ranked fragment hits and the explicit semantic status.
+
+        Raises:
+            PartialSearchError: If no enabled signal can localize evidence.
+        """
+        if not (use_bm25 or use_vec):
+            raise PartialSearchError(
+                "no_localization_signal",
+                {"use_bm25": use_bm25, "use_vec": use_vec, "semantic_status": "disabled"},
+            )
+        if top_k <= 0:
+            if not use_vec:
+                return [], "disabled"
+            if self._embedding_store is None or self._embed_fn is None:
+                return [], "not_configured"
+            return [], "available"
+
+        corpus = await self._fragment_corpus(manifests, eligible_seqs)
+        lexical_ranking: list[int] = []
+        if use_bm25:
+            lexical_ranking = await asyncio.get_running_loop().run_in_executor(
+                _fragment_executor(),
+                _lexical_fragment_ranking,
+                corpus,
+                query,
+            )
+
+        semantic_status = "disabled"
+        semantic_ranking: list[int] = []
+        if use_vec:
+            semantic_ranking, semantic_status = await self._semantic_fragment_rank(query, manifests, corpus)
+
+        rankings: list[tuple[str, list[int]]] = []
+        if lexical_ranking:
+            rankings.append(("lexical", lexical_ranking))
+        if semantic_ranking:
+            rankings.append(("semantic", semantic_ranking))
+        if not rankings:
+            raise PartialSearchError(
+                "no_localization_signal",
+                {"use_bm25": use_bm25, "use_vec": use_vec, "semantic_status": semantic_status},
+            )
+
+        scores: dict[int, float] = {}
+        signals: dict[int, set[str]] = {}
+        for signal, ranking in rankings:
+            for rank, candidate_index in enumerate(dict.fromkeys(ranking)):
+                scores[candidate_index] = scores.get(candidate_index, 0.0) + 1.0 / (_RRF_K + rank + 1)
+                signals.setdefault(candidate_index, set()).add(signal)
+        ordered = sorted(
+            scores,
+            key=lambda index: (
+                -scores[index],
+                corpus.candidates[index].doc_id,
+                corpus.candidates[index].unit_id,
+                corpus.candidates[index].start,
+            ),
+        )
+        hits = [
+            FragmentHit(
+                doc_id=corpus.candidates[index].doc_id,
+                manifest_id=corpus.candidates[index].manifest_id,
+                window_id=corpus.candidates[index].window_id,
+                score=scores[index],
+                signals=[signal for signal in ("lexical", "semantic") if signal in signals[index]],
+            )
+            for index in ordered[:top_k]
+        ]
+        return hits, semantic_status
 
     # ---- Public search -------------------------------------------------
 
