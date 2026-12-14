@@ -194,9 +194,18 @@ class HybridRetrievalPersistence(Protocol):
     """Backends that implement hybrid (vector + lexical) retrieval."""
 
     async def hybrid_retrieve(
-        self, ctx: Any, *, query_embedding: Sequence[float] | None = None, model: str | None = None,
-        fts_terms: str | None = None, seeds: list[str] | None = None, as_of: datetime | None = None,
-        weights: dict[str, float] | None = None, limit: int = 20, reranker: Any = None, rerank_top_k: int = 10,
+        self,
+        ctx: Any,
+        *,
+        query_embedding: Sequence[float] | None = None,
+        model: str | None = None,
+        fts_terms: str | None = None,
+        seeds: list[str] | None = None,
+        as_of: datetime | None = None,
+        weights: dict[str, float] | None = None,
+        limit: int = 20,
+        reranker: Any = None,
+        rerank_top_k: int = 10,
     ) -> list[Any]:
         """Fuse graph, vector and text legs over one snapshot. ``model`` restricts the vector leg to that model."""
         ...

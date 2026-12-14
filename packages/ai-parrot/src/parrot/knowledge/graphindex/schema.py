@@ -14,7 +14,6 @@ from typing import Optional
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
-
 class Provenance(str, Enum):
     """How a node or edge was created.
 

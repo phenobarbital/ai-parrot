@@ -21,7 +21,6 @@ from parrot.knowledge.graphindex.protocols import (
     edge_key,
 )
 
-
 def _has_all(cls: type, names: list[str]) -> bool:
     return all(hasattr(cls, n) for n in names)
 
@@ -123,8 +122,17 @@ def test_hybrid_contract_signature() -> None:
     params = list(inspect.signature(HybridRetrievalPersistence.hybrid_retrieve).parameters.values())
     names = [p.name for p in params]
     assert names == [
-        "self", "ctx", "query_embedding", "model", "fts_terms", "seeds",
-        "as_of", "weights", "limit", "reranker", "rerank_top_k",
+        "self",
+        "ctx",
+        "query_embedding",
+        "model",
+        "fts_terms",
+        "seeds",
+        "as_of",
+        "weights",
+        "limit",
+        "reranker",
+        "rerank_top_k",
     ]
     by_name = {p.name: p for p in params}
     for name in names[2:]:

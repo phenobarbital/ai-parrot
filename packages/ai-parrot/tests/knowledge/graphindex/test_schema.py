@@ -42,9 +42,18 @@ class TestEdgeKind:
         # added the lineage/grounding kinds; FEAT-498 added the structural
         # kinds "calls" and "implements".
         assert kinds == {
-            "contains", "references", "defines", "mentions", "explains",
-            "extends", "produced", "about", "supported_by", "contradicts",
-            "calls", "implements",
+            "contains",
+            "references",
+            "defines",
+            "mentions",
+            "explains",
+            "extends",
+            "produced",
+            "about",
+            "supported_by",
+            "contradicts",
+            "calls",
+            "implements",
         }
 
 
