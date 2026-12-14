@@ -22,6 +22,7 @@ from parrot.knowledge.graphindex.schema import NodeKind, UniversalNode
 
 from .persistence_conformance import (
     ALL_CASES,
+    DATED_CASES,
     STATELESS_CASES,
     case_errors_propagate,
     case_slice_atomic_idempotent,
@@ -82,7 +83,7 @@ async def test_register_custom_backend_and_missing_driver() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ALL_CASES, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("case", [*ALL_CASES, *DATED_CASES], ids=lambda c: c.__name__)
 async def test_sqlite_conformance(case: Any, tmp_path: Path) -> None:
     persistence = SQLitePersistence(tmp_path)
     await case(persistence, _ctx())
