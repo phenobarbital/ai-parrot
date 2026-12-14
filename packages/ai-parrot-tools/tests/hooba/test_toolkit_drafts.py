@@ -58,6 +58,9 @@ def _make_toolkit(
     return toolkit
 
 
+_UNITS = [{"id": 3, "type": "reference", "name": "unit"}]
+
+
 @pytest.fixture(autouse=True)
 def _state_dir(tmp_path, monkeypatch):
     """Keep BBVA import manifests isolated for each test."""
@@ -75,6 +78,7 @@ async def test_create_invoice_draft_resolves_ids_and_posts_lines():
             ("POST", "/accounts/{accountId}/invoices"): {"id": 501, "number": "F-1"},
             ("GET", "/accounts/{accountId}/invoices/501/invoice-lines"): [],
             ("GET", "/taxes"): [{"id": 55, "operationType": "sale", "percentage": 21}],
+            ("GET", "/accounts/{accountId}/units-of-measure"): _UNITS,
             ("POST", "/accounts/{accountId}/invoices/501/invoice-lines"): {
                 "invoiceLine": {"id": 900, "name": "Consulting", "price": "100.00"}
             },
@@ -115,8 +119,99 @@ async def test_create_invoice_draft_resolves_ids_and_posts_lines():
     )
     assert line_call[2]["type"] == "product"
     assert line_call[2]["name"] == "Consulting"
+    assert line_call[2]["productId"] is None
     assert line_call[2]["taxId"] == 55
     assert line_call[2]["incomeTaxId"] is None
+    assert line_call[2]["unitOfMeasureId"] == 3
+
+    header = next(
+        data for method, path, data in fake.calls if (method, path) == ("POST", "/accounts/{accountId}/invoices")
+    )
+    # Hooba answers HTTP 422 to a sales-invoice header without currency or language.
+    assert header["currencyId"] == "EUR"
+    assert header["languageId"] == "es"
+    assert "date" not in header
+    assert "periodStart" not in header and "periodEnd" not in header
+
+
+async def test_create_invoice_draft_sends_header_period_and_product_line():
+    """Regression: the FAC/TROC invoice failed with HTTP 422 (no currency/language, no unit of measure).
+
+    A product line must send ``name: null`` (Hooba takes it from the product), and the inclusive
+    ``period_end`` is stored one day later because Hooba's PDF prints ``periodEnd - 1 day``.
+    """
+    fake = FakeHooba(
+        {
+            ("GET", "/accounts/{accountId}/invoices"): [],
+            ("GET", "/accounts/{accountId}/invoice-series"): [
+                {"id": 7, "code": "F", "default": True, "defaultForSimplified": False},
+                {"id": 93724, "code": "FAC", "default": False, "defaultForSimplified": False},
+            ],
+            ("POST", "/accounts/{accountId}/invoices"): {"invoice": {"id": 712185, "number": "# 1"}},
+            ("GET", "/accounts/{accountId}/invoices/712185/invoice-lines"): [],
+            ("GET", "/taxes"): [
+                {"id": 1, "urn": "urn:tax:iva-sale-21", "operationType": "sale", "percentage": 21},
+                {"id": 30, "urn": "urn:tax:iva-sale-extraeu-serv", "operationType": "sale", "percentage": 0},
+            ],
+            ("GET", "/accounts/{accountId}/units-of-measure"): [
+                {"id": 9, "type": "multiple", "name": "box"},
+                {"id": 422328, "type": "reference", "name": "unit"},
+            ],
+            ("POST", "/accounts/{accountId}/invoices/712185/invoice-lines"): {
+                "invoiceLine": {"id": 1516624, "name": "Navigator Development", "price": 2970.22}
+            },
+            ("GET", "/accounts/{accountId}/invoices/712185"): {"invoice": {"id": 712185, "state": "draft"}},
+        }
+    )
+    toolkit = _make_toolkit(fake)
+    draft = InvoiceDraft(
+        contact_id=682227,
+        invoice_serie_code="FAC",
+        date=dt.date(2026, 11, 27),
+        period_start=dt.date(2026, 11, 17),
+        period_end=dt.date(2026, 11, 30),
+        language_id="en",
+        payment_method_id=1,
+        payment_term_id=48175,
+        lines=[
+            InvoiceLineDraft(
+                name="Navigator Development",
+                price=Decimal("2970.22"),
+                tax_code="urn:tax:iva-sale-extraeu-serv",
+                product_id=545737,
+            )
+        ],
+    )
+
+    result = await toolkit.hooba_create_invoice_draft(draft)
+
+    assert result["status"] == "success"
+    assert result["result"]["id"] == 712185
+    assert result["result"]["line_ids"] == [1516624]
+
+    header = next(
+        data for method, path, data in fake.calls if (method, path) == ("POST", "/accounts/{accountId}/invoices")
+    )
+    assert header["invoiceSerieId"] == 93724
+    assert header["contactId"] == 682227
+    assert header["currencyId"] == "EUR"
+    assert header["languageId"] == "en"
+    assert header["date"] == "2026-11-27"
+    assert header["periodStart"] == "2026-11-17"
+    assert header["periodEnd"] == "2026-12-01"  # inclusive 30/11 + 1 day
+    assert header["paymentMethodId"] == 1
+    assert header["paymentTermId"] == 48175
+
+    line = next(
+        data
+        for method, path, data in fake.calls
+        if (method, path) == ("POST", "/accounts/{accountId}/invoices/712185/invoice-lines")
+    )
+    assert line["name"] is None
+    assert line["productId"] == 545737
+    assert line["taxId"] == 30
+    assert line["unitOfMeasureId"] == 422328
+    assert line["price"] == 2970.22
 
 
 async def test_two_identical_lines_both_get_posted_not_deduped():
@@ -137,6 +232,7 @@ async def test_two_identical_lines_both_get_posted_not_deduped():
             ("POST", "/accounts/{accountId}/invoices"): {"id": 501, "number": "F-1"},
             ("GET", "/accounts/{accountId}/invoices/501/invoice-lines"): [],
             ("GET", "/taxes"): [{"id": 55, "operationType": "sale", "percentage": 21}],
+            ("GET", "/accounts/{accountId}/units-of-measure"): _UNITS,
             ("POST", "/accounts/{accountId}/invoices/501/invoice-lines"): lambda data: {
                 "invoiceLine": {"id": next(ids), "name": data["name"], "price": str(data["price"])}
             },
@@ -227,6 +323,7 @@ async def test_create_draft_reuses_existing_by_correlation_key():
                 {"invoiceLine": {"id": 700, "name": "Line A", "price": "10.00"}}
             ],
             ("GET", "/taxes"): [{"id": 55, "operationType": "sale", "percentage": 21}],
+            ("GET", "/accounts/{accountId}/units-of-measure"): _UNITS,
             ("POST", "/accounts/{accountId}/invoices/600/invoice-lines"): {
                 "invoiceLine": {"id": 701, "name": "Line B", "price": "20.00"}
             },
