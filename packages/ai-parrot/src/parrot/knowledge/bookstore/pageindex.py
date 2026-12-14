@@ -55,6 +55,7 @@ _WRITE_DELEGATES: tuple[str, ...] = (
     "vacuum_tree",
     "optimize",
     "index_segments",
+    "index_partial",
     "insert_markdown",
     "insert_ebook",
     "insert_content",
