@@ -215,7 +215,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -225,8 +225,9 @@
       "parallelism_notes": "Consumes set_partial/save_partial/load_partial and extends test_partial_publication.py from TASK-6450; fragment build from TASK-6449 is transitive.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6454-pageindex-partial-imports.md"
+      "completed_at": "2026-12-14T23:33:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6454-pageindex-partial-imports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6455",
