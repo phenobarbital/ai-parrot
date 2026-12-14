@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
+import tempfile
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import getaddresses, parsedate_to_datetime
+from pathlib import Path
 from typing import Optional
 
+from parrot.knowledge.graphindex.extractors.loader import LoaderExtractor, _make_node_id
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 from parrot.utils.jsonld_extractors import strip_html_text
 
@@ -93,15 +98,59 @@ def _summary(people: dict[str, dict]) -> Optional[str]:
     return " · ".join(parts)[:_SUMMARY_CHARS] or None
 
 
+def _attachment_parts(msg: EmailMessage) -> Iterator[tuple[bytes, str, str]]:
+    """``(content, media type, file name)`` of every attached file, at any depth.
+
+    ``iter_attachments`` misses files inside ``multipart/alternative``, where some clients put them. Attached messages
+    are files: they are not opened. Images that belong to the HTML are ignored.
+    """
+    pending = [msg]
+    while pending:
+        part = pending.pop(0)
+        try:
+            if part.get_content_type() == "message/rfc822":
+                yield part.get_payload(0).as_bytes(policy=policy.compat32), "message/rfc822", _file_name(part)
+            elif part.is_multipart():
+                pending[:0] = part.get_payload()
+            elif part.is_attachment() or (
+                part.get_content_maintype() not in ("image", "multipart")
+                and (part.get_filename() or part.get_content_maintype() != "text")
+            ):
+                media_type = _clean(part.get_content_type())[:100]
+                yield part.get_payload(decode=True) or b"", media_type, _file_name(part)
+        except Exception as exc:  # noqa: BLE001 — the message is untrusted
+            logger.warning("Unreadable attachment skipped: %s", exc)
+
+
+def _file_name(part: EmailMessage) -> str:
+    """Name given by the sender. It is data for an edge, never a path."""
+    return _clean(part.get_filename() or "").strip()[:255]
+
+
 class EmailExtractor:
-    """Map one MIME message to graph nodes and edges. The input is untrusted."""
+    """Map one MIME message to graph nodes and edges. The input is untrusted.
+
+    Args:
+        loader_extractor: Reads the PDFs. Without it every attachment becomes a single node and no PDF is opened.
+        max_attachment_bytes: A larger PDF keeps its node and is not opened.
+    """
+
+    def __init__(
+        self, loader_extractor: Optional[LoaderExtractor] = None, *, max_attachment_bytes: int = 25 * 1024 * 1024
+    ) -> None:
+        self._loader_extractor = loader_extractor
+        self._max_attachment_bytes = max_attachment_bytes
+        self._lock = asyncio.Lock()
+        # shortcut: PDFs already read are remembered per instance; persist the list when repeated reads cost too much
+        self._read: dict[str, tuple[list[UniversalNode], list[UniversalEdge]]] = {}
 
     async def extract(
         self, raw: bytes, *, origin: Optional[str] = None
     ) -> tuple[list[UniversalNode], list[UniversalEdge]]:
         """Return the nodes and edges of a message, ready for ``persist_graph``.
 
-        A broken or missing ``Date`` leaves the email undated and a broken address is skipped; both log a warning.
+        Maps headers, body, thread, people and attachments. A broken or missing ``Date`` leaves the email undated; a
+        broken address is skipped; a failing PDF keeps its attachment node. Each case logs a warning.
 
         Args:
             raw: The message as bytes.
@@ -149,7 +198,82 @@ class EmailExtractor:
                     domain_tags={key: value for key, value in person.items() if value},
                 )
             )
+        file_nodes, file_edges = await self._attach(msg, email)
+        return nodes + file_nodes, edges + file_edges
+
+    async def _attach(self, msg: EmailMessage, email: UniversalNode) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+        """Nodes of the attached files and their edges from the email, one per checksum."""
+        nodes: list[UniversalNode] = []
+        edges: list[UniversalEdge] = []
+        names: dict[str, list[str]] = {}
+        for data, media_type, name in _attachment_parts(msg):
+            uri = f"sha256:{hashlib.sha256(data).hexdigest()}"
+            node_id = _make_node_id(uri, "__root__")
+            if node_id not in names:
+                names[node_id] = []
+                async with self._lock:  # two emails with the same PDF: one tree, read once
+                    file_nodes, file_edges = await self._file(data, media_type, uri, node_id)
+                nodes += file_nodes
+                edges += file_edges
+            if name and name not in names[node_id]:
+                names[node_id].append(name)
+        for node_id, file_names in names.items():
+            edges.append(
+                UniversalEdge(
+                    source_id=email.node_id,
+                    target_id=node_id,
+                    kind=EdgeKind.CONTAINS,
+                    source_date=email.source_date,
+                    domain_tags={"file_names": file_names} if file_names else {},
+                )
+            )
+        if names:
+            email.domain_tags["attachments"] = list(names)
         return nodes, edges
+
+    async def _file(
+        self, data: bytes, media_type: str, uri: str, node_id: str
+    ) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+        """The attachment node and, for a PDF, its sections. The type of a PDF comes from its content."""
+        is_pdf = data.startswith(b"%PDF-")
+        media_type = "application/pdf" if is_pdf else media_type
+        node = UniversalNode(
+            node_id=node_id,
+            kind=NodeKind.DOCUMENT,
+            title=f"{media_type} {uri[7:19]}",
+            source_uri=uri,
+            domain_tags={"entity_type": "attachment", "sha256": uri[7:], "media_type": media_type, "size": len(data)},
+        )
+        if not is_pdf or self._loader_extractor is None:
+            return [node], []
+        if len(data) > self._max_attachment_bytes:
+            logger.warning("Attachment %s not opened: %d bytes", uri[:19], len(data))
+            return [node], []
+        if node_id not in self._read:
+            nodes, edges = await self._read_pdf(data, uri)
+            if not nodes:
+                return [node], []
+            self._read[node_id] = nodes, edges
+        nodes, edges = self._read[node_id]
+        node.summary = nodes[0].summary
+        node.domain_tags.update(nodes[0].domain_tags)
+        return [node, *(n.model_copy(deep=True) for n in nodes[1:])], [e.model_copy(deep=True) for e in edges]
+
+    async def _read_pdf(self, data: bytes, uri: str) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+        """Run the PDF through the loader extractor; empty when it cannot be read."""
+        from parrot.knowledge.graphindex.builder import GraphIndexBuilder  # the builder imports this package
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="graphindex-") as folder:
+                path = Path(folder) / f"{uri[7:]}.pdf"
+                await asyncio.to_thread(path.write_bytes, data)
+                loader = GraphIndexBuilder._loader_for(str(path))
+                if loader is None:
+                    return [], []
+                return await self._loader_extractor.extract(loader, str(path), source_uri=uri)
+        except Exception as exc:  # noqa: BLE001 — the file is untrusted; its node stays
+            logger.warning("Attachment %s could not be read: %s", uri[:19], exc)
+            return [], []
 
 
 def _concept(node_id: str, title: str, entity_type: str, body: Optional[str] = None) -> UniversalNode:

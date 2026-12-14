@@ -174,14 +174,17 @@ class LoaderExtractor:
     # Public interface
     # ------------------------------------------------------------------
 
-    async def extract(self, loader: object, source: str) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+    async def extract(
+        self, loader: object, source: str, *, source_uri: Optional[str] = None
+    ) -> tuple[list[UniversalNode], list[UniversalEdge]]:
         """Run loader, detect content type, and extract nodes/edges.
 
         Args:
             loader: Any ai-parrot-loaders loader instance.  Must implement
                 ``_load(source) -> List[GraphDocument]`` (each with
                 ``page_content`` and ``metadata`` attributes).
-            source: Source URI (file path, URL, etc.).
+            source: What the loader reads (file path, URL, etc.).
+            source_uri: Names the nodes and the tree. Defaults to ``source``.
 
         Returns:
             Tuple of ``(nodes, edges)``.  Returns ``([], [])`` on loader
@@ -197,15 +200,17 @@ class LoaderExtractor:
             logger.debug("Loader returned no documents for %s", source)
             return [], []
 
+        uri = source_uri or source
+
         from parrot.loaders.ebook import ebook_sections
 
         if sections := ebook_sections(documents):
-            return await self._extract_ebook(sections, source)
+            return await self._extract_ebook(sections, uri)
 
         if self._is_hierarchical(loader):
-            return await self._extract_hierarchical(documents, source)
+            return await self._extract_hierarchical(documents, uri)
         else:
-            return self._extract_flat(documents, source)
+            return self._extract_flat(documents, uri)
 
     async def _extract_ebook(
         self, sections: list[EbookSection], source_uri: str

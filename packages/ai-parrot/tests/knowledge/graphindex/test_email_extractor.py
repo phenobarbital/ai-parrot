@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import random
 import subprocess
 import sys
 from datetime import datetime, timezone
+from email import message_from_bytes, policy
 from email.message import EmailMessage
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.knowledge.graphindex.builder import GraphIndexBuilder
 from parrot.knowledge.graphindex.extractors.email_message import EmailExtractor
-from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind
-
+from parrot.knowledge.graphindex.extractors.loader import LoaderExtractor, PlainTextLoader, _make_node_id
+from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
 def _walk_strings(value: Any):
     """Yield every string nested inside a dumped model structure."""
@@ -308,45 +315,506 @@ async def test_malformed_messages(raw: bytes):
         assert nodes[1].node_id == f"thread:{expected_id}"
 
 
+def _build_sample_email_with_attachments() -> bytes:
+    inner = EmailMessage()
+    inner["Message-ID"] = "<inner@example.com>"
+    inner["From"] = "inner@example.com"
+    inner["Subject"] = "Forwarded note"
+    inner.set_content("Inner message body.")
+
+    msg = EmailMessage()
+    msg["Message-ID"] = "<with-att@example.com>"
+    msg["From"] = "Steven <steven@x.com>"
+    msg["To"] = "maria@x.com"
+    msg["Subject"] = "Deck list and receipt"
+    msg["Date"] = "Tue, 16 Jan 2024 11:00:00 +0000"
+    msg.set_content("See attached files.")
+    msg.add_attachment(b"%PDF-1.4\n%fake\n", maintype="application", subtype="pdf", filename="receipt.pdf")
+    msg.add_attachment(b"col1,col2\n1,2\n", maintype="text", subtype="csv", filename="cards.csv")
+    msg.add_attachment(inner, filename="forwarded.eml")
+    return msg.as_bytes()
+
+
+def _make_pdf(lines: list[tuple[int, str]]) -> bytes:
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    page = doc.new_page()
+    y = 72
+    for size, text in lines:
+        page.insert_text((72, y), text, fontsize=size)
+        y += size * 2
+    return doc.tobytes()
+
+
+def _email_with_file(
+    message_id: str,
+    data: bytes,
+    *,
+    filename: str = "file.pdf",
+    maintype: str = "application",
+    subtype: str = "pdf",
+    date: str = "Mon, 15 Jan 2024 10:00:00 +0000",
+) -> bytes:
+    msg = EmailMessage()
+    msg["Message-ID"] = message_id
+    msg["From"] = "steven@x.com"
+    msg["To"] = "maria@x.com"
+    msg["Subject"] = "Attachment test"
+    msg["Date"] = date
+    msg.set_content("Body text.")
+    msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
+    return msg.as_bytes()
+
+
+def _simulated_pageindex_adapter() -> MagicMock:
+    adapter = MagicMock()
+    adapter.model = "heavy"
+    adapter.client.ask = AsyncMock()
+    adapter.client.default_model = "m"
+    adapter.ask = AsyncMock(return_value="stub summary")
+    return adapter
+
+
 @pytest.mark.asyncio
 async def test_random_mutations_never_raise():
     rng = random.Random(7)
-    base = bytearray(_build_sample_email())
+    seeds = [bytearray(_build_sample_email()), bytearray(_build_sample_email_with_attachments())]
     extractor = EmailExtractor()
 
-    for _ in range(300):
-        buf = bytearray(base)
-        for _ in range(rng.randint(1, 12)):
-            op = rng.randrange(4)
-            if op == 0 and buf:
-                # Mutate a random byte (including NUL and invalid UTF-8 bytes).
-                idx = rng.randrange(len(buf))
-                buf[idx] = rng.choice([0x00, 0x0A, 0x0D, 0x20, 0x3A, 0x3C, 0x3E, 0x40, 0xFF, rng.randrange(256)])
-            elif op == 1 and len(buf) > 4:
-                # Delete a slice.
-                start = rng.randrange(len(buf))
-                end = min(len(buf), start + rng.randint(1, 32))
-                del buf[start:end]
-            elif op == 2:
-                # Insert random bytes.
-                idx = rng.randrange(len(buf) + 1)
-                chunk = bytes(rng.randrange(256) for _ in range(rng.randint(1, 24)))
-                buf[idx:idx] = chunk
-            elif buf:
-                # Duplicate a header/body chunk.
-                start = rng.randrange(len(buf))
-                end = min(len(buf), start + rng.randint(1, 24))
-                idx = rng.randrange(len(buf) + 1)
-                buf[idx:idx] = buf[start:end]
+    for base in seeds:
+        for _ in range(300):
+            buf = bytearray(base)
+            for _ in range(rng.randint(1, 12)):
+                op = rng.randrange(4)
+                if op == 0 and buf:
+                    # Mutate a random byte (including NUL and invalid UTF-8 bytes).
+                    idx = rng.randrange(len(buf))
+                    buf[idx] = rng.choice([0x00, 0x0A, 0x0D, 0x20, 0x3A, 0x3C, 0x3E, 0x40, 0xFF, rng.randrange(256)])
+                elif op == 1 and len(buf) > 4:
+                    # Delete a slice.
+                    start = rng.randrange(len(buf))
+                    end = min(len(buf), start + rng.randint(1, 32))
+                    del buf[start:end]
+                elif op == 2:
+                    # Insert random bytes.
+                    idx = rng.randrange(len(buf) + 1)
+                    chunk = bytes(rng.randrange(256) for _ in range(rng.randint(1, 24)))
+                    buf[idx:idx] = chunk
+                elif buf:
+                    # Duplicate a header/body chunk.
+                    start = rng.randrange(len(buf))
+                    end = min(len(buf), start + rng.randint(1, 24))
+                    idx = rng.randrange(len(buf) + 1)
+                    buf[idx:idx] = buf[start:end]
 
-        mutated = bytes(buf)
-        if not mutated.strip():
-            with pytest.raises(ValueError):
-                await extractor.extract(mutated)
-            continue
+            mutated = bytes(buf)
+            if not mutated.strip():
+                with pytest.raises(ValueError):
+                    await extractor.extract(mutated)
+                continue
 
-        nodes, edges = await extractor.extract(mutated)
-        _assert_clean_postgres_text(nodes, edges)
+            nodes, edges = await extractor.extract(mutated)
+            _assert_clean_postgres_text(nodes, edges)
+
+
+@pytest.mark.asyncio
+async def test_same_file_two_names_is_one_attachment(tmp_path: Path):
+    from parrot.knowledge.pageindex.toolkit import PageIndexToolkit
+
+    pdf_bytes = _make_pdf(
+        [
+            (22, "Returns guide"),
+            (11, "Return within 30 days with the receipt."),
+            (18, "Exceptions"),
+            (11, "Opened cards cannot be returned."),
+        ]
+    )
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    expected_uri = f"sha256:{sha}"
+    expected_id = _make_node_id(expected_uri, "__root__")
+
+    toolkit = PageIndexToolkit(adapter=_simulated_pageindex_adapter(), storage_dir=tmp_path / "trees")
+    loader_extractor = LoaderExtractor(toolkit=toolkit)
+    loader_extractor.extract = AsyncMock(wraps=loader_extractor.extract)  # type: ignore[method-assign]
+    extractor = EmailExtractor(loader_extractor=loader_extractor)
+
+    raw_a = _email_with_file("<pdf-a@x.com>", pdf_bytes, filename="guide.pdf")
+    raw_b = _email_with_file("<pdf-b@x.com>", pdf_bytes, filename="renamed.pdf")
+
+    (nodes_a, edges_a), (nodes_b, edges_b) = await asyncio.gather(
+        extractor.extract(raw_a),
+        extractor.extract(raw_b),
+    )
+
+    assert loader_extractor.extract.call_count == 1
+    assert loader_extractor.extract.call_args.kwargs["source_uri"] == expected_uri
+
+    att_a = next(n for n in nodes_a if n.domain_tags.get("entity_type") == "attachment")
+    att_b = next(n for n in nodes_b if n.domain_tags.get("entity_type") == "attachment")
+    assert att_a.node_id == expected_id
+    assert att_b.node_id == expected_id
+    assert att_a.source_uri == expected_uri
+    assert att_a.source_date is None
+    assert att_a.domain_tags["sha256"] == sha
+    assert att_a.domain_tags["media_type"] == "application/pdf"
+    assert att_a.domain_tags["size"] == len(pdf_bytes)
+    assert "file_names" not in att_a.domain_tags
+    assert "filename" not in att_a.domain_tags
+
+    assert nodes_a[0].domain_tags["attachments"] == [expected_id]
+    assert nodes_b[0].domain_tags["attachments"] == [expected_id]
+
+    edge_a = next(e for e in edges_a if e.source_id == "email:pdf-a@x.com" and e.target_id == expected_id)
+    edge_b = next(e for e in edges_b if e.source_id == "email:pdf-b@x.com" and e.target_id == expected_id)
+    assert edge_a.kind == EdgeKind.CONTAINS
+    assert edge_a.source_date == nodes_a[0].source_date
+    assert edge_a.domain_tags == {"file_names": ["guide.pdf"]}
+    assert edge_b.domain_tags == {"file_names": ["renamed.pdf"]}
+
+    trees = await toolkit.list_trees()
+    sections_a = [n for n in nodes_a if n.kind == NodeKind.SECTION]
+    sections_b = [n for n in nodes_b if n.kind == NodeKind.SECTION]
+    assert sections_a
+    assert trees == [expected_id]
+    assert len(sections_a) == len(sections_b)
+    for sec in (*sections_a, *sections_b):
+        assert sec.source_uri == expected_uri
+        assert sec.domain_tags.get("pageindex_tree_id") == expected_id
+        assert sec.content_ref is not None
+        assert sec.content_ref.startswith(f"pageindex://{expected_id}/")
+    # Mutating returned section copies must not pollute cached sections.
+    sections_a[0].embedding_ref = "mutated"
+    assert sections_b[0].embedding_ref is None
+
+    # Same file attached twice with two names in one email produces one edge with both names.
+    dup = EmailMessage()
+    dup["Message-ID"] = "<dup-att@x.com>"
+    dup["From"] = "steven@x.com"
+    dup.set_content("Two copies of one file.")
+    dup.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename="first.pdf")
+    dup.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename="second.pdf")
+    dup_nodes, dup_edges = await extractor.extract(dup.as_bytes())
+    assert loader_extractor.extract.call_count == 1
+    dup_att_nodes = [n for n in dup_nodes if n.domain_tags.get("entity_type") == "attachment"]
+    assert [n.node_id for n in dup_att_nodes] == [expected_id]
+    dup_att_edges = [e for e in dup_edges if e.source_id == "email:dup-att@x.com" and e.target_id == expected_id]
+    assert len(dup_att_edges) == 1
+    assert dup_att_edges[0].domain_tags == {"file_names": ["first.pdf", "second.pdf"]}
+
+
+@pytest.mark.asyncio
+async def test_edited_file_is_another_attachment():
+    extractor = EmailExtractor()
+    data_v1 = b"%PDF-1.4\nhello world\n"
+    data_v2 = b"%PDF-1.4\nhello worle\n"
+
+    nodes_1, _ = await extractor.extract(_email_with_file("<v1@x.com>", data_v1, filename="report.pdf"))
+    nodes_2, _ = await extractor.extract(_email_with_file("<v2@x.com>", data_v2, filename="report.pdf"))
+
+    att_1 = next(n for n in nodes_1 if n.domain_tags.get("entity_type") == "attachment")
+    att_2 = next(n for n in nodes_2 if n.domain_tags.get("entity_type") == "attachment")
+
+    assert att_1.node_id != att_2.node_id
+    assert att_1.domain_tags["sha256"] != att_2.domain_tags["sha256"]
+    assert att_1.source_uri != att_2.source_uri
+
+
+@pytest.mark.asyncio
+async def test_file_name_never_reaches_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pdf_bytes = b"%PDF-1.4\nminimal payload\n"
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    expected_uri = f"sha256:{sha}"
+    expected_id = _make_node_id(expected_uri, "__root__")
+    seen_calls: list[dict[str, Any]] = []
+
+    class _RecordingLoaderExtractor:
+        async def extract(
+            self, loader: object, source: str, *, source_uri: str | None = None
+        ) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+            src_path = Path(source)
+            seen_calls.append(
+                {
+                    "source": source,
+                    "name": src_path.name,
+                    "source_uri": source_uri,
+                    "existed": src_path.exists(),
+                    "bytes": src_path.read_bytes() if src_path.exists() else b"",
+                    "parent": src_path.parent,
+                }
+            )
+            root = UniversalNode(
+                node_id=expected_id,
+                kind=NodeKind.DOCUMENT,
+                title=source_uri or source,
+                source_uri=source_uri or source,
+                summary="Recorded summary",
+                domain_tags={"hierarchical": True},
+            )
+            return [root], []
+
+    monkeypatch.setattr(GraphIndexBuilder, "_loader_for", staticmethod(lambda uri: object()))
+
+    hostile_name = "../../x.pdf"
+    raw = _email_with_file("<hostile@x.com>", pdf_bytes, filename=hostile_name)
+    extractor = EmailExtractor(loader_extractor=_RecordingLoaderExtractor())  # type: ignore[arg-type]
+    nodes, edges = await extractor.extract(raw)
+
+    assert len(seen_calls) == 1
+    call = seen_calls[0]
+    assert call["existed"] is True
+    assert call["bytes"] == pdf_bytes
+    assert call["name"] == f"{sha}.pdf"
+    assert call["source_uri"] == expected_uri
+    assert "x.pdf" not in call["source"]
+    assert ".." not in call["source"]
+
+    # Temporary file and directory are removed after extraction.
+    assert not Path(call["source"]).exists()
+    assert not call["parent"].exists()
+    assert not (tmp_path / "x.pdf").exists()
+
+    att = next(n for n in nodes if n.domain_tags.get("entity_type") == "attachment")
+    assert att.node_id == expected_id
+    assert hostile_name not in att.title
+    assert hostile_name not in att.source_uri
+    assert hostile_name not in str(att.domain_tags)
+
+    att_edge = next(e for e in edges if e.source_id == "email:hostile@x.com" and e.target_id == expected_id)
+    assert att_edge.domain_tags == {"file_names": [hostile_name]}
+
+
+@pytest.mark.asyncio
+async def test_size_limit():
+    pdf_bytes = b"%PDF-1.4\n" + (b"A" * 200)
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    expected_id = _make_node_id(f"sha256:{sha}", "__root__")
+    raw = _email_with_file("<big@x.com>", pdf_bytes, filename="huge.pdf")
+
+    spy = MagicMock()
+    spy.extract = AsyncMock(return_value=([], []))
+    extractor = EmailExtractor(loader_extractor=spy, max_attachment_bytes=100)
+    nodes, edges = await extractor.extract(raw)
+
+    spy.extract.assert_not_called()
+    att = next(n for n in nodes if n.domain_tags.get("entity_type") == "attachment")
+    assert att.node_id == expected_id
+    assert att.domain_tags["size"] == len(pdf_bytes)
+    assert att.domain_tags["media_type"] == "application/pdf"
+    assert any(e.source_id == "email:big@x.com" and e.target_id == expected_id for e in edges)
+
+    # Without loader_extractor at all: same attachment node, never opened.
+    no_loader_nodes, _ = await EmailExtractor().extract(raw)
+    no_loader_att = next(n for n in no_loader_nodes if n.domain_tags.get("entity_type") == "attachment")
+    assert no_loader_att == att
+
+
+@pytest.mark.asyncio
+async def test_unreadable_pdf_keeps_its_node(monkeypatch: pytest.MonkeyPatch):
+    broken_pdf = b"%PDF-broken"
+    sha = hashlib.sha256(broken_pdf).hexdigest()
+    expected_uri = f"sha256:{sha}"
+    expected_id = _make_node_id(expected_uri, "__root__")
+    raw = _email_with_file("<broken@x.com>", broken_pdf, filename="broken.pdf")
+
+    # 1. Real LoaderExtractor against broken PDF bytes: does not raise, node stays.
+    real_extractor = EmailExtractor(loader_extractor=LoaderExtractor())
+    nodes, edges = await real_extractor.extract(raw)
+    att = next(n for n in nodes if n.domain_tags.get("entity_type") == "attachment")
+    assert att.node_id == expected_id
+    assert att.domain_tags["media_type"] == "application/pdf"
+    assert any(e.source_id == "email:broken@x.com" and e.target_id == expected_id for e in edges)
+
+    # 2. _loader_for returning None: does not raise, node stays, and failed read is NOT cached.
+    spy = MagicMock()
+    spy.extract = AsyncMock(
+        return_value=(
+            [
+                UniversalNode(
+                    node_id=expected_id,
+                    kind=NodeKind.DOCUMENT,
+                    title=expected_uri,
+                    source_uri=expected_uri,
+                    summary="Recovered later",
+                    domain_tags={"flat": True},
+                )
+            ],
+            [],
+        )
+    )
+    retry_extractor = EmailExtractor(loader_extractor=spy)
+
+    monkeypatch.setattr(GraphIndexBuilder, "_loader_for", staticmethod(lambda uri: None))
+    nodes_none, _ = await retry_extractor.extract(raw)
+    spy.extract.assert_not_called()
+    att_none = next(n for n in nodes_none if n.domain_tags.get("entity_type") == "attachment")
+    assert att_none.node_id == expected_id
+    assert att_none.summary is None
+
+    # A later email retries because the failed read was not remembered.
+    monkeypatch.setattr(GraphIndexBuilder, "_loader_for", staticmethod(lambda uri: object()))
+    raw_retry = _email_with_file("<retry@x.com>", broken_pdf, filename="retry.pdf")
+    nodes_ok, _ = await retry_extractor.extract(raw_retry)
+    assert spy.extract.call_count == 1
+    att_ok = next(n for n in nodes_ok if n.domain_tags.get("entity_type") == "attachment")
+    assert att_ok.node_id == expected_id
+    assert att_ok.summary == "Recovered later"
+
+
+@pytest.mark.asyncio
+async def test_declared_type_does_not_change_the_node():
+    pdf_bytes = b"%PDF-1.4\nsame bytes\n"
+    raw_pdf = _email_with_file(
+        "<typed-pdf@x.com>", pdf_bytes, filename="doc.pdf", maintype="application", subtype="pdf"
+    )
+    raw_octet = _email_with_file(
+        "<typed-bin@x.com>", pdf_bytes, filename="mystery.bin", maintype="application", subtype="octet-stream"
+    )
+
+    extractor = EmailExtractor()
+    nodes_pdf, _ = await extractor.extract(raw_pdf)
+    nodes_octet, _ = await extractor.extract(raw_octet)
+
+    att_pdf = next(n for n in nodes_pdf if n.domain_tags.get("entity_type") == "attachment")
+    att_octet = next(n for n in nodes_octet if n.domain_tags.get("entity_type") == "attachment")
+    assert att_pdf == att_octet
+    assert att_pdf.domain_tags["media_type"] == "application/pdf"
+
+    # Non-PDF bytes declared as application/pdf are NEVER opened by loader_extractor.
+    spy = MagicMock()
+    spy.extract = AsyncMock(return_value=([], []))
+    spoof_raw = _email_with_file(
+        "<spoof@x.com>", b"plain text pretending to be pdf", filename="fake.pdf", maintype="application", subtype="pdf"
+    )
+    spoof_nodes, _ = await EmailExtractor(loader_extractor=spy).extract(spoof_raw)
+    spy.extract.assert_not_called()
+    spoof_att = next(n for n in spoof_nodes if n.domain_tags.get("entity_type") == "attachment")
+    assert spoof_att.domain_tags["media_type"] == "application/pdf"
+
+
+@pytest.mark.asyncio
+async def test_attached_message_and_inline_image():
+    inner_pdf = b"%PDF-1.4\ninner pdf"
+    inner = EmailMessage()
+    inner["Message-ID"] = "<inner-msg@x.com>"
+    inner["From"] = "secret@x.com"
+    inner["To"] = "someone@x.com"
+    inner["Subject"] = "Inner secret"
+    inner.set_content("Should not be extracted as an email node.")
+    inner.add_attachment(inner_pdf, maintype="application", subtype="pdf", filename="inner.pdf")
+
+    msg = EmailMessage()
+    msg["Message-ID"] = "<outer-msg@x.com>"
+    msg["From"] = "steven@x.com"
+    msg["To"] = "maria@x.com"
+    msg["Subject"] = "Has inline image and attached message"
+    msg.set_content("Plain fallback.")
+    msg.add_alternative('<html><body><p>See logo:</p><img src="cid:logo123"></body></html>', subtype="html")
+    html_part = msg.get_body(preferencelist=("html",))
+    assert html_part is not None
+    html_part.add_related(b"\x89PNG\r\n\x1a\ninline-logo", maintype="image", subtype="png", cid="<logo123>")
+    msg.add_attachment(inner, filename="forwarded.eml")
+    msg.add_attachment(b"\x89PNG\r\n\x1a\nattached-photo", maintype="image", subtype="png", filename="photo.png")
+
+    nodes, edges = await EmailExtractor().extract(msg.as_bytes())
+
+    # Inline HTML image is ignored; attached message and explicit attached photo become attachment nodes.
+    att_nodes = [n for n in nodes if n.domain_tags.get("entity_type") == "attachment"]
+    media_types = sorted(n.domain_tags["media_type"] for n in att_nodes)
+    assert media_types == ["image/png", "message/rfc822"]
+
+    # The attached message is NOT opened: no inner email, inner person, or inner PDF node.
+    node_ids = {n.node_id for n in nodes}
+    assert "email:inner-msg@x.com" not in node_ids
+    assert "person:secret@x.com" not in node_ids
+    inner_pdf_sha = hashlib.sha256(inner_pdf).hexdigest()
+    inner_pdf_id = _make_node_id(f"sha256:{inner_pdf_sha}", "__root__")
+    assert inner_pdf_id not in node_ids
+
+    # Check edge file_names for the attached message and photo.
+    att_edges = {
+        e.target_id: e.domain_tags
+        for e in edges
+        if e.source_id == "email:outer-msg@x.com" and e.kind == EdgeKind.CONTAINS
+    }
+    assert sorted(tags.get("file_names") for tags in att_edges.values()) == [["forwarded.eml"], ["photo.png"]]
+
+
+@pytest.mark.asyncio
+async def test_file_inside_alternative():
+    alt = MIMEMultipart("alternative")
+    alt["Message-ID"] = "<alt-file@x.com>"
+    alt["From"] = "steven@x.com"
+    alt["Subject"] = "Weird client layout"
+    alt.attach(MIMEText("Plain text body.", "plain"))
+    alt.attach(MIMEText("<p>HTML body.</p>", "html"))
+    pdf_bytes = b"%PDF-1.4\ninside alternative\n"
+    pdf_part = MIMEApplication(pdf_bytes, _subtype="pdf")
+    pdf_part.add_header("Content-Disposition", "inline", filename="hidden.pdf")
+    alt.attach(pdf_part)
+
+    raw = alt.as_bytes()
+    parsed = message_from_bytes(raw, policy=policy.default)
+    # Standard iter_attachments misses files placed inside multipart/alternative.
+    assert list(parsed.iter_attachments()) == []
+
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    expected_id = _make_node_id(f"sha256:{sha}", "__root__")
+    nodes, edges = await EmailExtractor().extract(raw)
+
+    att_nodes = [n for n in nodes if n.domain_tags.get("entity_type") == "attachment"]
+    assert [n.node_id for n in att_nodes] == [expected_id]
+    att_edge = next(e for e in edges if e.source_id == "email:alt-file@x.com" and e.target_id == expected_id)
+    assert att_edge.domain_tags == {"file_names": ["hidden.pdf"]}
+
+
+@pytest.mark.asyncio
+async def test_media_type_is_clean():
+    raw = (
+        b"Message-ID: <nul-ct@x.com>\r\n"
+        b"From: steven@x.com\r\n"
+        b"Subject: Dirty content type\r\n"
+        b'Content-Type: multipart/mixed; boundary="BOUND"\r\n'
+        b"\r\n"
+        b"--BOUND\r\n"
+        b"Content-Type: text/plain\r\n"
+        b"\r\n"
+        b"Hello.\r\n"
+        b"--BOUND\r\n"
+        b'Content-Type: application/x-custom\x00evil; name="a\x00b.bin"\r\n'
+        b'Content-Disposition: attachment; filename="a\x00b.bin"\r\n'
+        b"\r\n"
+        b"payload-bytes\r\n"
+        b"--BOUND--\r\n"
+    )
+    nodes, edges = await EmailExtractor().extract(raw)
+    _assert_clean_postgres_text(nodes, edges)
+
+    att_nodes = [n for n in nodes if n.domain_tags.get("entity_type") == "attachment"]
+    assert len(att_nodes) == 1
+    assert "\x00" not in att_nodes[0].domain_tags["media_type"]
+    att_edge = next(e for e in edges if e.source_id == "email:nul-ct@x.com" and e.target_id == att_nodes[0].node_id)
+    assert att_edge.domain_tags == {"file_names": ["ab.bin"]}
+
+
+@pytest.mark.asyncio
+async def test_loader_extractor_source_uri_default_and_override(tmp_path: Path):
+    doc_path = tmp_path / "notes.md"
+    doc_path.write_text("# Section One\n\nSome content here.\n", encoding="utf-8")
+
+    loader = PlainTextLoader(str(doc_path))
+    extractor = LoaderExtractor()
+
+    default_nodes, _ = await extractor.extract(loader, str(doc_path))
+    assert default_nodes
+    assert default_nodes[0].node_id == _make_node_id(str(doc_path), "__root__")
+    assert default_nodes[0].source_uri == str(doc_path)
+
+    custom_uri = "sha256:0123456789abcdef"
+    override_nodes, _ = await extractor.extract(loader, str(doc_path), source_uri=custom_uri)
+    assert override_nodes
+    assert override_nodes[0].node_id == _make_node_id(custom_uri, "__root__")
+    assert override_nodes[0].source_uri == custom_uri
+    assert all(n.source_uri == custom_uri for n in override_nodes)
 
 
 @pytest.mark.asyncio
