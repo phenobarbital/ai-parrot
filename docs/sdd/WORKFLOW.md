@@ -75,13 +75,16 @@ briefs base on `dev`; the rest default to `main`.
 6. **Implement** exactly the files and names the task lists — no extra files,
    no redesign, no refactors outside scope (conventions:
    `.claude/rules/codebase-conventions.md`).
-7. **Validate**: `ruff check --fix <files>`; run the task's
+7. **Validate**: `parrot sdd lint check --worktree <wt> --base origin/<base_branch>
+   --path <file>` (repeat `--path` per owned file); run the task's
    `## Validation Commands` with `PYTHONPATH=packages/<dist>/src`; optionally
    the merge-tier selector
    `parrot sdd tests select --tier merge --base origin/<base_branch> --task-file <task.md> --run`.
    Never run a full-suite `pytest` by hand.
 8. **Commit code** — stage only task files (never `git add .` / `-A`):
-   `feat(<slug>): TASK-<NNN> — <title>`.
+   `feat(<slug>): TASK-<NNN> — <title>`. Then run `parrot sdd lint apply` with
+   the same worktree/base/paths, rerun validation if it changed anything, and use
+   the final HEAD for evidence.
 9. **Close the task** with the script (never a hand-rolled `mv`/copy — it
    leaves an orphan in `active/`):
    ```bash

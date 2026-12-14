@@ -419,9 +419,11 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `message` — `git add` exactly the `staged_paths` and commit with that message WITHOUT a pathspec: the deletion of
      the old `active/` copy (`removed_paths`) is already staged, and `git commit -- <paths>` would leave it out and
      strand the task in `active/`. Never hand-edit the note it wrote. On red, treat as `failed`.
-     The engine already ran `ruff check --fix` + the repo formatter and committed it (`lint.commit`). Fix ONLY
-     `lint.errors` (syntax errors / undefined names) in this worktree; ignore `lint.residual` — style debt is
-     fixed once, feature-wide, by `/sdd-done`. Never run `ruff`/`black` per task yourself.
+     The engine already ran its diff-scoped lint pass and committed any edit it made (`lint.commit`). Fix ONLY
+     `lint.errors` (syntax errors / undefined names) in this worktree. `lint.residual` is reported debt, never a
+     cleanup target. A non-empty `lint.tool_error` or a failure-class `lint.skipped` entry (`scope_unavailable`,
+     `dirty_worktree`, `tool_failed`, …) means the pass was not performed: name it in your completion summary.
+     Never run `ruff`/`black`, or a second lint pass, per task yourself.
    - `merge_conflict` → `git merge <branch>` in this worktree, resolve, commit, then `coder_merge(task_id)` again.
    - `failed` with `diagnostics` starting `branch_not_merged:` → the engine merged nothing (it never answers
      `merged` unless the branch is an ancestor of the feature branch). Run
@@ -574,12 +576,13 @@ failure.
    at most once more, else implement normally.
 4. Call `writer_apply` with `artifact_id` and `reviewed_sha256 = data.patch_sha256`
    (verify it equals `sha256sum artifacts/tool-optimizations/<id>/patch.diff`).
-5. Run the task's acceptance tests yourself in step (e). The writer never runs tests, and
+5. Run the task's acceptance tests yourself in step (f). The writer never runs tests, and
    a model's claim that tests passed is not execution evidence.
 6. SDD state is never delegated: the index and task files are edited only by you,
    in step (g).
 
 ### c) Implement — EXACTLY as specified (in worktree)
+- Before the first edit, note the task base SHA (`git rev-parse HEAD`): step (e) passes it as `--base`.
 - Create/modify ONLY the files listed in the task.
 - Use ONLY the class names, method signatures, and patterns specified.
 - Use ONLY the imports from the verified Codebase Contract.
@@ -598,12 +601,27 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 ```
 If ANY check fails, fix or STOP.
 
-### e) Validate (in worktree)
-- Lint mechanically, never by hand (this path has no engine to do it), and only with the linters the repository
-  configures. When it configures ruff (`ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`):
-  `ruff check --fix <task .py files>`, then `black <task .py files>` only if `pyproject.toml` has `[tool.black]`;
-  fix only syntax errors / undefined names (`ruff check --select E9,F63,F7,F82`) and leave remaining style
-  findings to `/sdd-done`. A repository without a ruff config gets no ruff run.
+### e) Commit Code, then Lint (in worktree)
+```bash
+# ONLY task-scoped files — NOT sdd/ files
+git add <file1> <file2> ...
+git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
+# Repeat --path once per task-owned Python file; <task-base-sha> is the SHA noted in step (c).
+parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-owned-python-path>
+```
+- This path has no engine, so the shared pass above is the only lint writer: it edits only lines this task changed
+  and commits them itself. Never run `ruff --fix`/`black` directly, and never stage or commit formatter output
+  yourself. A task with no Python file needs no lint pass.
+- It needs a clean tracked tree and otherwise skips with `dirty_worktree`: commit a contract fix from step (b) first.
+- Read the JSON report on every exit code: `skipped`, `errors`, `residual` and `tool_error`. Exit 2, a `tool_error` or
+  a failure-class skip (`scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`, `tool_unavailable`,
+  `tool_failed`, `interrupted_pass`, `deadline_exceeded`) is not a performed lint pass: say so in the Completion Note.
+- Fix only `errors` (syntax errors / undefined names) inside this task's scope. `residual` is reported debt, never a
+  cleanup target.
+
+### f) Validate the Final HEAD (in worktree)
+- Validate after step (e), so the evidence covers the post-lint source. When a failure needs a fix, commit it, run
+  step (e)'s lint pass again, then validate again.
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `LOGS="${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/FEAT-<NNN>";
   mkdir -p "$LOGS"; parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
@@ -619,16 +637,9 @@ If ANY check fails, fix or STOP.
   artifacts synced) and remove it with `parrot sdd worktree baseline remove <path>` when done.
 - If stuck after 3 attempts, mark as `"done-with-issues"`.
 
-### f) Commit Code (in worktree)
-```bash
-# ONLY task-scoped files — NOT sdd/ files
-git add <file1> <file2> ...
-git commit -m "feat(<feature-slug>): TASK-<NNN> — <title>"
-```
-
 ### g) Update SDD State (in worktree, alongside code — FEAT-145)
 
-After committing the code in step (f), update the per-spec index in the
+After validating the final HEAD in step (f), update the per-spec index in the
 SAME worktree on the SAME feature branch. No `cd` to the main repo. The
 merge in `/sdd-done` will bring the index file to `base_branch` alongside
 the code commit.
