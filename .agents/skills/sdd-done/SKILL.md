@@ -88,18 +88,16 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      worktree
    - do not rerun the whole test suite here; tests should have run during task
      execution
-4.5. Full lint pass, once per feature, only when the repository configures ruff (`ruff.toml`,
-   `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`); otherwise skip it and report "lint: ruff not configured":
-   - resolve changed Python files with `git diff --name-only --diff-filter=ACMR
-     origin/<base_branch>...HEAD -- '*.py'` from the feature worktree
-   - `--dry-run`: run only `ruff check` and report; never fix or commit
-   - otherwise run Ruff fixes and the configured Black formatter on those
-     files, inspect the diff, commit only those paths, then run full `ruff check`
-   - keep fixes behavior-neutral; when behavior changes, run the feature-tier
-     selector from `parrot.sdd.scripts.select_tests` with this feature's task files
-     (or, when `test_command` in `sdd/config.json` is set, that command from the repo root) before committing; refresh checkpoint/review evidence after any change
-   - report unfixable findings under Lint residual; residual `E9`, `F63`, `F7`
-     or `F82` errors block normal closeout and enter the issues/confirmation path
+4.5. Full lint pass, once per feature, through the shared diff-scoped command (never direct `ruff --fix`/`black`,
+   never your own staging or commit of formatter output). Use the feature index's own `base_branch`:
+   - normal: `parrot sdd lint apply --worktree <wt> --base origin/<base_branch>`
+   - `--dry-run`: `parrot sdd lint check --worktree <wt> --base origin/<base_branch>` (writes nothing)
+   - read `skipped`, `errors`, `residual` and `tool_error` on every exit, including exit 1; exit 2, or a
+     failure-class skip (`scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`,
+     `tool_unavailable`, `tool_failed`, `interrupted_pass`, `deadline_exceeded`), is not a performed pass
+   - findings on lines the feature did not change are residual debt, not deliberate cleanup
+   - residual `E9`, `F63`, `F7` or `F82` errors block normal closeout and enter the issues/confirmation path;
+     refresh checkpoint/review evidence after any commit the command made
 4.6. Verify E2E evidence (FEAT-581/FEAT-703), before any stamp/push/
    merge-blocker/PR/merge/cleanup step below — the gate is code, not prose:
    - run `parrot sdd tests e2e-closeout --spec <spec-path>

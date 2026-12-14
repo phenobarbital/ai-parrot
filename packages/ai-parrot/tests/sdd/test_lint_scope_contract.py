@@ -140,3 +140,53 @@ def test_lint_cli_literal_paths_and_base(tmp_path: Path) -> None:
     rc = main(["apply", "--worktree", str(repo), "--base", base, "--path", "t.py"])
     assert rc == 0
     assert _git(repo, "rev-parse", "HEAD") == head_after
+
+
+_REPO = Path(__file__).resolve().parents[4]
+_ASSETS = _REPO / "packages/ai-parrot/src/parrot/sdd/_assets"
+# (source, packaged twin) pairs this feature edits and regenerates.
+_HOST_PAIRS = [
+    (".claude/agents/sdd-worker.md", "claude/agents/sdd-worker.md"),
+    (".agents/agents/sdd-worker/agent.md", "agents/agents/sdd-worker/agent.md"),
+    (".codex/agents/sdd-worker.toml", "codex/agents/sdd-worker.toml"),
+    (".claude/agents/sdd-coder.md", "claude/agents/sdd-coder.md"),
+    (".claude/commands/sdd-done.md", "claude/commands/sdd-done.md"),
+    (".claude/commands/sdd-fix.md", "claude/commands/sdd-fix.md"),
+    (".agent/workflows/sdd-done.md", "agent/workflows/sdd-done.md"),
+    (".agent/workflows/sdd-fix.md", "agent/workflows/sdd-fix.md"),
+    (".agents/skills/sdd-done/SKILL.md", "agents/skills/sdd-done/SKILL.md"),
+    (".agents/skills/sdd-fix/SKILL.md", "agents/skills/sdd-fix/SKILL.md"),
+]
+_DIRECT_MUTATION = ("ruff check --fix", "black -q", "black <", "full lint pass\"")
+
+
+@pytest.mark.parametrize("source,_twin", _HOST_PAIRS)
+def test_host_lint_instructions_share_the_cli(source: str, _twin: str) -> None:
+    """Every declared instruction source uses the shared executable policy."""
+    text = (_REPO / source).read_text(encoding="utf-8")
+    if "sdd-coder" in source:
+        # A coder never lints: the engine owns the pass at the merge boundary.
+        assert "the engine owns lint writes" in text
+        assert "parrot sdd lint apply" not in text
+    else:
+        assert "parrot sdd lint apply" in text
+    if "sdd-worker" in source:
+        assert "--base <task-base-sha>" in text and "--path <file" in text
+        assert "skipped" in text and "residual" in text and "tool_error" in text
+        assert text.index("git rev-parse HEAD`") < text.index("parrot sdd lint apply")
+    if "sdd-done" in source:
+        assert "parrot sdd lint check" in text
+        assert "origin/<base_branch>" in text
+        assert "skipped" in text and "tool_error" in text
+    for forbidden in _DIRECT_MUTATION:
+        assert forbidden not in text, f"{source} still carries direct mutation: {forbidden}"
+    assert "that is deliberate code improvement" not in text
+
+
+@pytest.mark.parametrize("source,twin", _HOST_PAIRS)
+def test_host_lint_instruction_mirrors_match(source: str, twin: str) -> None:
+    """Each source/twin pair is identical after the existing packaging normalization."""
+    from scripts.sdd.check_asset_sync import packaged_bytes
+
+    src = (_REPO / source).read_bytes()
+    assert packaged_bytes(src) == (_ASSETS / twin).read_bytes()
