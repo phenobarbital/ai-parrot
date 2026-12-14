@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6424
@@ -178,4 +178,15 @@ Use two session managers and deterministic scopes; assert no binding/record/job 
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6427
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 8bc477f1586bf0bbf583397549ed4ae756f06861
+- Closed at (UTC): 2026-12-14T23:38:03+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 6m25s · Tokens: n/a |
